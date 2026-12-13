@@ -680,8 +680,7 @@ fn global_content_addressed_cache_hit_and_cli_commands() {
 
 #[test]
 fn stage1_self_hosting_fixed_point_bootstrap() {
-    let work =
-        std::env::temp_dir().join(format!("fermix_stage1_boot_{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("fermix_stage1_boot_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("create bootstrap work dir");
 
