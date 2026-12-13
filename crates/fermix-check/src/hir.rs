@@ -574,6 +574,11 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// Scoped structured concurrency block (`parallel { branch1; ... }`, ADR-12).
+    Parallel {
+        branches: Vec<Vec<Stmt>>,
+        span: Span,
+    },
     /// Explicit inline `where` contract check / assertion.
     WhereCheck { clause: WhereClause },
 }

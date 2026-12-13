@@ -301,6 +301,9 @@ struct LoweringCtx<'a> {
     result_types: BTreeMap<String, (MirType, MirType)>,
     loop_counter: usize,
     loop_bounds: HashMap<String, (i128, i128)>,
+    slice_len_vars: HashMap<String, String>,
+    slice_loop_bounds: HashMap<String, String>,
+    known_slice_lens: HashMap<String, usize>,
 }
 
 impl<'a> LoweringCtx<'a> {
@@ -413,6 +416,9 @@ impl<'a> LoweringCtx<'a> {
             result_types: BTreeMap::new(),
             loop_counter: 0,
             loop_bounds: HashMap::new(),
+            slice_len_vars: HashMap::new(),
+            slice_loop_bounds: HashMap::new(),
+            known_slice_lens: HashMap::new(),
         };
         ctx.collect_compound_types();
         Ok(ctx)
@@ -487,6 +493,13 @@ impl<'a> LoweringCtx<'a> {
             Statement::ForRange { body, .. } => {
                 for inner in body {
                     self.collect_stmt_types(inner);
+                }
+            }
+            Statement::Parallel { branches } => {
+                for branch in branches {
+                    for inner in branch {
+                        self.collect_stmt_types(inner);
+                    }
                 }
             }
             _ => {}
@@ -577,6 +590,28 @@ impl<'a> LoweringCtx<'a> {
 #define FERMIX_LOOP_VECTORIZE _Pragma("GCC ivdep")
 #else
 #define FERMIX_LOOP_VECTORIZE
+#endif
+
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_expect_with_probability)
+#define FMX_LIKELY(x) __builtin_expect_with_probability(!!(x), 1, 0.9999)
+#define FMX_UNLIKELY(x) __builtin_expect_with_probability(!!(x), 0, 0.9999)
+#elif __has_builtin(__builtin_expect)
+#define FMX_LIKELY(x) __builtin_expect(!!(x), 1)
+#define FMX_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define FMX_LIKELY(x) (x)
+#define FMX_UNLIKELY(x) (x)
+#endif
+#elif defined(__GNUC__) && (__GNUC__ >= 9)
+#define FMX_LIKELY(x) __builtin_expect_with_probability(!!(x), 1, 0.9999)
+#define FMX_UNLIKELY(x) __builtin_expect_with_probability(!!(x), 0, 0.9999)
+#elif defined(__GNUC__)
+#define FMX_LIKELY(x) __builtin_expect(!!(x), 1)
+#define FMX_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define FMX_LIKELY(x) (x)
+#define FMX_UNLIKELY(x) (x)
 #endif
 
 FERMIX_NORETURN static inline void fermix_trap(const char *msg) {
@@ -1193,10 +1228,44 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 }
             }
 
+            // Identify single-use `ResultIsOk` temporaries feeding directly into a
+            // `Terminator::Branch` so we fuse `FMX_LIKELY((res).tag == 0u)` at the
+            // branch site and elide the detached `bool` temporary, plus identify
+            // cold error-return blocks (`fail` / `trap`) for `FMX_UNLIKELY` hints.
+            let local_mentions = count_local_mentions(func);
+            let mut fused_result_branches: HashMap<usize, &Operand> = HashMap::new();
+            let mut elided_locals: HashSet<&str> = HashSet::new();
+            let mut cold_err_blocks: HashSet<&str> = HashSet::new();
+            for (bb_idx, bb) in func.blocks.iter().enumerate() {
+                if is_cold_err_block(bb) {
+                    cold_err_blocks.insert(bb.label.as_str());
+                }
+                if let (
+                    Some(Statement::Assign {
+                        dst,
+                        rvalue: Rvalue::ResultIsOk(res_op),
+                    }),
+                    Terminator::Branch {
+                        cond: Operand::Local(cond_name),
+                        ..
+                    },
+                ) = (bb.statements.last(), &bb.terminator)
+                    && dst == cond_name
+                    && !func.params.iter().any(|p| p.name == *dst)
+                    && local_mentions.get(dst.as_str()).copied().unwrap_or(0) == 2
+                {
+                    fused_result_branches.insert(bb_idx, res_op);
+                    elided_locals.insert(dst.as_str());
+                }
+            }
+
             // Declare locals (64-byte aligned heap allocation when `heap_aligned: true`,
             // or stack allocation omitting blind `= {0}` zero-init when `uninit: true`)
             let mut heap_locals: Vec<&str> = Vec::new();
             for local in &func.locals {
+                if elided_locals.contains(local.name.as_str()) {
+                    continue;
+                }
                 let c_name = sanitize_c_ident(&local.name);
                 if local.heap_aligned {
                     heap_locals.push(local.name.as_str());
@@ -1268,14 +1337,31 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 }
             }
 
-            for bb in &func.blocks {
+            self.loop_bounds.clear();
+            self.slice_loop_bounds.clear();
+            for (bb_idx, bb) in func.blocks.iter().enumerate() {
+                self.slice_len_vars.clear();
+                self.known_slice_lens.clear();
                 if referenced_labels.contains(bb.label.as_str()) {
                     writeln!(self.out, "bb_{}:", sanitize_c_ident(&bb.label)).unwrap();
                 }
-                for stmt in &bb.statements {
+                let fused_result_op = fused_result_branches.get(&bb_idx).copied();
+                let stmts = if fused_result_op.is_some() {
+                    &bb.statements[..bb.statements.len() - 1]
+                } else {
+                    bb.statements.as_slice()
+                };
+                for stmt in stmts {
                     self.emit_statement(stmt, &mut var_types, &ptr_vars, 1)?;
                 }
-                self.emit_terminator(&bb.terminator, func, &ptr_vars, &heap_locals)?;
+                self.emit_terminator(
+                    &bb.terminator,
+                    func,
+                    &ptr_vars,
+                    &heap_locals,
+                    fused_result_op,
+                    &cold_err_blocks,
+                )?;
             }
 
             writeln!(self.out, "}}\n").unwrap();
@@ -1369,6 +1455,7 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
         let pad = "    ".repeat(indent);
         match stmt {
             Statement::Assign { dst, rvalue } => {
+                self.invalidate_slice_tracking(dst);
                 let dst_c = sanitize_c_ident(dst);
                 let dst_lval = if inout_params.contains(dst.as_str()) {
                     format!("(*{dst_c})")
@@ -1423,6 +1510,11 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                             emit_operand(len, inout_params)
                         )
                         .unwrap();
+                        if let Some(n) = const_int_value(len)
+                            && n >= 0
+                        {
+                            self.known_slice_lens.insert(dst.clone(), n as usize);
+                        }
                     }
                     Rvalue::SliceLen(slice_op) => {
                         writeln!(
@@ -1431,15 +1523,14 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                             emit_operand(slice_op, inout_params)
                         )
                         .unwrap();
+                        if let Operand::Local(slice_name) = slice_op {
+                            self.slice_len_vars.insert(dst.clone(), slice_name.clone());
+                        }
                     }
                     Rvalue::SliceIndex { slice, index } => {
                         let slice_expr = emit_operand(slice, inout_params);
                         let idx_expr = emit_operand(index, inout_params);
-                        writeln!(
-                            self.out,
-                            "{pad}if ((size_t)({idx_expr}) >= ({slice_expr}).len) {{ fermix_trap(\"slice index out of bounds\"); }}"
-                        )
-                        .unwrap();
+                        self.emit_slice_bounds_check(&pad, &slice_expr, slice, &idx_expr, index);
                         writeln!(
                             self.out,
                             "{pad}{dst_lval} = ({slice_expr}).ptr[(size_t)({idx_expr})];"
@@ -1835,9 +1926,24 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         let base = sanitize_c_ident(root);
                         let is_ptr = inout_params.contains(root.as_str());
                         let idx_expr = emit_operand(index, inout_params);
+                        let is_slice_root = fields.is_empty()
+                            && matches!(var_types.get(root), Some(MirType::Slice(_)));
                         if fields.is_empty() {
                             if let Some(MirType::Array { len, .. }) = var_types.get(root) {
                                 self.emit_array_bounds_check(&pad, &idx_expr, index, *len);
+                            } else if is_slice_root {
+                                let slice_expr = if is_ptr {
+                                    format!("(*{base})")
+                                } else {
+                                    base.clone()
+                                };
+                                self.emit_slice_bounds_check(
+                                    &pad,
+                                    &slice_expr,
+                                    &Operand::Local(root.clone()),
+                                    &idx_expr,
+                                    index,
+                                );
                             }
                         } else if fields.len() == 1
                             && let Some(MirType::FrozenStruct(sname)) = var_types.get(root)
@@ -1845,7 +1951,13 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         {
                             self.emit_array_bounds_check(&pad, &idx_expr, index, len);
                         }
-                        let access = if fields.is_empty() {
+                        let access = if is_slice_root {
+                            if is_ptr {
+                                format!("(*{base}).ptr[(size_t)({idx_expr})]")
+                            } else {
+                                format!("{base}.ptr[(size_t)({idx_expr})]")
+                            }
+                        } else if fields.is_empty() {
                             if is_ptr {
                                 format!("(*{base})[(size_t)({idx_expr})]")
                             } else {
@@ -1944,6 +2056,43 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     writeln!(self.out, "{pad}{arr_c}[(size_t)({idx_expr})] = {val_expr};").unwrap();
                 }
             }
+            Statement::SliceSet {
+                dst_slice,
+                index,
+                value,
+            } => {
+                let slice_c = sanitize_c_ident(dst_slice);
+                let slice_expr = if inout_params.contains(dst_slice.as_str()) {
+                    format!("(*{slice_c})")
+                } else {
+                    slice_c
+                };
+                let idx_expr = emit_operand(index, inout_params);
+                let val_expr = emit_operand(value, inout_params);
+                self.emit_slice_bounds_check(
+                    &pad,
+                    &slice_expr,
+                    &Operand::Local(dst_slice.clone()),
+                    &idx_expr,
+                    index,
+                );
+                writeln!(
+                    self.out,
+                    "{pad}({slice_expr}).ptr[(size_t)({idx_expr})] = {val_expr};"
+                )
+                .unwrap();
+            }
+            Statement::Parallel { branches } => {
+                writeln!(self.out, "{pad}{{ /* fermix scoped parallel join (ADR-12) */").unwrap();
+                for (b_idx, branch) in branches.iter().enumerate() {
+                    writeln!(self.out, "{pad}    {{ /* parallel branch {b_idx} */").unwrap();
+                    for inner in branch {
+                        self.emit_statement(inner, var_types, inout_params, indent + 2)?;
+                    }
+                    writeln!(self.out, "{pad}    }}").unwrap();
+                }
+                writeln!(self.out, "{pad}}}").unwrap();
+            }
             Statement::ForRange {
                 var,
                 start,
@@ -1998,11 +2147,31 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 } else {
                     None
                 };
+                let prev_slice_bound = if const_int_value(start) == Some(0)
+                    && let Operand::Local(end_var_name) = end
+                    && let Some(slice_name) = self.slice_len_vars.get(end_var_name).cloned()
+                    && !body_assigns_var(body, var)
+                    && !body_assigns_var(body, &slice_name)
+                {
+                    Some(self.slice_loop_bounds.insert(var.clone(), slice_name))
+                } else {
+                    None
+                };
 
                 for inner in body {
                     self.emit_statement(inner, var_types, inout_params, indent + 2)?;
                 }
 
+                if let Some(old) = prev_slice_bound {
+                    match old {
+                        Some(s) => {
+                            self.slice_loop_bounds.insert(var.clone(), s);
+                        }
+                        None => {
+                            self.slice_loop_bounds.remove(var);
+                        }
+                    }
+                }
                 if let Some(old) = prev_bound {
                     match old {
                         Some(b) => {
@@ -2170,6 +2339,8 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
         func: &MirFunction,
         ptr_vars: &HashSet<&str>,
         heap_locals: &[&str],
+        fused_result_op: Option<&Operand>,
+        cold_err_blocks: &HashSet<&str>,
     ) -> Result<(), C23Error> {
         match term {
             Terminator::Goto(label) => {
@@ -2180,10 +2351,23 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 then_bb,
                 else_bb,
             } => {
+                let cond_expr = if let Some(res_op) = fused_result_op {
+                    format!("FMX_LIKELY(({}).tag == 0u)", emit_operand(res_op, ptr_vars))
+                } else {
+                    let raw = emit_operand(cond, ptr_vars);
+                    let then_cold = cold_err_blocks.contains(then_bb.as_str());
+                    let else_cold = cold_err_blocks.contains(else_bb.as_str());
+                    if then_cold && !else_cold {
+                        format!("FMX_UNLIKELY({raw})")
+                    } else if else_cold && !then_cold {
+                        format!("FMX_LIKELY({raw})")
+                    } else {
+                        raw
+                    }
+                };
                 writeln!(
                     self.out,
-                    "    if ({}) {{ goto bb_{}; }} else {{ goto bb_{}; }}",
-                    emit_operand(cond, ptr_vars),
+                    "    if ({cond_expr}) {{ goto bb_{}; }} else {{ goto bb_{}; }}",
                     sanitize_c_ident(then_bb),
                     sanitize_c_ident(else_bb)
                 )
@@ -2359,6 +2543,12 @@ impl<'a> LoweringCtx<'a> {
         })
     }
 
+    fn invalidate_slice_tracking(&mut self, var: &str) {
+        self.slice_len_vars.remove(var);
+        self.slice_len_vars.retain(|_, slice_name| slice_name != var);
+        self.known_slice_lens.remove(var);
+    }
+
     fn emit_array_bounds_check(&mut self, pad: &str, idx_expr: &str, index: &Operand, len: usize) {
         if is_index_statically_in_bounds(index, len, &self.loop_bounds) {
             return;
@@ -2366,6 +2556,37 @@ impl<'a> LoweringCtx<'a> {
         writeln!(
             self.out,
             "{pad}if ((size_t)({idx_expr}) >= (size_t){len}ull) {{ fermix_trap(\"array index out of bounds\"); }}"
+        )
+        .unwrap();
+    }
+
+    fn emit_slice_bounds_check(
+        &mut self,
+        pad: &str,
+        slice_expr: &str,
+        slice: &Operand,
+        idx_expr: &str,
+        index: &Operand,
+    ) {
+        if let Operand::Local(slice_name) = slice {
+            if let Operand::Local(idx_name) = index
+                && self
+                    .slice_loop_bounds
+                    .get(idx_name)
+                    .map(String::as_str)
+                    == Some(slice_name.as_str())
+            {
+                return;
+            }
+            if let Some(&known_len) = self.known_slice_lens.get(slice_name)
+                && is_index_statically_in_bounds(index, known_len, &self.loop_bounds)
+            {
+                return;
+            }
+        }
+        writeln!(
+            self.out,
+            "{pad}if ((size_t)({idx_expr}) >= ({slice_expr}).len) {{ fermix_trap(\"slice index out of bounds\"); }}"
         )
         .unwrap();
     }
@@ -2410,6 +2631,7 @@ fn body_assigns_var(stmts: &[Statement], var: &str) -> bool {
             body,
             ..
         } => inner_var == var || body_assigns_var(body, var),
+        Statement::Parallel { branches } => branches.iter().any(|b| body_assigns_var(b, var)),
         _ => false,
     })
 }
@@ -2431,9 +2653,11 @@ fn is_vectorizable_loop_body(body: &[Statement]) -> bool {
         ),
         Statement::FrozenFieldSet { .. }
         | Statement::FrozenFieldIndexSet { .. }
-        | Statement::ArraySet { .. } => true,
+        | Statement::ArraySet { .. }
+        | Statement::SliceSet { .. } => true,
         Statement::ForRange { body: inner, .. } => is_vectorizable_loop_body(inner),
-        Statement::Break
+        Statement::Parallel { .. }
+        | Statement::Break
         | Statement::Continue
         | Statement::CallVoid { .. }
         | Statement::DynCallVoid { .. }
@@ -2771,4 +2995,221 @@ fn binop_to_c(op: BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
     }
+}
+
+
+fn is_cold_err_block(bb: &crate::mir::BasicBlock) -> bool {
+    match &bb.terminator {
+        Terminator::Trap(_) => true,
+        Terminator::Return(Some(_)) => bb.statements.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Statement::Assign {
+                    rvalue: Rvalue::ResultErr { .. } | Rvalue::MakeResultErr { .. },
+                    ..
+                }
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn count_operand_mentions<'a>(op: &'a Operand, counts: &mut HashMap<&'a str, usize>) {
+    if let Operand::Local(name) = op {
+        *counts.entry(name.as_str()).or_insert(0) += 1;
+    }
+}
+
+fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, usize>) {
+    match rvalue {
+        Rvalue::Use(op)
+        | Rvalue::Unary { operand: op, .. }
+        | Rvalue::SliceLen(op)
+        | Rvalue::ResultIsOk(op)
+        | Rvalue::ResultUnwrapOk(op)
+        | Rvalue::ResultUnwrapErr(op)
+        | Rvalue::FrozenFieldGet { target: op, .. }
+        | Rvalue::PtrDerefFrozenField { ptr: op, .. }
+        | Rvalue::ResilientClone { src: op, .. }
+        | Rvalue::ResilientLocalFieldGet { self_ptr: op, .. }
+        | Rvalue::ResilientExternFieldGet { handle: op, .. }
+        | Rvalue::EnumPayload { scrutinee: op, .. }
+        | Rvalue::DerefPtr(op)
+        | Rvalue::MakeResultOk { value: op, .. }
+        | Rvalue::MakeResultErr { value: op, .. }
+        | Rvalue::ResultOk { value: op, .. }
+        | Rvalue::ResultErr { value: op, .. } => count_operand_mentions(op, counts),
+        Rvalue::Binary { lhs, rhs, .. } => {
+            count_operand_mentions(lhs, counts);
+            count_operand_mentions(rhs, counts);
+        }
+        Rvalue::MakeSlice {
+            array_local, len, ..
+        } => {
+            *counts.entry(array_local.as_str()).or_insert(0) += 1;
+            count_operand_mentions(len, counts);
+        }
+        Rvalue::SliceIndex { slice, index } => {
+            count_operand_mentions(slice, counts);
+            count_operand_mentions(index, counts);
+        }
+        Rvalue::ArrayGet { array, index } => {
+            count_operand_mentions(array, counts);
+            count_operand_mentions(index, counts);
+        }
+        Rvalue::FrozenStructInit { fields, .. } => {
+            for (_, op) in fields {
+                count_operand_mentions(op, counts);
+            }
+        }
+        Rvalue::FrozenFieldIndexGet { target, index, .. } => {
+            count_operand_mentions(target, counts);
+            count_operand_mentions(index, counts);
+        }
+        Rvalue::ResilientAllocDefault { .. }
+        | Rvalue::ResilientRuntimeSize { .. }
+        | Rvalue::ResilientRuntimeAlign { .. } => {}
+        Rvalue::EnumConstruct { payload, .. } => {
+            for (_, op) in payload {
+                count_operand_mentions(op, counts);
+            }
+        }
+        Rvalue::MakeDynObject { data_local, .. } => {
+            *counts.entry(data_local.as_str()).or_insert(0) += 1;
+        }
+        Rvalue::DynCall { receiver, args, .. } => {
+            count_operand_mentions(receiver, counts);
+            for arg in args {
+                count_operand_mentions(arg, counts);
+            }
+        }
+        Rvalue::AddrOfPlace { root, .. } => {
+            *counts.entry(root.as_str()).or_insert(0) += 1;
+        }
+        Rvalue::AddrOfIndex { root, index, .. } => {
+            *counts.entry(root.as_str()).or_insert(0) += 1;
+            count_operand_mentions(index, counts);
+        }
+        Rvalue::Call { args, .. } => {
+            for arg in args {
+                count_operand_mentions(arg, counts);
+            }
+        }
+    }
+}
+
+fn count_stmt_mentions<'a>(stmt: &'a Statement, counts: &mut HashMap<&'a str, usize>) {
+    match stmt {
+        Statement::Assign { dst, rvalue } => {
+            *counts.entry(dst.as_str()).or_insert(0) += 1;
+            count_rvalue_mentions(rvalue, counts);
+        }
+        Statement::FrozenFieldSet {
+            dst_struct, value, ..
+        } => {
+            *counts.entry(dst_struct.as_str()).or_insert(0) += 1;
+            count_operand_mentions(value, counts);
+        }
+        Statement::FrozenFieldIndexSet {
+            dst_struct,
+            index,
+            value,
+            ..
+        } => {
+            *counts.entry(dst_struct.as_str()).or_insert(0) += 1;
+            count_operand_mentions(index, counts);
+            count_operand_mentions(value, counts);
+        }
+        Statement::ArraySet {
+            dst_array,
+            index,
+            value,
+        } => {
+            *counts.entry(dst_array.as_str()).or_insert(0) += 1;
+            count_operand_mentions(index, counts);
+            count_operand_mentions(value, counts);
+        }
+        Statement::SliceSet {
+            dst_slice,
+            index,
+            value,
+        } => {
+            *counts.entry(dst_slice.as_str()).or_insert(0) += 1;
+            count_operand_mentions(index, counts);
+            count_operand_mentions(value, counts);
+        }
+        Statement::Parallel { branches } => {
+            for branch in branches {
+                for inner in branch {
+                    count_stmt_mentions(inner, counts);
+                }
+            }
+        }
+        Statement::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            *counts.entry(var.as_str()).or_insert(0) += 1;
+            count_operand_mentions(start, counts);
+            count_operand_mentions(end, counts);
+            for inner in body {
+                count_stmt_mentions(inner, counts);
+            }
+        }
+        Statement::Break | Statement::Continue => {}
+        Statement::ResilientLocalFieldSet {
+            self_ptr, value, ..
+        } => {
+            count_operand_mentions(self_ptr, counts);
+            count_operand_mentions(value, counts);
+        }
+        Statement::ResilientExternFieldSet { handle, value, .. } => {
+            count_operand_mentions(handle, counts);
+            count_operand_mentions(value, counts);
+        }
+        Statement::ResilientDestroy { handle, .. } => {
+            count_operand_mentions(handle, counts);
+        }
+        Statement::WhereTrap { condition, .. } => {
+            count_operand_mentions(condition, counts);
+        }
+        Statement::CallVoid { args, .. } => {
+            for arg in args {
+                count_operand_mentions(arg, counts);
+            }
+        }
+        Statement::DynCallVoid { receiver, args, .. } => {
+            count_operand_mentions(receiver, counts);
+            for arg in args {
+                count_operand_mentions(arg, counts);
+            }
+        }
+        Statement::PtrStore { ptr, value } => {
+            count_operand_mentions(ptr, counts);
+            count_operand_mentions(value, counts);
+        }
+        Statement::PrintLine { value, .. } => {
+            count_operand_mentions(value, counts);
+        }
+    }
+}
+
+fn count_local_mentions<'a>(func: &'a MirFunction) -> HashMap<&'a str, usize> {
+    let mut counts: HashMap<&'a str, usize> = HashMap::new();
+    for bb in &func.blocks {
+        for stmt in &bb.statements {
+            count_stmt_mentions(stmt, &mut counts);
+        }
+        match &bb.terminator {
+            Terminator::Goto(_) | Terminator::Trap(_) | Terminator::Return(None) => {}
+            Terminator::Branch { cond, .. } => count_operand_mentions(cond, &mut counts),
+            Terminator::SwitchTag { scrutinee, .. } => {
+                count_operand_mentions(scrutinee, &mut counts)
+            }
+            Terminator::Return(Some(op)) => count_operand_mentions(op, &mut counts),
+        }
+    }
+    counts
 }

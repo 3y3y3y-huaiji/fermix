@@ -208,6 +208,8 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     if argc >= 4 {
         let diag_path: str = fermix_os_argv(3);
         wr = fmx_file_write(diag_path, diag_out);
+    } else if errs > 0 {
+        puts(fmx_str_as_cstr(diag_out));
     }
 
     fmx_str_free(diag_out);

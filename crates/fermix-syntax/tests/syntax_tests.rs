@@ -787,3 +787,52 @@ fn catch_and_enum(arr: [i32; 3], s: Shape) -> i32 {
     let old_sep = parse("fn bad() { let x = Shape::Circle(1); }");
     assert!(old_sep.has_errors(), ":: path separator must be rejected");
 }
+
+#[test]
+fn parse_adr12_parallel_scoped_concurrency_and_contextual_ident() {
+    let src = r#"
+fn worker() -> i64 using(Spawn) {
+    let parallel: i64 = 10;
+    var a: i64 = 0;
+    var b: i64 = 0;
+    parallel {
+        {
+            let t: i64 = parallel + 1;
+            a = t * 2;
+        }
+        {
+            b = parallel * 3;
+        }
+    }
+    parallel {
+        a += 5;
+        b += 7;
+    }
+    return a + b;
+}
+"#;
+    let res = parse(src);
+    assert!(
+        !res.has_errors(),
+        "parallel syntax should parse cleanly, got: {:?}",
+        res.diagnostics
+    );
+    let ItemKind::Fn(f) = &res.module.items[0].kind else {
+        panic!("expected fn item");
+    };
+    let body = f.body.as_ref().expect("fn body");
+    // stmts: let parallel, var a, var b, parallel (blocks), parallel (stmts), return
+    assert_eq!(body.stmts.len(), 6);
+    for idx in [3usize, 4usize] {
+        let StmtKind::Expr { expr, .. } = &body.stmts[idx].kind else {
+            panic!("expected parallel expr stmt at index {idx}");
+        };
+        let ExprKind::BuiltinCall { name, args, .. } = &expr.kind else {
+            panic!("expected BuiltinCall(parallel) at index {idx}");
+        };
+        assert_eq!(name.name, "parallel");
+        assert_eq!(args.len(), 2, "expected 2 branches at index {idx}");
+        assert!(matches!(args[0].expr.kind, ExprKind::Block(_)));
+        assert!(matches!(args[1].expr.kind, ExprKind::Block(_)));
+    }
+}

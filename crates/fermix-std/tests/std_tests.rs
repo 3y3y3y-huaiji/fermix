@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fermix_abi::TargetAbi;
 use fermix_std::{
-    C23_STRICT_FLAGS, FERMIX_STD_HEADER, FERMIX_STD_PRELUDE, FERMIX_STD_SOURCE,
-    build_static_runtime, configure_compiler_env, fermix_buffer_abi_layout,
-    fermix_handle_abi_layout, find_c23_compiler,
+    C23_STRICT_FLAGS, FERMIX_STD_COLLECTIONS, FERMIX_STD_HEADER, FERMIX_STD_PRELUDE,
+    FERMIX_STD_SOURCE, FERMIX_STD_SYNC, build_static_runtime, configure_compiler_env,
+    fermix_buffer_abi_layout, fermix_handle_abi_layout, find_c23_compiler,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1155,4 +1155,179 @@ int main(void) {
         String::from_utf8_lossy(&run_out.stdout),
         String::from_utf8_lossy(&run_out.stderr),
     );
+}
+
+#[test]
+fn c23_str_push_i64_and_handle_idempotency() {
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+#include <limits.h>
+#include <stdint.h>
+#include <string.h>
+
+int main(void) {
+    /* fermix_str_push_i64 formatting */
+    FermixStr s = fermix_str_from_cstr("vals=");
+    fermix_str_push_i64(&s, 0);
+    fermix_str_push_cstr(&s, ",");
+    fermix_str_push_i64(&s, -42);
+    fermix_str_push_cstr(&s, ",");
+    fermix_str_push_i64(&s, INT64_MAX);
+    fermix_str_push_cstr(&s, ",");
+    fermix_str_push_i64(&s, INT64_MIN);
+    assert(
+        strcmp(
+            fermix_str_as_cstr(&s),
+            "vals=0,-42,9223372036854775807,-9223372036854775808"
+        ) == 0
+    );
+    assert(fermix_str_len(&s) == strlen("vals=0,-42,9223372036854775807,-9223372036854775808"));
+    fermix_str_free(&s);
+    fermix_str_free(&s);
+
+    /* Idempotency on <= 0 handles */
+    fmx_atomic_free(0);
+    fmx_atomic_free(-1);
+    fmx_atomic_free(-999);
+
+    fmx_mutex_free(0);
+    fmx_mutex_free(-1);
+    fmx_mutex_free(-999);
+
+    fmx_chan_free(0);
+    fmx_chan_free(-1);
+    fmx_chan_free(-999);
+
+    assert(fmx_thread_join(0) == -1);
+    assert(fmx_thread_join(-1) == -1);
+    assert(fmx_thread_join(-999) == -1);
+
+    return 0;
+}
+"#;
+
+    let run_out = compile_and_run_c23_driver("str_push_i64_idempotent", driver_src, &[]);
+    assert!(
+        run_out.status.success(),
+        "str_push_i64_idempotent driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+}
+
+#[test]
+fn safe_raii_std_modules_embed_and_encapsulate_ffi() {
+    assert!(FERMIX_STD_HEADER.contains("fermix_str_push_i64"));
+    assert!(FERMIX_STD_SOURCE.contains("fermix_str_push_i64"));
+    assert!(FERMIX_STD_PRELUDE.contains("fermix_str_push_i64"));
+
+    // std/sync.fmx: encapsulated extern "C" and full RAII concurrency surface
+    assert!(
+        !FERMIX_STD_SYNC.contains("pub extern \"C\""),
+        "std/sync.fmx must keep extern \"C\" declarations private"
+    );
+    for expected in [
+        "pub struct AtomicI64",
+        "impl Drop for AtomicI64",
+        "pub fn atomic_new",
+        "pub fn atomic_load",
+        "pub fn atomic_store",
+        "pub fn atomic_fetch_add",
+        "pub fn atomic_cas",
+        "pub struct MutexGuardI64",
+        "impl Drop for MutexGuardI64",
+        "pub fn mutex_guard_get",
+        "pub fn mutex_guard_set",
+        "pub fn mutex_guard_unlock",
+        "pub struct MutexI64",
+        "impl Drop for MutexI64",
+        "pub fn mutex_new",
+        "pub fn mutex_lock",
+        "pub fn mutex_with_add",
+        "pub struct ChannelI64",
+        "impl Drop for ChannelI64",
+        "pub fn chan_new",
+        "pub fn chan_send",
+        "pub fn chan_recv",
+        "pub fn chan_close",
+        "pub struct JoinHandle",
+        "impl Drop for JoinHandle",
+        "pub fn join_handle_join",
+        "pub fn spawn_atomic",
+        "pub fn spawn_mutex",
+        "pub fn spawn_chan",
+        "pub fn spawn_i64",
+    ] {
+        assert!(
+            FERMIX_STD_SYNC.contains(expected),
+            "std/sync.fmx missing `{expected}`"
+        );
+    }
+
+    // std/collections.fmx: encapsulated extern "C", direct pointer fields (non-Send), RAII Drop
+    assert!(
+        !FERMIX_STD_COLLECTIONS.contains("pub extern \"C\""),
+        "std/collections.fmx must keep extern \"C\" declarations private"
+    );
+    for expected in [
+        "pub struct SafeString",
+        "data: *var i8",
+        "impl Drop for SafeString",
+        "pub fn string_new",
+        "pub fn string_from_cstr",
+        "pub fn string_push_cstr",
+        "pub fn string_push_i64",
+        "pub fn string_len",
+        "pub fn string_as_cstr",
+        "pub struct VecI64",
+        "data: *var i64",
+        "impl Drop for VecI64",
+        "pub fn vec_i64_new",
+        "pub fn vec_i64_push",
+        "pub fn vec_i64_pop",
+        "pub fn vec_i64_get",
+        "pub fn vec_i64_set",
+        "pub fn vec_i64_len",
+    ] {
+        assert!(
+            FERMIX_STD_COLLECTIONS.contains(expected),
+            "std/collections.fmx missing `{expected}`"
+        );
+    }
+}
+
+#[test]
+fn concurrency_safe_example_has_zero_raw_ffi_and_zero_manual_free() {
+    let example_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/concurrency_safe.fmx");
+    let src = fs::read_to_string(&example_path).expect("read examples/concurrency_safe.fmx");
+
+    assert!(src.contains("std/sync.fmx"), "must import std/sync.fmx");
+    assert!(
+        src.contains("std/collections.fmx"),
+        "must import std/collections.fmx"
+    );
+    assert!(
+        !src.contains("raw(FFI)"),
+        "business code in examples/concurrency_safe.fmx must contain zero raw(FFI) blocks"
+    );
+    assert!(
+        !src.contains("raw (FFI)"),
+        "business code in examples/concurrency_safe.fmx must contain zero raw (FFI) blocks"
+    );
+    assert!(
+        !src.contains("extern \"C\""),
+        "business code in examples/concurrency_safe.fmx must contain zero extern \"C\" declarations"
+    );
+    assert!(
+        !src.contains("_free("),
+        "business code in examples/concurrency_safe.fmx must contain zero manual *_free calls"
+    );
+    assert!(src.contains("using(Spawn)"), "main must declare using(Spawn)");
+    assert!(src.contains("MutexGuardI64"), "must exercise MutexGuardI64 RAII");
+    assert!(src.contains("JoinHandle"), "must exercise JoinHandle RAII");
+    assert!(src.contains("SafeString"), "must exercise SafeString RAII");
 }

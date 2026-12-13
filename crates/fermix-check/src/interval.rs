@@ -131,6 +131,132 @@ impl Interval {
             _ => Self::top(),
         }
     }
+
+    /// Sound abstract bitwise AND (`self & other`) for two's-complement integers.
+    ///
+    /// If either operand is proven non-negative (`min >= 0`), its sign bit is 0, so the
+    /// result is guaranteed non-negative and bounded above by any non-negative operand's
+    /// upper bound (or `min(lhs.max, rhs.max)` when both are non-negative). If neither
+    /// operand is proven non-negative, falls back to `Interval::top()`.
+    pub fn bit_and(self, other: Self) -> Self {
+        if let (Some(a), Some(b)) = (self.as_const(), other.as_const()) {
+            return Self::constant(a & b);
+        }
+
+        let lhs_non_neg = matches!(self.min, Some(lo) if lo >= 0);
+        let rhs_non_neg = matches!(other.min, Some(lo) if lo >= 0);
+
+        if !lhs_non_neg && !rhs_non_neg {
+            return Self::top();
+        }
+
+        let lhs_hi = lhs_non_neg
+            .then_some(self.max)
+            .flatten()
+            .filter(|&hi| hi >= 0);
+        let rhs_hi = rhs_non_neg
+            .then_some(other.max)
+            .flatten()
+            .filter(|&hi| hi >= 0);
+
+        let upper = match (lhs_hi, rhs_hi) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+
+        Self {
+            min: Some(0),
+            max: upper,
+        }
+    }
+
+    /// Sound abstract bitwise OR (`self | other`) for two's-complement integers.
+    ///
+    /// When both operands are proven non-negative (`min >= 0`), the sign bit is 0,
+    /// `x | y >= max(x, y) >= max(lhs.min, rhs.min)`, and when both upper bounds are
+    /// finite, `x | y` is bounded above by `min(bit_mask_upper(max(lhs.max, rhs.max)), lhs.max + rhs.max)`.
+    pub fn bit_or(self, other: Self) -> Self {
+        if let (Some(a), Some(b)) = (self.as_const(), other.as_const()) {
+            return Self::constant(a | b);
+        }
+
+        match (self.min, other.min) {
+            (Some(lmin), Some(rmin)) if lmin >= 0 && rmin >= 0 => {
+                let min = Some(lmin.max(rmin));
+                let max = match (self.max, other.max) {
+                    (Some(lmax), Some(rmax)) if lmax >= 0 && rmax >= 0 => {
+                        let mask_hi = bit_mask_upper(lmax.max(rmax));
+                        let sum_hi = lmax.saturating_add(rmax);
+                        Some(mask_hi.min(sum_hi))
+                    }
+                    _ => None,
+                };
+                Self { min, max }
+            }
+            _ => Self::top(),
+        }
+    }
+
+    /// Sound abstract bitwise XOR (`self ^ other`) for two's-complement integers.
+    ///
+    /// When both operands are proven non-negative (`min >= 0`), the sign bit is 0, so the
+    /// result is non-negative and bounded above by `min(bit_mask_upper(max(lhs.max, rhs.max)), lhs.max + rhs.max)`.
+    pub fn bit_xor(self, other: Self) -> Self {
+        if let (Some(a), Some(b)) = (self.as_const(), other.as_const()) {
+            return Self::constant(a ^ b);
+        }
+
+        match (self.min, other.min) {
+            (Some(lmin), Some(rmin)) if lmin >= 0 && rmin >= 0 => {
+                let max = match (self.max, other.max) {
+                    (Some(lmax), Some(rmax)) if lmax >= 0 && rmax >= 0 => {
+                        let mask_hi = bit_mask_upper(lmax.max(rmax));
+                        let sum_hi = lmax.saturating_add(rmax);
+                        Some(mask_hi.min(sum_hi))
+                    }
+                    _ => None,
+                };
+                Self {
+                    min: Some(0),
+                    max,
+                }
+            }
+            _ => Self::top(),
+        }
+    }
+
+    /// Sound abstract right shift (`self >> other`) for non-negative LHS and bounded shift
+    /// count `0 <= shift < max_shift` (clamped to at most 63).
+    pub fn shr_bounded(self, other: Self, max_shift: u32) -> Self {
+        let limit = max_shift.min(63) as i128;
+        match (self.min, other.min, other.max) {
+            (Some(lmin), Some(smin), Some(smax))
+                if lmin >= 0 && smin >= 0 && smin <= smax && smax < limit =>
+            {
+                let min = Some(lmin >> (smax as u32));
+                let max = self.max.filter(|&hi| hi >= 0).map(|hi| hi >> (smin as u32));
+                Self { min, max }
+            }
+            _ => Self::top(),
+        }
+    }
+
+    /// Sound abstract right shift (`self >> other`) for non-negative LHS and shift count
+    /// `0 <= shift < 63`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn shr(self, other: Self) -> Self {
+        self.shr_bounded(other, 63)
+    }
+}
+
+/// Returns the smallest `(2^k - 1) >= v` for non-negative `v` (or `0` when `v <= 0`).
+fn bit_mask_upper(v: i128) -> i128 {
+    if v <= 0 {
+        return 0;
+    }
+    let bits = 128 - (v as u128).leading_zeros();
+    ((1u128 << bits) - 1) as i128
 }
 
 impl fmt::Display for Interval {
@@ -520,4 +646,111 @@ fn implies(known: CmpOp, target: CmpOp) -> bool {
 
 fn contradicts(known: CmpOp, target: CmpOp) -> bool {
     implies(known, target.negate())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bit_and_non_negative_mask_narrows_unbounded_and_signed() {
+        let unbounded = Interval::top();
+        let i64_full = Interval::range(i64::MIN as i128, i64::MAX as i128);
+        let mask7 = Interval::constant(7);
+        let mask255 = Interval::constant(255);
+
+        assert_eq!(unbounded.bit_and(mask7), Interval::range(0, 7));
+        assert_eq!(i64_full.bit_and(mask7), Interval::range(0, 7));
+        assert_eq!(mask7.bit_and(i64_full), Interval::range(0, 7));
+        assert_eq!(i64_full.bit_and(mask255), Interval::range(0, 255));
+
+        // Adding 1 yields [1, 8].
+        assert_eq!(
+            i64_full.bit_and(mask7).add(Interval::constant(1)),
+            Interval::range(1, 8)
+        );
+    }
+
+    #[test]
+    fn bit_and_tightens_upper_bound_when_both_non_negative() {
+        let small = Interval::range(0, 3);
+        let mask7 = Interval::constant(7);
+        assert_eq!(small.bit_and(mask7), Interval::range(0, 3));
+        assert_eq!(mask7.bit_and(small), Interval::range(0, 3));
+
+        let non_neg_unbounded = Interval::non_negative();
+        assert_eq!(
+            non_neg_unbounded.bit_and(Interval::range(0, 255)),
+            Interval::range(0, 255)
+        );
+        assert_eq!(
+            non_neg_unbounded.bit_and(Interval::top()),
+            Interval::non_negative()
+        );
+    }
+
+    #[test]
+    fn bit_and_negative_or_unproven_sign_stays_top() {
+        let i64_full = Interval::range(i64::MIN as i128, i64::MAX as i128);
+        assert_eq!(i64_full.bit_and(Interval::constant(-1)), Interval::top());
+        assert_eq!(i64_full.bit_and(Interval::constant(-8)), Interval::top());
+        assert_eq!(Interval::constant(-8).bit_and(i64_full), Interval::top());
+        assert_eq!(i64_full.bit_and(i64_full), Interval::top());
+        assert_eq!(Interval::top().bit_and(Interval::top()), Interval::top());
+
+        // Exact constants fold accurately even when negative.
+        assert_eq!(
+            Interval::constant(-1).bit_and(Interval::constant(-8)),
+            Interval::constant(-8)
+        );
+        assert_eq!(
+            Interval::constant(-1).bit_and(Interval::constant(7)),
+            Interval::constant(7)
+        );
+    }
+
+    #[test]
+    fn bit_or_and_bit_xor_sound_non_negative_narrowing() {
+        let masked = Interval::range(0, 7);
+        assert_eq!(masked.bit_or(Interval::constant(1)), Interval::range(1, 7));
+        assert_eq!(
+            Interval::range(0, 5).bit_or(Interval::constant(1)),
+            Interval::range(1, 6)
+        );
+        assert_eq!(masked.bit_xor(Interval::constant(3)), Interval::range(0, 7));
+
+        // Negative operand cannot guarantee non-negative result.
+        let i64_full = Interval::range(i64::MIN as i128, i64::MAX as i128);
+        assert_eq!(i64_full.bit_or(Interval::constant(1)), Interval::top());
+        assert_eq!(i64_full.bit_xor(Interval::constant(1)), Interval::top());
+    }
+
+    #[test]
+    fn shr_sound_non_negative_and_bounded_shift() {
+        assert_eq!(
+            Interval::range(8, 31).shr(Interval::constant(2)),
+            Interval::range(2, 7)
+        );
+        assert_eq!(
+            Interval::range(0, 255).shr(Interval::range(1, 3)),
+            Interval::range(0, 127)
+        );
+        // Negative LHS or out-of-range shift falls back to top.
+        assert_eq!(
+            Interval::range(-8, 31).shr(Interval::constant(2)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::range(0, 255).shr(Interval::constant(-1)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::range(0, 255).shr(Interval::constant(63)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::range(0, 255).shr_bounded(Interval::constant(32), 32),
+            Interval::top()
+        );
+    }
 }

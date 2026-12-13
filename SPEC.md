@@ -121,6 +121,7 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - **ABI:** Lowered to a tagged multi-register return value, never heap-allocated and never unwound.
 - **Returning errors:** `fail err_expr;` exits on the error path; `return val;` exits on the success path.
 - **Propagation & handling:** Postfix `?` propagates errors; `expr catch err => { ... }` or `expr catch fallback` handles errors inline (ADR-11). Unhandled fallible values produce `E2002`.
+- **Hot/cold branch codegen (ADR-13):** C23 codegen wraps `?` error-tag checks in `FMX_LIKELY` / `FMX_UNLIKELY` backed by `__builtin_expect_with_probability(!!(x), 1|0, 0.9999)` (with graceful fallback to `__builtin_expect`), keeping the `Ok` hot path straight-line and outlining the `Err` path cold rather than emitting branchless `cmov` speculation.
 
 ### 3.7 Dual-Track Contracts (`where`, ADR-04)
 `where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates omit outer parentheses (`where requires x > 0`, `where static requires x > 0`, ADR-11):
@@ -130,6 +131,7 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - `static requires <bool_expr>` — **compile-time-mandatory** precondition: **must** be statically proven (`Proven`); if `Unknown` emits `E3007`, if `Violated` emits `E3004`. Never silently degrades to a runtime check.
 - `ensures <bool_expr>` / `static ensures <bool_expr>` — postconditions checked on normal return (same dual-track semantics).
 - `invariant <bool_expr>` — data-type invariant maintained across public operations.
+- **Bitwise mask interval narrowing (ADR-13):** For any integer expression `x` and compile-time constant `c >= 0`, the interval domain narrows `x & c` to `[0, c]`, allowing ring-buffer and bitmask indexing (e.g., `buf[i & 15]`) to statically discharge bounds checks and `static requires` obligations.
 
 ### 3.8 Memory Layouts, FFI & ABI Boundaries
 - `struct Foo { ... }` — **Internal layout:** compiler may reorder fields, pad, or scalar-replace freely; cannot cross an `export module ... abi(...)` public boundary by value.
@@ -144,11 +146,12 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 ### 3.9 Compile-Time Evaluation (`comptime`)
 - `comptime fn`, `comptime const`, `comptime { ... }`, `comptime if`, `comptime for` execute deterministically under explicit fuel and recursion limits.
 
-### 3.10 Memory Safety & Zero-Data-Race Concurrency (ADR-12)
+### 3.10 Memory Safety & Zero-Data-Race Concurrency (ADR-12, ADR-13)
 Fermix enforces spatial, temporal, and concurrency safety across three lines of defense without `'a` or `'static` lifetime annotations:
 - **Deterministic Signed Wrapping (`-fwrapv`):** All C23 backends compile with `-fwrapv`, guaranteeing deterministic two's-complement signed integer wrapping rather than C signed-overflow undefined behavior.
-- **Default Bounds-Checked Array Indexing:** Array indexing is bounds-checked by default, emitting a deterministic runtime `fermix_trap` unless statically proven in-bounds. Stage-1 static checking additionally enforces flow-sensitive `sink` move tracking (`E1002`) and field-level `inout` non-aliasing (`E1003`).
-- **MVS Auto-`Send` & Explicit `using(Spawn)`:** Pure value types are automatically `Send`; transferring values across thread boundaries requires explicit `sink` ownership transfer. Raw-pointer (`*T`, `*var T`) and raw-handle types are non-`Send` and rejected across thread boundaries (`E5001`). Spawning threads requires explicit `using(Spawn)` (`E5002`, never implicitly granted to `main`). Structured concurrent borrowing uses scoped `parallel` blocks, while cross-thread shared state is restricted to three audited channels: `Atomic`, `Channel`, and `Mutex`.
+- **Default Bounds-Checked Array & Slice (`[T]`) Indexing:** Both fixed-size array indexing and dynamic slice (`[T]`) indexing are bounds-checked by default, emitting a deterministic runtime `fermix_trap` unless statically proven in-bounds (including via bitwise mask interval narrowing `x & c` -> `[0, c]`). Stage-1 static checking additionally enforces flow-sensitive `sink` move tracking (`E1002`) and field-level `inout` non-aliasing (`E1003`).
+- **Zero-`raw(FFI)` RAII Standard Library (`std/sync.fmx`, `std/collections.fmx`):** All `extern "C"` declarations and `raw(FFI)` blocks are encapsulated inside audited stdlib modules with deterministic `impl Drop` cleanup. `std/sync.fmx` provides `Send` RAII handles (`AtomicI64`, `MutexI64`, `ChannelI64`, `JoinHandle`) and non-`Send` scoped `MutexGuardI64` (auto-unlocking on drop); `std/collections.fmx` provides owned RAII `SafeString` and `VecI64` holding raw pointers directly (making them automatically non-`Send`), eliminating `raw(FFI)` and manual `*_free` calls in business code.
+- **Scoped `parallel { ... }`, Auto-`Send`, & Explicit `using(Spawn)`:** Pure value types and audited sync handles (`AtomicI64`, `MutexI64`, `ChannelI64`, `JoinHandle`) are `Send`; transferring values across thread boundaries requires explicit `sink` ownership transfer. All cross-thread transfer calls (`fmx_thread_spawn_i64`, `spawn_*`, `scoped_spawn`, `fmx_chan_send`, `chan_send`) reject non-`Send` values (`*T`, `*var T`, `SafeString`, `VecI64`, `MutexGuardI64`, and pointer-bearing or non-`Send` structs) with `E5001`. Spawning threads or entering scoped `parallel { ... }` structured concurrency blocks requires explicit `using(Spawn)` (`E5002`, never implicitly granted to `main`).
 
 ---
 

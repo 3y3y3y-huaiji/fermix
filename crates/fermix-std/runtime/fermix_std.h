@@ -65,6 +65,7 @@ FermixStr fermix_str_new(void);
 FermixStr fermix_str_from_cstr(const char *s);
 size_t fermix_str_len(const FermixStr *s);
 void fermix_str_push_cstr(FermixStr *s, const char *suffix);
+void fermix_str_push_i64(FermixStr *s, int64_t val);
 bool fermix_str_eq(const FermixStr *a, const FermixStr *b);
 bool fermix_str_contains(const FermixStr *haystack, const char *needle);
 const char *fermix_str_as_cstr(const FermixStr *s);

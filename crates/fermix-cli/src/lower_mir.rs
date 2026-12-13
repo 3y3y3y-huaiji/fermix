@@ -792,7 +792,7 @@ impl<'a> FnLowerer<'a> {
         if let a::ExprKind::Index { receiver, index } = &expr.kind {
             let (root, fields, arr_ty) = self.extract_place_chain(receiver)?;
             let elem_ty = match arr_ty {
-                m::MirType::Array { elem, .. } => *elem,
+                m::MirType::Array { elem, .. } | m::MirType::Slice(elem) => *elem,
                 other => other,
             };
             let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
@@ -1236,6 +1236,47 @@ impl<'a> FnLowerer<'a> {
                     self.loop_stack.pop();
                     self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
                 }
+                a::ExprKind::BuiltinCall { name, args, .. } if name.name == "parallel" => {
+                    let all_straight_line = args.iter().all(|arg| match &arg.expr.kind {
+                        a::ExprKind::Block(b) => !block_has_control_flow(b),
+                        _ => !expr_has_control_flow(&arg.expr),
+                    });
+                    if all_straight_line {
+                        let mut lowered_branches = Vec::with_capacity(args.len());
+                        for arg in args {
+                            let saved_aliases = self.local_aliases.clone();
+                            let saved_stmts = std::mem::take(&mut self.cur_stmts);
+                            match &arg.expr.kind {
+                                a::ExprKind::Block(b) => {
+                                    self.lower_block(b)?;
+                                }
+                                _ => {
+                                    let _ = self.lower_expr(&arg.expr, None)?;
+                                }
+                            }
+                            let branch_stmts =
+                                std::mem::replace(&mut self.cur_stmts, saved_stmts);
+                            self.local_aliases = saved_aliases;
+                            lowered_branches.push(branch_stmts);
+                        }
+                        self.cur_stmts.push(m::Statement::Parallel {
+                            branches: lowered_branches,
+                        });
+                    } else {
+                        for arg in args {
+                            let saved_aliases = self.local_aliases.clone();
+                            match &arg.expr.kind {
+                                a::ExprKind::Block(b) => {
+                                    self.lower_block(b)?;
+                                }
+                                _ => {
+                                    let _ = self.lower_expr(&arg.expr, None)?;
+                                }
+                            }
+                            self.local_aliases = saved_aliases;
+                        }
+                    }
+                }
                 a::ExprKind::BuiltinCall { name, args, .. } if name.name == "print" => {
                     if args.len() != 2 {
                         return Err(LowerError {
@@ -1320,6 +1361,239 @@ impl<'a> FnLowerer<'a> {
         Ok(())
     }
 
+    fn assign_op_to_binop(op: a::AssignOp) -> Option<m::BinOp> {
+        match op {
+            a::AssignOp::Assign => None,
+            a::AssignOp::AddAssign => Some(m::BinOp::Add),
+            a::AssignOp::SubAssign => Some(m::BinOp::Sub),
+            a::AssignOp::MulAssign => Some(m::BinOp::Mul),
+            a::AssignOp::DivAssign => Some(m::BinOp::Div),
+            a::AssignOp::RemAssign => Some(m::BinOp::Rem),
+            a::AssignOp::BitAndAssign => Some(m::BinOp::BitAnd),
+            a::AssignOp::BitOrAssign => Some(m::BinOp::BitOr),
+            a::AssignOp::BitXorAssign => Some(m::BinOp::BitXor),
+            a::AssignOp::ShlAssign => Some(m::BinOp::Shl),
+            a::AssignOp::ShrAssign => Some(m::BinOp::Shr),
+        }
+    }
+
+    fn lookup_struct_field_type(&self, struct_ty: &m::MirType, field_name: &str) -> Option<m::MirType> {
+        let sname = match struct_ty {
+            m::MirType::FrozenStruct(s) | m::MirType::ResilientHandle(s) => s,
+            _ => return None,
+        };
+        self.struct_fields
+            .get(sname)
+            .and_then(|fs| fs.iter().find(|(n, _)| n == field_name))
+            .map(|(_, t)| t.clone())
+    }
+
+    fn lower_field_chain_assign(
+        &mut self,
+        cur_var: String,
+        cur_ty: Option<m::MirType>,
+        fields: &[String],
+        op: a::AssignOp,
+        value: &a::Expr,
+    ) -> Result<(), LowerError> {
+        let Some((first_field, rest)) = fields.split_first() else {
+            return Err(LowerError {
+                message: "empty field assignment path in M1 MIR".to_string(),
+            });
+        };
+
+        if rest.is_empty() {
+            if let Some(m::MirType::ResilientHandle(sname)) = cur_ty {
+                let fhint = self
+                    .struct_fields
+                    .get(&sname)
+                    .and_then(|fs| fs.iter().find(|(n, _)| n == first_field))
+                    .map(|(_, t)| t.clone());
+                let (rhs_op, rhs_ty) = self.lower_expr(value, fhint.as_ref())?;
+                let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
+                    let fty = fhint.unwrap_or(rhs_ty);
+                    let cur_tmp = self.fresh_tmp(fty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: cur_tmp.clone(),
+                        rvalue: m::Rvalue::ResilientLocalFieldGet {
+                            self_ptr: m::Operand::Local(cur_var.clone()),
+                            struct_name: sname.clone(),
+                            field: first_field.clone(),
+                        },
+                    });
+                    let res_tmp = self.fresh_tmp(fty);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Binary {
+                            op: mop,
+                            lhs: m::Operand::Local(cur_tmp),
+                            rhs: rhs_op,
+                        },
+                    });
+                    m::Operand::Local(res_tmp)
+                } else {
+                    rhs_op
+                };
+                self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
+                    self_ptr: m::Operand::Local(cur_var),
+                    struct_name: sname,
+                    field: first_field.clone(),
+                    value: final_val,
+                });
+                return Ok(());
+            }
+
+            let fhint = cur_ty
+                .as_ref()
+                .and_then(|ty| self.lookup_struct_field_type(ty, first_field));
+            let (rhs_op, rhs_ty) = self.lower_expr(value, fhint.as_ref())?;
+            let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
+                let fty = fhint.unwrap_or(rhs_ty);
+                let cur_tmp = self.fresh_tmp(fty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: cur_tmp.clone(),
+                    rvalue: m::Rvalue::FrozenFieldGet {
+                        target: m::Operand::Local(cur_var.clone()),
+                        field: first_field.clone(),
+                    },
+                });
+                let res_tmp = self.fresh_tmp(fty);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: res_tmp.clone(),
+                    rvalue: m::Rvalue::Binary {
+                        op: mop,
+                        lhs: m::Operand::Local(cur_tmp),
+                        rhs: rhs_op,
+                    },
+                });
+                m::Operand::Local(res_tmp)
+            } else {
+                rhs_op
+            };
+            self.cur_stmts.push(m::Statement::FrozenFieldSet {
+                dst_struct: cur_var,
+                field: first_field.clone(),
+                value: final_val,
+            });
+            return Ok(());
+        }
+
+        // Fast path for nested frozen structs: take address of leaf place directly.
+        if let Some(ref root_ty @ m::MirType::FrozenStruct(_)) = cur_ty {
+            let mut all_frozen = true;
+            let mut step_ty = Some(root_ty.clone());
+            for (idx, fname) in fields.iter().enumerate() {
+                step_ty = step_ty
+                    .as_ref()
+                    .and_then(|ty| self.lookup_struct_field_type(ty, fname));
+                if idx + 1 < fields.len()
+                    && !matches!(step_ty, Some(m::MirType::FrozenStruct(_)))
+                {
+                    all_frozen = false;
+                    break;
+                }
+            }
+            if all_frozen {
+                let (rhs_op, rhs_ty) = self.lower_expr(value, step_ty.as_ref())?;
+                let leaf_ty = step_ty.unwrap_or(rhs_ty);
+                let ptr_ty = m::MirType::MutPtr(Box::new(leaf_ty.clone()));
+                let ptr_tmp = self.fresh_tmp(ptr_ty);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: ptr_tmp.clone(),
+                    rvalue: m::Rvalue::AddrOfPlace {
+                        root: cur_var,
+                        fields: fields.to_vec(),
+                    },
+                });
+                let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
+                    let cur_tmp = self.fresh_tmp(leaf_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: cur_tmp.clone(),
+                        rvalue: m::Rvalue::DerefPtr(m::Operand::Local(ptr_tmp.clone())),
+                    });
+                    let res_tmp = self.fresh_tmp(leaf_ty);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Binary {
+                            op: mop,
+                            lhs: m::Operand::Local(cur_tmp),
+                            rhs: rhs_op,
+                        },
+                    });
+                    m::Operand::Local(res_tmp)
+                } else {
+                    rhs_op
+                };
+                self.cur_stmts.push(m::Statement::PtrStore {
+                    ptr: m::Operand::Local(ptr_tmp),
+                    value: final_val,
+                });
+                return Ok(());
+            }
+        }
+
+        // General nested path involving resilient structs: read intermediate field,
+        // recurse on the remaining chain, and write back if the intermediate is by-value.
+        let next_ty = cur_ty
+            .as_ref()
+            .and_then(|ty| self.lookup_struct_field_type(ty, first_field))
+            .ok_or_else(|| LowerError {
+                message: format!(
+                    "nested field assignment target `{first_field}` has unknown struct type"
+                ),
+            })?;
+        let next_var = self.fresh_tmp(next_ty.clone());
+        match &cur_ty {
+            Some(m::MirType::ResilientHandle(sname)) => {
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: next_var.clone(),
+                    rvalue: m::Rvalue::ResilientLocalFieldGet {
+                        self_ptr: m::Operand::Local(cur_var.clone()),
+                        struct_name: sname.clone(),
+                        field: first_field.clone(),
+                    },
+                });
+            }
+            Some(m::MirType::FrozenStruct(_)) => {
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: next_var.clone(),
+                    rvalue: m::Rvalue::FrozenFieldGet {
+                        target: m::Operand::Local(cur_var.clone()),
+                        field: first_field.clone(),
+                    },
+                });
+            }
+            _ => {
+                return Err(LowerError {
+                    message: "nested field assignment requires a struct receiver".to_string(),
+                });
+            }
+        }
+        let needs_writeback = !matches!(next_ty, m::MirType::ResilientHandle(_));
+        self.lower_field_chain_assign(next_var.clone(), Some(next_ty), rest, op, value)?;
+        if needs_writeback {
+            match cur_ty {
+                Some(m::MirType::ResilientHandle(sname)) => {
+                    self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
+                        self_ptr: m::Operand::Local(cur_var),
+                        struct_name: sname,
+                        field: first_field.clone(),
+                        value: m::Operand::Local(next_var),
+                    });
+                }
+                Some(m::MirType::FrozenStruct(_)) => {
+                    self.cur_stmts.push(m::Statement::FrozenFieldSet {
+                        dst_struct: cur_var,
+                        field: first_field.clone(),
+                        value: m::Operand::Local(next_var),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn lower_assign(
         &mut self,
         op: a::AssignOp,
@@ -1332,55 +1606,10 @@ impl<'a> FnLowerer<'a> {
                 let target_ty = self.var_types.get(&name).cloned();
                 let (rhs_op, rhs_ty) = self.lower_expr(value, target_ty.as_ref())?;
                 let ty = target_ty.unwrap_or(rhs_ty);
-                let final_rval = match op {
-                    a::AssignOp::Assign => m::Rvalue::Use(rhs_op),
-                    a::AssignOp::AddAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Add,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::SubAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Sub,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::MulAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Mul,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::DivAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Div,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::RemAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Rem,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::BitAndAssign => m::Rvalue::Binary {
-                        op: m::BinOp::BitAnd,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::BitOrAssign => m::Rvalue::Binary {
-                        op: m::BinOp::BitOr,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::BitXorAssign => m::Rvalue::Binary {
-                        op: m::BinOp::BitXor,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::ShlAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Shl,
-                        lhs: m::Operand::Local(name.clone()),
-                        rhs: rhs_op,
-                    },
-                    a::AssignOp::ShrAssign => m::Rvalue::Binary {
-                        op: m::BinOp::Shr,
+                let final_rval = match Self::assign_op_to_binop(op) {
+                    None => m::Rvalue::Use(rhs_op),
+                    Some(mop) => m::Rvalue::Binary {
+                        op: mop,
                         lhs: m::Operand::Local(name.clone()),
                         rhs: rhs_op,
                     },
@@ -1392,41 +1621,27 @@ impl<'a> FnLowerer<'a> {
                 });
                 Ok(())
             }
-            a::ExprKind::Field { receiver, field } => {
-                let struct_var = match &receiver.kind {
+            a::ExprKind::Field { .. } => {
+                let mut field_chain = Vec::new();
+                let mut cur = target;
+                while let a::ExprKind::Field { receiver, field } = &cur.kind {
+                    field_chain.push(field.name.clone());
+                    cur = receiver;
+                }
+                field_chain.reverse();
+                let root_var = match &cur.kind {
                     a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
                         self.resolve_var_name(&segments[0].name)
                     }
                     _ => {
                         return Err(LowerError {
-                            message: "nested field assignment not supported in M1 MIR".to_string(),
+                            message: "field assignment requires a local or parameter struct root"
+                                .to_string(),
                         });
                     }
                 };
-                if let Some(m::MirType::ResilientHandle(sname)) =
-                    self.var_types.get(&struct_var).cloned()
-                {
-                    let fhint = self
-                        .struct_fields
-                        .get(&sname)
-                        .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
-                        .map(|(_, t)| t.clone());
-                    let (rhs_op, _) = self.lower_expr(value, fhint.as_ref())?;
-                    self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
-                        self_ptr: m::Operand::Local(struct_var),
-                        struct_name: sname,
-                        field: field.name.clone(),
-                        value: rhs_op,
-                    });
-                    return Ok(());
-                }
-                let (rhs_op, _) = self.lower_expr(value, None)?;
-                self.cur_stmts.push(m::Statement::FrozenFieldSet {
-                    dst_struct: struct_var,
-                    field: field.name.clone(),
-                    value: rhs_op,
-                });
-                Ok(())
+                let root_ty = self.var_types.get(&root_var).cloned();
+                self.lower_field_chain_assign(root_var, root_ty, &field_chain, op, value)
             }
             a::ExprKind::Index { receiver, index } => {
                 if let a::ExprKind::Field {
@@ -1449,11 +1664,9 @@ impl<'a> FnLowerer<'a> {
                         _ => None,
                     };
                     let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
-                    let (rhs_op, _) = self.lower_expr(value, elem_ty.as_ref())?;
-                    let final_val = if op == a::AssignOp::Assign {
-                        rhs_op
-                    } else {
-                        let ety = elem_ty.unwrap_or(m::MirType::F32);
+                    let (rhs_op, rhs_ty) = self.lower_expr(value, elem_ty.as_ref())?;
+                    let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
+                        let ety = elem_ty.unwrap_or(rhs_ty);
                         let cur_tmp = self.fresh_tmp(ety.clone());
                         self.cur_stmts.push(m::Statement::Assign {
                             dst: cur_tmp.clone(),
@@ -1463,19 +1676,6 @@ impl<'a> FnLowerer<'a> {
                                 index: idx_op.clone(),
                             },
                         });
-                        let mop = match op {
-                            a::AssignOp::AddAssign => m::BinOp::Add,
-                            a::AssignOp::SubAssign => m::BinOp::Sub,
-                            a::AssignOp::MulAssign => m::BinOp::Mul,
-                            a::AssignOp::DivAssign => m::BinOp::Div,
-                            a::AssignOp::RemAssign => m::BinOp::Rem,
-                            a::AssignOp::BitAndAssign => m::BinOp::BitAnd,
-                            a::AssignOp::BitOrAssign => m::BinOp::BitOr,
-                            a::AssignOp::BitXorAssign => m::BinOp::BitXor,
-                            a::AssignOp::ShlAssign => m::BinOp::Shl,
-                            a::AssignOp::ShrAssign => m::BinOp::Shr,
-                            a::AssignOp::Assign => m::BinOp::Add,
-                        };
                         let res_tmp = self.fresh_tmp(ety);
                         self.cur_stmts.push(m::Statement::Assign {
                             dst: res_tmp.clone(),
@@ -1486,6 +1686,8 @@ impl<'a> FnLowerer<'a> {
                             },
                         });
                         m::Operand::Local(res_tmp)
+                    } else {
+                        rhs_op
                     };
                     self.cur_stmts.push(m::Statement::FrozenFieldIndexSet {
                         dst_struct: struct_var,
@@ -1498,37 +1700,31 @@ impl<'a> FnLowerer<'a> {
                     && segments.len() == 1
                 {
                     let arr_var = self.resolve_var_name(&segments[0].name);
-                    let elem_ty = match self.var_types.get(&arr_var) {
-                        Some(m::MirType::Array { elem, .. }) => Some((**elem).clone()),
-                        _ => None,
+                    let (is_slice, elem_ty) = match self.var_types.get(&arr_var) {
+                        Some(m::MirType::Array { elem, .. }) => (false, Some((**elem).clone())),
+                        Some(m::MirType::Slice(elem)) => (true, Some((**elem).clone())),
+                        _ => (false, None),
                     };
                     let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
                     let (rhs_op, rhs_ty) = self.lower_expr(value, elem_ty.as_ref())?;
-                    let final_val = if op == a::AssignOp::Assign {
-                        rhs_op
-                    } else {
+                    let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
                         let ety = elem_ty.unwrap_or(rhs_ty);
                         let cur_tmp = self.fresh_tmp(ety.clone());
-                        self.cur_stmts.push(m::Statement::Assign {
-                            dst: cur_tmp.clone(),
-                            rvalue: m::Rvalue::ArrayGet {
+                        let get_rval = if is_slice {
+                            m::Rvalue::SliceIndex {
+                                slice: m::Operand::Local(arr_var.clone()),
+                                index: idx_op.clone(),
+                            }
+                        } else {
+                            m::Rvalue::ArrayGet {
                                 array: m::Operand::Local(arr_var.clone()),
                                 index: idx_op.clone(),
-                            },
-                        });
-                        let mop = match op {
-                            a::AssignOp::AddAssign => m::BinOp::Add,
-                            a::AssignOp::SubAssign => m::BinOp::Sub,
-                            a::AssignOp::MulAssign => m::BinOp::Mul,
-                            a::AssignOp::DivAssign => m::BinOp::Div,
-                            a::AssignOp::RemAssign => m::BinOp::Rem,
-                            a::AssignOp::BitAndAssign => m::BinOp::BitAnd,
-                            a::AssignOp::BitOrAssign => m::BinOp::BitOr,
-                            a::AssignOp::BitXorAssign => m::BinOp::BitXor,
-                            a::AssignOp::ShlAssign => m::BinOp::Shl,
-                            a::AssignOp::ShrAssign => m::BinOp::Shr,
-                            a::AssignOp::Assign => m::BinOp::Add,
+                            }
                         };
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: cur_tmp.clone(),
+                            rvalue: get_rval,
+                        });
                         let res_tmp = self.fresh_tmp(ety);
                         self.cur_stmts.push(m::Statement::Assign {
                             dst: res_tmp.clone(),
@@ -1539,12 +1735,22 @@ impl<'a> FnLowerer<'a> {
                             },
                         });
                         m::Operand::Local(res_tmp)
+                    } else {
+                        rhs_op
                     };
-                    self.cur_stmts.push(m::Statement::ArraySet {
-                        dst_array: arr_var,
-                        index: idx_op,
-                        value: final_val,
-                    });
+                    if is_slice {
+                        self.cur_stmts.push(m::Statement::SliceSet {
+                            dst_slice: arr_var,
+                            index: idx_op,
+                            value: final_val,
+                        });
+                    } else {
+                        self.cur_stmts.push(m::Statement::ArraySet {
+                            dst_array: arr_var,
+                            index: idx_op,
+                            value: final_val,
+                        });
+                    }
                     Ok(())
                 } else {
                     Err(LowerError {
@@ -1592,27 +1798,12 @@ impl<'a> FnLowerer<'a> {
                     },
                 });
                 let (rhs_op, _) = self.lower_expr(value, Some(&elem_ty))?;
-                let final_val = if op == a::AssignOp::Assign {
-                    rhs_op
-                } else {
+                let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
                     let cur_tmp = self.fresh_tmp(elem_ty.clone());
                     self.cur_stmts.push(m::Statement::Assign {
                         dst: cur_tmp.clone(),
                         rvalue: m::Rvalue::DerefPtr(m::Operand::Local(ptr_tmp.clone())),
                     });
-                    let mop = match op {
-                        a::AssignOp::AddAssign => m::BinOp::Add,
-                        a::AssignOp::SubAssign => m::BinOp::Sub,
-                        a::AssignOp::MulAssign => m::BinOp::Mul,
-                        a::AssignOp::DivAssign => m::BinOp::Div,
-                        a::AssignOp::RemAssign => m::BinOp::Rem,
-                        a::AssignOp::BitAndAssign => m::BinOp::BitAnd,
-                        a::AssignOp::BitOrAssign => m::BinOp::BitOr,
-                        a::AssignOp::BitXorAssign => m::BinOp::BitXor,
-                        a::AssignOp::ShlAssign => m::BinOp::Shl,
-                        a::AssignOp::ShrAssign => m::BinOp::Shr,
-                        a::AssignOp::Assign => m::BinOp::Add,
-                    };
                     let res_tmp = self.fresh_tmp(elem_ty);
                     self.cur_stmts.push(m::Statement::Assign {
                         dst: res_tmp.clone(),
@@ -1623,6 +1814,8 @@ impl<'a> FnLowerer<'a> {
                         },
                     });
                     m::Operand::Local(res_tmp)
+                } else {
+                    rhs_op
                 };
                 self.cur_stmts.push(m::Statement::PtrStore {
                     ptr: m::Operand::Local(ptr_tmp),
@@ -1677,6 +1870,23 @@ impl<'a> FnLowerer<'a> {
                 });
                 return (m::Operand::Local(dst), dyn_ty);
             }
+        }
+        if let Some(m::MirType::Slice(hint_elem)) = hint
+            && let m::MirType::Array { elem, len } = &ty
+            && elem == hint_elem
+            && let m::Operand::Local(array_local) = &op
+        {
+            let slice_ty = m::MirType::Slice(elem.clone());
+            let dst = self.fresh_tmp(slice_ty.clone());
+            self.cur_stmts.push(m::Statement::Assign {
+                dst: dst.clone(),
+                rvalue: m::Rvalue::MakeSlice {
+                    array_local: array_local.clone(),
+                    elem_ty: (**elem).clone(),
+                    len: m::Operand::Const(m::ConstValue::Usize(*len)),
+                },
+            });
+            return (m::Operand::Local(dst), slice_ty);
         }
         (op, ty)
     }
@@ -1916,6 +2126,25 @@ impl<'a> FnLowerer<'a> {
                     };
                     mfields.push((fi.name.name.clone(), val_op));
                 }
+                if self.catalog.resilient_names.contains(&sname) {
+                    let ty = m::MirType::ResilientHandle(sname.clone());
+                    let dst = self.fresh_tmp(ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::ResilientAllocDefault {
+                            struct_name: sname.clone(),
+                        },
+                    });
+                    for (fname, val_op) in mfields {
+                        self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
+                            self_ptr: m::Operand::Local(dst.clone()),
+                            struct_name: sname.clone(),
+                            field: fname,
+                            value: val_op,
+                        });
+                    }
+                    return Ok((m::Operand::Local(dst), ty));
+                }
                 let ty = m::MirType::FrozenStruct(sname.clone());
                 let dst = self.fresh_tmp(ty.clone());
                 self.cur_stmts.push(m::Statement::Assign {
@@ -2046,6 +2275,28 @@ impl<'a> FnLowerer<'a> {
                 }
 
                 let (recv_op, recv_ty) = self.lower_expr(receiver, None)?;
+                if field.name == "len" {
+                    match &recv_ty {
+                        m::MirType::Slice(_) => {
+                            let dst = self.fresh_tmp(m::MirType::Usize);
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: dst.clone(),
+                                rvalue: m::Rvalue::SliceLen(recv_op),
+                            });
+                            return Ok((m::Operand::Local(dst), m::MirType::Usize));
+                        }
+                        m::MirType::Array { len, .. } => {
+                            let (cv, ty) = match hint {
+                                Some(m::MirType::I64) => {
+                                    (m::ConstValue::I64(*len as i64), m::MirType::I64)
+                                }
+                                _ => (m::ConstValue::Usize(*len), m::MirType::Usize),
+                            };
+                            return Ok((m::Operand::Const(cv), ty));
+                        }
+                        _ => {}
+                    }
+                }
                 if let m::MirType::ResilientHandle(sname) = &recv_ty {
                     let field_ty = self
                         .struct_fields
@@ -2929,6 +3180,7 @@ fn expr_has_control_flow(expr: &a::Expr) -> bool {
         a::ExprKind::Unary { expr: inner, .. } | a::ExprKind::Cast { expr: inner, .. } => {
             expr_has_control_flow(inner)
         }
+        a::ExprKind::BuiltinCall { name, .. } if name.name == "parallel" => true,
         _ => false,
     }
 }

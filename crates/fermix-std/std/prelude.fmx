@@ -59,6 +59,7 @@ pub extern "C" fn fermix_str_new() -> FermixStr;
 pub extern "C" fn fermix_str_from_cstr(let s: *i8) -> FermixStr;
 pub extern "C" fn fermix_str_len(let s: *FermixStr) -> usize;
 pub extern "C" fn fermix_str_push_cstr(inout s: FermixStr, let suffix: *i8) -> unit;
+pub extern "C" fn fermix_str_push_i64(inout s: FermixStr, val: i64) -> unit;
 pub extern "C" fn fermix_str_eq(let a: *FermixStr, let b: *FermixStr) -> bool;
 pub extern "C" fn fermix_str_contains(let haystack: *FermixStr, let needle: *i8) -> bool;
 pub extern "C" fn fermix_str_as_cstr(let s: *FermixStr) -> *i8;

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 
 use fermix_abi::{
-    AbiType, AbiVersion, FERMIX_VWT_MAGIC, FieldVisibility, FrozenStructLayout, LayoutError,
+    AbiType, AbiVersion, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError,
     PrimitiveType, StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi,
     ValueWitnessTable, build_value_witness_table, compute_frozen_layout, mangle_symbol,
 };
@@ -587,11 +587,7 @@ fn emit_frozen_struct(
     let _ = writeln!(out, "pub struct {} {{", layout.name);
     for field in &layout.fields {
         let ty = rust_ffi_value_type(&field.ty, &format!("{}.{}", layout.name, field.name))?;
-        let vis = match field.visibility {
-            FieldVisibility::Public => "pub ",
-            FieldVisibility::Private => "",
-        };
-        let _ = writeln!(out, "    {vis}{}: {ty},", field.name);
+        let _ = writeln!(out, "    pub {}: {ty},", field.name);
     }
     let _ = writeln!(out, "}}");
 
