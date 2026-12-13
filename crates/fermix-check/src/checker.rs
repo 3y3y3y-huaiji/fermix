@@ -3947,22 +3947,15 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
 }
 
 fn stmts_contain_break(stmts: &[Stmt]) -> bool {
-    for stmt in stmts {
-        match stmt {
-            Stmt::Break { .. } => return true,
-            Stmt::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                if stmts_contain_break(then_branch) || stmts_contain_break(else_branch) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Break { .. } => true,
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => stmts_contain_break(then_branch) || stmts_contain_break(else_branch),
+        _ => false,
+    })
 }
 
 fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
