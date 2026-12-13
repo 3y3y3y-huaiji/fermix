@@ -1413,12 +1413,55 @@ impl<'a> HirCtx<'a> {
                                 rhs: Box::new(rhs),
                                 span: map_span(self.source, expr.span),
                             },
+                            a::AssignOp::BitAndAssign => h::Expr::Binary {
+                                op: h::BinOp::BitAnd,
+                                lhs: Box::new(h::Expr::Place(place.clone())),
+                                rhs: Box::new(rhs),
+                                span: map_span(self.source, expr.span),
+                            },
+                            a::AssignOp::BitOrAssign => h::Expr::Binary {
+                                op: h::BinOp::BitOr,
+                                lhs: Box::new(h::Expr::Place(place.clone())),
+                                rhs: Box::new(rhs),
+                                span: map_span(self.source, expr.span),
+                            },
+                            a::AssignOp::BitXorAssign => h::Expr::Binary {
+                                op: h::BinOp::BitXor,
+                                lhs: Box::new(h::Expr::Place(place.clone())),
+                                rhs: Box::new(rhs),
+                                span: map_span(self.source, expr.span),
+                            },
+                            a::AssignOp::ShlAssign => h::Expr::Binary {
+                                op: h::BinOp::Shl,
+                                lhs: Box::new(h::Expr::Place(place.clone())),
+                                rhs: Box::new(rhs),
+                                span: map_span(self.source, expr.span),
+                            },
+                            a::AssignOp::ShrAssign => h::Expr::Binary {
+                                op: h::BinOp::Shr,
+                                lhs: Box::new(h::Expr::Place(place.clone())),
+                                rhs: Box::new(rhs),
+                                span: map_span(self.source, expr.span),
+                            },
                             _ => rhs,
                         };
                         out.push(h::Stmt::Assign {
                             place,
                             value: final_val,
                             span: map_span(self.source, expr.span),
+                        });
+                    } else if matches!(target.kind, a::ExprKind::Call { .. }) {
+                        let rhs_hint = match self.peek_expr_type(target) {
+                            Some(h::Type::BorrowedRef { inner, .. }) => Some(*inner),
+                            other => other,
+                        };
+                        out.push(h::Stmt::Expr {
+                            expr: self.lower_expr(target, None),
+                            span: map_span(self.source, target.span),
+                        });
+                        out.push(h::Stmt::Expr {
+                            expr: self.lower_expr(value, rhs_hint.as_ref()),
+                            span: map_span(self.source, value.span),
                         });
                     }
                 }
@@ -1732,12 +1775,13 @@ impl<'a> HirCtx<'a> {
                     a::BinaryOp::Le => h::BinOp::Le,
                     a::BinaryOp::Gt => h::BinOp::Gt,
                     a::BinaryOp::Ge => h::BinOp::Ge,
-                    a::BinaryOp::And | a::BinaryOp::BitAnd => h::BinOp::And,
-                    a::BinaryOp::Or
-                    | a::BinaryOp::BitOr
-                    | a::BinaryOp::BitXor
-                    | a::BinaryOp::Shl
-                    | a::BinaryOp::Shr => h::BinOp::Or,
+                    a::BinaryOp::And => h::BinOp::And,
+                    a::BinaryOp::Or => h::BinOp::Or,
+                    a::BinaryOp::BitAnd => h::BinOp::BitAnd,
+                    a::BinaryOp::BitOr => h::BinOp::BitOr,
+                    a::BinaryOp::BitXor => h::BinOp::BitXor,
+                    a::BinaryOp::Shl => h::BinOp::Shl,
+                    a::BinaryOp::Shr => h::BinOp::Shr,
                 };
                 h::Expr::Binary {
                     op: hop,

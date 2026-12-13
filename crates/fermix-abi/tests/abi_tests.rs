@@ -144,7 +144,22 @@ fn resilient_vwt_preserves_symbols_across_minor_evolution() {
     assert_eq!(vwt_1_0.vwt_symbol, vwt_1_1.vwt_symbol);
     assert_eq!(vwt_1_0.init_default_symbol, vwt_1_1.init_default_symbol);
     assert_eq!(vwt_1_0.init_with_copy_symbol, vwt_1_1.init_with_copy_symbol);
+    assert_eq!(
+        vwt_1_0.assign_with_copy_symbol,
+        vwt_1_1.assign_with_copy_symbol
+    );
     assert_eq!(vwt_1_0.destroy_symbol, vwt_1_1.destroy_symbol);
+    assert_eq!(vwt_1_0.init_with_take_symbol, vwt_1_1.init_with_take_symbol);
+    assert_eq!(
+        vwt_1_0.assign_with_take_symbol,
+        vwt_1_1.assign_with_take_symbol
+    );
+    assert_ne!(vwt_1_0.init_with_take_symbol, vwt_1_0.init_with_copy_symbol);
+    assert_ne!(
+        vwt_1_0.assign_with_take_symbol,
+        vwt_1_0.assign_with_copy_symbol
+    );
+    assert!(vwt_1_0.flags.contains(ValueWitnessFlags::HAS_MOVE_WITNESSES));
     assert_eq!(
         vwt_1_0.public_fields[0].getter_symbol,
         vwt_1_1.public_fields[0].getter_symbol
@@ -259,4 +274,178 @@ fn resilient_vwt_sets_has_destructor_flag_for_drop_types() {
             .flags
             .contains(ValueWitnessFlags::HAS_DESTRUCTOR)
     );
+}
+
+#[test]
+fn vwt_move_witnesses_zero_copy_init_and_assign_with_take() {
+    use std::mem::MaybeUninit;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use fermix_abi::{
+        FERMIX_VWT_MAGIC, FERMIX_VWT_MOVE_WITNESS_ABI_VERSION, FermixValueWitnessTable,
+    };
+
+    struct TrackedResource {
+        payload: Box<u64>,
+        clones: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl Default for TrackedResource {
+        fn default() -> Self {
+            Self {
+                payload: Box::new(0),
+                clones: Arc::new(AtomicUsize::new(0)),
+                drops: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    impl Clone for TrackedResource {
+        fn clone(&self) -> Self {
+            self.clones.fetch_add(1, Ordering::SeqCst);
+            Self {
+                payload: Box::new(*self.payload),
+                clones: Arc::clone(&self.clones),
+                drops: Arc::clone(&self.drops),
+            }
+        }
+    }
+
+    impl Drop for TrackedResource {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let vwt = FermixValueWitnessTable::for_type::<TrackedResource>(
+        FERMIX_VWT_MOVE_WITNESS_ABI_VERSION,
+    );
+    assert_eq!(vwt.magic, FERMIX_VWT_MAGIC);
+    assert_eq!((vwt.abi_major, vwt.abi_minor), (1, 1));
+    assert!(vwt.has_move_witnesses());
+    assert!(ValueWitnessFlags::new(vwt.flags).contains(ValueWitnessFlags::HAS_DESTRUCTOR));
+    assert!(ValueWitnessFlags::new(vwt.flags).contains(ValueWitnessFlags::HAS_MOVE_WITNESSES));
+
+    let clones = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+
+    let init_take = vwt.init_with_take.expect("init_with_take witness");
+    let assign_take = vwt.assign_with_take.expect("assign_with_take witness");
+    let destroy = vwt.destroy.expect("destroy witness");
+
+    // 1. Test `init_with_take`: zero-copy ownership transfer into uninitialized storage.
+    let mut src_slot = MaybeUninit::new(TrackedResource {
+        payload: Box::new(0xDEAD_BEEF_CAFE_BABEu64),
+        clones: Arc::clone(&clones),
+        drops: Arc::clone(&drops),
+    });
+    let orig_heap_ptr: *const u64 = unsafe { &*src_slot.assume_init_ref().payload };
+
+    let mut dst_slot = MaybeUninit::<TrackedResource>::uninit();
+    unsafe {
+        init_take(
+            dst_slot.as_mut_ptr().cast::<u8>(),
+            src_slot.as_mut_ptr().cast::<u8>(),
+        );
+    }
+
+    // Zero copies, zero drops, exact same heap allocation moved!
+    assert_eq!(clones.load(Ordering::SeqCst), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    let moved_heap_ptr: *const u64 = unsafe { &*dst_slot.assume_init_ref().payload };
+    assert_eq!(moved_heap_ptr, orig_heap_ptr);
+    assert_eq!(unsafe { *dst_slot.assume_init_ref().payload }, 0xDEAD_BEEF_CAFE_BABEu64);
+
+    // 2. Test `assign_with_take`: drops old `dst`, moves `src2` without cloning.
+    let mut src2_slot = MaybeUninit::new(TrackedResource {
+        payload: Box::new(0x1122_3344_5566_7788u64),
+        clones: Arc::clone(&clones),
+        drops: Arc::clone(&drops),
+    });
+    let src2_heap_ptr: *const u64 = unsafe { &*src2_slot.assume_init_ref().payload };
+
+    unsafe {
+        assign_take(
+            dst_slot.as_mut_ptr().cast::<u8>(),
+            src2_slot.as_mut_ptr().cast::<u8>(),
+        );
+    }
+
+    assert_eq!(clones.load(Ordering::SeqCst), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    let assigned_heap_ptr: *const u64 = unsafe { &*dst_slot.assume_init_ref().payload };
+    assert_eq!(assigned_heap_ptr, src2_heap_ptr);
+    assert_eq!(unsafe { *dst_slot.assume_init_ref().payload }, 0x1122_3344_5566_7788u64);
+
+    // 3. Test self-move `assign_with_take(dst, dst)`: must be a safe no-op.
+    unsafe {
+        let ptr = dst_slot.as_mut_ptr().cast::<u8>();
+        assign_take(ptr, ptr);
+    }
+    assert_eq!(clones.load(Ordering::SeqCst), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(unsafe { *dst_slot.assume_init_ref().payload }, 0x1122_3344_5566_7788u64);
+
+    // 4. Destroy final live value: total drops = 2 (initial dst + src2), zero double-frees.
+    unsafe {
+        destroy(dst_slot.as_mut_ptr().cast::<u8>());
+    }
+    assert_eq!(clones.load(Ordering::SeqCst), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn vwt_move_witnesses_fallback_on_v1_0_table_without_take_slots() {
+    use std::mem::MaybeUninit;
+
+    use fermix_abi::{
+        FERMIX_VWT_MAGIC, FermixValueWitnessTable, default_assign_with_copy, default_destroy,
+        default_init_default, default_init_with_copy,
+    };
+
+    // Simulate a legacy v1.0 trivially copyable VWT where `init_with_take`/`assign_with_take` are None.
+    #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+    struct Pair {
+        a: u64,
+        b: i64,
+    }
+
+    let legacy_vwt = FermixValueWitnessTable {
+        magic: FERMIX_VWT_MAGIC,
+        abi_major: 1,
+        abi_minor: 0,
+        size: core::mem::size_of::<Pair>(),
+        stride: core::mem::size_of::<Pair>(),
+        align: core::mem::align_of::<Pair>(),
+        flags: ValueWitnessFlags::RESILIENT | ValueWitnessFlags::TRIVIALLY_COPYABLE,
+        init_default: Some(default_init_default::<Pair>),
+        init_with_copy: Some(default_init_with_copy::<Pair>),
+        assign_with_copy: Some(default_assign_with_copy::<Pair>),
+        destroy: Some(default_destroy::<Pair>),
+        init_with_take: None,
+        assign_with_take: None,
+    };
+    assert!(!legacy_vwt.has_move_witnesses());
+
+    let mut src = MaybeUninit::new(Pair { a: 77, b: -99 });
+    let mut dst = MaybeUninit::<Pair>::uninit();
+    unsafe {
+        legacy_vwt.call_init_with_take(
+            dst.as_mut_ptr().cast::<u8>(),
+            src.as_mut_ptr().cast::<u8>(),
+        );
+        assert_eq!(dst.assume_init_read(), Pair { a: 77, b: -99 });
+    }
+
+    let mut dst2 = MaybeUninit::new(Pair { a: 1, b: 2 });
+    let mut src2 = MaybeUninit::new(Pair { a: 123, b: 456 });
+    unsafe {
+        legacy_vwt.call_assign_with_take(
+            dst2.as_mut_ptr().cast::<u8>(),
+            src2.as_mut_ptr().cast::<u8>(),
+        );
+        assert_eq!(dst2.assume_init_read(), Pair { a: 123, b: 456 });
+    }
 }

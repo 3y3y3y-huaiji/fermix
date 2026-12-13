@@ -583,6 +583,7 @@ fn stage1_prelude_and_header_cover_all_new_symbols() {
         "fermix_os_argc",
         "fermix_os_argv",
         "fermix_os_exec",
+        "fermix_os_getenv",
         "fmx_str_new",
         "fmx_str_from_cstr",
         "fmx_str_len",
@@ -890,6 +891,68 @@ int main(void) {
     assert!(
         run_out.status.success(),
         "stage1_ast driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+}
+
+#[test]
+fn fermix_os_getenv_returns_value_or_empty_string() {
+    let out_dir = fresh_temp_dir("os_getenv");
+    let archive = build_static_runtime(&out_dir).expect("build_static_runtime should succeed");
+
+    let driver_c = out_dir.join("driver.c");
+    let driver_bin = out_dir.join("driver");
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+#include <string.h>
+
+int main(void) {
+    assert(strcmp(fermix_os_getenv(nullptr), "") == 0);
+    assert(strcmp(fermix_os_getenv("FERMIX_OS_GETENV_UNSET_987654321"), "") == 0);
+    assert(strcmp(fermix_os_getenv("FERMIX_OS_GETENV_TEST"), "/tmp/custom-cc") == 0);
+    return 0;
+}
+"#;
+    fs::write(&driver_c, driver_src).expect("write driver.c");
+
+    let compiler = find_c23_compiler();
+    let mut cc = Command::new(&compiler);
+    configure_compiler_env(&mut cc, &compiler);
+    cc.args(C23_STRICT_FLAGS)
+        .arg("-I")
+        .arg(&out_dir)
+        .arg(&driver_c)
+        .arg(&archive)
+        .arg("-o")
+        .arg(&driver_bin);
+
+    let compile_out = cc.output().expect("invoke C23 compiler for os_getenv");
+    assert!(
+        compile_out.status.success(),
+        "os_getenv C23 compilation failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile_out.stdout),
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+    assert!(
+        compile_out.stderr.is_empty(),
+        "os_getenv expected zero compiler warnings, got:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+
+    let run_out = Command::new(&driver_bin)
+        .env("FERMIX_OS_GETENV_TEST", "/tmp/custom-cc")
+        .env_remove("FERMIX_OS_GETENV_UNSET_987654321")
+        .output()
+        .expect("run os_getenv driver");
+
+    let _ = fs::remove_dir_all(&out_dir);
+    assert!(
+        run_out.status.success(),
+        "os_getenv driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
         run_out.status,
         String::from_utf8_lossy(&run_out.stdout),
         String::from_utf8_lossy(&run_out.stderr),

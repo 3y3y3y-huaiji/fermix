@@ -43,6 +43,8 @@ pub enum MirType {
     Enum(String),
     /// Dynamic witness fat pointer `{ void *data; const Vtable *vtable; }` for an interface.
     DynInterface(String),
+    /// Typed mutable pointer (`T *`), e.g. returned by `-> inout T` subscript projections.
+    MutPtr(Box<MirType>),
 }
 
 impl MirType {
@@ -74,6 +76,7 @@ impl MirType {
             Self::ResilientHandle(name) => format!("resilient_ptr<{name}>"),
             Self::Enum(name) => format!("enum<{name}>"),
             Self::DynInterface(name) => format!("dyn<{name}>"),
+            Self::MutPtr(inner) => format!("mut_ptr<{}>", inner.abi_fingerprint()),
         }
     }
 
@@ -102,7 +105,9 @@ impl MirType {
             Self::Usize => Some(AbiType::Primitive(PrimitiveType::Usize)),
             Self::F32 => Some(AbiType::Primitive(PrimitiveType::F32)),
             Self::F64 => Some(AbiType::Primitive(PrimitiveType::F64)),
-            Self::Ptr | Self::Str | Self::ResilientHandle(_) => Some(AbiType::Ptr),
+            Self::Ptr | Self::Str | Self::ResilientHandle(_) | Self::MutPtr(_) => {
+                Some(AbiType::Ptr)
+            }
             Self::Slice(elem) => Some(AbiType::Slice(Box::new(elem.to_abi_type()?))),
             Self::Result { ok, err } => Some(AbiType::Result {
                 ok: Box::new(ok.to_abi_type()?),
@@ -158,6 +163,11 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 /// Unary operators.
@@ -316,6 +326,19 @@ pub enum Rvalue {
         method: String,
         args: Vec<Operand>,
     },
+    /// Takes the mutable address (`&root.f1.f2`) of a local or `inout` parameter place.
+    AddrOfPlace {
+        root: String,
+        fields: Vec<String>,
+    },
+    /// Takes the mutable address (`&root.f1[index]`) of an indexed element in a place.
+    AddrOfIndex {
+        root: String,
+        fields: Vec<String>,
+        index: Operand,
+    },
+    /// Dereferences a typed mutable pointer (`*ptr`).
+    DerefPtr(Operand),
     /// Calls a function returning a non-unit value.
     Call {
         target: CallTarget,
@@ -393,6 +416,11 @@ pub enum Statement {
         interface_name: String,
         method: String,
         args: Vec<Operand>,
+    },
+    /// Stores a value through a typed mutable pointer (`*ptr = value;`).
+    PtrStore {
+        ptr: Operand,
+        value: Operand,
     },
     /// Prints `<label>=<value>\n` to stdout for deterministic observable output.
     PrintLine {

@@ -4438,3 +4438,406 @@ fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
         missing_report.diagnostics
     );
 }
+
+// ============================================================================
+// Bitwise & Shift Operators vs. Logical Operators
+// ============================================================================
+
+#[test]
+fn pass_bitwise_and_shift_ops_on_signed_and_unsigned_integers() {
+    let module = Module {
+        name: "bitwise_pass".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "bitops_i32".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::I32,
+                        span: sp(1, 15),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::I32,
+                        span: sp(1, 25),
+                    },
+                ],
+                ret_ty: Type::I32,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "c_and".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::Binary {
+                            op: BinOp::BitAnd,
+                            lhs: Box::new(var("a", 2, 10)),
+                            rhs: Box::new(var("b", 2, 14)),
+                            span: sp(2, 10),
+                        },
+                        span: sp(2, 5),
+                    },
+                    Stmt::Let {
+                        name: "c_or".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::Binary {
+                            op: BinOp::BitOr,
+                            lhs: Box::new(var("c_and", 3, 10)),
+                            rhs: Box::new(var("b", 3, 18)),
+                            span: sp(3, 10),
+                        },
+                        span: sp(3, 5),
+                    },
+                    Stmt::Let {
+                        name: "c_xor".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::Binary {
+                            op: BinOp::BitXor,
+                            lhs: Box::new(var("c_or", 4, 10)),
+                            rhs: Box::new(var("a", 4, 17)),
+                            span: sp(4, 10),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Let {
+                        name: "c_shl".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::Binary {
+                            op: BinOp::Shl,
+                            lhs: Box::new(var("c_xor", 5, 10)),
+                            rhs: Box::new(lit_i32(2, 5)),
+                            span: sp(5, 10),
+                        },
+                        span: sp(5, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Binary {
+                            op: BinOp::Shr,
+                            lhs: Box::new(var("c_shl", 6, 12)),
+                            rhs: Box::new(lit_i32(1, 6)),
+                            span: sp(6, 12),
+                        }),
+                        span: sp(6, 5),
+                    },
+                ]),
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bitops_i64".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "x".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::I64,
+                        span: sp(10, 15),
+                    },
+                    Param {
+                        name: "y".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::I64,
+                        span: sp(10, 25),
+                    },
+                ],
+                ret_ty: Type::I64,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "masked".into(),
+                        mutable: false,
+                        ty: Some(Type::I64),
+                        value: Expr::Binary {
+                            op: BinOp::BitAnd,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::BitXor,
+                                lhs: Box::new(var("x", 11, 10)),
+                                rhs: Box::new(var("y", 11, 14)),
+                                span: sp(11, 10),
+                            }),
+                            rhs: Box::new(Expr::Binary {
+                                op: BinOp::BitOr,
+                                lhs: Box::new(var("x", 11, 20)),
+                                rhs: Box::new(var("y", 11, 24)),
+                                span: sp(11, 20),
+                            }),
+                            span: sp(11, 10),
+                        },
+                        span: sp(11, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Binary {
+                            op: BinOp::Shr,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::Shl,
+                                lhs: Box::new(var("masked", 12, 12)),
+                                rhs: Box::new(lit_i32(4, 12)),
+                                span: sp(12, 12),
+                            }),
+                            rhs: Box::new(lit_usize(2, 12)),
+                            span: sp(12, 12),
+                        }),
+                        span: sp(12, 5),
+                    },
+                ]),
+                span: sp(10, 1),
+            },
+            FnDef {
+                name: "bitops_usize".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "u".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Usize,
+                        span: sp(20, 15),
+                    },
+                    Param {
+                        name: "v".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Usize,
+                        span: sp(20, 27),
+                    },
+                ],
+                ret_ty: Type::Usize,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "combined".into(),
+                        mutable: false,
+                        ty: Some(Type::Usize),
+                        value: Expr::Binary {
+                            op: BinOp::BitOr,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::BitAnd,
+                                lhs: Box::new(var("u", 21, 10)),
+                                rhs: Box::new(var("v", 21, 14)),
+                                span: sp(21, 10),
+                            }),
+                            rhs: Box::new(Expr::Binary {
+                                op: BinOp::BitXor,
+                                lhs: Box::new(var("u", 21, 20)),
+                                rhs: Box::new(var("v", 21, 24)),
+                                span: sp(21, 20),
+                            }),
+                            span: sp(21, 10),
+                        },
+                        span: sp(21, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Binary {
+                            op: BinOp::Shl,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::Shr,
+                                lhs: Box::new(var("combined", 22, 12)),
+                                rhs: Box::new(lit_usize(1, 22)),
+                                span: sp(22, 12),
+                            }),
+                            rhs: Box::new(lit_usize(3, 22)),
+                            span: sp(22, 12),
+                        }),
+                        span: sp(22, 5),
+                    },
+                ]),
+                span: sp(20, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "expected bitwise & shift ops on integers to pass, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn compile_fail_bitwise_and_shift_type_mismatches() {
+    let module = Module {
+        name: "bitwise_mismatch".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "bad_bitwise".into(),
+            abi: FnAbi::Fermix,
+            params: vec![
+                Param {
+                    name: "a".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::I32,
+                    span: sp(1, 15),
+                },
+                Param {
+                    name: "b".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::I64,
+                    span: sp(1, 25),
+                },
+                Param {
+                    name: "flag".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Bool,
+                    span: sp(1, 35),
+                },
+                Param {
+                    name: "f".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::F64,
+                    span: sp(1, 48),
+                },
+            ],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                // i32 & i64 -> E1006
+                Stmt::Expr {
+                    expr: Expr::Binary {
+                        op: BinOp::BitAnd,
+                        lhs: Box::new(var("a", 2, 5)),
+                        rhs: Box::new(var("b", 2, 9)),
+                        span: sp(2, 5),
+                    },
+                    span: sp(2, 5),
+                },
+                // i32 | bool -> E1006
+                Stmt::Expr {
+                    expr: Expr::Binary {
+                        op: BinOp::BitOr,
+                        lhs: Box::new(var("a", 3, 5)),
+                        rhs: Box::new(var("flag", 3, 9)),
+                        span: sp(3, 5),
+                    },
+                    span: sp(3, 5),
+                },
+                // f64 ^ f64 -> E1006
+                Stmt::Expr {
+                    expr: Expr::Binary {
+                        op: BinOp::BitXor,
+                        lhs: Box::new(var("f", 4, 5)),
+                        rhs: Box::new(var("f", 4, 9)),
+                        span: sp(4, 5),
+                    },
+                    span: sp(4, 5),
+                },
+                // i32 << bool -> E1006
+                Stmt::Expr {
+                    expr: Expr::Binary {
+                        op: BinOp::Shl,
+                        lhs: Box::new(var("a", 5, 5)),
+                        rhs: Box::new(var("flag", 5, 10)),
+                        span: sp(5, 5),
+                    },
+                    span: sp(5, 5),
+                },
+                // bool >> i32 -> E1006
+                Stmt::Expr {
+                    expr: Expr::Binary {
+                        op: BinOp::Shr,
+                        lhs: Box::new(var("flag", 6, 5)),
+                        rhs: Box::new(var("a", 6, 13)),
+                        span: sp(6, 5),
+                    },
+                    span: sp(6, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        5,
+        "expected 5 E1006 errors for bitwise/shift mismatches, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E1006TypeMismatch),
+        "expected all diagnostics to be E1006TypeMismatch, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn compile_fail_logical_and_or_still_reject_integers() {
+    let module = Module {
+        name: "logical_int_reject".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "bad_logical".into(),
+            abi: FnAbi::Fermix,
+            params: vec![
+                Param {
+                    name: "a".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::I32,
+                    span: sp(1, 15),
+                },
+                Param {
+                    name: "b".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::I32,
+                    span: sp(1, 25),
+                },
+            ],
+            ret_ty: Type::Bool,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "x".into(),
+                    mutable: false,
+                    ty: Some(Type::Bool),
+                    value: Expr::Binary {
+                        op: BinOp::And,
+                        lhs: Box::new(var("a", 2, 10)),
+                        rhs: Box::new(var("b", 2, 15)),
+                        span: sp(2, 10),
+                    },
+                    span: sp(2, 5),
+                },
+                Stmt::Return {
+                    value: Some(Expr::Binary {
+                        op: BinOp::Or,
+                        lhs: Box::new(var("a", 3, 12)),
+                        rhs: Box::new(var("b", 3, 17)),
+                        span: sp(3, 12),
+                    }),
+                    span: sp(3, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        2,
+        "expected 2 E1006 errors for logical && and || on integers, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E1006TypeMismatch),
+        "expected E1006TypeMismatch for logical ops on integers, got: {:?}",
+        report.diagnostics
+    );
+}

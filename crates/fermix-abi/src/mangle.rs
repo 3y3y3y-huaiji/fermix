@@ -37,6 +37,8 @@ pub enum SymbolKind {
     ResilientCopy,
     ResilientAssign,
     ResilientDestroy,
+    ResilientInitWithTake,
+    ResilientAssignWithTake,
     StaticData,
 }
 
@@ -51,6 +53,8 @@ impl SymbolKind {
             Self::ResilientCopy => "copy",
             Self::ResilientAssign => "assign",
             Self::ResilientDestroy => "destroy",
+            Self::ResilientInitWithTake => "init_take",
+            Self::ResilientAssignWithTake => "assign_take",
             Self::StaticData => "data",
         }
     }

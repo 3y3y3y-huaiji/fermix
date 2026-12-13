@@ -783,3 +783,301 @@ fn stage1_self_hosting_fixed_point_bootstrap() {
 
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn p1_conditional_sink_move_drop_flags_e2e() {
+    let tmp = std::env::temp_dir().join(format!(
+        "fermix_cli_p1_cond_sink_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp,
+        r#"
+module p1_cond_sink;
+
+frozen struct Guard {
+    pub id: i64,
+}
+
+impl Drop for Guard {
+    fn drop(sink self: Guard) {
+        @print("drop_guard", self.id);
+    }
+}
+
+fn acquire(id: i64) -> Guard {
+    return Guard { id: id };
+}
+
+fn consume(sink g: Guard) -> i64 {
+    @print("consumed", g.id);
+    return g.id;
+}
+
+fn run_case(flag: bool, id: i64) -> i64 {
+    let g: Guard = acquire(id);
+    if flag {
+        let moved: i64 = consume(sink g);
+        @print("after_consume", moved);
+    }
+    @print("before_exit", id);
+    return 0;
+}
+
+fn main() -> i32 {
+    run_case(true, 101);
+    run_case(false, 202);
+    return 0;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    // flag == true: Guard(101) is dropped inside consume(), NOT double-dropped at run_case exit.
+    // flag == false: Guard(202) is NOT consumed, dropped once at run_case exit.
+    assert_eq!(
+        stdout.matches("drop_guard=101").count(),
+        1,
+        "Guard(101) must drop exactly once:\n{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("drop_guard=202").count(),
+        1,
+        "Guard(202) must drop exactly once:\n{stdout}"
+    );
+    let expected = "\
+consumed=101
+drop_guard=101
+after_consume=101
+before_exit=101
+before_exit=202
+drop_guard=202
+";
+    assert_eq!(stdout, expected, "unexpected drop sequence:\n{stdout}");
+}
+
+#[test]
+fn p1_nested_struct_recursive_drop_glue_lifo_e2e() {
+    let tmp = std::env::temp_dir().join(format!(
+        "fermix_cli_p1_nested_drop_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp,
+        r#"
+module p1_nested_drop;
+
+frozen struct Guard {
+    pub id: i64,
+}
+
+impl Drop for Guard {
+    fn drop(sink self: Guard) {
+        @print("drop_guard", self.id);
+    }
+}
+
+frozen struct Wrapper {
+    pub g1: Guard,
+    pub g2: Guard,
+}
+
+fn acquire(id: i64) -> Guard {
+    return Guard { id: id };
+}
+
+fn main() -> i32 {
+    let w: Wrapper = Wrapper {
+        g1: acquire(10),
+        g2: acquire(20),
+    };
+    @print("w_g1", w.g1.id);
+    @print("w_g2", w.g2.id);
+    return 0;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let expected = "\
+w_g1=10
+w_g2=20
+drop_guard=20
+drop_guard=10
+";
+    assert_eq!(
+        stdout, expected,
+        "expected LIFO nested drop (g2 then g1):\n{stdout}"
+    );
+}
+
+#[test]
+fn p1_subscript_yield_inout_mutable_projection_e2e() {
+    let tmp = std::env::temp_dir().join(format!(
+        "fermix_cli_p1_subscript_inout_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp,
+        r#"
+module p1_subscript_inout;
+
+frozen struct Pair {
+    pub a: i64,
+    pub b: i64,
+}
+
+subscript pick(inout p: Pair, first: bool) -> inout i64 {
+    if first {
+        yield inout p.a;
+    } else {
+        yield inout p.b;
+    }
+}
+
+fn main() -> i32 {
+    var p: Pair = Pair { a: 1, b: 2 };
+    pick(inout p, true) = 99;
+    pick(inout p, false) = 77;
+    @print("a", p.a);
+    @print("b", p.b);
+    return 0;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(stdout, "a=99\nb=77\n", "unexpected stdout:\n{stdout}");
+}
+
+#[test]
+fn p1_bitwise_and_shift_ops_e2e() {
+    let tmp = std::env::temp_dir().join("fermix_p1_bitwise_ops.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+fn main() -> i32 {
+    let a: i64 = 12;
+    let b: i64 = 10;
+    let x_and: i64 = a & b;
+    let x_or: i64 = a | b;
+    let x_xor: i64 = a ^ b;
+    let x_shl: i64 = 1 << 4;
+    let x_shr: i64 = 32 >> 2;
+    var acc: i64 = 15;
+    acc &= 6;
+    acc |= 8;
+    acc ^= 3;
+    acc <<= 1;
+    acc >>= 2;
+    @print("and", x_and);
+    @print("or", x_or);
+    @print("xor", x_xor);
+    @print("shl", x_shl);
+    @print("shr", x_shr);
+    @print("acc", acc);
+    return 0;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    // 15 & 6 = 6; 6 | 8 = 14; 14 ^ 3 = 13; 13 << 1 = 26; 26 >> 2 = 6
+    assert_eq!(
+        stdout,
+        "and=8\nor=14\nxor=6\nshl=16\nshr=8\nacc=6\n",
+        "unexpected stdout:\n{stdout}"
+    );
+}

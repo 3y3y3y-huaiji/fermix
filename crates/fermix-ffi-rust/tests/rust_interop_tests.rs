@@ -248,6 +248,8 @@ typedef struct FermixValueWitnessTable {{
     void (*init_with_copy)(void*, const void*);
     void (*assign_with_copy)(void*, const void*);
     void (*destroy)(void*);
+    void (*init_with_take)(void*, void*);
+    void (*assign_with_take)(void*, void*);
 }} FermixValueWitnessTable;
 
 static uint64_t g_destroy_count = 0;
@@ -275,6 +277,21 @@ void {destroy}(void* ptr) {{
     g_destroy_count += 1;
 }}
 
+void {init_with_take}(void* dst, void* src) {{
+    memcpy(dst, src, sizeof(AccountStorage));
+    AccountStorage* s = (AccountStorage*)src;
+    s->audit_magic = 0;
+    s->balance = 0;
+}}
+
+void {assign_with_take}(void* dst, void* src) {{
+    if (dst == src) {{
+        return;
+    }}
+    {destroy}(dst);
+    {init_with_take}(dst, src);
+}}
+
 static const FermixValueWitnessTable ACCOUNT_VWT = {{
     .magic = 0x464D5831u,
     .abi_major = 1,
@@ -282,11 +299,13 @@ static const FermixValueWitnessTable ACCOUNT_VWT = {{
     .size = sizeof(AccountStorage),
     .stride = sizeof(AccountStorage),
     .align = _Alignof(AccountStorage),
-    .flags = 0x5u,
+    .flags = 0xDu,
     .init_default = {init_default},
     .init_with_copy = {init_with_copy},
     .assign_with_copy = {assign_with_copy},
     .destroy = {destroy},
+    .init_with_take = {init_with_take},
+    .assign_with_take = {assign_with_take},
 }};
 
 const FermixValueWitnessTable* {vwt_sym}(void) {{
@@ -333,6 +352,8 @@ uint64_t {destroy_count_sym}(void) {{
         init_with_copy = vwt.init_with_copy_symbol,
         assign_with_copy = vwt.assign_with_copy_symbol,
         destroy = vwt.destroy_symbol,
+        init_with_take = vwt.init_with_take_symbol,
+        assign_with_take = vwt.assign_with_take_symbol,
         vwt_sym = vwt.vwt_symbol,
         get_id = vwt.public_fields[0].getter_symbol,
         set_id = vwt.public_fields[0].setter_symbol,
@@ -789,4 +810,312 @@ fn mvs_mode_and_layout_safety_assertions() {
     assert_eq!(MvsMode::Let.fermix_keyword(), "let");
     assert_eq!(MvsMode::Inout.fermix_keyword(), "inout");
     assert_eq!(MvsMode::Sink.fermix_keyword(), "sink");
+}
+
+#[test]
+fn e2e_rust_resilient_move_witnesses_zero_copy() {
+    let target = TargetAbi::host();
+    let tmp = make_temp_dir("fermix_ffi_rust_e2e_move_witnesses");
+
+    let account_def = StructDef {
+        module: "bank::move_abi".to_string(),
+        name: "Account".to_string(),
+        resilience: StructResilience::Resilient,
+        fields: vec![
+            FieldDef::private("audit_magic", AbiType::Primitive(PrimitiveType::U64)),
+            FieldDef::public("id", AbiType::Primitive(PrimitiveType::U64)),
+            FieldDef::public("balance", AbiType::Primitive(PrimitiveType::I64)),
+        ],
+    };
+
+    let stats_fn = FermixFunction::new(
+        "bank::move_abi",
+        "get_witness_stats",
+        AbiVersion::V1_1,
+        vec![],
+        AbiType::Primitive(PrimitiveType::U64),
+    );
+
+    let spec = FermixModuleSpec {
+        module: "bank::move_abi".to_string(),
+        abi_version: AbiVersion::V1_1,
+        structs: vec![account_def],
+        functions: vec![stats_fn.clone()],
+    };
+
+    let generated = generate_rust_bindings(
+        &spec,
+        &RustBindgenConfig {
+            target,
+            emit_vwt_runtime: true,
+            emit_layout_assertions: true,
+            module_doc: None,
+        },
+    )
+    .expect("generate rust bindings");
+
+    // Verify generated Rust FermixValueWitnessTable includes P2 move witness fields.
+    assert!(generated.source.contains(
+        "pub init_with_take: Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *mut core::ffi::c_void)>,"
+    ));
+    assert!(generated.source.contains(
+        "pub assign_with_take: Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *mut core::ffi::c_void)>,"
+    ));
+
+    let vwt = &generated.value_witness_tables[0];
+    let rust_abi_size = core::mem::size_of::<fermix_abi::FermixValueWitnessTable>();
+    let rust_abi_align = core::mem::align_of::<fermix_abi::FermixValueWitnessTable>();
+    let off_init_take =
+        core::mem::offset_of!(fermix_abi::FermixValueWitnessTable, init_with_take);
+    let off_assign_take =
+        core::mem::offset_of!(fermix_abi::FermixValueWitnessTable, assign_with_take);
+
+    let c_src = format!(
+        r#"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct AccountStorage {{
+    uint64_t audit_magic;
+    uint64_t id;
+    int64_t balance;
+}} AccountStorage;
+
+typedef struct FermixValueWitnessTable {{
+    uint32_t magic;
+    uint16_t abi_major;
+    uint16_t abi_minor;
+    size_t size;
+    size_t stride;
+    size_t align;
+    uint32_t flags;
+    void (*init_default)(void*);
+    void (*init_with_copy)(void*, const void*);
+    void (*assign_with_copy)(void*, const void*);
+    void (*destroy)(void*);
+    void (*init_with_take)(void*, void*);
+    void (*assign_with_take)(void*, void*);
+}} FermixValueWitnessTable;
+
+_Static_assert(sizeof(FermixValueWitnessTable) == {rust_abi_size}, "VWT size lockstep");
+_Static_assert(_Alignof(FermixValueWitnessTable) == {rust_abi_align}, "VWT align lockstep");
+_Static_assert(offsetof(FermixValueWitnessTable, init_with_take) == {off_init_take}, "init_with_take offset");
+_Static_assert(offsetof(FermixValueWitnessTable, assign_with_take) == {off_assign_take}, "assign_with_take offset");
+
+static uint64_t g_copy_calls = 0;
+static uint64_t g_take_init_calls = 0;
+static uint64_t g_take_assign_calls = 0;
+static uint64_t g_destroy_calls = 0;
+
+void {init_default}(void* dst) {{
+    AccountStorage* a = (AccountStorage*)dst;
+    a->audit_magic = 0xCAFEBABEULL;
+    a->id = 0;
+    a->balance = 0;
+}}
+
+void {init_with_copy}(void* dst, const void* src) {{
+    g_copy_calls += 1;
+    memcpy(dst, src, sizeof(AccountStorage));
+}}
+
+void {assign_with_copy}(void* dst, const void* src) {{
+    g_copy_calls += 1;
+    memcpy(dst, src, sizeof(AccountStorage));
+}}
+
+void {destroy}(void* ptr) {{
+    AccountStorage* a = (AccountStorage*)ptr;
+    a->audit_magic = 0;
+    a->balance = 0;
+    g_destroy_calls += 1;
+}}
+
+void {init_with_take}(void* dst, void* src) {{
+    g_take_init_calls += 1;
+    memcpy(dst, src, sizeof(AccountStorage));
+    AccountStorage* s = (AccountStorage*)src;
+    s->audit_magic = 0;
+    s->balance = 0;
+}}
+
+void {assign_with_take}(void* dst, void* src) {{
+    if (dst == src) {{
+        return;
+    }}
+    g_take_assign_calls += 1;
+    {destroy}(dst);
+    memcpy(dst, src, sizeof(AccountStorage));
+    AccountStorage* s = (AccountStorage*)src;
+    s->audit_magic = 0;
+    s->balance = 0;
+}}
+
+static const FermixValueWitnessTable ACCOUNT_VWT = {{
+    .magic = 0x464D5831u,
+    .abi_major = 1,
+    .abi_minor = 1,
+    .size = sizeof(AccountStorage),
+    .stride = sizeof(AccountStorage),
+    .align = _Alignof(AccountStorage),
+    .flags = 0xDu,
+    .init_default = {init_default},
+    .init_with_copy = {init_with_copy},
+    .assign_with_copy = {assign_with_copy},
+    .destroy = {destroy},
+    .init_with_take = {init_with_take},
+    .assign_with_take = {assign_with_take},
+}};
+
+const FermixValueWitnessTable* {vwt_sym}(void) {{
+    return &ACCOUNT_VWT;
+}}
+
+uint64_t {get_id}(const void* self_ptr) {{
+    return ((const AccountStorage*)self_ptr)->id;
+}}
+
+void {set_id}(void* self_ptr, uint64_t val) {{
+    ((AccountStorage*)self_ptr)->id = val;
+}}
+
+int64_t {get_balance}(const void* self_ptr) {{
+    return ((const AccountStorage*)self_ptr)->balance;
+}}
+
+void {set_balance}(void* self_ptr, int64_t val) {{
+    ((AccountStorage*)self_ptr)->balance = val;
+}}
+
+uint64_t {stats_sym}(void) {{
+    /* Pack: copies(bits 48..63) | take_init(32..47) | take_assign(16..31) | destroys(0..15) */
+    return (g_copy_calls << 48)
+         | (g_take_init_calls << 32)
+         | (g_take_assign_calls << 16)
+         | g_destroy_calls;
+}}
+"#,
+        init_default = vwt.init_default_symbol,
+        init_with_copy = vwt.init_with_copy_symbol,
+        assign_with_copy = vwt.assign_with_copy_symbol,
+        destroy = vwt.destroy_symbol,
+        init_with_take = vwt.init_with_take_symbol,
+        assign_with_take = vwt.assign_with_take_symbol,
+        vwt_sym = vwt.vwt_symbol,
+        get_id = vwt.public_fields[0].getter_symbol,
+        set_id = vwt.public_fields[0].setter_symbol,
+        get_balance = vwt.public_fields[1].getter_symbol,
+        set_balance = vwt.public_fields[1].setter_symbol,
+        stats_sym = stats_fn.mangled_symbol(),
+    );
+
+    let c_path = tmp.join("move_abi.c");
+    let so_path = tmp.join("libmove_abi.so");
+    fs::write(&c_path, c_src).expect("write move_abi.c");
+
+    let gcc_out = cc_command()
+        .env("LD_LIBRARY_PATH", ld_library_path_with(&tmp))
+        .args([
+            "-std=c23", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-o",
+        ])
+        .arg(&so_path)
+        .arg(&c_path)
+        .output()
+        .expect("invoke C23 compiler");
+    assert!(
+        gcc_out.status.success(),
+        "C23 compiler failed:\n{}",
+        String::from_utf8_lossy(&gcc_out.stderr)
+    );
+
+    fs::write(tmp.join("bindings.rs"), &generated.source).expect("write bindings.rs");
+
+    let caller_rs = format!(
+        r#"
+mod bindings;
+
+const _: () = {{
+    assert!(core::mem::size_of::<bindings::FermixValueWitnessTable>() == {rust_abi_size});
+    assert!(core::mem::align_of::<bindings::FermixValueWitnessTable>() == {rust_abi_align});
+    assert!(core::mem::offset_of!(bindings::FermixValueWitnessTable, init_with_take) == {off_init_take});
+    assert!(core::mem::offset_of!(bindings::FermixValueWitnessTable, assign_with_take) == {off_assign_take});
+}};
+
+#[forbid(unsafe_code)]
+fn main() {{
+    use bindings::{{Account, get_witness_stats}};
+
+    let (moved_id, moved_bal, final_id, final_bal) = {{
+        let mut a = Account::new();
+        a.set_id(101);
+        a.set_balance(5000);
+
+        let mut b = Account::take_from(a);
+        let mid = b.id();
+        let mbal = b.balance();
+
+        let mut c = Account::new();
+        c.set_id(202);
+        c.set_balance(9000);
+
+        b.assign_from_take(c);
+        (mid, mbal, b.id(), b.balance())
+    }};
+
+    let packed = get_witness_stats();
+    let copies = (packed >> 48) & 0xFFFF;
+    let take_init = (packed >> 32) & 0xFFFF;
+    let take_assign = (packed >> 16) & 0xFFFF;
+    let destroys = packed & 0xFFFF;
+    println!(
+        "moved=({{moved_id}},{{moved_bal}}) final=({{final_id}},{{final_bal}}) copies={{copies}} take_init={{take_init}} take_assign={{take_assign}} destroys={{destroys}}"
+    );
+}}
+"#
+    );
+
+    let main_rs_path = tmp.join("main.rs");
+    let bin_path = tmp.join("move_caller");
+    fs::write(&main_rs_path, caller_rs).expect("write main.rs");
+
+    let rustc_out = Command::new(rustc_bin())
+        .args([
+            "--edition",
+            "2024",
+            "-D",
+            "warnings",
+            "-L",
+            &format!("native={}", tmp.display()),
+            "-l",
+            "dylib=move_abi",
+            "-C",
+            &format!("link-arg=-Wl,-rpath,{}", tmp.display()),
+            "-o",
+        ])
+        .arg(&bin_path)
+        .arg(&main_rs_path)
+        .output()
+        .expect("invoke rustc");
+    assert!(
+        rustc_out.status.success(),
+        "rustc failed:\n{}",
+        String::from_utf8_lossy(&rustc_out.stderr)
+    );
+
+    let run_out = Command::new(&bin_path)
+        .env("LD_LIBRARY_PATH", ld_library_path_with(&tmp))
+        .output()
+        .expect("run move_caller");
+    assert!(
+        run_out.status.success(),
+        "move_caller failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "moved=(101,5000) final=(202,9000) copies=0 take_init=1 take_assign=1 destroys=2"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

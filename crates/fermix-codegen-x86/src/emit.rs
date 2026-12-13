@@ -493,6 +493,17 @@ impl<'a> EmitCtx<'a> {
                         writeln!(self.text, "    setne al").unwrap();
                         writeln!(self.text, "    movzx rax, al").unwrap();
                     }
+                    BinOp::BitAnd => writeln!(self.text, "    and rax, rcx").unwrap(),
+                    BinOp::BitOr => writeln!(self.text, "    or rax, rcx").unwrap(),
+                    BinOp::BitXor => writeln!(self.text, "    xor rax, rcx").unwrap(),
+                    BinOp::Shl => writeln!(self.text, "    shl rax, cl").unwrap(),
+                    BinOp::Shr => {
+                        if unsigned {
+                            writeln!(self.text, "    shr rax, cl").unwrap();
+                        } else {
+                            writeln!(self.text, "    sar rax, cl").unwrap();
+                        }
+                    }
                 }
             }
             Rvalue::Unary { op, operand } => {
