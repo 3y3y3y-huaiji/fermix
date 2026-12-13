@@ -344,6 +344,11 @@ pub enum Rvalue {
     },
     /// Dereferences a typed mutable pointer (`*ptr`).
     DerefPtr(Operand),
+    /// Volatile MMIO read `(*(volatile <val_ty> *)(ptr))` (E1-bis).
+    VolatileRead {
+        ptr: Operand,
+        val_ty: MirType,
+    },
     /// Initializes a fixed-size array from an explicit list of element operands `[e0, e1, ...]`.
     ArrayLit(Vec<Operand>),
     /// Initializes a fixed-size array by repeating a single value `[val; N]`.
@@ -445,6 +450,12 @@ pub enum Statement {
     /// Stores a value through a typed mutable pointer (`*ptr = value;`).
     PtrStore {
         ptr: Operand,
+        value: Operand,
+    },
+    /// Volatile MMIO write `(*(volatile <val_ty> *)(ptr) = (value));` (E1-bis).
+    VolatileWrite {
+        ptr: Operand,
+        val_ty: MirType,
         value: Operand,
     },
     /// Prints `<label>=<value>\n` to stdout for deterministic observable output.

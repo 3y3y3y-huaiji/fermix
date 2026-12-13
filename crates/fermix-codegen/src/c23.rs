@@ -2288,6 +2288,15 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         )
                         .unwrap();
                     }
+                    Rvalue::VolatileRead { ptr, val_ty } => {
+                        let c_ty = mir_type_to_c(val_ty)?;
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = (*(volatile {c_ty}*)({}));",
+                            emit_operand(ptr, inout_params)
+                        )
+                        .unwrap();
+                    }
                     Rvalue::ArrayLit(elems) => {
                         if !elems.is_empty() {
                             let elem_c = match var_types.get(dst) {
@@ -2677,6 +2686,16 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 writeln!(
                     self.out,
                     "{pad}*({}) = {};",
+                    emit_operand(ptr, inout_params),
+                    emit_operand(value, inout_params)
+                )
+                .unwrap();
+            }
+            Statement::VolatileWrite { ptr, val_ty, value } => {
+                let c_ty = mir_type_to_c(val_ty)?;
+                writeln!(
+                    self.out,
+                    "{pad}(*(volatile {c_ty}*)({}) = ({}));",
                     emit_operand(ptr, inout_params),
                     emit_operand(value, inout_params)
                 )
@@ -3080,7 +3099,8 @@ fn is_vectorizable_loop_body(body: &[Statement]) -> bool {
         | Statement::ResilientLocalFieldSet { .. }
         | Statement::ResilientExternFieldSet { .. }
         | Statement::ResilientDestroy { .. }
-        | Statement::PtrStore { .. } => false,
+        | Statement::PtrStore { .. }
+        | Statement::VolatileWrite { .. } => false,
     })
 }
 
@@ -3452,6 +3472,7 @@ fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, u
         | Rvalue::ResilientExternFieldGet { handle: op, .. }
         | Rvalue::EnumPayload { scrutinee: op, .. }
         | Rvalue::DerefPtr(op)
+        | Rvalue::VolatileRead { ptr: op, .. }
         | Rvalue::MakeResultOk { value: op, .. }
         | Rvalue::MakeResultErr { value: op, .. }
         | Rvalue::ResultOk { value: op, .. }
@@ -3612,7 +3633,8 @@ fn count_stmt_mentions<'a>(stmt: &'a Statement, counts: &mut HashMap<&'a str, us
                 count_operand_mentions(arg, counts);
             }
         }
-        Statement::PtrStore { ptr, value } => {
+        Statement::PtrStore { ptr, value }
+        | Statement::VolatileWrite { ptr, value, .. } => {
             count_operand_mentions(ptr, counts);
             count_operand_mentions(value, counts);
         }

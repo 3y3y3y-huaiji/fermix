@@ -427,8 +427,8 @@ fn max[T](a: T, b: T) -> T {
 }
 
 fn use_generics() -> i64 {
-    let p: Pair[i64, f64] = Pair.[i64, f64] { first: 10, second: 3.5 };
-    let nested: Pair[Pair[i64, f64], bool] = Pair.[Pair[i64, f64], bool] {
+    let p: Pair[i64, f64] = Pair.[i64, f64].{ first: 10, second: 3.5 };
+    let nested: Pair[Pair[i64, f64], bool] = Pair.[Pair[i64, f64], bool].{
         first: p,
         second: true,
     };
@@ -568,7 +568,7 @@ struct Wrap[T] {
 }
 
 fn diverge[T](x: T) -> i64 {
-    let w: Wrap[T] = Wrap.[T] { inner: x };
+    let w: Wrap[T] = Wrap.[T].{ inner: x };
     return diverge.[Wrap[T]](w);
 }
 

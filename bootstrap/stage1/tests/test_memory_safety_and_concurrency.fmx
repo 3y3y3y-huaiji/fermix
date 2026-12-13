@@ -126,7 +126,7 @@ fn test_wrapv_and_bounds() -> i64 {
     }
 
     // 3. Disjoint field-level inout borrows
-    var p: Pair = Pair { a: 11, b: 22 };
+    var p: Pair = Pair.{ a: 11, b: 22 };
     swap_i64(inout p.a, inout p.b);
     if p.a != 22 || p.b != 11 {
         return 5;

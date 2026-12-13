@@ -13,7 +13,7 @@ frozen struct StackBst {
 }
 
 fn bst_new() -> StackBst {
-    return StackBst {
+    return StackBst.{
         keys: @zeroed(),
         left: @zeroed(),
         right: @zeroed(),

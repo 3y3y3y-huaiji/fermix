@@ -250,7 +250,7 @@ fn parse_frame_at(inout p: RespParser, depth: i64) -> RespToken ! ParseErr {
 
 fn token_to_info(tok: RespToken) -> RespTokenInfo {
     return match tok {
-        RespToken.SimpleString(off, slen) => RespTokenInfo {
+        RespToken.SimpleString(off, slen) => RespTokenInfo.{
             kind: 1,
             offset: off,
             len: slen,
@@ -259,7 +259,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
             err_code: 0,
             err_pos: 0,
         },
-        RespToken.Error(off, slen) => RespTokenInfo {
+        RespToken.Error(off, slen) => RespTokenInfo.{
             kind: 2,
             offset: off,
             len: slen,
@@ -268,7 +268,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
             err_code: 0,
             err_pos: 0,
         },
-        RespToken.Integer(v) => RespTokenInfo {
+        RespToken.Integer(v) => RespTokenInfo.{
             kind: 3,
             offset: 0,
             len: 0,
@@ -277,7 +277,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
             err_code: 0,
             err_pos: 0,
         },
-        RespToken.BulkString(off, slen) => RespTokenInfo {
+        RespToken.BulkString(off, slen) => RespTokenInfo.{
             kind: 4,
             offset: off,
             len: slen,
@@ -286,7 +286,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
             err_code: 0,
             err_pos: 0,
         },
-        RespToken.NullBulk => RespTokenInfo {
+        RespToken.NullBulk => RespTokenInfo.{
             kind: 5,
             offset: 0,
             len: 0,
@@ -295,7 +295,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
             err_code: 0,
             err_pos: 0,
         },
-        RespToken.Array(cnt) => RespTokenInfo {
+        RespToken.Array(cnt) => RespTokenInfo.{
             kind: 6,
             offset: 0,
             len: 0,
@@ -304,7 +304,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
             err_code: 0,
             err_pos: 0,
         },
-        RespToken.NullArray => RespTokenInfo {
+        RespToken.NullArray => RespTokenInfo.{
             kind: 7,
             offset: 0,
             len: 0,
@@ -318,7 +318,7 @@ fn token_to_info(tok: RespToken) -> RespTokenInfo {
 
 fn err_to_info(e: ParseErr) -> RespTokenInfo {
     return match e {
-        ParseErr.Incomplete(pos) => RespTokenInfo {
+        ParseErr.Incomplete(pos) => RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -327,7 +327,7 @@ fn err_to_info(e: ParseErr) -> RespTokenInfo {
             err_code: 1,
             err_pos: pos,
         },
-        ParseErr.InvalidPrefix(pos) => RespTokenInfo {
+        ParseErr.InvalidPrefix(pos) => RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -336,7 +336,7 @@ fn err_to_info(e: ParseErr) -> RespTokenInfo {
             err_code: 2,
             err_pos: pos,
         },
-        ParseErr.InvalidLength(pos) => RespTokenInfo {
+        ParseErr.InvalidLength(pos) => RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -345,7 +345,7 @@ fn err_to_info(e: ParseErr) -> RespTokenInfo {
             err_code: 3,
             err_pos: pos,
         },
-        ParseErr.InvalidInteger(pos) => RespTokenInfo {
+        ParseErr.InvalidInteger(pos) => RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -354,7 +354,7 @@ fn err_to_info(e: ParseErr) -> RespTokenInfo {
             err_code: 4,
             err_pos: pos,
         },
-        ParseErr.MissingCrlf(pos) => RespTokenInfo {
+        ParseErr.MissingCrlf(pos) => RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -363,7 +363,7 @@ fn err_to_info(e: ParseErr) -> RespTokenInfo {
             err_code: 5,
             err_pos: pos,
         },
-        ParseErr.NestingTooDeep(pos) => RespTokenInfo {
+        ParseErr.NestingTooDeep(pos) => RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -418,7 +418,7 @@ export "C" fn resp_parser_token_count(inout p: RespParser) -> i64 {
 
 export "C" fn resp_parser_get_token(inout p: RespParser, index: i64) -> RespTokenInfo {
     if index < 0 || index >= p.token_count || index >= 256 {
-        return RespTokenInfo {
+        return RespTokenInfo.{
             kind: 0,
             offset: 0,
             len: 0,
@@ -428,7 +428,7 @@ export "C" fn resp_parser_get_token(inout p: RespParser, index: i64) -> RespToke
             err_pos: index,
         };
     }
-    return RespTokenInfo {
+    return RespTokenInfo.{
         kind: p.tok_kind[index],
         offset: p.tok_offset[index],
         len: p.tok_len[index],

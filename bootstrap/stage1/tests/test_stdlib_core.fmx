@@ -70,7 +70,7 @@ fn strview_from_cstr(s: str) -> StrView using (FFI) {
             n += 1;
         }
     }
-    return StrView { ptr: s, start: 0, len: n };
+    return StrView.{ ptr: s, start: 0, len: n };
 }
 
 fn strview_len(v: StrView) -> i64
@@ -108,7 +108,7 @@ fn strview_try_byte_at(v: StrView, idx: i64) -> i64 ! StdErr using (FFI) {
 fn strview_slice(v: StrView, rel_start: i64, rel_len: i64) -> StrView
     where requires v.start >= 0 && v.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= v.len
 {
-    return StrView { ptr: v.ptr, start: v.start + rel_start, len: rel_len };
+    return StrView.{ ptr: v.ptr, start: v.start + rel_start, len: rel_len };
 }
 
 fn strview_equals(a: StrView, b: StrView) -> bool using (FFI)
@@ -164,7 +164,7 @@ frozen struct RingBuf {
 }
 
 fn ringbuf_new() -> RingBuf {
-    return RingBuf { data: @zeroed(), head: 0, len: 0 };
+    return RingBuf.{ data: @zeroed(), head: 0, len: 0 };
 }
 
 fn ringbuf_is_empty(r: RingBuf) -> bool
@@ -226,7 +226,7 @@ frozen struct IntVec {
 }
 
 fn intvec_new() -> IntVec {
-    return IntVec { data: @zeroed(), len: 0 };
+    return IntVec.{ data: @zeroed(), len: 0 };
 }
 
 fn intvec_len(v: IntVec) -> i64
@@ -305,7 +305,7 @@ fn intmap_slot_state(raw_state: i64) -> SlotState {
 }
 
 fn intmap_new() -> IntMap {
-    return IntMap {
+    return IntMap.{
         keys: @zeroed(),
         values: @zeroed(),
         states: @zeroed(),

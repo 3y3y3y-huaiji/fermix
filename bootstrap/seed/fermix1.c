@@ -2536,12 +2536,12 @@ static const int64_t PROOF_VIOLATED = 2;
                 return p;
             }
         }
-        if (tok_kind(toks, p + 1) == TOK_LBRACE && tok_kind(toks, p + 2) == TOK_IDENT && tok_kind(toks, p + 3) == TOK_COLON && tok_kind(toks, p + 4) != TOK_COLON) {
+        if (tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACE) {
             int64_t type_pos = p;
             fmx_str_push_cstr(out, "(");
             emit_tok_text(toks, src, out, type_pos);
             fmx_str_push_cstr(out, "){ ");
-            p += 2;
+            p += 3;
             bool first_field = true;
             while (tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF) {
                 if ((!first_field)) {

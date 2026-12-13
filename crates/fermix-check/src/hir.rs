@@ -865,6 +865,48 @@ pub enum Expr {
         ty: Type,
         span: Span,
     },
+    /// Scoped `raw(Cap1, ...)` block expression `{ stmts...; [tail] }`.
+    RawBlock {
+        caps: Vec<String>,
+        stmts: Vec<Stmt>,
+        tail: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// Low-level `raw(Mem)` pointer or MMIO intrinsic (E1, E1-bis).
+    MemIntrinsic {
+        kind: MemIntrinsicKind,
+        span: Span,
+    },
+}
+
+/// Low-level raw pointer and volatile MMIO intrinsics requiring `raw(Mem)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemIntrinsicKind {
+    /// `@ptr_of(x)` -> `*T`
+    PtrOf { expr: Box<Expr> },
+    /// `@ptr_mut(inout x)` -> `*var T`
+    PtrMut {
+        expr: Box<Expr>,
+        is_inout: bool,
+    },
+    /// `@int_to_ptr.[*T | *var T | T](addr)` -> `*T` or `*var T`
+    IntToPtr {
+        target_ty: Type,
+        addr: Box<Expr>,
+    },
+    /// `@ptr_to_int(ptr)` -> `usize`
+    PtrToInt { ptr: Box<Expr> },
+    /// `@volatile_read.[T](ptr)` -> `T`
+    VolatileRead {
+        val_ty: Type,
+        ptr: Box<Expr>,
+    },
+    /// `@volatile_write.[T](ptr, value)` -> `unit`
+    VolatileWrite {
+        val_ty: Type,
+        ptr: Box<Expr>,
+        value: Box<Expr>,
+    },
 }
 
 impl Expr {
@@ -894,7 +936,9 @@ impl Expr {
             | Expr::Block { span, .. }
             | Expr::If { span, .. }
             | Expr::Fail { span, .. }
-            | Expr::Cast { span, .. } => span,
+            | Expr::Cast { span, .. }
+            | Expr::RawBlock { span, .. }
+            | Expr::MemIntrinsic { span, .. } => span,
             Expr::Place(p) => &p.span,
         }
     }

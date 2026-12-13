@@ -15,7 +15,7 @@ fn swap(inout a: i32, inout b: i32) {
 }
 
 fn bad() -> i32 {
-    let item: Boxed = Boxed { val: 42 };
+    let item: Boxed = Boxed.{ val: 42 };
     let first: i32 = consume(sink item);
     // Use-after-move: `item` was already moved via `sink` above!
     let second: i32 = consume(sink item);

@@ -12,7 +12,7 @@ resilient struct Account {
 }
 
 export "C" fn money_add(a: Money, b: Money) -> Money {
-    return Money {
+    return Money.{
         cents: a.cents + b.cents,
         currency_code: a.currency_code,
     };
@@ -20,7 +20,7 @@ export "C" fn money_add(a: Money, b: Money) -> Money {
 
 export "C" fn account_deposit(inout acc: Account, amount: Money) -> i64 {
     let cur: Money = acc.balance;
-    let updated: Money = Money {
+    let updated: Money = Money.{
         cents: cur.cents + amount.cents,
         currency_code: cur.currency_code,
     };

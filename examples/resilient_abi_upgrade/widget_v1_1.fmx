@@ -45,7 +45,7 @@ export "C" fn widget_align() -> u64 {
 }
 
 export "C" fn widget_init_into(inout w: Widget, id: i64, score: i64) {
-    w = Widget {
+    w = Widget.{
         id: id,
         score: score,
         weight: DEFAULT_WEIGHT,
@@ -69,7 +69,7 @@ export "C" fn widget_add_score(inout w: Widget, delta: i64) -> i64 {
 
 export "C" fn widget_destroy_in_place(inout w: Widget) using (FFI) {
     let owned: Widget = w;
-    w = Widget {
+    w = Widget.{
         id: 0,
         score: 0,
         weight: 0,

@@ -490,6 +490,20 @@ impl<'a> Formatter<'a> {
     fn needs_space(&self, prev: &TokenKind, curr: &Token, next: Option<&Token>) -> bool {
         let c = &curr.kind;
 
+        // Anonymous struct literal `.{ ... }` needs a leading space unless attached to
+        // a path/generic (`Foo.{`, `Foo.[T].{`) or immediately after an opening delimiter (`(.{`, `[.{`).
+        if matches!(c, TokenKind::Dot)
+            && next.is_some_and(|n| matches!(n.kind, TokenKind::LBrace))
+        {
+            return !matches!(
+                prev,
+                TokenKind::Ident(_)
+                    | TokenKind::RBracket
+                    | TokenKind::LParen
+                    | TokenKind::LBracket
+            );
+        }
+
         // Never space before these punctuation tokens.
         if matches!(
             c,

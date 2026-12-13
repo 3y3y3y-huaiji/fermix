@@ -400,9 +400,9 @@ export "C" fn lz4_compress(src: [i64], src_len: i64, inout dst: [i64], dst_cap: 
         -1
     };
     if ec != 0 {
-        return Lz4Outcome { is_ok: 0, bytes: 0, err_code: ec, err_pos: ep };
+        return Lz4Outcome.{ is_ok: 0, bytes: 0, err_code: ec, err_pos: ep };
     }
-    return Lz4Outcome { is_ok: 1, bytes: written, err_code: 0, err_pos: 0 };
+    return Lz4Outcome.{ is_ok: 1, bytes: written, err_code: 0, err_pos: 0 };
 }
 
 export "C" fn lz4_decompress(src: [i64], src_len: i64, inout dst: [i64], dst_cap: i64) -> Lz4Outcome {
@@ -414,7 +414,7 @@ export "C" fn lz4_decompress(src: [i64], src_len: i64, inout dst: [i64], dst_cap
         -1
     };
     if ec != 0 {
-        return Lz4Outcome { is_ok: 0, bytes: 0, err_code: ec, err_pos: ep };
+        return Lz4Outcome.{ is_ok: 0, bytes: 0, err_code: ec, err_pos: ep };
     }
-    return Lz4Outcome { is_ok: 1, bytes: written, err_code: 0, err_pos: 0 };
+    return Lz4Outcome.{ is_ok: 1, bytes: written, err_code: 0, err_pos: 0 };
 }
