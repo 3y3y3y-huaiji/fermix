@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
 """Verify the Fermix Stage-1 self-hosting fixed-point bootstrap chain.
 
-Chain:
-  1. Stage-0 (`fermix build --std`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage1`
-  2. Stage-1 (`stage1`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`
-  3. System C23 compiler compiles `stage2.c` + `libfermix_std.a` -> `stage2`
-  4. Stage-2 (`stage2`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`
-  5. Assert SHA-256(`stage2.c`) == SHA-256(`stage3.c`) (byte-for-byte fixed point).
+Modes:
+  default:
+    1. Stage-0 (`fermix build --std`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage1`
+    2. Stage-1 (`stage1`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`
+    3. System C23 compiler compiles `stage2.c` + `libfermix_std.a` -> `stage2`
+    4. Stage-2 (`stage2`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`
+    5. Assert SHA-256(`stage2.c`) == SHA-256(`stage3.c`) (byte-for-byte fixed point).
+    6. Compile and execute all Stage-1 feature modules (`types_emit.fmx`, `lowering.fmx`,
+       `checker.fmx`) using `stage2`.
+
+  --from-seed:
+    1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` directly with the C23 compiler
+       (zero Rust required) -> `stage1_seed`.
+    2. `stage1_seed` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`.
+    3. Assert SHA-256(`bootstrap/seed/fermix1.c`) == SHA-256(`stage2.c`).
+    4. Compile and execute all Stage-1 feature modules (`types_emit.fmx`, `lowering.fmx`,
+       `checker.fmx`) using `stage1_seed`.
 """
 
 from __future__ import annotations
@@ -45,6 +56,95 @@ def find_fermix_bin(root: Path) -> Path:
     return target_dir / "debug" / f"fermix{exe}"
 
 
+def verify_stage1_modules(root: Path, compiler: Path, cc: str, exe: str, work: Path) -> None:
+    stage1_dir = root / "bootstrap" / "stage1"
+    std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
+    std_inc = root / "crates" / "fermix-std" / "runtime"
+    modules = ["types_emit", "lowering", "checker"]
+    bins: dict[str, Path] = {}
+
+    for mod in modules:
+        src = stage1_dir / f"{mod}.fmx"
+        out_c = work / f"{mod}.c"
+        out_bin = work / f"{mod}{exe}"
+        subprocess.run([str(compiler), str(src), str(out_c)], cwd=root, check=True)
+        subprocess.run(
+            [
+                cc,
+                "-std=c23",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(out_c),
+                str(std_c),
+                f"-I{std_inc}",
+                "-o",
+                str(out_bin),
+            ],
+            cwd=root,
+            check=True,
+        )
+        bins[mod] = out_bin
+
+    subprocess.run([str(bins["types_emit"])], cwd=root, check=True)
+    subprocess.run([str(bins["lowering"])], cwd=root, check=True)
+
+    for clean_src in ["fermix1.fmx", "types_emit.fmx", "lowering.fmx", "checker.fmx"]:
+        diag = work / f"diag_{clean_src}.txt"
+        subprocess.run([str(bins["checker"]), str(stage1_dir / clean_src), str(diag)], cwd=root, check=True)
+
+    neg_fixture = stage1_dir / "tests" / "test_checker.fmx"
+    neg_diag = work / "diag_test_checker.txt"
+    proc = subprocess.run([str(bins["checker"]), str(neg_fixture), str(neg_diag)], cwd=root)
+    if proc.returncode == 0:
+        raise RuntimeError("Stage-1 checker unexpectedly accepted negative fixture test_checker.fmx")
+    diag_text = neg_diag.read_text(encoding="utf-8")
+    for expected_code in ("E1010", "E2006", "E2007", "E2004", "E1008", "E1002"):
+        if expected_code not in diag_text:
+            raise RuntimeError(f"Stage-1 checker missing expected diagnostic {expected_code}")
+    print("STAGE-1 MODULES VERIFIED (types_emit, lowering, checker self-compiled & passed)")
+
+
+def verify_from_seed(root: Path, src: Path, cc: str, exe: str) -> int:
+    seed = root / "bootstrap" / "seed" / "fermix1.c"
+    std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
+    std_inc = root / "crates" / "fermix-std" / "runtime"
+    if not seed.is_file():
+        print(f"error: missing seed {seed}", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="fermix_seed_boot_") as tmp:
+        work = Path(tmp)
+        stage1 = work / f"stage1_seed{exe}"
+        stage2_c = work / "stage2.c"
+        subprocess.run(
+            [
+                cc,
+                "-std=c23",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(seed),
+                str(std_c),
+                f"-I{std_inc}",
+                "-o",
+                str(stage1),
+            ],
+            cwd=root,
+            check=True,
+        )
+        subprocess.run([str(stage1), str(src), str(stage2_c)], cwd=root, check=True)
+        h_seed = sha256_file(seed)
+        h2 = sha256_file(stage2_c)
+        if h_seed != h2:
+            print(f"SEED FIXED-POINT FAILED:\n  seed:     {h_seed}\n  stage2.c: {h2}", file=sys.stderr)
+            return 1
+        print(f"ZERO-RUST SEED BOOTSTRAP PASSED ({stage2_c.stat().st_size} bytes, SHA-256: {h2})")
+        verify_stage1_modules(root, stage1, cc, exe, work)
+        return 0
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     src = root / "bootstrap" / "stage1" / "fermix1.fmx"
@@ -52,9 +152,12 @@ def main() -> int:
         print(f"error: missing {src}", file=sys.stderr)
         return 1
 
-    fermix = find_fermix_bin(root)
     cc = find_c_compiler()
     exe = ".exe" if os.name == "nt" else ""
+    if "--from-seed" in sys.argv[1:]:
+        return verify_from_seed(root, src, cc, exe)
+
+    fermix = find_fermix_bin(root)
 
     with tempfile.TemporaryDirectory(prefix="fermix_bootstrap_") as tmp:
         work = Path(tmp)
@@ -95,6 +198,7 @@ def main() -> int:
             return 1
 
         print(f"BOOTSTRAP FIXED-POINT PASSED ({stage2_c.stat().st_size} bytes, SHA-256: {h2})")
+        verify_stage1_modules(root, stage2, cc, exe, work)
         return 0
 
 
