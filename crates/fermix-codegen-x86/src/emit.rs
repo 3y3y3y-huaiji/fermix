@@ -396,6 +396,7 @@ impl<'a> EmitCtx<'a> {
                 writeln!(self.text, "    jmp {head_lbl}").unwrap();
                 writeln!(self.text, "{exit_lbl}:").unwrap();
             }
+            Statement::AssumeSliceMinLen { .. } | Statement::AssumeSliceIdxLt { .. } => {}
             Statement::WhereTrap { condition, message } => {
                 self.next_loc();
                 self.needs_trap_helper = true;

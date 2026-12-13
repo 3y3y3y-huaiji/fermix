@@ -295,6 +295,7 @@ struct LoweringCtx<'a> {
     extern_resilient_syms: HashMap<String, ExternResilientSymbols>,
     local_fn_symbols: HashMap<String, String>,
     local_fn_inout_params: HashMap<String, Vec<bool>>,
+    local_fn_export_c_slice_params: HashMap<String, Vec<bool>>,
     extern_fn_symbols: HashMap<(String, String), String>,
     extern_c_fn_inout_params: HashMap<String, Vec<bool>>,
     slice_types: BTreeMap<String, MirType>,
@@ -304,6 +305,9 @@ struct LoweringCtx<'a> {
     slice_len_vars: HashMap<String, String>,
     slice_loop_bounds: HashMap<String, String>,
     known_slice_lens: HashMap<String, usize>,
+    fn_proven_slice_min_lens: HashMap<String, usize>,
+    fn_proven_slice_idx_bounds: HashMap<String, String>,
+    active_slice_idx_bounds: HashMap<String, String>,
 }
 
 impl<'a> LoweringCtx<'a> {
@@ -340,6 +344,7 @@ impl<'a> LoweringCtx<'a> {
 
         let mut local_fn_symbols = HashMap::new();
         let mut local_fn_inout_params = HashMap::new();
+        let mut local_fn_export_c_slice_params = HashMap::new();
         for func in &module.functions {
             let sym = if func.export_c && func.linkage != Linkage::EntryMain {
                 sanitize_c_ident(&func.name)
@@ -381,6 +386,15 @@ impl<'a> LoweringCtx<'a> {
                 func.name.clone(),
                 func.params.iter().map(|p| p.is_inout).collect(),
             );
+            if func.export_c {
+                local_fn_export_c_slice_params.insert(
+                    func.name.clone(),
+                    func.params
+                        .iter()
+                        .map(|p| matches!(p.ty, MirType::Slice(_)))
+                        .collect(),
+                );
+            }
         }
 
         let mut extern_fn_symbols = HashMap::new();
@@ -415,6 +429,7 @@ impl<'a> LoweringCtx<'a> {
             extern_resilient_syms,
             local_fn_symbols,
             local_fn_inout_params,
+            local_fn_export_c_slice_params,
             extern_fn_symbols,
             extern_c_fn_inout_params,
             slice_types: BTreeMap::new(),
@@ -424,6 +439,9 @@ impl<'a> LoweringCtx<'a> {
             slice_len_vars: HashMap::new(),
             slice_loop_bounds: HashMap::new(),
             known_slice_lens: HashMap::new(),
+            fn_proven_slice_min_lens: HashMap::new(),
+            fn_proven_slice_idx_bounds: HashMap::new(),
+            active_slice_idx_bounds: HashMap::new(),
         };
         ctx.collect_compound_types();
         Ok(ctx)
@@ -1439,6 +1457,33 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     .push(self.local_fn_symbols[&func.name].clone());
             }
             writeln!(self.out, "{sig} {{").unwrap();
+            if func.export_c {
+                for p in &func.params {
+                    if let MirType::Slice(elem) = &p.ty {
+                        let c_name = sanitize_c_ident(&p.name);
+                        let slice_ty = slice_c_name(elem);
+                        let elem_c = mir_type_to_c(elem)?;
+                        if p.is_inout {
+                            writeln!(
+                                self.out,
+                                "    {slice_ty} __fmx_slice_{c_name} = {{ .ptr = {c_name}_ptr, .len = {c_name}_len }};"
+                            )
+                            .unwrap();
+                            writeln!(
+                                self.out,
+                                "    {slice_ty} * restrict {c_name} = &__fmx_slice_{c_name};"
+                            )
+                            .unwrap();
+                        } else {
+                            writeln!(
+                                self.out,
+                                "    {slice_ty} {c_name} = {{ .ptr = ({elem_c} *){c_name}_ptr, .len = {c_name}_len }};"
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
             if func.linkage == Linkage::EntryMain && !self.options.test_harness {
                 writeln!(self.out, "    (void)argc;").unwrap();
                 writeln!(self.out, "    (void)argv;").unwrap();
@@ -1584,11 +1629,21 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 }
             }
 
+            let block_slice_bounds = collect_branch_slice_bounds(func, &var_types);
             self.loop_bounds.clear();
             self.slice_loop_bounds.clear();
+            self.fn_proven_slice_min_lens.clear();
+            self.fn_proven_slice_idx_bounds.clear();
             for (bb_idx, bb) in func.blocks.iter().enumerate() {
                 self.slice_len_vars.clear();
                 self.known_slice_lens.clear();
+                self.active_slice_idx_bounds = self.fn_proven_slice_idx_bounds.clone();
+                if let Some(entries) = block_slice_bounds.get(bb.label.as_str()) {
+                    for (idx_var, slice_var) in entries {
+                        self.active_slice_idx_bounds
+                            .insert(idx_var.clone(), slice_var.clone());
+                    }
+                }
                 if referenced_labels.contains(bb.label.as_str()) {
                     writeln!(self.out, "bb_{}:", sanitize_c_ident(&bb.label)).unwrap();
                 }
@@ -1641,7 +1696,16 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
             let mut parts = Vec::with_capacity(func.params.len());
             for p in &func.params {
                 let c_name = sanitize_c_ident(&p.name);
-                if p.is_inout {
+                if func.export_c
+                    && let MirType::Slice(elem) = &p.ty
+                {
+                    let elem_c = mir_type_to_c(elem)?;
+                    if p.is_inout {
+                        parts.push(format!("{elem_c} *{c_name}_ptr, size_t {c_name}_len"));
+                    } else {
+                        parts.push(format!("const {elem_c} *{c_name}_ptr, size_t {c_name}_len"));
+                    }
+                } else if p.is_inout {
                     parts.push(mir_inout_param_decl(&p.ty, &c_name)?);
                 } else {
                     parts.push(mir_var_decl(&p.ty, &c_name)?);
@@ -1663,8 +1727,23 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
             CallTarget::Extern { .. } => None,
             CallTarget::ExternC(name) => self.extern_c_fn_inout_params.get(name).map(Vec::as_slice),
         };
+        let callee_export_c_slice: Option<&[bool]> = match target {
+            CallTarget::Local(name) => self
+                .local_fn_export_c_slice_params
+                .get(name)
+                .map(Vec::as_slice),
+            _ => None,
+        };
         let mut parts = Vec::with_capacity(args.len());
         for (idx, arg) in args.iter().enumerate() {
+            let is_export_c_slice = callee_export_c_slice
+                .and_then(|flags| flags.get(idx).copied())
+                .unwrap_or(false);
+            if is_export_c_slice {
+                let expr = emit_operand(arg, inout_params);
+                parts.push(format!("({expr}).ptr, ({expr}).len"));
+                continue;
+            }
             let expects_inout = callee_inout
                 .and_then(|flags| flags.get(idx).copied())
                 .unwrap_or(false);
@@ -2651,6 +2730,21 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 )
                 .unwrap();
             }
+            Statement::AssumeSliceMinLen { slice, min_len } => {
+                let entry = self
+                    .fn_proven_slice_min_lens
+                    .entry(slice.clone())
+                    .or_insert(0);
+                if *min_len > *entry {
+                    *entry = *min_len;
+                }
+            }
+            Statement::AssumeSliceIdxLt { idx, slice } => {
+                self.fn_proven_slice_idx_bounds
+                    .insert(idx.clone(), slice.clone());
+                self.active_slice_idx_bounds
+                    .insert(idx.clone(), slice.clone());
+            }
             Statement::WhereTrap { condition, message } => {
                 writeln!(
                     self.out,
@@ -3014,6 +3108,13 @@ impl<'a> LoweringCtx<'a> {
         self.slice_len_vars
             .retain(|_, slice_name| slice_name != var);
         self.known_slice_lens.remove(var);
+        self.fn_proven_slice_min_lens.remove(var);
+        self.fn_proven_slice_idx_bounds.remove(var);
+        self.fn_proven_slice_idx_bounds
+            .retain(|_, slice_name| slice_name != var);
+        self.active_slice_idx_bounds.remove(var);
+        self.active_slice_idx_bounds
+            .retain(|_, slice_name| slice_name != var);
     }
 
     fn emit_array_bounds_check(&mut self, pad: &str, idx_expr: &str, index: &Operand, len: usize) {
@@ -3036,14 +3137,28 @@ impl<'a> LoweringCtx<'a> {
         index: &Operand,
     ) {
         if let Operand::Local(slice_name) = slice {
-            if let Operand::Local(idx_name) = index
-                && self.slice_loop_bounds.get(idx_name).map(String::as_str)
+            if let Operand::Local(idx_name) = index {
+                if self.slice_loop_bounds.get(idx_name).map(String::as_str)
                     == Some(slice_name.as_str())
-            {
-                return;
+                {
+                    return;
+                }
+                if self
+                    .active_slice_idx_bounds
+                    .get(idx_name)
+                    .map(String::as_str)
+                    == Some(slice_name.as_str())
+                {
+                    return;
+                }
             }
             if let Some(&known_len) = self.known_slice_lens.get(slice_name)
                 && is_index_statically_in_bounds(index, known_len, &self.loop_bounds)
+            {
+                return;
+            }
+            if let Some(&min_len) = self.fn_proven_slice_min_lens.get(slice_name)
+                && is_index_statically_in_bounds(index, min_len, &self.loop_bounds)
             {
                 return;
             }
@@ -3126,6 +3241,8 @@ fn is_vectorizable_loop_body(body: &[Statement]) -> bool {
         | Statement::CallVoid { .. }
         | Statement::DynCallVoid { .. }
         | Statement::PrintLine { .. }
+        | Statement::AssumeSliceMinLen { .. }
+        | Statement::AssumeSliceIdxLt { .. }
         | Statement::WhereTrap { .. }
         | Statement::ResilientLocalFieldSet { .. }
         | Statement::ResilientExternFieldSet { .. }
@@ -3650,6 +3767,7 @@ fn count_stmt_mentions<'a>(stmt: &'a Statement, counts: &mut HashMap<&'a str, us
         Statement::ResilientDestroy { handle, .. } => {
             count_operand_mentions(handle, counts);
         }
+        Statement::AssumeSliceMinLen { .. } | Statement::AssumeSliceIdxLt { .. } => {}
         Statement::WhereTrap { condition, .. } => {
             count_operand_mentions(condition, counts);
         }
@@ -3796,4 +3914,99 @@ fn abi_type_needs_drop(ty: &AbiType, module: &MirModule, visited: &mut HashSet<S
         AbiType::Array { elem, .. } => abi_type_needs_drop(elem, module, visited),
         _ => false,
     }
+}
+
+fn collect_branch_slice_bounds(
+    func: &MirFunction,
+    var_types: &HashMap<String, MirType>,
+) -> HashMap<String, Vec<(String, String)>> {
+    let mut non_neg_vars: HashSet<String> = HashSet::new();
+    for (name, ty) in var_types {
+        if matches!(
+            ty,
+            MirType::U8 | MirType::U16 | MirType::U32 | MirType::U64 | MirType::Usize
+        ) {
+            non_neg_vars.insert(name.clone());
+        }
+    }
+    let mut param_names: HashSet<&str> = HashSet::new();
+    for p in &func.params {
+        param_names.insert(p.name.as_str());
+    }
+    let mut signed_candidates: HashMap<String, bool> = HashMap::new();
+    for bb in &func.blocks {
+        for stmt in &bb.statements {
+            if let Statement::Assign { dst, rvalue } = stmt {
+                if non_neg_vars.contains(dst) || param_names.contains(dst.as_str()) {
+                    continue;
+                }
+                let ok = match rvalue {
+                    Rvalue::Use(op) => const_int_value(op).is_some_and(|v| v >= 0),
+                    Rvalue::Binary {
+                        op: BinOp::Add,
+                        lhs: Operand::Local(l),
+                        rhs,
+                    } if l == dst => const_int_value(rhs).is_some_and(|v| v >= 0),
+                    _ => false,
+                };
+                let entry = signed_candidates.entry(dst.clone()).or_insert(true);
+                if !ok {
+                    *entry = false;
+                }
+            }
+        }
+    }
+    for (v, ok) in signed_candidates {
+        if ok {
+            non_neg_vars.insert(v);
+        }
+    }
+
+    let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for bb in &func.blocks {
+        let mut len_vars: HashMap<String, String> = HashMap::new();
+        let mut lt_conds: HashMap<String, (String, String)> = HashMap::new();
+        for stmt in &bb.statements {
+            if let Statement::Assign { dst, rvalue } = stmt {
+                match rvalue {
+                    Rvalue::SliceLen(Operand::Local(slice_name)) => {
+                        len_vars.insert(dst.clone(), slice_name.clone());
+                    }
+                    Rvalue::Binary {
+                        op: BinOp::Lt,
+                        lhs: Operand::Local(idx_name),
+                        rhs: Operand::Local(rhs_name),
+                    } => {
+                        if let Some(slice_name) = len_vars.get(rhs_name)
+                            && non_neg_vars.contains(idx_name)
+                        {
+                            lt_conds.insert(dst.clone(), (idx_name.clone(), slice_name.clone()));
+                        }
+                    }
+                    Rvalue::Binary {
+                        op: BinOp::Gt,
+                        lhs: Operand::Local(lhs_name),
+                        rhs: Operand::Local(idx_name),
+                    } => {
+                        if let Some(slice_name) = len_vars.get(lhs_name)
+                            && non_neg_vars.contains(idx_name)
+                        {
+                            lt_conds.insert(dst.clone(), (idx_name.clone(), slice_name.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Terminator::Branch {
+            cond: Operand::Local(cond_var),
+            then_bb,
+            ..
+        } = &bb.terminator
+            && let Some(pair) = lt_conds.get(cond_var)
+        {
+            out.entry(then_bb.clone()).or_default().push(pair.clone());
+        }
+    }
+    out
 }

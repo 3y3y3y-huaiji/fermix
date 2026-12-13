@@ -4957,6 +4957,7 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
             Type::UninitBuf { elem: e2, .. },
         ) => types_compatible(e1, e2),
         (Type::Slice(a), Type::Slice(b)) => types_compatible(a, b),
+        (Type::Slice(a), Type::Array { elem: b, .. }) => types_compatible(a, b),
         (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => {
             l1 == l2 && types_compatible(e1, e2)
         }
