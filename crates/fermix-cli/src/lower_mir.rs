@@ -2673,7 +2673,20 @@ impl<'a> FnLowerer<'a> {
                     });
                     return Ok((m::Operand::Local(dst), ety));
                 }
-                let sname = path.last().map(|s| s.name.clone()).unwrap_or_default();
+                let sname = if let Some(last) = path.last() {
+                    last.name.clone()
+                } else {
+                    match hint {
+                        Some(
+                            m::MirType::FrozenStruct(name) | m::MirType::ResilientHandle(name),
+                        ) => name.clone(),
+                        _ => {
+                            return Err(LowerError {
+                                message: "cannot infer struct type for anonymous struct literal `.{ ... }`; add a type annotation".to_string(),
+                            });
+                        }
+                    }
+                };
                 let mut mfields = Vec::new();
                 for fi in fields {
                     let fhint = self
@@ -3312,6 +3325,180 @@ impl<'a> FnLowerer<'a> {
                     },
                 });
                 Ok((m::Operand::Local(dst), arr_ty))
+            }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if matches!(
+                name.name.as_str(),
+                "ptr_of"
+                    | "ptr_mut"
+                    | "int_to_ptr"
+                    | "ptr_to_int"
+                    | "volatile_read"
+                    | "volatile_write"
+            ) =>
+            {
+                match name.name.as_str() {
+                    "ptr_of" => {
+                        let arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@ptr_of` requires 1 argument".to_string(),
+                        })?;
+                        let (addr_op, addr_ty) = match self.lower_addr_of_place(&arg.expr) {
+                            Ok(res) => res,
+                            Err(_) => {
+                                let (val_op, val_ty) = self.lower_expr(&arg.expr, None)?;
+                                let tmp = self.fresh_tmp(val_ty.clone());
+                                self.cur_stmts.push(m::Statement::Assign {
+                                    dst: tmp.clone(),
+                                    rvalue: m::Rvalue::Use(val_op),
+                                });
+                                let ptr_ty = m::MirType::MutPtr(Box::new(val_ty));
+                                let addr_dst = self.fresh_tmp(ptr_ty.clone());
+                                self.cur_stmts.push(m::Statement::Assign {
+                                    dst: addr_dst.clone(),
+                                    rvalue: m::Rvalue::AddrOfPlace {
+                                        root: tmp,
+                                        fields: Vec::new(),
+                                    },
+                                });
+                                (m::Operand::Local(addr_dst), ptr_ty)
+                            }
+                        };
+                        let target_ty = match (&addr_ty, hint) {
+                            (_, Some(m::MirType::Str)) => m::MirType::Str,
+                            (_, Some(m::MirType::Ptr)) => m::MirType::Ptr,
+                            (m::MirType::MutPtr(inner), _)
+                                if matches!(inner.as_ref(), m::MirType::U8 | m::MirType::I8) =>
+                            {
+                                m::MirType::Str
+                            }
+                            _ => m::MirType::Ptr,
+                        };
+                        let dst = self.fresh_tmp(target_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: addr_op,
+                                target_ty: target_ty.clone(),
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), target_ty))
+                    }
+                    "ptr_mut" => {
+                        let arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@ptr_mut` requires 1 `inout` argument".to_string(),
+                        })?;
+                        let (addr_op, _) = self.lower_addr_of_place(&arg.expr)?;
+                        let target_ty = m::MirType::Ptr;
+                        let dst = self.fresh_tmp(target_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: addr_op,
+                                target_ty: target_ty.clone(),
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), target_ty))
+                    }
+                    "int_to_ptr" => {
+                        let arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@int_to_ptr` requires 1 address argument".to_string(),
+                        })?;
+                        let target_ty = match type_args.first() {
+                            Some(a::TypeArg::Type(t)) => match &t.kind {
+                                a::TypeKind::RawPtr { .. } => lower_mir_type(t, self.catalog)?,
+                                _ => {
+                                    let inner = lower_mir_type(t, self.catalog)?;
+                                    if matches!(inner, m::MirType::U8 | m::MirType::I8) {
+                                        m::MirType::Str
+                                    } else {
+                                        m::MirType::Ptr
+                                    }
+                                }
+                            },
+                            _ => m::MirType::Ptr,
+                        };
+                        let (addr_op, _) = self.lower_expr(&arg.expr, Some(&m::MirType::Usize))?;
+                        let dst = self.fresh_tmp(target_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: addr_op,
+                                target_ty: target_ty.clone(),
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), target_ty))
+                    }
+                    "ptr_to_int" => {
+                        let arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@ptr_to_int` requires 1 pointer argument".to_string(),
+                        })?;
+                        let (ptr_op, _) = self.lower_expr(&arg.expr, None)?;
+                        let dst = self.fresh_tmp(m::MirType::Usize);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: ptr_op,
+                                target_ty: m::MirType::Usize,
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), m::MirType::Usize))
+                    }
+                    "volatile_read" => {
+                        let val_ty = match type_args.first() {
+                            Some(a::TypeArg::Type(t)) => lower_mir_type(t, self.catalog)?,
+                            _ => {
+                                return Err(LowerError {
+                                    message: "`@volatile_read` requires a type argument `.[T]`"
+                                        .to_string(),
+                                });
+                            }
+                        };
+                        let arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@volatile_read` requires 1 pointer argument".to_string(),
+                        })?;
+                        let (ptr_op, _) = self.lower_expr(&arg.expr, None)?;
+                        let dst = self.fresh_tmp(val_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::VolatileRead {
+                                ptr: ptr_op,
+                                val_ty: val_ty.clone(),
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), val_ty))
+                    }
+                    "volatile_write" => {
+                        let val_ty = match type_args.first() {
+                            Some(a::TypeArg::Type(t)) => lower_mir_type(t, self.catalog)?,
+                            _ => {
+                                return Err(LowerError {
+                                    message: "`@volatile_write` requires a type argument `.[T]`"
+                                        .to_string(),
+                                });
+                            }
+                        };
+                        let ptr_arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@volatile_write` requires 2 arguments (ptr, val)"
+                                .to_string(),
+                        })?;
+                        let val_arg = args.get(1).ok_or_else(|| LowerError {
+                            message: "`@volatile_write` requires 2 arguments (ptr, val)"
+                                .to_string(),
+                        })?;
+                        let (ptr_op, _) = self.lower_expr(&ptr_arg.expr, None)?;
+                        let (val_op, _) = self.lower_expr(&val_arg.expr, Some(&val_ty))?;
+                        self.cur_stmts.push(m::Statement::VolatileWrite {
+                            ptr: ptr_op,
+                            val_ty,
+                            value: val_op,
+                        });
+                        Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
+                    }
+                    _ => unreachable!(),
+                }
             }
             a::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty = lower_mir_type(ty, self.catalog)?;

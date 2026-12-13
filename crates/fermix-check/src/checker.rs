@@ -5,8 +5,8 @@
 use crate::diag::{CheckReport, ContractRecord, ContractVerdict, Diagnostic, DiagnosticCode};
 use crate::hir::{
     ArgMode, BinOp, Capability, CmpOp, ContractTerm, EnumDef, Expr, ExtendedModule, FnAbi, FnDef,
-    ImplDef, InterfaceDef, Literal, MatchPattern, Module, ParamMode, Place, Predicate, Stmt,
-    StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
+    ImplDef, InterfaceDef, Literal, MatchPattern, MemIntrinsicKind, Module, ParamMode, Place,
+    Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
 };
 use crate::interval::{AbstractEnv, Interval, substitute_predicate};
 use crate::span::Span;
@@ -520,6 +520,7 @@ impl<'a> Checker<'a> {
             env,
             temp_counter: 0,
             loop_depth: 0,
+            raw_mem_depth: 0,
         };
         self.check_stmts(body, &mut fn_ctx);
 
@@ -1045,6 +1046,7 @@ impl<'a> Checker<'a> {
             env,
             temp_counter: 0,
             loop_depth: 0,
+            raw_mem_depth: 0,
         };
         self.active_subscript = None;
         self.current_decl_order.clear();
@@ -1555,6 +1557,7 @@ impl<'a> Checker<'a> {
                     env: base_env.clone(),
                     temp_counter: ctx.temp_counter,
                     loop_depth: ctx.loop_depth,
+                    raw_mem_depth: ctx.raw_mem_depth,
                 };
                 if let Some(ref pred) = pred_opt {
                     assume_predicate_refined(&mut then_ctx.env, pred);
@@ -1568,6 +1571,7 @@ impl<'a> Checker<'a> {
                     env: base_env,
                     temp_counter: then_ctx.temp_counter,
                     loop_depth: ctx.loop_depth,
+                    raw_mem_depth: ctx.raw_mem_depth,
                 };
                 if let Some(ref pred) = pred_opt
                     && let Some(neg_pred) = negate_predicate(pred)
@@ -1742,6 +1746,7 @@ impl<'a> Checker<'a> {
                     env: body_env,
                     temp_counter: ctx.temp_counter,
                     loop_depth: ctx.loop_depth + 1,
+                    raw_mem_depth: ctx.raw_mem_depth,
                 };
                 self.check_stmts(body, &mut body_ctx);
                 ctx.temp_counter = body_ctx.temp_counter;
@@ -1933,6 +1938,7 @@ impl<'a> Checker<'a> {
                     env: body_env,
                     temp_counter: ctx.temp_counter,
                     loop_depth: ctx.loop_depth + 1,
+                    raw_mem_depth: ctx.raw_mem_depth,
                 };
                 self.check_stmts(body, &mut body_ctx);
                 ctx.temp_counter = body_ctx.temp_counter;
@@ -2182,8 +2188,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                let grants_mem = caps
+                    .iter()
+                    .any(|c| parse_raw_capability_name(c) == Some(Capability::Mem));
+                if grants_mem {
+                    ctx.raw_mem_depth += 1;
+                }
                 for s in body {
                     self.check_stmt(s, ctx);
+                }
+                if grants_mem {
+                    ctx.raw_mem_depth = ctx.raw_mem_depth.saturating_sub(1);
                 }
             }
 
@@ -2549,6 +2564,7 @@ impl<'a> Checker<'a> {
                             env: ctx.env.clone(),
                             temp_counter: ctx.temp_counter,
                             loop_depth: ctx.loop_depth,
+                            raw_mem_depth: ctx.raw_mem_depth,
                         };
                         fb_ctx.vars.insert(
                             err_binding.clone(),
@@ -3319,6 +3335,7 @@ impl<'a> Checker<'a> {
                         env: ctx.env.clone(),
                         temp_counter: ctx.temp_counter,
                         loop_depth: ctx.loop_depth,
+                        raw_mem_depth: ctx.raw_mem_depth,
                     };
 
                     match &arm.pattern {
@@ -3502,6 +3519,7 @@ impl<'a> Checker<'a> {
                     env: ctx.env.clone(),
                     temp_counter: ctx.temp_counter,
                     loop_depth: ctx.loop_depth,
+                    raw_mem_depth: ctx.raw_mem_depth,
                 };
                 self.check_stmts(stmts, &mut block_ctx);
                 let terminates = block_always_terminates(stmts);
@@ -3574,6 +3592,7 @@ impl<'a> Checker<'a> {
                     env: ctx.env.clone(),
                     temp_counter: ctx.temp_counter,
                     loop_depth: ctx.loop_depth,
+                    raw_mem_depth: ctx.raw_mem_depth,
                 };
                 if let Some(ref p) = pred {
                     assume_predicate_refined(&mut then_ctx.env, p);
@@ -3587,6 +3606,7 @@ impl<'a> Checker<'a> {
                         env: ctx.env.clone(),
                         temp_counter: then_ctx.temp_counter,
                         loop_depth: ctx.loop_depth,
+                        raw_mem_depth: ctx.raw_mem_depth,
                     };
                     if let Some(ref p) = pred
                         && let Some(neg_p) = negate_predicate(p)
@@ -3804,6 +3824,38 @@ impl<'a> Checker<'a> {
                 if src_res.ty == Type::Never {
                     return ExprResult::new(Type::Never);
                 }
+                if src_res.ty.is_int() && matches!(ty, Type::RawPtr { .. }) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            span.clone(),
+                            format!(
+                                "cannot cast integer `{}` to raw pointer `{ty}` with `as`",
+                                src_res.ty
+                            ),
+                            "Integer-to-pointer `as` casts are forbidden; use `@int_to_ptr.[*T](addr)` inside a `raw(Mem)` block.",
+                        )
+                        .with_suggestion(format!(
+                            "use `@int_to_ptr.[{ty}](...)` inside `raw(Mem) {{ ... }}`"
+                        )),
+                    );
+                    return ExprResult::new(ty.clone());
+                }
+                if matches!(src_res.ty, Type::RawPtr { .. }) && ty.is_int() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            span.clone(),
+                            format!(
+                                "cannot cast raw pointer `{}` to integer `{ty}` with `as`",
+                                src_res.ty
+                            ),
+                            "Pointer-to-integer `as` casts are forbidden; use `@ptr_to_int(ptr)` inside a `raw(Mem)` block.",
+                        )
+                        .with_suggestion("use `@ptr_to_int(...)` inside `raw(Mem) { ... }`"),
+                    );
+                    return ExprResult::new(ty.clone());
+                }
                 if !src_res.ty.is_primitive_scalar() || !ty.is_primitive_scalar() {
                     self.diagnostics.push(Diagnostic::error(
                         DiagnosticCode::E1006TypeMismatch,
@@ -3833,6 +3885,313 @@ impl<'a> Checker<'a> {
                     Interval::top()
                 };
                 ExprResult::with_interval(ty.clone(), interval)
+            }
+
+            Expr::RawBlock {
+                caps,
+                stmts,
+                tail,
+                span,
+            } => {
+                if caps.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E2006UnscopedRaw,
+                            span.clone(),
+                            "unscoped `raw { ... }` block is forbidden",
+                            "Fermix forbids monolithic `raw` blocks; declare fine-grained raw capabilities such as `raw(Mem)`, `raw(Asm)`, or `raw(FFI)`.",
+                        )
+                        .with_suggestion(
+                            "specify explicit raw capabilities, e.g. `raw(Mem) { ... }`",
+                        ),
+                    );
+                } else {
+                    for raw_cap in caps {
+                        if let Some(canonical) = parse_raw_capability_name(raw_cap) {
+                            let allowed = match canonical {
+                                Capability::Ffi => {
+                                    ctx.func.name == "main"
+                                        || has_ffi_capability(&ctx.func.using)
+                                        || self.is_trusted_std_context(ctx.func)
+                                }
+                                Capability::Mem => has_mem_capability(&ctx.func.using),
+                                Capability::Asm => has_asm_capability(&ctx.func.using),
+                                _ => false,
+                            };
+                            if !allowed {
+                                let cap_name = canonical.as_str();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        DiagnosticCode::E2007MissingRawCapability,
+                                        span.clone(),
+                                        format!(
+                                            "`raw({cap_name})` requires explicit `using({cap_name})` capability in `{}`",
+                                            ctx.func.name
+                                        ),
+                                        format!(
+                                            "Raw capability `{cap_name}` is never granted implicitly; the enclosing function must declare `using({cap_name})`."
+                                        ),
+                                    )
+                                    .with_suggestion(format!(
+                                        "add `using({cap_name})` to the signature of `{}`",
+                                        ctx.func.name
+                                    )),
+                                );
+                            }
+                        } else {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E2006UnscopedRaw,
+                                    span.clone(),
+                                    format!(
+                                        "unknown raw capability `{raw_cap}` in `raw(...)`"
+                                    ),
+                                    "Supported fine-grained raw capabilities are `Mem`, `Asm`, and `FFI`.",
+                                )
+                                .with_suggestion(
+                                    "replace with a supported raw capability: `Mem`, `Asm`, or `FFI`",
+                                ),
+                            );
+                        }
+                    }
+                }
+                let grants_mem = caps
+                    .iter()
+                    .any(|c| parse_raw_capability_name(c) == Some(Capability::Mem));
+                let mut block_ctx = FnContext {
+                    func: ctx.func,
+                    vars: ctx.vars.clone(),
+                    env: ctx.env.clone(),
+                    temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth,
+                    raw_mem_depth: ctx.raw_mem_depth + usize::from(grants_mem),
+                };
+                self.check_stmts(stmts, &mut block_ctx);
+                let terminates = block_always_terminates(stmts);
+                let res = if let Some(tail_expr) = tail {
+                    let tail_res = self.check_expr(tail_expr, &mut block_ctx);
+                    if terminates {
+                        ExprResult::new(Type::Never)
+                    } else {
+                        tail_res
+                    }
+                } else if terminates {
+                    ExprResult::new(Type::Never)
+                } else {
+                    ExprResult::new(Type::Unit)
+                };
+                ctx.temp_counter = block_ctx.temp_counter;
+                for (name, info) in &mut ctx.vars {
+                    if let Some(b_info) = block_ctx.vars.get(name) {
+                        info.ownership = b_info.ownership.clone();
+                        info.buf_state = b_info.buf_state.clone();
+                        info.unhandled_err = b_info.unhandled_err.clone();
+                    }
+                }
+                res
+            }
+
+            Expr::MemIntrinsic { kind, span } => {
+                let intrinsic_name = match kind {
+                    MemIntrinsicKind::PtrOf { .. } => "@ptr_of",
+                    MemIntrinsicKind::PtrMut { .. } => "@ptr_mut",
+                    MemIntrinsicKind::IntToPtr { .. } => "@int_to_ptr",
+                    MemIntrinsicKind::PtrToInt { .. } => "@ptr_to_int",
+                    MemIntrinsicKind::VolatileRead { .. } => "@volatile_read",
+                    MemIntrinsicKind::VolatileWrite { .. } => "@volatile_write",
+                };
+                if ctx.raw_mem_depth == 0 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E2007MissingRawCapability,
+                            span.clone(),
+                            format!(
+                                "`{intrinsic_name}` requires an enclosing `raw(Mem)` block in `{}`",
+                                ctx.func.name
+                            ),
+                            "Low-level pointer and volatile MMIO intrinsics are only permitted inside a `raw(Mem) { ... }` block in a function declaring `using(Mem)`.",
+                        )
+                        .with_suggestion(format!(
+                            "wrap `{intrinsic_name}(...)` in `raw(Mem) {{ ... }}` and declare `using(Mem)` on `{}`",
+                            ctx.func.name
+                        )),
+                    );
+                }
+                match kind {
+                    MemIntrinsicKind::PtrOf { expr } => {
+                        let inner_res = self.check_expr(expr, ctx);
+                        ExprResult::new(Type::RawPtr {
+                            mutable: false,
+                            inner: Box::new(inner_res.ty),
+                        })
+                    }
+                    MemIntrinsicKind::PtrMut { expr, is_inout } => {
+                        if !*is_inout {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E1007CallSignatureMismatch,
+                                    span.clone(),
+                                    "`@ptr_mut` requires `inout` argument mode",
+                                    "Taking a mutable raw pointer requires explicit `inout` exclusivity at the call site.",
+                                )
+                                .with_suggestion("pass the argument as `@ptr_mut(inout x)`"),
+                            );
+                        }
+                        if let Some(place) = extract_place(expr) {
+                            let inner_ty = self.check_place_inout(place, span, ctx);
+                            ExprResult::new(Type::RawPtr {
+                                mutable: true,
+                                inner: Box::new(inner_ty),
+                            })
+                        } else {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E1008ImmutableMutation,
+                                    span.clone(),
+                                    "`@ptr_mut` argument must be a mutable place expression",
+                                    "Temporary rvalues cannot be borrowed `inout` to obtain a `*var T` pointer.",
+                                )
+                                .with_suggestion("bind the value to a `var` variable first"),
+                            );
+                            let inner_res = self.check_expr(expr, ctx);
+                            ExprResult::new(Type::RawPtr {
+                                mutable: true,
+                                inner: Box::new(inner_res.ty),
+                            })
+                        }
+                    }
+                    MemIntrinsicKind::IntToPtr { target_ty, addr } => {
+                        self.validate_type_exists(target_ty, span);
+                        let addr_res = self.check_expr(addr, ctx);
+                        if addr_res.ty != Type::Never && !addr_res.ty.is_int() {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E1006TypeMismatch,
+                                span.clone(),
+                                format!(
+                                    "`@int_to_ptr` expects an integer address, found `{}`",
+                                    addr_res.ty
+                                ),
+                                "Pass an integer address (such as `usize` or `u64`) to `@int_to_ptr`.",
+                            ));
+                        }
+                        let ptr_ty = match target_ty {
+                            Type::RawPtr { .. } => target_ty.clone(),
+                            other => Type::RawPtr {
+                                mutable: false,
+                                inner: Box::new(other.clone()),
+                            },
+                        };
+                        ExprResult::new(ptr_ty)
+                    }
+                    MemIntrinsicKind::PtrToInt { ptr } => {
+                        let ptr_res = self.check_expr(ptr, ctx);
+                        if ptr_res.ty != Type::Never && !matches!(ptr_res.ty, Type::RawPtr { .. }) {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E1006TypeMismatch,
+                                span.clone(),
+                                format!(
+                                    "`@ptr_to_int` expects a raw pointer `*T` or `*var T`, found `{}`",
+                                    ptr_res.ty
+                                ),
+                                "Pass a raw pointer value to `@ptr_to_int`.",
+                            ));
+                        }
+                        ExprResult::with_interval(
+                            Type::Usize,
+                            default_interval_for_type(&Type::Usize),
+                        )
+                    }
+                    MemIntrinsicKind::VolatileRead { val_ty, ptr } => {
+                        self.validate_type_exists(val_ty, span);
+                        let ptr_res = self.check_expr(ptr, ctx);
+                        if ptr_res.ty != Type::Never {
+                            match &ptr_res.ty {
+                                Type::RawPtr { inner, .. } => {
+                                    if !types_compatible(val_ty, inner) {
+                                        self.diagnostics.push(Diagnostic::error(
+                                            DiagnosticCode::E1006TypeMismatch,
+                                            span.clone(),
+                                            format!(
+                                                "`@volatile_read.[{val_ty}]` expected pointer to `{val_ty}`, found `{}`",
+                                                ptr_res.ty
+                                            ),
+                                            "The pointer element type must match the type argument `T` of `@volatile_read.[T]`.",
+                                        ));
+                                    }
+                                }
+                                other => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        DiagnosticCode::E1006TypeMismatch,
+                                        span.clone(),
+                                        format!(
+                                            "`@volatile_read.[{val_ty}]` expects a raw pointer `*{val_ty}` or `*var {val_ty}`, found `{other}`"
+                                        ),
+                                        "Pass a raw pointer to `@volatile_read`.",
+                                    ));
+                                }
+                            }
+                        }
+                        ExprResult::with_interval(val_ty.clone(), default_interval_for_type(val_ty))
+                    }
+                    MemIntrinsicKind::VolatileWrite { val_ty, ptr, value } => {
+                        self.validate_type_exists(val_ty, span);
+                        let ptr_res = self.check_expr(ptr, ctx);
+                        if ptr_res.ty != Type::Never {
+                            match &ptr_res.ty {
+                                Type::RawPtr {
+                                    mutable: true,
+                                    inner,
+                                } => {
+                                    if !types_compatible(val_ty, inner) {
+                                        self.diagnostics.push(Diagnostic::error(
+                                            DiagnosticCode::E1006TypeMismatch,
+                                            span.clone(),
+                                            format!(
+                                                "`@volatile_write.[{val_ty}]` expected `*var {val_ty}`, found `{}`",
+                                                ptr_res.ty
+                                            ),
+                                            "The pointer element type must match the type argument `T` of `@volatile_write.[T]`.",
+                                        ));
+                                    }
+                                }
+                                Type::RawPtr { mutable: false, .. } => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        DiagnosticCode::E1006TypeMismatch,
+                                        span.clone(),
+                                        format!(
+                                            "`@volatile_write.[{val_ty}]` requires a mutable raw pointer `*var {val_ty}`, found `{}`",
+                                            ptr_res.ty
+                                        ),
+                                        "Cannot write through a read-only `*T` raw pointer; use `*var T`.",
+                                    ));
+                                }
+                                other => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        DiagnosticCode::E1006TypeMismatch,
+                                        span.clone(),
+                                        format!(
+                                            "`@volatile_write.[{val_ty}]` expects `*var {val_ty}`, found `{other}`"
+                                        ),
+                                        "Pass a mutable raw pointer `*var T` to `@volatile_write`.",
+                                    ));
+                                }
+                            }
+                        }
+                        let val_res = self.check_expr(value, ctx);
+                        if val_res.ty != Type::Never && !types_compatible(val_ty, &val_res.ty) {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E1006TypeMismatch,
+                                span.clone(),
+                                format!(
+                                    "`@volatile_write.[{val_ty}]` expected value of type `{val_ty}`, found `{}`",
+                                    val_res.ty
+                                ),
+                                "The value written by `@volatile_write.[T]` must have type `T`.",
+                            ));
+                        }
+                        ExprResult::new(Type::Unit)
+                    }
+                }
             }
         }
     }
@@ -4067,15 +4426,28 @@ impl<'a> Checker<'a> {
         }
 
         // 3. Exclusivity / aliasing check across all argument pairs in the same call.
-        let arg_places: Vec<Option<&Place>> = args.iter().map(|a| extract_place(&a.expr)).collect();
+        let arg_places: Vec<(Option<&Place>, ArgMode)> = args
+            .iter()
+            .map(|a| match &a.expr {
+                Expr::MemIntrinsic {
+                    kind: MemIntrinsicKind::PtrMut { expr, .. },
+                    ..
+                } => (extract_place(expr), ArgMode::Inout),
+                _ => (extract_place(&a.expr), a.mode),
+            })
+            .collect();
         for i in 0..args.len() {
-            let Some(p1) = arg_places[i] else { continue };
+            let (Some(p1), m1) = arg_places[i] else {
+                continue;
+            };
             for j in (i + 1)..args.len() {
-                let Some(p2) = arg_places[j] else { continue };
+                let (Some(p2), m2) = arg_places[j] else {
+                    continue;
+                };
                 if !p1.overlaps(p2) {
                     continue;
                 }
-                match (args[i].mode, args[j].mode) {
+                match (m1, m2) {
                     (ArgMode::Inout, ArgMode::Inout) => {
                         self.diagnostics.push(
                             Diagnostic::error(
@@ -4556,6 +4928,7 @@ struct FnContext<'a> {
     env: AbstractEnv,
     temp_counter: usize,
     loop_depth: usize,
+    raw_mem_depth: usize,
 }
 
 fn types_compatible(expected: &Type, actual: &Type) -> bool {
@@ -4907,6 +5280,30 @@ fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
         Expr::Fail { expr, .. } | Expr::Cast { expr, .. } => {
             collect_mutated_vars_expr(expr, out);
         }
+        Expr::RawBlock { stmts, tail, .. } => {
+            collect_mutated_vars(stmts, out);
+            if let Some(t) = tail {
+                collect_mutated_vars_expr(t, out);
+            }
+        }
+        Expr::MemIntrinsic { kind, .. } => match kind {
+            MemIntrinsicKind::PtrOf { expr }
+            | MemIntrinsicKind::IntToPtr { addr: expr, .. }
+            | MemIntrinsicKind::PtrToInt { ptr: expr }
+            | MemIntrinsicKind::VolatileRead { ptr: expr, .. } => {
+                collect_mutated_vars_expr(expr, out);
+            }
+            MemIntrinsicKind::PtrMut { expr, .. } => {
+                if let Some(place) = extract_place(expr) {
+                    out.insert(place.root.clone());
+                }
+                collect_mutated_vars_expr(expr, out);
+            }
+            MemIntrinsicKind::VolatileWrite { ptr, value, .. } => {
+                collect_mutated_vars_expr(ptr, out);
+                collect_mutated_vars_expr(value, out);
+            }
+        },
         Expr::Lit { .. }
         | Expr::Place(_)
         | Expr::Sink { .. }
@@ -5497,6 +5894,38 @@ fn collect_parallel_accesses_expr(
         Expr::Fail { expr, .. } | Expr::Cast { expr, .. } => {
             collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
         }
+        Expr::RawBlock { stmts, tail, .. } => {
+            let mut inner_shadowed = shadowed.clone();
+            collect_parallel_accesses_stmts(stmts, outer_vars, &mut inner_shadowed, out);
+            if let Some(t) = tail {
+                collect_parallel_accesses_expr(t, outer_vars, &inner_shadowed, out);
+            }
+        }
+        Expr::MemIntrinsic { kind, span } => match kind {
+            MemIntrinsicKind::PtrOf { expr }
+            | MemIntrinsicKind::IntToPtr { addr: expr, .. }
+            | MemIntrinsicKind::PtrToInt { ptr: expr }
+            | MemIntrinsicKind::VolatileRead { ptr: expr, .. } => {
+                collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+            }
+            MemIntrinsicKind::PtrMut { expr, .. } => {
+                if let Some(place) = extract_place(expr) {
+                    if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                        out.push(ParallelAccess {
+                            place: place.clone(),
+                            span: span.clone(),
+                            kind: ParallelAccessKind::Inout,
+                        });
+                    }
+                } else {
+                    collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+                }
+            }
+            MemIntrinsicKind::VolatileWrite { ptr, value, .. } => {
+                collect_parallel_accesses_expr(ptr, outer_vars, shadowed, out);
+                collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+            }
+        },
         Expr::Lit { .. } | Expr::UninitBufNew { .. } => {}
     }
 }
@@ -5667,6 +6096,7 @@ impl<'a> Checker<'a> {
                 env: base_env.clone(),
                 temp_counter,
                 loop_depth: 0,
+                raw_mem_depth: ctx.raw_mem_depth,
             };
             self.check_stmts(branch, &mut bctx);
             temp_counter = bctx.temp_counter;

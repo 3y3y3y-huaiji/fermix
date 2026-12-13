@@ -63,7 +63,7 @@ fn ring_is_sane(ring: VarintRing) -> bool {
 }
 
 export "C" fn ring_new() -> VarintRing {
-    return VarintRing {
+    return VarintRing.{
         buf: [0; 64],
         head: 0 as u64,
         tail: 0 as u64,

@@ -12,7 +12,7 @@ impl Drop for Guard {
 
 @must_use
 fn acquire(id: i64) -> Guard {
-    return Guard { id: id };
+    return Guard.{ id: id };
 }
 
 fn consume_early(sink g: Guard) -> i64 {

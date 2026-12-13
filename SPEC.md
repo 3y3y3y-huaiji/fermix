@@ -139,6 +139,14 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - `resilient struct Foo { ... }` — **ABI-resilient layout:** fields may be added or reordered in future minor ABI revisions; cross-module callers access size/offsets/destructors through `"FMX1"` `ValueWitnessTable` symbols. Passing a `resilient struct` by value across `extern "C"` / `export "C"` emits `E4001`.
 - `enum` / `frozen enum` / `resilient enum` — algebraic sum types with dot-qualified variants (`Enum.Variant`, ADR-11) and exhaustive `match` (`E3005`).
 - Raw pointer types use `*T` (read-only raw pointer) and `*var T` (mutable raw pointer, ADR-11), usable only within `raw(Mem)` capability scopes.
+- `&` is strictly the binary bitwise AND operator; raw pointer creation, integer↔pointer conversion, and MMIO volatile memory access are confined to explicit `raw(Mem)` intrinsics (requiring both an enclosing `raw(Mem) { ... }` block and caller `using(Mem)` via `E2007`):
+  - `@ptr_of(x) -> *T`: takes a read-only raw pointer to `x`.
+  - `@ptr_mut(inout x) -> *var T`: takes a mutable raw pointer to a mutable place `x`, enforcing `inout` mutability (`E1008`) and exclusivity (`E1003`).
+  - `@int_to_ptr.[*T](addr) -> *T` / `@int_to_ptr.[*var T](addr) -> *var T` (and shorthand `@int_to_ptr.[T](addr) -> *T`): converts an integer address to a raw pointer.
+  - `@ptr_to_int(p) -> usize`: converts a raw pointer `*T` or `*var T` to a `usize` address.
+  - `@volatile_read.[T](ptr) -> T`: performs a volatile MMIO read of `T` from `*T` or `*var T` (emitted as `(*(volatile <C_T>*)(ptr))`).
+  - `@volatile_write.[T](ptr, val) -> ()`: performs a volatile MMIO write of `val: T` through `*var T` (emitted as `(*(volatile <C_T>*)(ptr) = (val))`).
+- Casting between any integer type and any raw pointer type (`*T` / `*var T`) via `as` is forbidden (`E1006`); use `@int_to_ptr` / `@ptr_to_int` inside `raw(Mem)` instead.
 - `export module pkg.path abi("1.0");` — versioned Fermix ABI module boundary.
 - `export "C" fn ...` / `export abi("1.0") fn ...` — exported symbol linkage (`"C"` = unmangled C ABI; `abi("1.0")` = versioned SHA-256 mangled Fermix ABI).
 - `extern "C" fn ...;` — foreign C ABI declaration (must terminate with `;`, no body).
@@ -166,7 +174,9 @@ ImportDecl     = "import" Ident { "." Ident } [ "." "{" ImportItem { "," ImportI
 ImportItem     = Ident [ "as" Ident ] ;
 
 Item           = { Attribute } [ Visibility ] ItemBody ;
-Attribute      = "@" Ident [ "(" [ Expr { "," Expr } [ "," ] ] ")" ] ;
+Attribute      = "@" Ident [ "(" [ AttributeArg { "," AttributeArg } [ "," ] ] ")" ] ;
+AttributeArg   = Ident | IntLit | StringLit | Expr ;
+(* Covers @repr(C), @align(N), @section(".text.boot"), @interrupt, @packed, @must_use. *)
 Visibility     = "pub" | "export" [ "abi" "(" StringLit ")" | StringLit ] ;
 
 ItemBody       = ExternFnDecl
@@ -290,6 +300,14 @@ ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolo
                         TupleLit, Block, If, While, For, Loop, Match,
                         With, Comptime, Raw, Parallel, Continue, @builtin(args)
 *)
+
+(* Struct literals are strictly LL(2) context-free (no `allow_struct` parser state):
+   named `Foo.{ a: 1 }`, generic `Foo.[T].{ a: 1 }`, and contextually typed `.{ a: 1 }`. *)
+Path           = Ident { "." Ident } ;
+TypeArgs       = "." "[" TypeArg { "," TypeArg } [ "," ] "]" ;
+StructLit      = [ Path [ TypeArgs ] ] "." "{" [ FieldInit { "," FieldInit } [ "," ] ] "}" ;
+FieldInit      = Ident [ ":" Expr ] ;
+BuiltinCall    = "@" Ident [ TypeArgs ] [ "(" [ CallArg { "," CallArg } [ "," ] ] ")" ] ;
 
 RawExpr        = "raw" "(" Ident { "," Ident } [ "," ] ")" Block ;
 ParallelExpr   = "parallel" Block ;

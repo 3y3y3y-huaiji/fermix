@@ -23,7 +23,7 @@ fn main() -> i32 {
     @print("u_after_swap", u);
     @print("v_after_swap", v);
 
-    var p: Pair = Pair { a: 3, b: 5 };
+    var p: Pair = Pair.{ a: 3, b: 5 };
     bump_pair(inout p, 10);
     @print("pair_a", p.a);
     @print("pair_b", p.b);

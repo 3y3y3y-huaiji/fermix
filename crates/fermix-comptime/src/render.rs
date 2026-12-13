@@ -555,7 +555,7 @@ fn write_expr(out: &mut String, expr: &Expr, indent: usize) {
                 out.push_str(&seg.name);
             }
             write_expr_type_args(out, type_args);
-            out.push_str(" { ");
+            out.push_str(".{ ");
             for (i, f) in fields.iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");

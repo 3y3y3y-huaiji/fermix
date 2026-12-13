@@ -784,13 +784,13 @@ impl Parser {
             let start = self.current_span().start;
             if self.eat(&TokenKind::KwStatic).is_some() {
                 if self.eat(&TokenKind::KwRequires).is_some() {
-                    let expr = self.parse_expr_no_struct();
+                    let expr = self.parse_expr();
                     preds.push(WherePredicate::StaticRequires {
                         span: Span::new(start, expr.span.end),
                         expr,
                     });
                 } else if self.eat(&TokenKind::KwEnsures).is_some() {
-                    let expr = self.parse_expr_no_struct();
+                    let expr = self.parse_expr();
                     preds.push(WherePredicate::StaticEnsures {
                         span: Span::new(start, expr.span.end),
                         expr,
@@ -804,19 +804,19 @@ impl Parser {
                     );
                 }
             } else if self.eat(&TokenKind::KwRequires).is_some() {
-                let expr = self.parse_expr_no_struct();
+                let expr = self.parse_expr();
                 preds.push(WherePredicate::Requires {
                     span: Span::new(start, expr.span.end),
                     expr,
                 });
             } else if self.eat(&TokenKind::KwEnsures).is_some() {
-                let expr = self.parse_expr_no_struct();
+                let expr = self.parse_expr();
                 preds.push(WherePredicate::Ensures {
                     span: Span::new(start, expr.span.end),
                     expr,
                 });
             } else if self.eat(&TokenKind::KwInvariant).is_some() {
-                let expr = self.parse_expr_no_struct();
+                let expr = self.parse_expr();
                 preds.push(WherePredicate::Invariant {
                     span: Span::new(start, expr.span.end),
                     expr,
@@ -830,7 +830,7 @@ impl Parser {
                     "expected `requires`, `static requires`, `ensures`, `static ensures`, `invariant`, or type bound `T: Interface` in `where` clause",
                     span,
                 );
-                let _ = self.parse_expr_no_struct();
+                let _ = self.parse_expr();
             }
 
             if self.eat(&TokenKind::Comma).is_none() {
@@ -1558,15 +1558,16 @@ impl Parser {
     // -------------------------------------------------------------------------
 
     fn parse_expr(&mut self) -> Expr {
-        self.parse_expr_bp(0, true)
+        self.parse_expr_bp(0)
     }
 
-    fn parse_expr_no_struct(&mut self) -> Expr {
-        self.parse_expr_bp(0, false)
+    fn at_expr_start(&self) -> bool {
+        starts_expr(self.current_kind())
+            || (self.at(&TokenKind::Dot) && self.peek_kind(1) == Some(&TokenKind::LBrace))
     }
 
-    fn parse_expr_bp(&mut self, min_bp: u8, allow_struct: bool) -> Expr {
-        let mut lhs = self.parse_prefix_expr(allow_struct);
+    fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
+        let mut lhs = self.parse_prefix_expr();
 
         loop {
             // Postfix operators (highest precedence)
@@ -1609,6 +1610,22 @@ impl Parser {
                     continue;
                 }
                 TokenKind::Dot => {
+                    if self.peek_kind(1) == Some(&TokenKind::LBrace)
+                        && let Some((segments, type_args)) = flatten_path_expr(&lhs)
+                    {
+                        self.advance(); // consume '.'
+                        let fields = self.parse_struct_lit_fields();
+                        let span = Span::new(lhs.span.start, self.prev_span().end);
+                        lhs = Expr::new(
+                            ExprKind::StructLit {
+                                path: segments,
+                                type_args,
+                                fields,
+                            },
+                            span,
+                        );
+                        continue;
+                    }
                     self.advance();
                     let field = match self.current_kind().clone() {
                         TokenKind::Ident(name) => {
@@ -1649,6 +1666,24 @@ impl Parser {
                                 method: field,
                                 type_args,
                                 args,
+                            },
+                            span,
+                        );
+                    } else if !type_args.is_empty()
+                        && self.at(&TokenKind::Dot)
+                        && self.peek_kind(1) == Some(&TokenKind::LBrace)
+                        && let Some((mut segments, prev_targs)) = flatten_path_expr(&lhs)
+                        && prev_targs.is_empty()
+                    {
+                        segments.push(field);
+                        self.advance(); // consume '.'
+                        let fields = self.parse_struct_lit_fields();
+                        let span = Span::new(lhs.span.start, self.prev_span().end);
+                        lhs = Expr::new(
+                            ExprKind::StructLit {
+                                path: segments,
+                                type_args,
+                                fields,
                             },
                             span,
                         );
@@ -1703,9 +1738,9 @@ impl Parser {
                     None
                 };
                 let handler = if err_binding.is_some() {
-                    self.parse_expr_bp(0, allow_struct)
+                    self.parse_expr_bp(0)
                 } else {
-                    self.parse_expr_bp(r_bp, allow_struct)
+                    self.parse_expr_bp(r_bp)
                 };
                 let span = lhs.span.merge(handler.span);
                 lhs = Expr::new(
@@ -1726,7 +1761,7 @@ impl Parser {
                     break;
                 }
                 self.advance();
-                let value = self.parse_expr_bp(r_bp, allow_struct);
+                let value = self.parse_expr_bp(r_bp);
                 let span = lhs.span.merge(value.span);
                 lhs = Expr::new(
                     ExprKind::Assign {
@@ -1748,8 +1783,8 @@ impl Parser {
                 let lhs_start = lhs.span.start;
                 let inclusive = self.at(&TokenKind::DotDotEq);
                 let op_span = self.advance().span;
-                let end = if starts_expr(self.current_kind()) {
-                    Some(Box::new(self.parse_expr_bp(l_bp + 1, allow_struct)))
+                let end = if self.at_expr_start() {
+                    Some(Box::new(self.parse_expr_bp(l_bp + 1)))
                 } else {
                     None
                 };
@@ -1771,7 +1806,7 @@ impl Parser {
                     break;
                 }
                 self.advance();
-                let rhs = self.parse_expr_bp(r_bp, allow_struct);
+                let rhs = self.parse_expr_bp(r_bp);
                 let span = lhs.span.merge(rhs.span);
                 lhs = Expr::new(
                     ExprKind::Binary {
@@ -1790,12 +1825,12 @@ impl Parser {
         lhs
     }
 
-    fn parse_prefix_expr(&mut self, allow_struct: bool) -> Expr {
+    fn parse_prefix_expr(&mut self) -> Expr {
         let start = self.current_span().start;
         match self.current_kind().clone() {
             TokenKind::Minus => {
                 self.advance();
-                let expr = self.parse_expr_bp(28, allow_struct);
+                let expr = self.parse_expr_bp(28);
                 let span = Span::new(start, expr.span.end);
                 Expr::new(
                     ExprKind::Unary {
@@ -1807,7 +1842,7 @@ impl Parser {
             }
             TokenKind::Bang => {
                 self.advance();
-                let expr = self.parse_expr_bp(28, allow_struct);
+                let expr = self.parse_expr_bp(28);
                 let span = Span::new(start, expr.span.end);
                 Expr::new(
                     ExprKind::Unary {
@@ -1819,7 +1854,7 @@ impl Parser {
             }
             TokenKind::Tilde => {
                 self.advance();
-                let expr = self.parse_expr_bp(28, allow_struct);
+                let expr = self.parse_expr_bp(28);
                 let span = Span::new(start, expr.span.end);
                 Expr::new(
                     ExprKind::Unary {
@@ -1831,7 +1866,7 @@ impl Parser {
             }
             TokenKind::Star => {
                 self.advance();
-                let expr = self.parse_expr_bp(28, allow_struct);
+                let expr = self.parse_expr_bp(28);
                 let span = Span::new(start, expr.span.end);
                 Expr::new(
                     ExprKind::Unary {
@@ -1866,7 +1901,19 @@ impl Parser {
                 Expr::new(ExprKind::Literal(Literal::Bool(false)), span)
             }
             TokenKind::At => self.parse_builtin_call(),
-            TokenKind::Ident(_) => self.parse_path_or_struct_lit(allow_struct),
+            TokenKind::Dot if self.peek_kind(1) == Some(&TokenKind::LBrace) => {
+                self.advance(); // consume '.'
+                let fields = self.parse_struct_lit_fields();
+                Expr::new(
+                    ExprKind::StructLit {
+                        path: Vec::new(),
+                        type_args: Vec::new(),
+                        fields,
+                    },
+                    Span::new(start, self.prev_span().end),
+                )
+            }
+            TokenKind::Ident(_) => self.parse_path_or_struct_lit(),
             TokenKind::LParen => self.parse_paren_or_tuple(),
             TokenKind::LBracket => self.parse_array_lit(),
             TokenKind::LBrace => {
@@ -1929,8 +1976,8 @@ impl Parser {
             TokenKind::KwParallel => self.parse_parallel_expr(),
             TokenKind::KwReturn => {
                 self.advance();
-                let value = if starts_expr(self.current_kind()) {
-                    Some(Box::new(self.parse_expr_bp(0, allow_struct)))
+                let value = if self.at_expr_start() {
+                    Some(Box::new(self.parse_expr_bp(0)))
                 } else {
                     None
                 };
@@ -1940,7 +1987,7 @@ impl Parser {
             TokenKind::KwYield => {
                 self.advance();
                 let is_inout = self.eat(&TokenKind::KwInout).is_some();
-                let value = self.parse_expr_bp(0, allow_struct);
+                let value = self.parse_expr_bp(0);
                 let end = value.span.end;
                 Expr::new(
                     ExprKind::Yield {
@@ -1952,7 +1999,7 @@ impl Parser {
             }
             TokenKind::KwFail => {
                 self.advance();
-                let error = self.parse_expr_bp(0, allow_struct);
+                let error = self.parse_expr_bp(0);
                 let end = error.span.end;
                 Expr::new(
                     ExprKind::Fail {
@@ -1963,8 +2010,8 @@ impl Parser {
             }
             TokenKind::KwBreak => {
                 self.advance();
-                let value = if starts_expr(self.current_kind()) {
-                    Some(Box::new(self.parse_expr_bp(0, allow_struct)))
+                let value = if self.at_expr_start() {
+                    Some(Box::new(self.parse_expr_bp(0)))
                 } else {
                     None
                 };
@@ -1974,8 +2021,8 @@ impl Parser {
             TokenKind::DotDot | TokenKind::DotDotEq => {
                 let inclusive = self.at(&TokenKind::DotDotEq);
                 let op_span = self.advance().span;
-                let end = if starts_expr(self.current_kind()) {
-                    Some(Box::new(self.parse_expr_bp(5, allow_struct)))
+                let end = if self.at_expr_start() {
+                    Some(Box::new(self.parse_expr_bp(5)))
                 } else {
                     None
                 };
@@ -2029,7 +2076,35 @@ impl Parser {
         )
     }
 
-    fn parse_path_or_struct_lit(&mut self, allow_struct: bool) -> Expr {
+    fn parse_struct_lit_fields(&mut self) -> Vec<FieldInit> {
+        let mut fields = Vec::new();
+        if self.expect(&TokenKind::LBrace, "E0165").is_none() {
+            return fields;
+        }
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let f_start = self.current_span().start;
+            let Some(name) = self.expect_ident("field name") else {
+                break;
+            };
+            let value = if self.eat(&TokenKind::Colon).is_some() {
+                Some(self.parse_expr())
+            } else {
+                None
+            };
+            fields.push(FieldInit {
+                name,
+                value,
+                span: Span::new(f_start, self.prev_span().end),
+            });
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        let _ = self.expect(&TokenKind::RBrace, "E0165");
+        fields
+    }
+
+    fn parse_path_or_struct_lit(&mut self) -> Expr {
         let start = self.current_span().start;
         let mut segments = Vec::new();
         let mut type_args = Vec::new();
@@ -2042,29 +2117,9 @@ impl Parser {
             }
         }
 
-        if allow_struct && self.at(&TokenKind::LBrace) {
-            self.advance();
-            let mut fields = Vec::new();
-            while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                let f_start = self.current_span().start;
-                let Some(name) = self.expect_ident("field name") else {
-                    break;
-                };
-                let value = if self.eat(&TokenKind::Colon).is_some() {
-                    Some(self.parse_expr())
-                } else {
-                    None
-                };
-                fields.push(FieldInit {
-                    name,
-                    value,
-                    span: Span::new(f_start, self.prev_span().end),
-                });
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-            }
-            let _ = self.expect(&TokenKind::RBrace, "E0165");
+        if self.at(&TokenKind::Dot) && self.peek_kind(1) == Some(&TokenKind::LBrace) {
+            self.advance(); // consume '.'
+            let fields = self.parse_struct_lit_fields();
             return Expr::new(
                 ExprKind::StructLit {
                     path: segments,
@@ -2176,7 +2231,7 @@ impl Parser {
 
     fn parse_if_expr(&mut self, is_comptime: bool) -> Expr {
         let start = self.advance().span.start; // 'if'
-        let cond = self.parse_expr_no_struct();
+        let cond = self.parse_expr();
         let then_branch = self.parse_block();
         let else_branch = if self.eat(&TokenKind::KwElse).is_some() {
             if self.at(&TokenKind::KwIf) {
@@ -2202,7 +2257,7 @@ impl Parser {
 
     fn parse_while_expr(&mut self) -> Expr {
         let start = self.advance().span.start; // 'while'
-        let cond = self.parse_expr_no_struct();
+        let cond = self.parse_expr();
         let body = self.parse_block();
         Expr::new(
             ExprKind::While {
@@ -2217,7 +2272,7 @@ impl Parser {
         let start = self.advance().span.start; // 'for'
         let binding = self.parse_pattern();
         let _ = self.expect(&TokenKind::KwIn, "E0169");
-        let iter = self.parse_expr_no_struct();
+        let iter = self.parse_expr();
         let body = self.parse_block();
         Expr::new(
             ExprKind::For {
@@ -2232,14 +2287,14 @@ impl Parser {
 
     fn parse_match_expr(&mut self) -> Expr {
         let start = self.advance().span.start; // 'match'
-        let scrutinee = self.parse_expr_no_struct();
+        let scrutinee = self.parse_expr();
         let mut arms = Vec::new();
         if self.expect(&TokenKind::LBrace, "E0170").is_some() {
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
                 let arm_start = self.current_span().start;
                 let pattern = self.parse_pattern();
                 let guard = if self.eat(&TokenKind::KwIf).is_some() {
-                    Some(self.parse_expr_no_struct())
+                    Some(self.parse_expr())
                 } else {
                     None
                 };
@@ -2497,6 +2552,24 @@ fn token_to_binary_op(kind: &TokenKind) -> Option<(BinaryOp, u8, u8)> {
         TokenKind::Percent => (BinaryOp::Rem, 24, 25),
         _ => return None,
     })
+}
+
+fn flatten_path_expr(expr: &Expr) -> Option<(Vec<Ident>, Vec<TypeArg>)> {
+    match &expr.kind {
+        ExprKind::Path {
+            segments,
+            type_args,
+        } => Some((segments.clone(), type_args.clone())),
+        ExprKind::Field { receiver, field } => {
+            let (mut segs, targs) = flatten_path_expr(receiver)?;
+            if !targs.is_empty() {
+                return None;
+            }
+            segs.push(field.clone());
+            Some((segs, Vec::new()))
+        }
+        _ => None,
+    }
 }
 
 fn starts_expr(kind: &TokenKind) -> bool {

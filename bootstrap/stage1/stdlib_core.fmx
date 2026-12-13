@@ -34,7 +34,7 @@ frozen struct SliceRange {
 pub fn slice_new(start: i64, len: i64) -> SliceRange
     where requires start >= 0 && len >= 0
 {
-    return SliceRange { start: start, len: len };
+    return SliceRange.{ start: start, len: len };
 }
 
 pub fn slice_is_empty(s: SliceRange) -> bool
@@ -58,7 +58,7 @@ pub fn slice_contains(s: SliceRange, idx: i64) -> bool
 pub fn slice_subrange(s: SliceRange, rel_start: i64, rel_len: i64) -> SliceRange
     where requires s.start >= 0 && s.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= s.len
 {
-    return SliceRange {
+    return SliceRange.{
         start: s.start + rel_start,
         len: rel_len,
     };
@@ -76,7 +76,7 @@ frozen struct RingState {
 pub fn ring_new(cap: i64) -> RingState
     where requires cap > 0
 {
-    return RingState {
+    return RingState.{
         head: 0,
         tail: 0,
         count: 0,
@@ -189,7 +189,7 @@ pub frozen struct StrView {
 pub fn strview_new(ptr: str, start: i64, len: i64) -> StrView
     where requires start >= 0 && len >= 0
 {
-    return StrView { ptr: ptr, start: start, len: len };
+    return StrView.{ ptr: ptr, start: start, len: len };
 }
 
 pub fn strview_from_cstr(s: str) -> StrView using (FFI) {
@@ -199,7 +199,7 @@ pub fn strview_from_cstr(s: str) -> StrView using (FFI) {
             n += 1;
         }
     }
-    return StrView { ptr: s, start: 0, len: n };
+    return StrView.{ ptr: s, start: 0, len: n };
 }
 
 pub fn strview_len(v: StrView) -> i64
@@ -237,7 +237,7 @@ pub fn strview_try_byte_at(v: StrView, idx: i64) -> i64 ! StdErr using (FFI) {
 pub fn strview_slice(v: StrView, rel_start: i64, rel_len: i64) -> StrView
     where requires v.start >= 0 && v.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= v.len
 {
-    return StrView {
+    return StrView.{
         ptr: v.ptr,
         start: v.start + rel_start,
         len: rel_len,
@@ -297,7 +297,7 @@ pub frozen struct RingBuf {
 }
 
 pub fn ringbuf_new() -> RingBuf {
-    return RingBuf {
+    return RingBuf.{
         data: @zeroed(),
         head: 0,
         len: 0,
@@ -369,7 +369,7 @@ pub frozen struct IntVec {
 }
 
 pub fn intvec_new() -> IntVec {
-    return IntVec {
+    return IntVec.{
         data: @zeroed(),
         len: 0,
     };
@@ -451,7 +451,7 @@ fn intmap_slot_state(raw_state: i64) -> SlotState {
 }
 
 pub fn intmap_new() -> IntMap {
-    return IntMap {
+    return IntMap.{
         keys: @zeroed(),
         values: @zeroed(),
         states: @zeroed(),

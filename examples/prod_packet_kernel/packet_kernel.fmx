@@ -52,7 +52,7 @@ export "C" fn packet_build_header(version: u32, payload_len: u32, seed: u32) -> 
     where static requires 65536 > 0
 {
     let csum: u32 = packet_fnv_checksum(PACKET_MAGIC, version, payload_len, seed);
-    return PacketHeader {
+    return PacketHeader.{
         magic: PACKET_MAGIC,
         version: version,
         payload_len: payload_len,

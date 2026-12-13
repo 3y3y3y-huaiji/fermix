@@ -158,7 +158,7 @@ import math.{Vec2, add_scaled};
 import util.ops;
 
 pub fn main() -> i32 {
-    let v = Vec2 { x: 1, y: 2 };
+    let v = Vec2.{ x: 1, y: 2 };
     return add_scaled(v.x, v.y) + scale(1, 3);
 }
 "#,
@@ -622,4 +622,36 @@ raw(Mem){return p;}
         "got:\n{formatted}"
     );
     assert!(formatted.contains("raw(Mem) {"), "got:\n{formatted}");
+}
+
+#[test]
+fn formatter_p05_struct_literals_and_unified_attributes() {
+    let messy = r#"
+@repr(C)
+@align(64)
+frozen struct Reg{x:u32,y:u32}
+@section(".text.boot")
+@interrupt
+fn boot()->Reg{
+let a:Reg=Reg.{x:1,y:2};
+let b:Reg=.{x:a.x,y:a.y};
+return .{x:b.x,y:b.y};
+}
+"#;
+    let formatted = format_fermix_source(messy).expect("format P0.5 source");
+    let formatted_again = format_fermix_source(&formatted).expect("re-format P0.5 source");
+    assert_eq!(
+        formatted, formatted_again,
+        "P0.5 formatting must be idempotent"
+    );
+    assert!(formatted.contains("@repr(C)\n"), "got:\n{formatted}");
+    assert!(formatted.contains("@align(64)\n"), "got:\n{formatted}");
+    assert!(
+        formatted.contains("@section(\".text.boot\")\n"),
+        "got:\n{formatted}"
+    );
+    assert!(formatted.contains("@interrupt\n"), "got:\n{formatted}");
+    assert!(formatted.contains("Reg.{"), "got:\n{formatted}");
+    assert!(formatted.contains("= .{"), "got:\n{formatted}");
+    assert!(formatted.contains("return .{"), "got:\n{formatted}");
 }

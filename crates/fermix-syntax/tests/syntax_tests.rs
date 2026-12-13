@@ -174,7 +174,7 @@ pub fn submit_read(
     using(inout ring: IoRing, alloc: Allocator)
     where requires fd >= 0
 {
-    let sqe = SubmissionEntry {
+    let sqe = SubmissionEntry.{
         opcode: 1u8,
         flags: 0u8,
         fd: fd,
@@ -305,7 +305,7 @@ pub interface Transport {
 export abi("1.0") fn init_connection(cfg: ConnectionConfig) -> u64 ! IoError
     where requires cfg.timeout_ms > 0
 {
-    let hdr = PacketHeader {
+    let hdr = PacketHeader.{
         version: 1u16,
         flags: 0u16,
         payload_len: 0u32,
@@ -1275,4 +1275,112 @@ fn cf_catch_interaction() -> i64 {
         panic!("expected Return(Some(Catch(..)))");
     };
     assert!(matches!(rc_val.kind, ExprKind::Catch { .. }));
+}
+
+#[test]
+fn parse_p05_ll2_struct_literals_and_unified_attributes() {
+    let src = r#"
+@repr(C)
+@align(64)
+@packed
+frozen struct Point {
+    x: i64,
+    y: i64,
+}
+
+@section(".text.boot")
+@interrupt
+fn boot_entry() -> i64 {
+    if Point.{ x: 1, y: 2 }.x == 1 {
+        let p: Point = .{ x: 3, y: 4 };
+        return p.x + p.y;
+    }
+    return 0;
+}
+
+fn make_origin() -> Point {
+    return .{ x: 0, y: 0 };
+}
+"#;
+    let res = parse_named("p05_e3_e1bis.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "expected clean parse, got: {}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 3);
+
+    // Check attributes on Point: @repr(C), @align(64), @packed
+    let pt_attrs = &res.module.items[0].attrs;
+    assert_eq!(pt_attrs.len(), 3);
+    assert_eq!(pt_attrs[0].name.name, "repr");
+    assert_eq!(pt_attrs[0].args.len(), 1);
+    assert_eq!(pt_attrs[1].name.name, "align");
+    assert_eq!(pt_attrs[1].args.len(), 1);
+    assert_eq!(pt_attrs[2].name.name, "packed");
+    assert!(pt_attrs[2].args.is_empty());
+
+    // Check attributes on boot_entry: @section(".text.boot"), @interrupt
+    let fn_attrs = &res.module.items[1].attrs;
+    assert_eq!(fn_attrs.len(), 2);
+    assert_eq!(fn_attrs[0].name.name, "section");
+    assert_eq!(fn_attrs[0].args.len(), 1);
+    assert_eq!(fn_attrs[1].name.name, "interrupt");
+    assert!(fn_attrs[1].args.is_empty());
+
+    // Check `if Point.{ x: 1, y: 2 }.x == 1 { ... }` parsed without ambiguity
+    let ItemKind::Fn(boot_fn) = &res.module.items[1].kind else {
+        panic!("expected fn boot_entry");
+    };
+    let StmtKind::Expr { expr: if_expr, .. } = &boot_fn.body.as_ref().unwrap().stmts[0].kind else {
+        panic!("expected if expr");
+    };
+    let ExprKind::If {
+        cond, then_branch, ..
+    } = &if_expr.kind
+    else {
+        panic!("expected If");
+    };
+    let ExprKind::Binary { lhs, .. } = &cond.kind else {
+        panic!("expected Binary cond");
+    };
+    let ExprKind::Field { receiver, field } = &lhs.kind else {
+        panic!("expected Field on StructLit");
+    };
+    assert_eq!(field.name, "x");
+    assert!(matches!(
+        receiver.kind,
+        ExprKind::StructLit { ref path, .. } if path.len() == 1 && path[0].name == "Point"
+    ));
+
+    // Check anonymous `.{ x: 3, y: 4 }` in `let p: Point = .{ ... };`
+    let StmtKind::Let {
+        value: anon_let, ..
+    } = &then_branch.stmts[0].kind
+    else {
+        panic!("expected let p");
+    };
+    assert!(matches!(
+        anon_let.kind,
+        ExprKind::StructLit { ref path, ref fields, .. } if path.is_empty() && fields.len() == 2
+    ));
+
+    // Check anonymous `return .{ x: 0, y: 0 };`
+    let ItemKind::Fn(orig_fn) = &res.module.items[2].kind else {
+        panic!("expected fn make_origin");
+    };
+    let StmtKind::Expr { expr: ret_expr, .. } = &orig_fn.body.as_ref().unwrap().stmts[0].kind
+    else {
+        panic!("expected return stmt");
+    };
+    let ExprKind::Return {
+        value: Some(ret_val),
+    } = &ret_expr.kind
+    else {
+        panic!("expected Return(Some(..))");
+    };
+    assert!(matches!(
+        ret_val.kind,
+        ExprKind::StructLit { ref path, ref fields, .. } if path.is_empty() && fields.len() == 2
+    ));
 }

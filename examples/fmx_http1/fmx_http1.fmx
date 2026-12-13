@@ -498,7 +498,7 @@ fn parse_request_core(buf: [u8], inout req: HttpRequest) -> HttpSummary ! HttpEr
     req.header_spans = collect_header_spans(buf, total_len, rl_end + 2, header_count);
     req.diag_note = format_diag_note(method_code, version_minor, header_count, body_len);
 
-    return HttpSummary {
+    return HttpSummary.{
         method_code: method_code,
         version_minor: version_minor,
         target_start: target_start,

@@ -822,13 +822,13 @@ fn emit_primary_ctx(
                 return p;
             }
         }
-        // Struct literal `TypeName { field: expr, ... }` -> `(TypeName){ .field = expr, ... }`
-        if tok_kind(toks, p + 1) == TOK_LBRACE && tok_kind(toks, p + 2) == TOK_IDENT && tok_kind(toks, p + 3) == TOK_COLON && tok_kind(toks, p + 4) != TOK_COLON {
+        // Struct literal `TypeName.{ field: expr, ... }` -> `(TypeName){ .field = expr, ... }` (LL(2), E3)
+        if tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACE {
             let type_pos: i64 = p;
             fmx_str_push_cstr(out, "(");
             emit_tok_text(toks, src, out, type_pos);
             fmx_str_push_cstr(out, "){ ");
-            p += 2;
+            p += 3;
             var first_field: bool = true;
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
                 if !first_field {

@@ -201,7 +201,7 @@ export "C" fn sha256_finalize(inout st: Sha256State) -> Sha256Digest {
     st.buf[63] = total_bits & 255;
     sha256_compress(inout st);
 
-    return Sha256Digest {
+    return Sha256Digest.{
         h0: st.h[0],
         h1: st.h[1],
         h2: st.h[2],

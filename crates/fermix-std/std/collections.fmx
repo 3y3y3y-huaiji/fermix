@@ -46,7 +46,7 @@ pub struct SafeString {
 
 impl Drop for SafeString {
     fn drop(sink self: SafeString) {
-        var tmp: FermixStr = FermixStr {
+        var tmp: FermixStr = FermixStr.{
             data: self.data,
             len: self.len,
             cap: self.cap,
@@ -59,7 +59,7 @@ impl Drop for SafeString {
 
 pub fn string_new() -> SafeString {
     let raw_s: FermixStr = raw(FFI) { fermix_str_new() };
-    return SafeString {
+    return SafeString.{
         data: raw_s.data,
         len: raw_s.len,
         cap: raw_s.cap,
@@ -68,7 +68,7 @@ pub fn string_new() -> SafeString {
 
 pub fn string_from_cstr(s: str) -> SafeString {
     let raw_s: FermixStr = raw(FFI) { fermix_str_from_cstr(s) };
-    return SafeString {
+    return SafeString.{
         data: raw_s.data,
         len: raw_s.len,
         cap: raw_s.cap,
@@ -76,7 +76,7 @@ pub fn string_from_cstr(s: str) -> SafeString {
 }
 
 pub fn string_push_cstr(inout s: SafeString, suffix: str) {
-    var tmp: FermixStr = FermixStr {
+    var tmp: FermixStr = FermixStr.{
         data: s.data,
         len: s.len,
         cap: s.cap,
@@ -90,7 +90,7 @@ pub fn string_push_cstr(inout s: SafeString, suffix: str) {
 }
 
 pub fn string_push_i64(inout s: SafeString, val: i64) {
-    var tmp: FermixStr = FermixStr {
+    var tmp: FermixStr = FermixStr.{
         data: s.data,
         len: s.len,
         cap: s.cap,
@@ -108,7 +108,7 @@ pub fn string_len(let s: SafeString) -> usize {
 }
 
 pub fn string_as_cstr(let s: SafeString) -> str {
-    var tmp: FermixStr = FermixStr {
+    var tmp: FermixStr = FermixStr.{
         data: s.data,
         len: s.len,
         cap: s.cap,
@@ -129,7 +129,7 @@ pub struct VecI64 {
 
 impl Drop for VecI64 {
     fn drop(sink self: VecI64) {
-        var tmp: FermixVecI64 = FermixVecI64 {
+        var tmp: FermixVecI64 = FermixVecI64.{
             data: self.data,
             len: self.len,
             cap: self.cap,
@@ -142,7 +142,7 @@ impl Drop for VecI64 {
 
 pub fn vec_i64_new() -> VecI64 {
     let raw_v: FermixVecI64 = raw(FFI) { fermix_vec_i64_new() };
-    return VecI64 {
+    return VecI64.{
         data: raw_v.data,
         len: raw_v.len,
         cap: raw_v.cap,
@@ -150,7 +150,7 @@ pub fn vec_i64_new() -> VecI64 {
 }
 
 pub fn vec_i64_push(inout v: VecI64, value: i64) {
-    var tmp: FermixVecI64 = FermixVecI64 {
+    var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
         cap: v.cap,
@@ -164,7 +164,7 @@ pub fn vec_i64_push(inout v: VecI64, value: i64) {
 }
 
 pub fn vec_i64_pop(inout v: VecI64) -> i64 {
-    var tmp: FermixVecI64 = FermixVecI64 {
+    var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
         cap: v.cap,
@@ -177,7 +177,7 @@ pub fn vec_i64_pop(inout v: VecI64) -> i64 {
 }
 
 pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 {
-    var tmp: FermixVecI64 = FermixVecI64 {
+    var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
         cap: v.cap,
@@ -187,7 +187,7 @@ pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 {
 }
 
 pub fn vec_i64_set(inout v: VecI64, index: usize, value: i64) {
-    var tmp: FermixVecI64 = FermixVecI64 {
+    var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
         cap: v.cap,

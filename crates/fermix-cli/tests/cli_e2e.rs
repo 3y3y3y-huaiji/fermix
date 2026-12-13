@@ -806,7 +806,7 @@ impl Drop for Guard {
 }
 
 fn acquire(id: i64) -> Guard {
-    return Guard { id: id };
+    return Guard.{ id: id };
 }
 
 fn consume(sink g: Guard) -> i64 {
@@ -906,11 +906,11 @@ frozen struct Wrapper {
 }
 
 fn acquire(id: i64) -> Guard {
-    return Guard { id: id };
+    return Guard.{ id: id };
 }
 
 fn main() -> i32 {
-    let w: Wrapper = Wrapper {
+    let w: Wrapper = Wrapper.{
         g1: acquire(10),
         g2: acquire(20),
     };
@@ -982,7 +982,7 @@ subscript pick(inout p: Pair, first: bool) -> inout i64 {
 }
 
 fn main() -> i32 {
-    var p: Pair = Pair { a: 1, b: 2 };
+    var p: Pair = Pair.{ a: 1, b: 2 };
     pick(inout p, true) = 99;
     pick(inout p, false) = 77;
     @print("a", p.a);
@@ -1758,7 +1758,7 @@ fn main() -> i32 {
     // 4. inout resilient struct (direct field + nested frozen field).
     var rb_inner: FrozenBucket = @zeroed();
     rb_inner.accepted = 10;
-    var rb: ResilientBucket = ResilientBucket {
+    var rb: ResilientBucket = ResilientBucket.{
         accepted: 10,
         inner: rb_inner,
     };
@@ -1771,8 +1771,8 @@ fn main() -> i32 {
     if rb.accepted != 60 || rb.inner.accepted != 40 { return 5; }
 
     // 6. Nested frozen struct fields (local var & inout).
-    var fo: FrozenOuter = FrozenOuter {
-        inner: FrozenInner { val: 10 },
+    var fo: FrozenOuter = FrozenOuter.{
+        inner: FrozenInner.{ val: 10 },
     };
     let rc3: i64 = apply_nested_frozen_inout(inout fo);
     if rc3 != 0 || fo.inner.val != 54 { return 6; }
@@ -1856,7 +1856,7 @@ fn main() -> i32 {
     let zeros_b: [bool; 4] = [false; 4];
 
     w[63] = 99;
-    let h: Holder = Holder {
+    let h: Holder = Holder.{
         vals: [100, 200, 300],
         flags: [true; 4],
     };
@@ -2359,8 +2359,8 @@ export "C" fn session_init_buffers(inout s: Session) -> unit using (FFI) {
     raw(FFI) {
         let p1: *void = malloc(32);
         let p2: *void = malloc(64);
-        s.name = SafeString { ptr: p1, len: 32 };
-        s.items = VecI64 { data: p2, len: 8 };
+        s.name = SafeString.{ ptr: p1, len: 32 };
+        s.items = VecI64.{ data: p2, len: 8 };
     }
     return;
 }
@@ -2750,7 +2750,7 @@ fn string_from_cstr(s: *u8) -> SafeString using (FFI) {
     raw(FFI) {
         memcpy(buf, s, n + 1);
     }
-    return SafeString { data: buf, len: n, cap: n + 1 };
+    return SafeString.{ data: buf, len: n, cap: n + 1 };
 }
 
 pub resilient struct DiagRecord {
@@ -2930,8 +2930,8 @@ fn status_to_code(s: Status) -> i64 {
 }
 
 export "C" fn test_frozen_enum_field() -> i64 {
-    let r1: FrozenReport = FrozenReport { code: 200, status: Status.Ok };
-    let r2: FrozenReport = FrozenReport { code: 500, status: Status.Err };
+    let r1: FrozenReport = FrozenReport.{ code: 200, status: Status.Ok };
+    let r2: FrozenReport = FrozenReport.{ code: 500, status: Status.Err };
     return r1.code + status_to_code(r1.status) + r2.code + status_to_code(r2.status);
 }
 
@@ -3209,5 +3209,315 @@ fn main() -> i32 {
         combined.contains("E2007") && combined.contains("Asm"),
         "expected E2007 mentioning Asm, got:
 {combined}"
+    );
+}
+
+fn fresh_tmp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "fermix_{tag}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+    dir
+}
+
+#[test]
+fn p05_e3_struct_lit_ll2_and_anonymous_inference_e2e() {
+    let dir = fresh_tmp_dir("p05_e3_struct_lit");
+    let src = dir.join("e3_struct_lit.fmx");
+    std::fs::write(
+        &src,
+        r#"
+frozen struct Point {
+    x: i64,
+    y: i64,
+}
+
+frozen struct Segment {
+    start: Point,
+    end: Point,
+}
+
+fn make_point(a: i64, b: i64) -> Point {
+    return .{ x: a, y: b };
+}
+
+fn sum_point(p: Point) -> i64 {
+    return p.x + p.y;
+}
+
+fn main() -> i32 {
+    let p: Point = .{ x: 10, y: 20 };
+    let seg: Segment = .{
+        start: .{ x: 1, y: 2 },
+        end: make_point(3, 4),
+    };
+    let arg_sum: i64 = sum_point(.{ x: 5, y: 6 });
+    var cond_ok: i64 = 0;
+    if Point.{ x: 7, y: 8 }.x == 7 {
+        cond_ok = 1;
+    }
+    let total: i64 = p.x + p.y + seg.start.x + seg.start.y + seg.end.x + seg.end.y + arg_sum + cond_ok;
+    @print("total", total);
+    return 0;
+}
+"#,
+    )
+    .expect("write e3_struct_lit.fmx");
+
+    let chk = fermix_cmd()
+        .args(["check", src.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", src.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    // 10 + 20 + 1 + 2 + 3 + 4 + (5 + 6) + 1 = 52
+    assert!(
+        stdout.contains("total=52"),
+        "expected total=52, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn p05_e1_e1bis_mem_intrinsics_gcc_asan_ubsan_e2e() {
+    let dir = fresh_tmp_dir("p05_e1_mem_intrinsics");
+    let src = dir.join("mem_intrinsics.fmx");
+    let c_out = dir.join("mem_intrinsics.c");
+    let bin_out = dir.join(if cfg!(windows) {
+        "mem_intrinsics.exe"
+    } else {
+        "mem_intrinsics"
+    });
+    std::fs::write(
+        &src,
+        r#"
+fn exercise_mem() -> i64 using(Mem) {
+    var reg: u32 = 100;
+    let ro_val: u32 = raw(Mem) {
+        let ro_ptr: *u32 = @ptr_of(reg);
+        @volatile_read.[u32](ro_ptr)
+    };
+    let roundtrip_val: u32 = raw(Mem) {
+        let mut_ptr: *var u32 = @ptr_mut(inout reg);
+        let addr: usize = @ptr_to_int(mut_ptr);
+        let rebuilt: *var u32 = @int_to_ptr.[*var u32](addr);
+        @volatile_write.[u32](rebuilt, 777);
+        let rebuilt_ro: *u32 = @int_to_ptr.[u32](addr);
+        @volatile_read.[u32](rebuilt_ro)
+    };
+    return (ro_val as i64) + (roundtrip_val as i64) + (reg as i64);
+}
+
+fn main() -> i32 using(Mem) {
+    let res: i64 = exercise_mem();
+    @print("mem_res", res);
+    return 0;
+}
+"#,
+    )
+    .expect("write mem_intrinsics.fmx");
+
+    // 1. Static check must pass
+    let chk = fermix_cmd()
+        .args(["check", src.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 2. Emit C23 and verify volatile read/write codegen
+    let emit = fermix_cmd()
+        .args(["build", "--emit-c", src.to_str().unwrap()])
+        .output()
+        .expect("run fermix build --emit-c");
+    assert!(
+        emit.status.success(),
+        "emit-c failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&emit.stdout),
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_code = String::from_utf8_lossy(&emit.stdout).to_string();
+    std::fs::write(&c_out, &c_code).expect("write generated C");
+    assert!(
+        c_code.contains("(*(volatile uint32_t*)("),
+        "expected volatile uint32_t read/write in C23 output, got:\n{c_code}"
+    );
+
+    // 3. Compile with C23 compiler (-std=c23 -O2 -Wall -Wextra -Werror + ASan/UBSan on non-Windows) and run
+    let cc = std::env::var("CC").unwrap_or_else(|_| "gcc".to_string());
+    let mut cc_cmd = std::process::Command::new(&cc);
+    cc_cmd.args(["-std=c23", "-O2", "-fwrapv", "-Wall", "-Wextra", "-Werror"]);
+    if !cfg!(windows) {
+        cc_cmd.args(["-fsanitize=address,undefined"]);
+    }
+    cc_cmd.arg(&c_out).arg("-o").arg(&bin_out);
+    let cc_res = cc_cmd.output().expect("invoke C compiler");
+    assert!(
+        cc_res.status.success(),
+        "C23 compile failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&cc_res.stdout),
+        String::from_utf8_lossy(&cc_res.stderr)
+    );
+
+    let run = std::process::Command::new(&bin_out)
+        .output()
+        .expect("run compiled binary");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "binary failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    // 100 + 777 + 777 = 1654
+    assert!(
+        stdout.contains("mem_res=1654"),
+        "expected mem_res=1654, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn p05_e1_e1bis_negative_checker_gates() {
+    let dir = fresh_tmp_dir("p05_e1_negatives");
+
+    // 1. `as` int <-> ptr casts rejected with E1006
+    let cast_file = dir.join("bad_int_ptr_cast.fmx");
+    std::fs::write(
+        &cast_file,
+        r#"
+fn bad_casts(p: *u32, addr: usize) -> i64 using(Mem) {
+    let p2: *u32 = addr as *u32;
+    let a2: usize = p as usize;
+    return (a2 as i64);
+}
+fn main() -> i32 { return 0; }
+"#,
+    )
+    .expect("write bad_int_ptr_cast.fmx");
+    let out = fermix_cmd()
+        .args(["check", cast_file.to_str().unwrap()])
+        .output()
+        .expect("check bad_int_ptr_cast");
+    assert!(!out.status.success(), "int<->ptr as casts must fail");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("E1006") && text.contains("@int_to_ptr") && text.contains("@ptr_to_int"),
+        "expected E1006 with @int_to_ptr/@ptr_to_int hints, got:\n{text}"
+    );
+
+    // 2. All 6 intrinsics called outside raw(Mem) must fail with E2007
+    let cases = [
+        ("ptr_of", "let x: u32 = 1; let p: *u32 = @ptr_of(x);"),
+        (
+            "ptr_mut",
+            "var x: u32 = 1; let p: *var u32 = @ptr_mut(inout x);",
+        ),
+        (
+            "int_to_ptr",
+            "let a: usize = 0; let p: *u32 = @int_to_ptr.[*u32](a);",
+        ),
+        ("ptr_to_int", "let a: usize = @ptr_to_int(p);"),
+        ("volatile_read", "let v: u32 = @volatile_read.[u32](p);"),
+        ("volatile_write", "@volatile_write.[u32](mp, 1);"),
+    ];
+    for (name, stmt) in cases {
+        let f = dir.join(format!("no_raw_{name}.fmx"));
+        std::fs::write(
+            &f,
+            format!(
+                r#"
+fn bad_{name}(p: *u32, mp: *var u32) -> i64 using(Mem) {{
+    {stmt}
+    return 0;
+}}
+fn main() -> i32 {{ return 0; }}
+"#
+            ),
+        )
+        .expect("write no_raw case");
+        let out = fermix_cmd()
+            .args(["check", f.to_str().unwrap()])
+            .output()
+            .expect("check no_raw case");
+        assert!(
+            !out.status.success(),
+            "calling @{name} outside raw(Mem) must fail"
+        );
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("E2007"),
+            "expected E2007 for @{name} outside raw(Mem), got:\n{text}"
+        );
+    }
+
+    // 3. @ptr_mut mutability (E1008) & exclusivity (E1003) + @volatile_write on *T (E1006)
+    let mut_file = dir.join("bad_ptr_mut_and_ro_write.fmx");
+    std::fs::write(
+        &mut_file,
+        r#"
+fn take_two(a: *var u32, b: *var u32) -> i64 { return 0; }
+
+fn bad_mut_checks() -> i64 using(Mem) {
+    let immut: u32 = 1;
+    var x: u32 = 2;
+    return raw(Mem) {
+        let p_bad: *var u32 = @ptr_mut(inout immut);
+        let ro: *u32 = @ptr_of(immut);
+        @volatile_write.[u32](ro, 9);
+        take_two(@ptr_mut(inout x), @ptr_mut(inout x))
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+    )
+    .expect("write bad_ptr_mut_and_ro_write.fmx");
+    let out = fermix_cmd()
+        .args(["check", mut_file.to_str().unwrap()])
+        .output()
+        .expect("check bad_ptr_mut_and_ro_write");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.status.success(), "bad ptr_mut/ro_write must fail");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("E1008") && text.contains("E1003") && text.contains("E1006"),
+        "expected E1008, E1003, and E1006, got:\n{text}"
     );
 }
