@@ -24,6 +24,49 @@ fn match_uses_payload_enum(toks: i64, src: i64, ctx: i64, lbrace_pos: i64) -> bo
     return false;
 }
 
+fn match_uses_bool_pat(toks: i64, src: i64, lbrace_pos: i64) -> bool using (FFI) {
+    if tok_kind(toks, lbrace_pos) != TOK_LBRACE {
+        return false;
+    }
+    let end_p: i64 = skip_balanced(toks, lbrace_pos, TOK_LBRACE, TOK_RBRACE);
+    var p: i64 = lbrace_pos + 1;
+    while p < end_p - 1 && tok_kind(toks, p) != TOK_EOF {
+        while p < end_p - 1 && tok_kind(toks, p) != TOK_EOF {
+            if tok_kind(toks, p) == TOK_EQ && tok_kind(toks, p + 1) == TOK_GT {
+                p += 2;
+                break;
+            }
+            if tok_is_kw(toks, src, p, "true") || tok_is_kw(toks, src, p, "false") {
+                return true;
+            }
+            if tok_kind(toks, p) == TOK_LPAREN {
+                p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+            } else {
+                p += 1;
+            }
+        }
+        if p < end_p - 1 && tok_kind(toks, p) == TOK_LBRACE {
+            p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+        } else {
+            while p < end_p - 1 && tok_kind(toks, p) != TOK_COMMA && tok_kind(toks, p) != TOK_EOF {
+                if tok_kind(toks, p) == TOK_LPAREN {
+                    p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                } else if tok_kind(toks, p) == TOK_LBRACKET {
+                    p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
+                } else if tok_kind(toks, p) == TOK_LBRACE {
+                    p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                } else {
+                    p += 1;
+                }
+            }
+        }
+        if p < end_p - 1 && tok_kind(toks, p) == TOK_COMMA {
+            p += 1;
+        }
+    }
+    return false;
+}
+
 fn emit_return_value_expr(
     toks: i64,
     src: i64,
@@ -105,6 +148,7 @@ fn emit_match_stmt(
     let scrut_buf: i64 = fmx_str_new();
     p = emit_expr_ctx(toks, src, scrut_buf, p, ctx, fc, locals_head, cur_top);
     let is_payload: bool = match_uses_payload_enum(toks, src, ctx, p);
+    let is_bool_match: bool = !is_payload && match_uses_bool_pat(toks, src, p);
 
     if is_payload {
         emit_indent(out, depth);
@@ -115,6 +159,11 @@ fn emit_match_stmt(
         fmx_str_push_cstr(out, ";\n");
         emit_indent(out, depth + 1);
         fmx_str_push_cstr(out, "switch (__fmx_match.tag) {\n");
+    } else if is_bool_match {
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "switch ((int)(");
+        fmx_str_push_handle(out, scrut_buf);
+        fmx_str_push_cstr(out, ")) {\n");
     } else {
         emit_indent(out, depth);
         fmx_str_push_cstr(out, "switch (");

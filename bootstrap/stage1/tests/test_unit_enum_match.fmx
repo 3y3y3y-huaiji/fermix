@@ -1,0 +1,123 @@
+module test_unit_enum_match;
+
+pub enum MotorState {
+    Idle,
+    Armed,
+    Running,
+    Fault,
+}
+
+pub struct MotorController {
+    state: MotorState,
+    rpm: u16,
+    flags: u8,
+}
+
+enum Command {
+    Stop,
+    SetSpeed(u16),
+    Reset(u8),
+}
+
+pub fn motor_state_code(s: MotorState) -> i64 {
+    var code: i64 = 0;
+    match s {
+        MotorState.Idle => { code = 10; }
+        MotorState.Armed => { code = 20; }
+        MotorState.Running => { code = 30; }
+        MotorState.Fault => { code = 99; }
+    }
+    return code;
+}
+
+pub fn controller_power(ctrl: MotorController) -> i64 {
+    var base: i64 = 0;
+    match ctrl.state {
+        MotorState.Idle => { base = 0; }
+        MotorState.Armed => { base = 1; }
+        MotorState.Running => { base = ctrl.rpm as i64; }
+        MotorState.Fault => { base = -1; }
+    }
+    return base;
+}
+
+pub fn bool_to_weight(flag: bool) -> i64 {
+    var w: i64 = 0;
+    match flag {
+        true => { w = 7; }
+        false => { w = 3; }
+    }
+    return w;
+}
+
+pub fn classify_u8(cmd: u8) -> i64 {
+    var out: i64 = 0;
+    match cmd {
+        0 => { out = 100; }
+        1 => { out = 200; }
+        _ => { out = 999; }
+    }
+    return out;
+}
+
+pub fn classify_i64(code: i64) -> i64 {
+    var out: i64 = 0;
+    match code {
+        0 => { out = 0; }
+        1 => { out = 10; }
+        2 => { out = 20; }
+        _ => { out = -1; }
+    }
+    return out;
+}
+
+fn eval_command(cmd: Command) -> i64 {
+    var out: i64 = 0;
+    match cmd {
+        Command.Stop => { out = 0; }
+        Command.SetSpeed(v) => { out = v as i64; }
+        Command.Reset(code) => { out = (code as i64) + 1000; }
+    }
+    return out;
+}
+
+fn main() -> i32 {
+    if motor_state_code(MotorState.Idle) != 10 { return 1; }
+    if motor_state_code(MotorState.Armed) != 20 { return 2; }
+    if motor_state_code(MotorState.Running) != 30 { return 3; }
+    if motor_state_code(MotorState.Fault) != 99 { return 4; }
+
+    let c1: MotorController = MotorController.{
+        state: MotorState.Running,
+        rpm: 1500,
+        flags: 1,
+    };
+    if controller_power(c1) != 1500 { return 5; }
+
+    let c2: MotorController = MotorController.{
+        state: MotorState.Fault,
+        rpm: 0,
+        flags: 0,
+    };
+    if controller_power(c2) != -1 { return 6; }
+
+    if bool_to_weight(true) != 7 { return 7; }
+    if bool_to_weight(false) != 3 { return 8; }
+
+    let u0: u8 = 0;
+    let u1: u8 = 1;
+    let u9: u8 = 9;
+    if classify_u8(u0) != 100 { return 9; }
+    if classify_u8(u1) != 200 { return 10; }
+    if classify_u8(u9) != 999 { return 11; }
+
+    if classify_i64(0) != 0 { return 12; }
+    if classify_i64(2) != 20 { return 13; }
+    if classify_i64(42) != -1 { return 14; }
+
+    if eval_command(Command.Stop) != 0 { return 15; }
+    if eval_command(Command.SetSpeed(2400)) != 2400 { return 16; }
+    if eval_command(Command.Reset(7)) != 1007 { return 17; }
+
+    return 0;
+}

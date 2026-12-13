@@ -3654,72 +3654,150 @@ impl<'a> FnLowerer<'a> {
         hint: Option<&m::MirType>,
     ) -> Result<(m::Operand, m::MirType), LowerError> {
         let (scrut_op, scrut_ty) = self.lower_expr(scrutinee, None)?;
-        let enum_name = match scrut_ty {
-            m::MirType::Enum(en) => en,
-            other => {
-                return Err(LowerError {
-                    message: format!("`match` scrutinee must be an enum, found `{other:?}`"),
-                });
-            }
+        let is_scalar_switch = matches!(
+            scrut_ty,
+            m::MirType::Bool
+                | m::MirType::I8
+                | m::MirType::I16
+                | m::MirType::I32
+                | m::MirType::I64
+                | m::MirType::U8
+                | m::MirType::U16
+                | m::MirType::U32
+                | m::MirType::U64
+                | m::MirType::Usize
+        );
+
+        let (enum_name_opt, edef_opt) = if is_scalar_switch {
+            (None, None)
+        } else {
+            let enum_name = match scrut_ty {
+                m::MirType::Enum(en) => en,
+                other => {
+                    return Err(LowerError {
+                        message: format!(
+                            "`match` scrutinee must be an enum, bool, or integer, found `{other:?}`"
+                        ),
+                    });
+                }
+            };
+            let edef = self
+                .enum_defs
+                .get(&enum_name)
+                .cloned()
+                .ok_or_else(|| LowerError {
+                    message: format!("unknown enum `{enum_name}` in `match`"),
+                })?;
+            (Some(enum_name), Some(edef))
         };
-        let edef = self
-            .enum_defs
-            .get(&enum_name)
-            .cloned()
-            .ok_or_else(|| LowerError {
-                message: format!("unknown enum `{enum_name}` in `match`"),
-            })?;
 
         let join_bb = self.fresh_bb("match_join");
         let res_dst = format!("_m{}", self.next_tmp);
         self.next_tmp += 1;
 
         let mut arm_bbs = Vec::with_capacity(arms.len());
-        let mut cases: Vec<(u32, String)> = Vec::new();
+        let mut tag_cases: Vec<(u32, String)> = Vec::new();
+        let mut int_cases: Vec<(i64, String)> = Vec::new();
         let mut default_bb: Option<String> = None;
 
-        for arm in arms {
-            let bb = self.fresh_bb("match_arm");
-            match &arm.pattern.kind {
-                a::PatternKind::Wildcard => {
-                    default_bb = Some(bb.clone());
-                }
-                a::PatternKind::Variant { path, .. } => {
-                    let vname = path.last().map(|s| s.name.as_str()).unwrap_or("");
-                    let vdef = edef
-                        .variants
-                        .iter()
-                        .find(|v| v.name == vname)
-                        .ok_or_else(|| LowerError {
-                            message: format!("enum `{enum_name}` has no variant `{vname}`"),
-                        })?;
-                    cases.push((vdef.tag, bb.clone()));
-                }
-                a::PatternKind::Ident(id) => {
-                    if let Some(vdef) = edef.variants.iter().find(|v| v.name == id.name) {
-                        cases.push((vdef.tag, bb.clone()));
-                    } else {
+        if let Some(edef) = edef_opt.as_ref() {
+            let enum_name = enum_name_opt.as_deref().unwrap_or("");
+            for arm in arms {
+                let bb = self.fresh_bb("match_arm");
+                match &arm.pattern.kind {
+                    a::PatternKind::Wildcard => {
+                        default_bb = Some(bb.clone());
+                    }
+                    a::PatternKind::Variant { path, .. } => {
+                        let vname = path.last().map(|s| s.name.as_str()).unwrap_or("");
+                        let vdef = edef
+                            .variants
+                            .iter()
+                            .find(|v| v.name == vname)
+                            .ok_or_else(|| LowerError {
+                                message: format!("enum `{enum_name}` has no variant `{vname}`"),
+                            })?;
+                        tag_cases.push((vdef.tag, bb.clone()));
+                    }
+                    a::PatternKind::Ident(id) => {
+                        if let Some(vdef) = edef.variants.iter().find(|v| v.name == id.name) {
+                            tag_cases.push((vdef.tag, bb.clone()));
+                        } else {
+                            default_bb = Some(bb.clone());
+                        }
+                    }
+                    _ => {
                         default_bb = Some(bb.clone());
                     }
                 }
-                _ => {
-                    default_bb = Some(bb.clone());
+                arm_bbs.push(bb);
+            }
+        } else {
+            fn collect_scalar_pat(
+                pat: &a::Pattern,
+                bb: &str,
+                int_cases: &mut Vec<(i64, String)>,
+                default_bb: &mut Option<String>,
+            ) {
+                match &pat.kind {
+                    a::PatternKind::Wildcard => {
+                        *default_bb = Some(bb.to_string());
+                    }
+                    a::PatternKind::Ident(id) if id.name == "_" => {
+                        *default_bb = Some(bb.to_string());
+                    }
+                    a::PatternKind::Literal(a::Literal::Bool(b)) => {
+                        int_cases.push((if *b { 1 } else { 0 }, bb.to_string()));
+                    }
+                    a::PatternKind::Literal(a::Literal::Int(raw)) => {
+                        let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
+                        let val = if let Some(hex) =
+                            cleaned.strip_prefix("0x").or_else(|| cleaned.strip_prefix("0X"))
+                        {
+                            i64::from_str_radix(hex, 16).unwrap_or(0)
+                        } else if let Some(bin) =
+                            cleaned.strip_prefix("0b").or_else(|| cleaned.strip_prefix("0B"))
+                        {
+                            i64::from_str_radix(bin, 2).unwrap_or(0)
+                        } else {
+                            cleaned.parse::<i64>().unwrap_or(0)
+                        };
+                        int_cases.push((val, bb.to_string()));
+                    }
+                    a::PatternKind::Or(alts) => {
+                        for alt in alts {
+                            collect_scalar_pat(alt, bb, int_cases, default_bb);
+                        }
+                    }
+                    _ => {
+                        *default_bb = Some(bb.to_string());
+                    }
                 }
             }
-            arm_bbs.push(bb);
+            for arm in arms {
+                let bb = self.fresh_bb("match_arm");
+                collect_scalar_pat(&arm.pattern, &bb, &mut int_cases, &mut default_bb);
+                arm_bbs.push(bb);
+            }
         }
 
         let need_trap = default_bb.is_none();
         let switch_default = default_bb.unwrap_or_else(|| self.fresh_bb("match_unreachable"));
         let first_next = arm_bbs.first().cloned().unwrap_or_else(|| join_bb.clone());
-        self.finish_block(
+        let term = if edef_opt.is_some() {
             m::Terminator::SwitchTag {
                 scrutinee: scrut_op.clone(),
-                cases,
+                cases: tag_cases,
                 default_bb: switch_default.clone(),
-            },
-            first_next,
-        );
+            }
+        } else {
+            m::Terminator::SwitchInt {
+                scrutinee: scrut_op.clone(),
+                cases: int_cases,
+                default_bb: switch_default.clone(),
+            }
+        };
+        self.finish_block(term, first_next);
 
         let mut inferred_res_ty: Option<m::MirType> = hint.cloned();
 
@@ -3729,7 +3807,9 @@ impl<'a> FnLowerer<'a> {
             let saved_aliases = self.local_aliases.clone();
 
             // Extract payload bindings for variant patterns.
-            if let a::PatternKind::Variant { path, args } = &arm.pattern.kind {
+            if let (Some(edef), a::PatternKind::Variant { path, args }) =
+                (edef_opt.as_ref(), &arm.pattern.kind)
+            {
                 let vname = path.last().map(|s| s.name.as_str()).unwrap_or("");
                 if let Some(vdef) = edef.variants.iter().find(|v| v.name == vname) {
                     for (pidx, pat) in args.iter().enumerate() {
@@ -3777,7 +3857,8 @@ impl<'a> FnLowerer<'a> {
                 label: switch_default,
                 statements: Vec::new(),
                 terminator: m::Terminator::Trap(format!(
-                    "non-exhaustive match on enum `{enum_name}`"
+                    "non-exhaustive match on `{}`",
+                    enum_name_opt.as_deref().unwrap_or("scalar")
                 )),
             });
         }
