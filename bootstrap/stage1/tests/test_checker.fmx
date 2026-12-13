@@ -1,0 +1,135 @@
+module test_checker;
+
+// Test fixture for Stage-1 semantic checker (`bootstrap/stage1/checker.fmx`).
+// Contains both valid functions (0 diagnostics expected) and intentionally
+// invalid functions covering E1010, E2006, E2007, E2004, E1008, and E1002.
+
+extern "C" fn c_ping(x: i64) -> i64;
+
+fn swap_i64(inout a: i64, inout b: i64) {
+    let tmp: i64 = a;
+    a = b;
+    b = tmp;
+}
+
+// ---- Valid functions (must produce 0 diagnostics) ----
+fn ok_loops_and_mvs() -> i64 {
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < 10 {
+        if i == 3 {
+            i += 1;
+            continue;
+        }
+        if i == 7 {
+            break;
+        }
+        total += i;
+        i += 1;
+    }
+    for k in 0..4 {
+        if k == 2 {
+            continue;
+        }
+        total += k;
+    }
+    var a: i64 = 1;
+    var b: i64 = 2;
+    swap_i64(inout a, inout b);
+    {
+        let a: i64 = 99;
+        total += a;
+    }
+    // Outer `var a` is still mutable after inner `let a` scope exits
+    a -= 1;
+    return total + a + b;
+}
+
+fn ok_capabilities() -> i64 using (FFI, RawMem, Asm) {
+    unsafe(RawMem) {
+        let r: i64 = 1;
+        r;
+    }
+    unsafe(Asm) {
+        let a: i64 = 2;
+        a;
+    }
+    unsafe(FFI) {
+        c_ping(42);
+    }
+    return c_ping(7);
+}
+
+// ---- Invalid functions (must trigger exact diagnostic codes) ----
+
+// E1010: break & continue outside any enclosing loop
+fn bad_loop_control() {
+    break;
+    continue;
+}
+
+// E2006: bare unscoped unsafe + unknown raw capability + empty unsafe()
+fn bad_unscoped_unsafe() {
+    unsafe {
+        let x: i64 = 1;
+        x;
+    }
+    unsafe(Quantum) {
+        let y: i64 = 2;
+        y;
+    }
+    unsafe() {
+        let z: i64 = 3;
+        z;
+    }
+}
+
+// E2007: missing RawMem, Asm, and FFI capabilities on non-main function
+fn bad_missing_raw_caps() {
+    unsafe(RawMem) {
+        let a: i64 = 1;
+        a;
+    }
+    unsafe(Asm) {
+        let b: i64 = 2;
+        b;
+    }
+    unsafe(FFI) {
+        let c: i64 = 3;
+        c;
+    }
+}
+
+// E2004: calling extern "C" without `using (FFI)` in non-main function
+fn bad_ffi_caller() -> i64 {
+    return c_ping(1);
+}
+
+// E1008 & E1002: mutating immutable `let` binding and duplicate `inout` aliasing
+fn bad_mvs_and_aliasing() {
+    let immut: i64 = 10;
+    immut = 20;
+    immut += 5;
+    immut -= 1;
+
+    var x: i64 = 1;
+    swap_i64(inout x, inout x);
+    swap_i64(inout immut, inout x);
+}
+
+// `main` has implicit FFI, but NEVER implicit RawMem or Asm (E2007)
+fn main() -> i32 {
+    c_ping(0);
+    unsafe(FFI) {
+        c_ping(1);
+    }
+    unsafe(RawMem) {
+        let r: i64 = 1;
+        r;
+    }
+    unsafe(Asm) {
+        let a: i64 = 2;
+        a;
+    }
+    return 0;
+}
