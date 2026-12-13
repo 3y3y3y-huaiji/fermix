@@ -548,10 +548,8 @@ impl<'a> Formatter<'a> {
         if matches!(c, TokenKind::LBracket) {
             return !matches!(
                 prev,
-                TokenKind::Ident(_)
-                    | TokenKind::RParen
-                    | TokenKind::RBracket
-                );
+                TokenKind::Ident(_) | TokenKind::RParen | TokenKind::RBracket
+            );
         }
 
         // Unary `-`, `*`, `!`: no space after them when in unary/prefix position.

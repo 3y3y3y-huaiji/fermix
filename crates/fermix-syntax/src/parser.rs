@@ -1223,8 +1223,7 @@ impl Parser {
         let mut segments = Vec::new();
         if let Some(first) = self.expect_ident("type name") {
             segments.push(first);
-            while self.eat(&TokenKind::Dot).is_some()
-            {
+            while self.eat(&TokenKind::Dot).is_some() {
                 if let Some(seg) = self.expect_ident("type path segment") {
                     segments.push(seg);
                 } else {

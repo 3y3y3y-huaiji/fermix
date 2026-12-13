@@ -3058,18 +3058,16 @@ impl<'a> Checker<'a> {
                 };
 
                 if payload.len() != vdef.payload.len() {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            DiagnosticCode::E1007CallSignatureMismatch,
-                            span.clone(),
-                            format!(
-                                "variant `{enum_name}.{variant}` expects {} payload value(s), found {}",
-                                vdef.payload.len(),
-                                payload.len()
-                            ),
-                            "Enum variant construction arity must match the variant declaration.",
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1007CallSignatureMismatch,
+                        span.clone(),
+                        format!(
+                            "variant `{enum_name}.{variant}` expects {} payload value(s), found {}",
+                            vdef.payload.len(),
+                            payload.len()
                         ),
-                    );
+                        "Enum variant construction arity must match the variant declaration.",
+                    ));
                 }
 
                 for (idx, pexpr) in payload.iter().enumerate() {

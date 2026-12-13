@@ -592,17 +592,34 @@ raw(Mem){return p;}
 "#;
     let formatted = format_fermix_source(messy).expect("format ADR-11 source");
     let formatted_again = format_fermix_source(&formatted).expect("re-format ADR-11 source");
-    assert_eq!(formatted, formatted_again, "ADR-11 formatting must be idempotent");
+    assert_eq!(
+        formatted, formatted_again,
+        "ADR-11 formatting must be idempotent"
+    );
 
-    assert!(formatted.contains("p: *u8, q: *var u8"), "got:\n{formatted}");
-    assert!(formatted.contains("-> *u8"), "got:\n{formatted}");
     assert!(
-        formatted.contains("where requires x > 0, static requires (x + 1) > 0, requires (x > 0) && (x < 10)"),
+        formatted.contains("p: *u8, q: *var u8"),
         "got:\n{formatted}"
     );
-    assert!(formatted.contains("Color.Rgb(1, 2, 3);"), "got:\n{formatted}");
+    assert!(formatted.contains("-> *u8"), "got:\n{formatted}");
+    assert!(
+        formatted.contains(
+            "where requires x > 0, static requires (x + 1) > 0, requires (x > 0) && (x < 10)"
+        ),
+        "got:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("Color.Rgb(1, 2, 3);"),
+        "got:\n{formatted}"
+    );
     assert!(formatted.contains("id.[i32](x);"), "got:\n{formatted}");
-    assert!(formatted.contains("fallible() catch e => e + 1;"), "got:\n{formatted}");
-    assert!(formatted.contains("fallible() catch 0;"), "got:\n{formatted}");
+    assert!(
+        formatted.contains("fallible() catch e => e + 1;"),
+        "got:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("fallible() catch 0;"),
+        "got:\n{formatted}"
+    );
     assert!(formatted.contains("raw(Mem) {"), "got:\n{formatted}");
 }

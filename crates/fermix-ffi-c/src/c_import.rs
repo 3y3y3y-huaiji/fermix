@@ -1348,9 +1348,7 @@ impl<'a> CParser<'a> {
                 self.module.diagnostics.push(FfiDiagnostic::warning(
                     param_tok.line,
                     param_tok.col,
-                    format!(
-                        "function pointer parameter `{name}` in `{fn_name}` mapped to `*u8`"
-                    ),
+                    format!("function pointer parameter `{name}` in `{fn_name}` mapped to `*u8`"),
                 ));
                 params.push(CParamDecl {
                     name,
