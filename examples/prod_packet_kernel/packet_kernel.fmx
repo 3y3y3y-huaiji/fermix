@@ -1,0 +1,113 @@
+module packet_kernel;
+
+// Zero-dependency binary packet header kernel compiled to ISO C23.
+// Pure library module: no `main()`, no `fermix_std.c` runtime required.
+
+const PACKET_MAGIC: u32 = 1179473969;     // 0x464D5831 ("FMX1")
+const MAX_PAYLOAD_LEN: u32 = 65536;
+const FNV_OFFSET_BASIS: u32 = 2166136261; // 0x811C9DC5
+const FNV_PRIME: u32 = 16777619;          // 0x01000193
+
+pub frozen struct PacketHeader {
+    pub magic: u32,
+    pub version: u32,
+    pub payload_len: u32,
+    pub checksum: u32,
+}
+
+pub enum PacketStatus {
+    Ok,
+    BadMagic,
+    BadVersion,
+    BadChecksum,
+    PayloadTooLarge,
+}
+
+export "C" fn packet_fnv_checksum(magic: u32, version: u32, payload_len: u32, seed: u32) -> u32
+    where static requires(16777619 > 0)
+{
+    var h: u32 = FNV_OFFSET_BASIS + seed;
+    var round: u32 = 0;
+    while round < 4 {
+        var lane: u32 = 0;
+        if round == 0 {
+            lane = magic;
+        } else if round == 1 {
+            lane = version;
+        } else if round == 2 {
+            lane = payload_len;
+        } else {
+            lane = seed;
+        }
+        h = (h + lane + 1) * FNV_PRIME;
+        round += 1;
+    }
+    for step in 0..2 {
+        h = (h + magic + version + payload_len + 1) * FNV_PRIME;
+    }
+    return h;
+}
+
+export "C" fn packet_build_header(version: u32, payload_len: u32, seed: u32) -> PacketHeader
+    where static requires(65536 > 0)
+{
+    let csum: u32 = packet_fnv_checksum(PACKET_MAGIC, version, payload_len, seed);
+    return PacketHeader {
+        magic: PACKET_MAGIC,
+        version: version,
+        payload_len: payload_len,
+        checksum: csum,
+    };
+}
+
+export "C" fn packet_validate_header(hdr: PacketHeader, seed: u32) -> PacketStatus
+    where static requires(65536 > 0)
+{
+    if hdr.magic != PACKET_MAGIC {
+        return PacketStatus::BadMagic;
+    }
+
+    var version_ok: bool = false;
+    match hdr.version {
+        1 => {
+            version_ok = true;
+        },
+        2 => {
+            version_ok = true;
+        },
+        _ => {
+            version_ok = false;
+        },
+    }
+    if !version_ok {
+        return PacketStatus::BadVersion;
+    }
+
+    if hdr.payload_len > MAX_PAYLOAD_LEN {
+        return PacketStatus::PayloadTooLarge;
+    }
+
+    let expected: u32 = packet_fnv_checksum(hdr.magic, hdr.version, hdr.payload_len, seed);
+    if hdr.checksum != expected {
+        return PacketStatus::BadChecksum;
+    }
+
+    return PacketStatus::Ok;
+}
+
+export "C" fn packet_bump_len(inout hdr: PacketHeader, delta: u32, seed: u32) -> PacketStatus
+    where static requires(65536 > 0)
+{
+    let status: PacketStatus = packet_validate_header(hdr, seed);
+    if status != PacketStatus::Ok {
+        return status;
+    }
+
+    if delta > MAX_PAYLOAD_LEN || hdr.payload_len > MAX_PAYLOAD_LEN - delta {
+        return PacketStatus::PayloadTooLarge;
+    }
+
+    hdr.payload_len = hdr.payload_len + delta;
+    hdr.checksum = packet_fnv_checksum(hdr.magic, hdr.version, hdr.payload_len, seed);
+    return PacketStatus::Ok;
+}

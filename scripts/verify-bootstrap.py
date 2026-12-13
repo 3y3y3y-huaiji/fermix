@@ -111,6 +111,56 @@ def verify_stage1_modules(root: Path, compiler: Path, cc: str, exe: str, work: P
             cwd=root,
             check=True,
         )
+    all_examples_script = stage1_dir / "tests" / "verify_all_examples.py"
+    if all_examples_script.is_file():
+        subprocess.run(
+            [sys.executable, str(all_examples_script), "--stage1", str(compiler), "--cc", cc],
+            cwd=root,
+            check=True,
+        )
+    stdlib_core = stage1_dir / "stdlib_core.fmx"
+    if stdlib_core.is_file():
+        sc_c = work / "stdlib_core.c"
+        sc_bin = work / f"stdlib_core{exe}"
+        subprocess.run([str(compiler), "emit", str(stdlib_core), str(sc_c)], cwd=root, check=True)
+        subprocess.run(
+            [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(sc_c), "-o", str(sc_bin)],
+            cwd=root,
+            check=True,
+        )
+        subprocess.run([str(sc_bin)], cwd=root, check=True)
+    kernel_dir = root / "examples" / "prod_packet_kernel"
+    if (kernel_dir / "packet_kernel.fmx").is_file():
+        kp_prefix = work / "packet_kernel"
+        subprocess.run(
+            [str(compiler), "emit", "--lib", str(kernel_dir / "packet_kernel.fmx"), str(kp_prefix)],
+            cwd=root,
+            check=True,
+        )
+        host_bin = work / f"host_c_demo{exe}"
+        subprocess.run(
+            [
+                cc,
+                "-std=c23",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-I{work}",
+                str(kernel_dir / "host_c_demo.c"),
+                f"{kp_prefix}.c",
+                "-o",
+                str(host_bin),
+            ],
+            cwd=root,
+            check=True,
+        )
+        subprocess.run([str(host_bin)], cwd=root, check=True)
+        subprocess.run(
+            [sys.executable, str(kernel_dir / "host_python_demo.py"), "--c-src", f"{kp_prefix}.c"],
+            cwd=root,
+            check=True,
+        )
 
 
 def verify_from_seed(root: Path, src: Path, cc: str, exe: str) -> int:
