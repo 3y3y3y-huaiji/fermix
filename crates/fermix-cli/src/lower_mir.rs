@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use fermix_abi::{
-    AbiType, AbiVersion, FieldDef, FieldVisibility, FrozenStructLayout, StructDef,
-    StructResilience, TargetAbi, compute_frozen_layout,
+    AbiType, AbiVersion, EnumDef, EnumLayout, EnumVariantDef, FieldDef, FieldVisibility,
+    FrozenStructLayout, StructDef, StructResilience, TargetAbi, compute_enum_layout,
+    compute_frozen_layout,
 };
 use fermix_check::CheckReport;
 use fermix_check::span::Span as HSpan;
@@ -89,6 +90,7 @@ pub fn lower_module_to_mir(
     let mut mir_mod = m::MirModule::new(mod_name, AbiVersion::new(1, 0));
     let mut struct_fields: HashMap<String, Vec<(String, m::MirType)>> = HashMap::new();
     let mut frozen_layouts: HashMap<String, FrozenStructLayout> = HashMap::new();
+    let mut enum_layouts: HashMap<String, EnumLayout> = HashMap::new();
     let mut enum_defs: HashMap<String, m::MirEnumDef> = HashMap::new();
     let mut interface_defs: HashMap<String, m::MirInterfaceDef> = HashMap::new();
     let mut impl_pairs: HashSet<(String, String)> = HashSet::new();
@@ -97,62 +99,12 @@ pub fn lower_module_to_mir(
     let mut extern_c_fns: HashSet<String> = HashSet::new();
     let target = TargetAbi::host();
 
-    // Pass 1: collect structs, enums, interfaces, impls, and function signatures.
+    // Pass 1a: lower enum MIR definitions first so enum layouts and struct fields can resolve
+    // regardless of declaration order.
+    let mut pending_enums: Vec<(&a::EnumDecl, m::MirEnumDef)> = Vec::new();
+    let mut pending_structs: Vec<&a::StructDecl> = Vec::new();
     for item in &file.items {
         match &item.kind {
-            a::ItemKind::Struct(s) => {
-                let mut abi_fields = Vec::new();
-                let mut mir_fields = Vec::new();
-                for f in &s.fields {
-                    let mty = lower_mir_type(&f.ty, &catalog)?;
-                    let aty = mir_type_to_abi(&mty, &frozen_layouts).ok_or_else(|| LowerError {
-                        message: format!(
-                            "unsupported nested/non-ABI field type `{}` in struct `{}`",
-                            f.name.name, s.name.name
-                        ),
-                    })?;
-                    abi_fields.push(FieldDef {
-                        name: f.name.name.clone(),
-                        ty: aty,
-                        visibility: if f.is_pub {
-                            FieldVisibility::Public
-                        } else {
-                            FieldVisibility::Private
-                        },
-                    });
-                    mir_fields.push((f.name.name.clone(), mty));
-                }
-                struct_fields.insert(s.name.name.clone(), mir_fields.clone());
-                let resilience = match s.layout {
-                    a::LayoutModifier::Resilient => StructResilience::Resilient,
-                    a::LayoutModifier::Frozen | a::LayoutModifier::Default => {
-                        StructResilience::Frozen
-                    }
-                };
-                if resilience == StructResilience::Frozen {
-                    let sdef = StructDef {
-                        module: mir_mod.name.clone(),
-                        name: s.name.name.clone(),
-                        resilience: StructResilience::Frozen,
-                        fields: abi_fields,
-                    };
-                    if let Ok(layout) = compute_frozen_layout(&sdef, &target) {
-                        frozen_layouts.insert(s.name.name.clone(), layout);
-                    }
-                    mir_mod.frozen_structs.push(sdef);
-                } else {
-                    mir_mod.resilient_structs.push(m::ResilientStructMir {
-                        def: StructDef {
-                            module: mir_mod.name.clone(),
-                            name: s.name.name.clone(),
-                            resilience: StructResilience::Resilient,
-                            fields: abi_fields,
-                        },
-                        default_inits: Vec::new(),
-                        field_mir_types: mir_fields,
-                    });
-                }
-            }
             a::ItemKind::Enum(e) => {
                 let mut variants = Vec::with_capacity(e.variants.len());
                 for (idx, v) in e.variants.iter().enumerate() {
@@ -195,8 +147,143 @@ pub fn lower_module_to_mir(
                     variants,
                 };
                 enum_defs.insert(e.name.name.clone(), def.clone());
-                mir_mod.enums.push(def);
+                mir_mod.enums.push(def.clone());
+                pending_enums.push((e, def));
             }
+            a::ItemKind::Struct(s) => {
+                pending_structs.push(s);
+            }
+            _ => {}
+        }
+    }
+
+    // Pass 1b: iteratively compute enum ABI layouts and struct ABI layouts in dependency order.
+    let mut resolved_enums = vec![false; pending_enums.len()];
+    let mut resolved_structs = vec![false; pending_structs.len()];
+    let max_rounds = pending_enums.len() + pending_structs.len() + 1;
+    for _ in 0..max_rounds {
+        let mut progress = false;
+        for (idx, (e_ast, mdef)) in pending_enums.iter().enumerate() {
+            if resolved_enums[idx] {
+                continue;
+            }
+            let mut abi_variants = Vec::with_capacity(mdef.variants.len());
+            let mut all_ok = true;
+            for (v_ast, mv) in e_ast.variants.iter().zip(mdef.variants.iter()) {
+                let is_tuple = matches!(v_ast.payload, a::VariantPayload::Tuple(_));
+                let mut vfields = Vec::with_capacity(mv.payload.len());
+                for (fname, fty) in &mv.payload {
+                    let Some(aty) = mir_type_to_abi(fty, &frozen_layouts, &enum_layouts) else {
+                        all_ok = false;
+                        break;
+                    };
+                    vfields.push(FieldDef::public(fname.clone(), aty));
+                }
+                if !all_ok {
+                    break;
+                }
+                abi_variants.push(EnumVariantDef {
+                    name: mv.name.clone(),
+                    tag: mv.tag,
+                    is_tuple,
+                    fields: vfields,
+                });
+            }
+            if all_ok {
+                let edef = EnumDef {
+                    module: mir_mod.name.clone(),
+                    name: mdef.name.clone(),
+                    variants: abi_variants,
+                };
+                if let Ok(layout) = compute_enum_layout(&edef, &target) {
+                    enum_layouts.insert(mdef.name.clone(), layout);
+                }
+                resolved_enums[idx] = true;
+                progress = true;
+            }
+        }
+        for (idx, s) in pending_structs.iter().enumerate() {
+            if resolved_structs[idx] {
+                continue;
+            }
+            let mut abi_fields = Vec::with_capacity(s.fields.len());
+            let mut mir_fields = Vec::with_capacity(s.fields.len());
+            let mut all_ok = true;
+            for f in &s.fields {
+                let mty = lower_mir_type(&f.ty, &catalog)?;
+                let Some(aty) = mir_type_to_abi(&mty, &frozen_layouts, &enum_layouts) else {
+                    all_ok = false;
+                    break;
+                };
+                abi_fields.push(FieldDef {
+                    name: f.name.name.clone(),
+                    ty: aty,
+                    visibility: if f.is_pub {
+                        FieldVisibility::Public
+                    } else {
+                        FieldVisibility::Private
+                    },
+                });
+                mir_fields.push((f.name.name.clone(), mty));
+            }
+            if !all_ok {
+                continue;
+            }
+            struct_fields.insert(s.name.name.clone(), mir_fields.clone());
+            let resilience = match s.layout {
+                a::LayoutModifier::Resilient => StructResilience::Resilient,
+                a::LayoutModifier::Frozen | a::LayoutModifier::Default => StructResilience::Frozen,
+            };
+            if resilience == StructResilience::Frozen {
+                let sdef = StructDef {
+                    module: mir_mod.name.clone(),
+                    name: s.name.name.clone(),
+                    resilience: StructResilience::Frozen,
+                    fields: abi_fields,
+                };
+                if let Ok(layout) = compute_frozen_layout(&sdef, &target) {
+                    frozen_layouts.insert(s.name.name.clone(), layout);
+                }
+                mir_mod.frozen_structs.push(sdef);
+            } else {
+                mir_mod.resilient_structs.push(m::ResilientStructMir {
+                    def: StructDef {
+                        module: mir_mod.name.clone(),
+                        name: s.name.name.clone(),
+                        resilience: StructResilience::Resilient,
+                        fields: abi_fields,
+                    },
+                    default_inits: Vec::new(),
+                    field_mir_types: mir_fields,
+                });
+            }
+            resolved_structs[idx] = true;
+            progress = true;
+        }
+        if !progress {
+            break;
+        }
+    }
+    for (idx, s) in pending_structs.iter().enumerate() {
+        if !resolved_structs[idx] {
+            for f in &s.fields {
+                let mty = lower_mir_type(&f.ty, &catalog)?;
+                if mir_type_to_abi(&mty, &frozen_layouts, &enum_layouts).is_none() {
+                    return Err(LowerError {
+                        message: format!(
+                            "unsupported nested/non-ABI field type `{}` in struct `{}`",
+                            f.name.name, s.name.name
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    // Pass 1c: collect interfaces, impls, and function signatures.
+    for item in &file.items {
+        match &item.kind {
+            a::ItemKind::Struct(_) | a::ItemKind::Enum(_) => {}
             a::ItemKind::Interface(iface) => {
                 let mut methods = Vec::new();
                 for sub in &iface.items {
@@ -421,16 +508,30 @@ fn type_expr_last_ident(ty: &a::TypeExpr) -> String {
 fn mir_type_to_abi(
     mty: &m::MirType,
     frozen_layouts: &HashMap<String, FrozenStructLayout>,
+    enum_layouts: &HashMap<String, EnumLayout>,
 ) -> Option<AbiType> {
-    if let Some(abi) = mty.to_abi_type() {
-        return Some(abi);
+    match mty {
+        m::MirType::FrozenStruct(name) => frozen_layouts
+            .get(name)
+            .map(|layout| AbiType::FrozenStruct(layout.clone())),
+        m::MirType::Enum(name) => enum_layouts
+            .get(name)
+            .map(|layout| AbiType::Enum(layout.clone())),
+        m::MirType::Array { elem, len } => Some(AbiType::Array {
+            elem: Box::new(mir_type_to_abi(elem, frozen_layouts, enum_layouts)?),
+            len: *len,
+        }),
+        m::MirType::Slice(elem) => Some(AbiType::Slice(Box::new(mir_type_to_abi(
+            elem,
+            frozen_layouts,
+            enum_layouts,
+        )?))),
+        m::MirType::Result { ok, err } => Some(AbiType::Result {
+            ok: Box::new(mir_type_to_abi(ok, frozen_layouts, enum_layouts)?),
+            err: Box::new(mir_type_to_abi(err, frozen_layouts, enum_layouts)?),
+        }),
+        _ => mty.to_abi_type(),
     }
-    if let m::MirType::FrozenStruct(name) = mty
-        && let Some(layout) = frozen_layouts.get(name)
-    {
-        return Some(AbiType::FrozenStruct(layout.clone()));
-    }
-    None
 }
 
 fn lower_fn_ret_mir_type(
@@ -527,6 +628,27 @@ fn lower_mir_type(ty: &a::TypeExpr, catalog: &TypeCatalog) -> Result<m::MirType,
             message: format!("MIR lowering does not yet support type `{other:?}`"),
         }),
     }
+}
+
+enum InoutWriteback {
+    FieldChain {
+        root_var: String,
+        root_ty: Option<m::MirType>,
+        fields: Vec<String>,
+        tmp_var: String,
+    },
+    StructFieldIndex {
+        struct_var: String,
+        field: String,
+        index: m::Operand,
+        tmp_var: String,
+    },
+    ArrayIndex {
+        arr_var: String,
+        is_slice: bool,
+        index: m::Operand,
+        tmp_var: String,
+    },
 }
 
 struct FnLowerer<'a> {
@@ -1149,12 +1271,21 @@ impl<'a> FnLowerer<'a> {
                         let (s_op, _) = self.lower_expr(s, Some(&m::MirType::I64))?;
                         let (e_op, _) = self.lower_expr(e, Some(&m::MirType::I64))?;
                         if !*inclusive && !block_has_control_flow(body) {
-                            self.var_types.insert(var_id.name.clone(), m::MirType::I64);
+                            let prev_var_ty =
+                                self.var_types.insert(var_id.name.clone(), m::MirType::I64);
                             let saved_stmts = std::mem::take(&mut self.cur_stmts);
                             for bs in &body.stmts {
                                 self.lower_stmt(bs)?;
                             }
                             let loop_stmts = std::mem::replace(&mut self.cur_stmts, saved_stmts);
+                            match prev_var_ty {
+                                Some(old_ty) => {
+                                    self.var_types.insert(var_id.name.clone(), old_ty);
+                                }
+                                None => {
+                                    self.var_types.remove(&var_id.name);
+                                }
+                            }
                             self.cur_stmts.push(m::Statement::ForRange {
                                 var: var_id.name.clone(),
                                 start: s_op,
@@ -1309,19 +1440,13 @@ impl<'a> FnLowerer<'a> {
                         }
                     };
                     let param_hints = self.fn_param_types.get(&callee_name).cloned();
-                    let mut margs = Vec::new();
-                    for (idx, arg) in args.iter().enumerate() {
-                        let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
-                        margs.push(self.lower_expr(&arg.expr, phint)?.0);
-                        if arg.mode == a::ArgMode::Sink {
-                            self.mark_expr_moved(&arg.expr);
-                        }
-                    }
+                    let (margs, writebacks) = self.lower_call_args(args, param_hints.as_deref())?;
                     let target = self.call_target_for(callee_name);
                     self.cur_stmts.push(m::Statement::CallVoid {
                         target,
                         args: margs,
                     });
+                    self.emit_inout_writebacks(writebacks)?;
                 }
                 a::ExprKind::MethodCall {
                     receiver,
@@ -1336,20 +1461,15 @@ impl<'a> FnLowerer<'a> {
                             .get(&iface_name)
                             .and_then(|d| d.methods.iter().find(|m| m.name == method.name))
                             .map(|m| m.params.clone());
-                        let mut margs = Vec::with_capacity(args.len());
-                        for (idx, arg) in args.iter().enumerate() {
-                            let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
-                            margs.push(self.lower_expr(&arg.expr, phint)?.0);
-                            if arg.mode == a::ArgMode::Sink {
-                                self.mark_expr_moved(&arg.expr);
-                            }
-                        }
+                        let (margs, writebacks) =
+                            self.lower_call_args(args, param_hints.as_deref())?;
                         self.cur_stmts.push(m::Statement::DynCallVoid {
                             receiver: recv_op,
                             interface_name: iface_name,
                             method: method.name.clone(),
                             args: margs,
                         });
+                        self.emit_inout_writebacks(writebacks)?;
                     } else {
                         let _ = self.lower_expr(expr, None)?;
                     }
@@ -1394,6 +1514,311 @@ impl<'a> FnLowerer<'a> {
             .map(|(_, t)| t.clone())
     }
 
+    fn lower_call_args(
+        &mut self,
+        args: &[a::CallArg],
+        param_hints: Option<&[m::MirType]>,
+    ) -> Result<(Vec<m::Operand>, Vec<InoutWriteback>), LowerError> {
+        let mut margs = Vec::with_capacity(args.len());
+        let mut writebacks = Vec::new();
+        for (idx, arg) in args.iter().enumerate() {
+            let phint = param_hints.and_then(|ps| ps.get(idx));
+            if arg.mode == a::ArgMode::Inout {
+                match &arg.expr.kind {
+                    a::ExprKind::Field { .. } => {
+                        let mut field_chain = Vec::new();
+                        let mut cur = &arg.expr;
+                        while let a::ExprKind::Field { receiver, field } = &cur.kind {
+                            field_chain.push(field.name.clone());
+                            cur = receiver;
+                        }
+                        field_chain.reverse();
+                        let (op, op_ty) = self.lower_expr(&arg.expr, phint)?;
+                        if let a::ExprKind::Path { segments, .. } = &cur.kind
+                            && segments.len() == 1
+                            && let m::Operand::Local(ref tmp_var) = op
+                            && !matches!(op_ty, m::MirType::ResilientHandle(_))
+                        {
+                            let root_var = self.resolve_var_name(&segments[0].name);
+                            let root_ty = self.var_types.get(&root_var).cloned();
+                            writebacks.push(InoutWriteback::FieldChain {
+                                root_var,
+                                root_ty,
+                                fields: field_chain,
+                                tmp_var: tmp_var.clone(),
+                            });
+                        }
+                        margs.push(op);
+                    }
+                    a::ExprKind::Index { receiver, index } => {
+                        if let a::ExprKind::Field {
+                            receiver: srecv,
+                            field,
+                        } = &receiver.kind
+                            && let a::ExprKind::Path { segments, .. } = &srecv.kind
+                            && segments.len() == 1
+                        {
+                            let struct_var = self.resolve_var_name(&segments[0].name);
+                            let elem_ty = match self.var_types.get(&struct_var) {
+                                Some(
+                                    m::MirType::FrozenStruct(sname)
+                                    | m::MirType::ResilientHandle(sname),
+                                ) => self
+                                    .struct_fields
+                                    .get(sname)
+                                    .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                                    .and_then(|(_, ft)| match ft {
+                                        m::MirType::Array { elem, .. } => Some((**elem).clone()),
+                                        _ => None,
+                                    }),
+                                _ => None,
+                            }
+                            .or_else(|| phint.cloned())
+                            .unwrap_or(m::MirType::I64);
+                            let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+                            let tmp_var = self.fresh_tmp(elem_ty.clone());
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: tmp_var.clone(),
+                                rvalue: m::Rvalue::FrozenFieldIndexGet {
+                                    target: m::Operand::Local(struct_var.clone()),
+                                    field: field.name.clone(),
+                                    index: idx_op.clone(),
+                                },
+                            });
+                            if !matches!(elem_ty, m::MirType::ResilientHandle(_)) {
+                                writebacks.push(InoutWriteback::StructFieldIndex {
+                                    struct_var,
+                                    field: field.name.clone(),
+                                    index: idx_op,
+                                    tmp_var: tmp_var.clone(),
+                                });
+                            }
+                            margs.push(m::Operand::Local(tmp_var));
+                        } else if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                            && segments.len() == 1
+                        {
+                            let arr_var = self.resolve_var_name(&segments[0].name);
+                            let (is_slice, elem_ty) = match self.var_types.get(&arr_var) {
+                                Some(m::MirType::Array { elem, .. }) => (false, (**elem).clone()),
+                                Some(m::MirType::Slice(elem)) => (true, (**elem).clone()),
+                                _ => (false, phint.cloned().unwrap_or(m::MirType::I64)),
+                            };
+                            let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+                            let tmp_var = self.fresh_tmp(elem_ty.clone());
+                            let get_rval = if is_slice {
+                                m::Rvalue::SliceIndex {
+                                    slice: m::Operand::Local(arr_var.clone()),
+                                    index: idx_op.clone(),
+                                }
+                            } else {
+                                m::Rvalue::ArrayGet {
+                                    array: m::Operand::Local(arr_var.clone()),
+                                    index: idx_op.clone(),
+                                }
+                            };
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: tmp_var.clone(),
+                                rvalue: get_rval,
+                            });
+                            if !matches!(elem_ty, m::MirType::ResilientHandle(_)) {
+                                writebacks.push(InoutWriteback::ArrayIndex {
+                                    arr_var,
+                                    is_slice,
+                                    index: idx_op,
+                                    tmp_var: tmp_var.clone(),
+                                });
+                            }
+                            margs.push(m::Operand::Local(tmp_var));
+                        } else {
+                            margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                        }
+                    }
+                    _ => {
+                        margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                    }
+                }
+            } else {
+                margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                if arg.mode == a::ArgMode::Sink {
+                    self.mark_expr_moved(&arg.expr);
+                }
+            }
+        }
+        Ok((margs, writebacks))
+    }
+
+    fn store_field_chain_operand(
+        &mut self,
+        cur_var: String,
+        cur_ty: Option<m::MirType>,
+        fields: &[String],
+        val_op: m::Operand,
+    ) -> Result<(), LowerError> {
+        let Some((first_field, rest)) = fields.split_first() else {
+            return Err(LowerError {
+                message: "empty field write-back path in M1 MIR".to_string(),
+            });
+        };
+        if rest.is_empty() {
+            if let Some(m::MirType::ResilientHandle(sname)) = cur_ty {
+                self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
+                    self_ptr: m::Operand::Local(cur_var),
+                    struct_name: sname,
+                    field: first_field.clone(),
+                    value: val_op,
+                });
+            } else {
+                self.cur_stmts.push(m::Statement::FrozenFieldSet {
+                    dst_struct: cur_var,
+                    field: first_field.clone(),
+                    value: val_op,
+                });
+            }
+            return Ok(());
+        }
+        if let Some(ref root_ty @ m::MirType::FrozenStruct(_)) = cur_ty {
+            let mut all_frozen = true;
+            let mut step_ty = Some(root_ty.clone());
+            for (idx, fname) in fields.iter().enumerate() {
+                step_ty = step_ty
+                    .as_ref()
+                    .and_then(|ty| self.lookup_struct_field_type(ty, fname));
+                if idx + 1 < fields.len() && !matches!(step_ty, Some(m::MirType::FrozenStruct(_))) {
+                    all_frozen = false;
+                    break;
+                }
+            }
+            if all_frozen {
+                let leaf_ty = step_ty.unwrap_or(m::MirType::I64);
+                let ptr_tmp = self.fresh_tmp(m::MirType::MutPtr(Box::new(leaf_ty)));
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: ptr_tmp.clone(),
+                    rvalue: m::Rvalue::AddrOfPlace {
+                        root: cur_var,
+                        fields: fields.to_vec(),
+                    },
+                });
+                self.cur_stmts.push(m::Statement::PtrStore {
+                    ptr: m::Operand::Local(ptr_tmp),
+                    value: val_op,
+                });
+                return Ok(());
+            }
+        }
+        let next_ty = cur_ty
+            .as_ref()
+            .and_then(|ty| self.lookup_struct_field_type(ty, first_field))
+            .ok_or_else(|| LowerError {
+                message: format!(
+                    "nested field write-back target `{first_field}` has unknown struct type"
+                ),
+            })?;
+        let next_var = self.fresh_tmp(next_ty.clone());
+        match &cur_ty {
+            Some(m::MirType::ResilientHandle(sname)) => {
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: next_var.clone(),
+                    rvalue: m::Rvalue::ResilientLocalFieldGet {
+                        self_ptr: m::Operand::Local(cur_var.clone()),
+                        struct_name: sname.clone(),
+                        field: first_field.clone(),
+                    },
+                });
+            }
+            Some(m::MirType::FrozenStruct(_)) => {
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: next_var.clone(),
+                    rvalue: m::Rvalue::FrozenFieldGet {
+                        target: m::Operand::Local(cur_var.clone()),
+                        field: first_field.clone(),
+                    },
+                });
+            }
+            _ => {
+                return Err(LowerError {
+                    message: "nested field write-back requires a struct receiver".to_string(),
+                });
+            }
+        }
+        let needs_writeback = !matches!(next_ty, m::MirType::ResilientHandle(_));
+        self.store_field_chain_operand(next_var.clone(), Some(next_ty), rest, val_op)?;
+        if needs_writeback {
+            match cur_ty {
+                Some(m::MirType::ResilientHandle(sname)) => {
+                    self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
+                        self_ptr: m::Operand::Local(cur_var),
+                        struct_name: sname,
+                        field: first_field.clone(),
+                        value: m::Operand::Local(next_var),
+                    });
+                }
+                Some(m::MirType::FrozenStruct(_)) => {
+                    self.cur_stmts.push(m::Statement::FrozenFieldSet {
+                        dst_struct: cur_var,
+                        field: first_field.clone(),
+                        value: m::Operand::Local(next_var),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_inout_writebacks(&mut self, writebacks: Vec<InoutWriteback>) -> Result<(), LowerError> {
+        for wb in writebacks {
+            match wb {
+                InoutWriteback::FieldChain {
+                    root_var,
+                    root_ty,
+                    fields,
+                    tmp_var,
+                } => {
+                    self.store_field_chain_operand(
+                        root_var,
+                        root_ty,
+                        &fields,
+                        m::Operand::Local(tmp_var),
+                    )?;
+                }
+                InoutWriteback::StructFieldIndex {
+                    struct_var,
+                    field,
+                    index,
+                    tmp_var,
+                } => {
+                    self.cur_stmts.push(m::Statement::FrozenFieldIndexSet {
+                        dst_struct: struct_var,
+                        field,
+                        index,
+                        value: m::Operand::Local(tmp_var),
+                    });
+                }
+                InoutWriteback::ArrayIndex {
+                    arr_var,
+                    is_slice,
+                    index,
+                    tmp_var,
+                } => {
+                    if is_slice {
+                        self.cur_stmts.push(m::Statement::SliceSet {
+                            dst_slice: arr_var,
+                            index,
+                            value: m::Operand::Local(tmp_var),
+                        });
+                    } else {
+                        self.cur_stmts.push(m::Statement::ArraySet {
+                            dst_array: arr_var,
+                            index,
+                            value: m::Operand::Local(tmp_var),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn lower_field_chain_assign(
         &mut self,
         cur_var: String,
@@ -1416,9 +1841,9 @@ impl<'a> FnLowerer<'a> {
                     .and_then(|fs| fs.iter().find(|(n, _)| n == first_field))
                     .map(|(_, t)| t.clone());
                 let (rhs_op, rhs_ty) = self.lower_expr(value, fhint.as_ref())?;
+                let field_ty = fhint.unwrap_or(rhs_ty);
                 let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
-                    let fty = fhint.unwrap_or(rhs_ty);
-                    let cur_tmp = self.fresh_tmp(fty.clone());
+                    let cur_tmp = self.fresh_tmp(field_ty.clone());
                     self.cur_stmts.push(m::Statement::Assign {
                         dst: cur_tmp.clone(),
                         rvalue: m::Rvalue::ResilientLocalFieldGet {
@@ -1427,7 +1852,7 @@ impl<'a> FnLowerer<'a> {
                             field: first_field.clone(),
                         },
                     });
-                    let res_tmp = self.fresh_tmp(fty);
+                    let res_tmp = self.fresh_tmp(field_ty.clone());
                     self.cur_stmts.push(m::Statement::Assign {
                         dst: res_tmp.clone(),
                         rvalue: m::Rvalue::Binary {
@@ -1438,6 +1863,18 @@ impl<'a> FnLowerer<'a> {
                     });
                     m::Operand::Local(res_tmp)
                 } else {
+                    if self.type_needs_drop(&field_ty) {
+                        let old_tmp = self.fresh_tmp(field_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: old_tmp.clone(),
+                            rvalue: m::Rvalue::ResilientLocalFieldGet {
+                                self_ptr: m::Operand::Local(cur_var.clone()),
+                                struct_name: sname.clone(),
+                                field: first_field.clone(),
+                            },
+                        });
+                        self.emit_drop_value(m::Operand::Local(old_tmp), &field_ty);
+                    }
                     rhs_op
                 };
                 self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
@@ -1446,6 +1883,9 @@ impl<'a> FnLowerer<'a> {
                     field: first_field.clone(),
                     value: final_val,
                 });
+                if op == a::AssignOp::Assign && self.type_needs_drop(&field_ty) {
+                    self.mark_expr_moved(value);
+                }
                 return Ok(());
             }
 
@@ -1453,9 +1893,9 @@ impl<'a> FnLowerer<'a> {
                 .as_ref()
                 .and_then(|ty| self.lookup_struct_field_type(ty, first_field));
             let (rhs_op, rhs_ty) = self.lower_expr(value, fhint.as_ref())?;
+            let field_ty = fhint.unwrap_or(rhs_ty);
             let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
-                let fty = fhint.unwrap_or(rhs_ty);
-                let cur_tmp = self.fresh_tmp(fty.clone());
+                let cur_tmp = self.fresh_tmp(field_ty.clone());
                 self.cur_stmts.push(m::Statement::Assign {
                     dst: cur_tmp.clone(),
                     rvalue: m::Rvalue::FrozenFieldGet {
@@ -1463,7 +1903,7 @@ impl<'a> FnLowerer<'a> {
                         field: first_field.clone(),
                     },
                 });
-                let res_tmp = self.fresh_tmp(fty);
+                let res_tmp = self.fresh_tmp(field_ty.clone());
                 self.cur_stmts.push(m::Statement::Assign {
                     dst: res_tmp.clone(),
                     rvalue: m::Rvalue::Binary {
@@ -1474,6 +1914,17 @@ impl<'a> FnLowerer<'a> {
                 });
                 m::Operand::Local(res_tmp)
             } else {
+                if self.type_needs_drop(&field_ty) {
+                    let old_tmp = self.fresh_tmp(field_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: old_tmp.clone(),
+                        rvalue: m::Rvalue::FrozenFieldGet {
+                            target: m::Operand::Local(cur_var.clone()),
+                            field: first_field.clone(),
+                        },
+                    });
+                    self.emit_drop_value(m::Operand::Local(old_tmp), &field_ty);
+                }
                 rhs_op
             };
             self.cur_stmts.push(m::Statement::FrozenFieldSet {
@@ -1481,6 +1932,9 @@ impl<'a> FnLowerer<'a> {
                 field: first_field.clone(),
                 value: final_val,
             });
+            if op == a::AssignOp::Assign && self.type_needs_drop(&field_ty) {
+                self.mark_expr_moved(value);
+            }
             return Ok(());
         }
 
@@ -1515,7 +1969,7 @@ impl<'a> FnLowerer<'a> {
                         dst: cur_tmp.clone(),
                         rvalue: m::Rvalue::DerefPtr(m::Operand::Local(ptr_tmp.clone())),
                     });
-                    let res_tmp = self.fresh_tmp(leaf_ty);
+                    let res_tmp = self.fresh_tmp(leaf_ty.clone());
                     self.cur_stmts.push(m::Statement::Assign {
                         dst: res_tmp.clone(),
                         rvalue: m::Rvalue::Binary {
@@ -1526,12 +1980,23 @@ impl<'a> FnLowerer<'a> {
                     });
                     m::Operand::Local(res_tmp)
                 } else {
+                    if self.type_needs_drop(&leaf_ty) {
+                        let old_tmp = self.fresh_tmp(leaf_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: old_tmp.clone(),
+                            rvalue: m::Rvalue::DerefPtr(m::Operand::Local(ptr_tmp.clone())),
+                        });
+                        self.emit_drop_value(m::Operand::Local(old_tmp), &leaf_ty);
+                    }
                     rhs_op
                 };
                 self.cur_stmts.push(m::Statement::PtrStore {
                     ptr: m::Operand::Local(ptr_tmp),
                     value: final_val,
                 });
+                if op == a::AssignOp::Assign && self.type_needs_drop(&leaf_ty) {
+                    self.mark_expr_moved(value);
+                }
                 return Ok(());
             }
         }
@@ -1671,8 +2136,8 @@ impl<'a> FnLowerer<'a> {
                     };
                     let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
                     let (rhs_op, rhs_ty) = self.lower_expr(value, elem_ty.as_ref())?;
+                    let ety = elem_ty.unwrap_or(rhs_ty);
                     let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
-                        let ety = elem_ty.unwrap_or(rhs_ty);
                         let cur_tmp = self.fresh_tmp(ety.clone());
                         self.cur_stmts.push(m::Statement::Assign {
                             dst: cur_tmp.clone(),
@@ -1682,7 +2147,7 @@ impl<'a> FnLowerer<'a> {
                                 index: idx_op.clone(),
                             },
                         });
-                        let res_tmp = self.fresh_tmp(ety);
+                        let res_tmp = self.fresh_tmp(ety.clone());
                         self.cur_stmts.push(m::Statement::Assign {
                             dst: res_tmp.clone(),
                             rvalue: m::Rvalue::Binary {
@@ -1693,6 +2158,18 @@ impl<'a> FnLowerer<'a> {
                         });
                         m::Operand::Local(res_tmp)
                     } else {
+                        if self.type_needs_drop(&ety) {
+                            let old_tmp = self.fresh_tmp(ety.clone());
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: old_tmp.clone(),
+                                rvalue: m::Rvalue::FrozenFieldIndexGet {
+                                    target: m::Operand::Local(struct_var.clone()),
+                                    field: field.name.clone(),
+                                    index: idx_op.clone(),
+                                },
+                            });
+                            self.emit_drop_value(m::Operand::Local(old_tmp), &ety);
+                        }
                         rhs_op
                     };
                     self.cur_stmts.push(m::Statement::FrozenFieldIndexSet {
@@ -1701,6 +2178,9 @@ impl<'a> FnLowerer<'a> {
                         index: idx_op,
                         value: final_val,
                     });
+                    if op == a::AssignOp::Assign && self.type_needs_drop(&ety) {
+                        self.mark_expr_moved(value);
+                    }
                     Ok(())
                 } else if let a::ExprKind::Path { segments, .. } = &receiver.kind
                     && segments.len() == 1
@@ -1713,8 +2193,8 @@ impl<'a> FnLowerer<'a> {
                     };
                     let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
                     let (rhs_op, rhs_ty) = self.lower_expr(value, elem_ty.as_ref())?;
+                    let ety = elem_ty.unwrap_or(rhs_ty);
                     let final_val = if let Some(mop) = Self::assign_op_to_binop(op) {
-                        let ety = elem_ty.unwrap_or(rhs_ty);
                         let cur_tmp = self.fresh_tmp(ety.clone());
                         let get_rval = if is_slice {
                             m::Rvalue::SliceIndex {
@@ -1731,7 +2211,7 @@ impl<'a> FnLowerer<'a> {
                             dst: cur_tmp.clone(),
                             rvalue: get_rval,
                         });
-                        let res_tmp = self.fresh_tmp(ety);
+                        let res_tmp = self.fresh_tmp(ety.clone());
                         self.cur_stmts.push(m::Statement::Assign {
                             dst: res_tmp.clone(),
                             rvalue: m::Rvalue::Binary {
@@ -1742,6 +2222,25 @@ impl<'a> FnLowerer<'a> {
                         });
                         m::Operand::Local(res_tmp)
                     } else {
+                        if self.type_needs_drop(&ety) {
+                            let old_tmp = self.fresh_tmp(ety.clone());
+                            let get_rval = if is_slice {
+                                m::Rvalue::SliceIndex {
+                                    slice: m::Operand::Local(arr_var.clone()),
+                                    index: idx_op.clone(),
+                                }
+                            } else {
+                                m::Rvalue::ArrayGet {
+                                    array: m::Operand::Local(arr_var.clone()),
+                                    index: idx_op.clone(),
+                                }
+                            };
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: old_tmp.clone(),
+                                rvalue: get_rval,
+                            });
+                            self.emit_drop_value(m::Operand::Local(old_tmp), &ety);
+                        }
                         rhs_op
                     };
                     if is_slice {
@@ -1756,6 +2255,9 @@ impl<'a> FnLowerer<'a> {
                             index: idx_op,
                             value: final_val,
                         });
+                    }
+                    if op == a::AssignOp::Assign && self.type_needs_drop(&ety) {
+                        self.mark_expr_moved(value);
                     }
                     Ok(())
                 } else {
@@ -2457,14 +2959,7 @@ impl<'a> FnLowerer<'a> {
                     }
                 };
                 let param_hints = self.fn_param_types.get(&callee_name).cloned();
-                let mut margs = Vec::new();
-                for (idx, arg) in args.iter().enumerate() {
-                    let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
-                    margs.push(self.lower_expr(&arg.expr, phint)?.0);
-                    if arg.mode == a::ArgMode::Sink {
-                        self.mark_expr_moved(&arg.expr);
-                    }
-                }
+                let (margs, writebacks) = self.lower_call_args(args, param_hints.as_deref())?;
                 let ret_ty = self
                     .fn_sigs
                     .get(&callee_name)
@@ -2479,6 +2974,7 @@ impl<'a> FnLowerer<'a> {
                         args: margs,
                     },
                 });
+                self.emit_inout_writebacks(writebacks)?;
                 if let m::MirType::MutPtr(inner) = ret_ty {
                     let val_tmp = self.fresh_tmp((*inner).clone());
                     self.cur_stmts.push(m::Statement::Assign {
@@ -2568,14 +3064,7 @@ impl<'a> FnLowerer<'a> {
                                 method.name
                             ),
                         })?;
-                    let mut margs = Vec::with_capacity(args.len());
-                    for (idx, arg) in args.iter().enumerate() {
-                        let phint = mdef.params.get(idx);
-                        margs.push(self.lower_expr(&arg.expr, phint)?.0);
-                        if arg.mode == a::ArgMode::Sink {
-                            self.mark_expr_moved(&arg.expr);
-                        }
-                    }
+                    let (margs, writebacks) = self.lower_call_args(args, Some(&mdef.params))?;
                     if mdef.ret_ty == m::MirType::Unit {
                         self.cur_stmts.push(m::Statement::DynCallVoid {
                             receiver: recv_op,
@@ -2583,6 +3072,7 @@ impl<'a> FnLowerer<'a> {
                             method: method.name.clone(),
                             args: margs,
                         });
+                        self.emit_inout_writebacks(writebacks)?;
                         return Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit));
                     }
                     let dst = self.fresh_tmp(mdef.ret_ty.clone());
@@ -2595,6 +3085,7 @@ impl<'a> FnLowerer<'a> {
                             args: margs,
                         },
                     });
+                    self.emit_inout_writebacks(writebacks)?;
                     return Ok((m::Operand::Local(dst), mdef.ret_ty));
                 }
                 Err(LowerError {
@@ -2604,6 +3095,12 @@ impl<'a> FnLowerer<'a> {
                     ),
                 })
             }
+            a::ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => self.lower_if_expr(cond, then_branch, else_branch.as_deref(), hint),
             a::ExprKind::Match { scrutinee, arms } => self.lower_match_expr(scrutinee, arms, hint),
             a::ExprKind::Try { expr: inner } => {
                 let (res_op, res_ty) = self.lower_expr(inner, None)?;
@@ -2860,6 +3357,91 @@ impl<'a> FnLowerer<'a> {
             other => Err(LowerError {
                 message: format!("expression `{other:?}` not yet supported in M1 MIR lowering"),
             }),
+        }
+    }
+
+    fn lower_if_expr(
+        &mut self,
+        cond: &a::Expr,
+        then_branch: &a::Block,
+        else_branch: Option<&a::Expr>,
+        hint: Option<&m::MirType>,
+    ) -> Result<(m::Operand, m::MirType), LowerError> {
+        let (cond_op, _) = self.lower_expr(cond, Some(&m::MirType::Bool))?;
+        let then_bb = self.fresh_bb("if_then");
+        let else_bb = self.fresh_bb("if_else");
+        let join_bb = self.fresh_bb("if_join");
+        let res_dst = format!("_if{}", self.next_tmp);
+        self.next_tmp += 1;
+
+        self.finish_block(
+            m::Terminator::Branch {
+                cond: cond_op,
+                then_bb: then_bb.clone(),
+                else_bb: else_bb.clone(),
+            },
+            then_bb,
+        );
+
+        let mut inferred_res_ty: Option<m::MirType> = hint.cloned();
+
+        // Then branch
+        let saved_aliases = self.local_aliases.clone();
+        for s in &then_branch.stmts {
+            self.lower_stmt(s)?;
+        }
+        if let Some(tail) = &then_branch.tail {
+            let (then_op, then_ty) = self.lower_expr(tail, inferred_res_ty.as_ref())?;
+            if self.type_needs_drop(&then_ty) {
+                self.mark_expr_moved(tail);
+            }
+            if !self.cur_label.starts_with("after_") && then_ty != m::MirType::Unit {
+                if inferred_res_ty.is_none() {
+                    inferred_res_ty = Some(then_ty);
+                }
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: res_dst.clone(),
+                    rvalue: m::Rvalue::Use(then_op),
+                });
+            }
+        }
+        self.local_aliases = saved_aliases.clone();
+        self.finish_block(m::Terminator::Goto(join_bb.clone()), else_bb);
+
+        // Else branch
+        if let Some(eb) = else_branch {
+            let (else_op, else_ty) = self.lower_expr(eb, inferred_res_ty.as_ref())?;
+            if self.type_needs_drop(&else_ty) {
+                match &eb.kind {
+                    a::ExprKind::Block(b) | a::ExprKind::Raw { body: b, .. } => {
+                        if let Some(tail) = &b.tail {
+                            self.mark_expr_moved(tail);
+                        }
+                    }
+                    _ => self.mark_expr_moved(eb),
+                }
+            }
+            if !self.cur_label.starts_with("after_") && else_ty != m::MirType::Unit {
+                if inferred_res_ty.is_none() {
+                    inferred_res_ty = Some(else_ty);
+                }
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: res_dst.clone(),
+                    rvalue: m::Rvalue::Use(else_op),
+                });
+            }
+        }
+        self.local_aliases = saved_aliases;
+        self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
+
+        let final_ty = inferred_res_ty.unwrap_or(m::MirType::Unit);
+        if final_ty != m::MirType::Unit {
+            self.locals
+                .push(m::MirLocal::new(res_dst.clone(), final_ty.clone()));
+            self.var_types.insert(res_dst.clone(), final_ty.clone());
+            Ok((m::Operand::Local(res_dst), final_ty))
+        } else {
+            Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
         }
     }
 

@@ -1249,7 +1249,7 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
             {
                 continue;
             }
-            if f.name.name == "main" || f.name.name.starts_with("test_") {
+            if f.name.name == "main" || (!is_export_c && f.name.name.starts_with("test_")) {
                 continue;
             }
 

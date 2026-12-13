@@ -554,9 +554,9 @@ fn collect_aux_types(
                 let layout = compute_slice_layout(target);
                 let elem_c = c_type_name(elem);
                 let ptr_c = if elem_c == "void" {
-                    "void*".to_string()
+                    "const void*".to_string()
                 } else {
-                    format!("{elem_c}*")
+                    format!("const {elem_c}*")
                 };
                 let mut s = String::new();
                 let _ = writeln!(s, "typedef struct {name} {{");

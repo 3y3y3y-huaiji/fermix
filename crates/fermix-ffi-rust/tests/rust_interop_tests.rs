@@ -1561,17 +1561,12 @@ mod caller {
     use crate::bindings::{self, HttpErr, HttpMethod, RawHttpErr};
 
     pub fn run() {
-        let ok = bindings::parse_method(0)
-            .into_result()
-            .map(|m| m.into_enum())
-            .map_err(|e| e.into_enum());
-        assert_eq!(ok, Ok(HttpMethod::Post));
+        let raw_ok = bindings::parse_method(0).into_result().unwrap();
+        assert_eq!(raw_ok.into_enum(), HttpMethod::Post);
 
-        let e1 = bindings::parse_method(1)
-            .into_result()
-            .map(|m| m.into_enum())
-            .map_err(HttpErr::from);
-        assert_eq!(e1, Err(HttpErr::InvalidMethod));
+        let raw_e1 = bindings::parse_method(1).into_result().unwrap_err();
+        assert_eq!(raw_e1.into_enum(), HttpErr::InvalidMethod);
+        assert_eq!(format!("{raw_e1:?}"), "InvalidMethod");
 
         let e2 = bindings::parse_method(2)
             .into_result()

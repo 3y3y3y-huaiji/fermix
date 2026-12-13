@@ -134,6 +134,104 @@ fn build_static_runtime_produces_valid_archive() {
     let _ = fs::remove_dir_all(&out_dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn build_static_runtime_links_into_shared_library() {
+    let out_dir = fresh_temp_dir("shared_lib");
+    let archive = build_static_runtime(&out_dir).expect("build_static_runtime should succeed");
+
+    let lib_c = out_dir.join("shared_wrapper.c");
+    let lib_so = out_dir.join("libshared_wrapper.so");
+    let lib_src = r#"
+#include "fermix_std.h"
+
+int64_t fermix_shared_smoke(void) {
+    FermixVecI64 v = fermix_vec_i64_new();
+    fermix_vec_i64_push(&v, 20);
+    fermix_vec_i64_push(&v, 22);
+    int64_t sum = fermix_vec_i64_get(&v, 0) + fermix_vec_i64_get(&v, 1);
+    fermix_vec_i64_free(&v);
+
+    int64_t s = fmx_str_from_cstr("pic");
+    int64_t len = fmx_str_len(s);
+    fmx_str_free(s);
+    return sum + len;
+}
+"#;
+    fs::write(&lib_c, lib_src).expect("write shared_wrapper.c");
+
+    let compiler = find_c23_compiler();
+    let mut cc = Command::new(&compiler);
+    configure_compiler_env(&mut cc, &compiler);
+    cc.args(C23_STRICT_FLAGS)
+        .arg("-shared")
+        .arg("-fPIC")
+        .arg("-I")
+        .arg(&out_dir)
+        .arg(&lib_c)
+        .arg(&archive)
+        .arg("-pthread")
+        .arg("-o")
+        .arg(&lib_so);
+
+    let compile_out = cc.output().expect("compile shared library");
+    assert!(
+        compile_out.status.success(),
+        "shared library linking libfermix_std.a failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile_out.stdout),
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+    assert!(
+        compile_out.stderr.is_empty(),
+        "expected zero compiler warnings, got:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+    assert!(lib_so.is_file(), "libshared_wrapper.so must exist");
+
+    let driver_c = out_dir.join("shared_driver.c");
+    let driver_bin = out_dir.join("shared_driver");
+    let driver_src = r#"
+#include <stdint.h>
+
+extern int64_t fermix_shared_smoke(void);
+
+int main(void) {
+    return fermix_shared_smoke() == 45 ? 0 : 1;
+}
+"#;
+    fs::write(&driver_c, driver_src).expect("write shared_driver.c");
+
+    let mut link_cc = Command::new(&compiler);
+    configure_compiler_env(&mut link_cc, &compiler);
+    link_cc
+        .args(C23_STRICT_FLAGS)
+        .arg(&driver_c)
+        .arg("-L")
+        .arg(&out_dir)
+        .arg("-lshared_wrapper")
+        .arg(format!("-Wl,-rpath,{}", out_dir.display()))
+        .arg("-o")
+        .arg(&driver_bin);
+
+    let link_out = link_cc.output().expect("compile shared_driver");
+    assert!(
+        link_out.status.success(),
+        "shared_driver compilation failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&link_out.stderr),
+    );
+
+    let run_out = Command::new(&driver_bin)
+        .output()
+        .expect("run shared_driver");
+    assert!(
+        run_out.status.success(),
+        "shared_driver failed ({})",
+        run_out.status
+    );
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
 #[test]
 fn end_to_end_c23_runtime_driver_passes_all_suites() {
     let out_dir = fresh_temp_dir("e2e");

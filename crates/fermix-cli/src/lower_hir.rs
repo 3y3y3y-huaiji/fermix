@@ -923,8 +923,15 @@ fn lower_type_with_consts(
             match last {
                 "unit" | "void" => h::Type::Unit,
                 "bool" => h::Type::Bool,
-                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" => h::Type::I32,
-                "i64" | "u64" | "isize" => h::Type::I64,
+                "i8" => h::Type::I8,
+                "i16" => h::Type::I16,
+                "i32" => h::Type::I32,
+                "i64" => h::Type::I64,
+                "isize" => h::Type::Isize,
+                "u8" => h::Type::U8,
+                "u16" => h::Type::U16,
+                "u32" => h::Type::U32,
+                "u64" => h::Type::U64,
                 "usize" => h::Type::Usize,
                 "f32" => h::Type::F32,
                 "f64" => h::Type::F64,
@@ -1080,6 +1087,20 @@ fn zeroed_hir_expr(ty: &h::Type, span: &HSpan) -> h::Expr {
         },
         h::Type::Usize => h::Expr::Lit {
             lit: h::Literal::Usize(0),
+            span: span.clone(),
+        },
+        h::Type::I8
+        | h::Type::I16
+        | h::Type::Isize
+        | h::Type::U8
+        | h::Type::U16
+        | h::Type::U32
+        | h::Type::U64 => h::Expr::Cast {
+            expr: Box::new(h::Expr::Lit {
+                lit: h::Literal::I64(0),
+                span: span.clone(),
+            }),
+            ty: ty.clone(),
             span: span.clone(),
         },
         h::Type::F32 => h::Expr::Lit {
@@ -1789,6 +1810,16 @@ impl<'a> HirCtx<'a> {
             a::ExprKind::Binary { lhs, rhs, .. } => self
                 .peek_expr_type(lhs)
                 .or_else(|| self.peek_expr_type(rhs)),
+            a::ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => then_branch
+                .tail
+                .as_deref()
+                .and_then(|t| self.peek_expr_type(t))
+                .or_else(|| else_branch.as_deref().and_then(|e| self.peek_expr_type(e))),
+            a::ExprKind::Block(blk) => blk.tail.as_deref().and_then(|t| self.peek_expr_type(t)),
             _ => None,
         }
     }
@@ -1830,6 +1861,27 @@ impl<'a> HirCtx<'a> {
         let span = map_span(self.source, expr.span);
         let lowered = match &expr.kind {
             a::ExprKind::Literal(lit) => {
+                if let a::Literal::Int(s) = lit
+                    && let Some(
+                        ty @ (h::Type::I8
+                        | h::Type::I16
+                        | h::Type::Isize
+                        | h::Type::U8
+                        | h::Type::U16
+                        | h::Type::U32
+                        | h::Type::U64),
+                    ) = hint
+                {
+                    let v = parse_int_lit(s).unwrap_or(0);
+                    return h::Expr::Cast {
+                        expr: Box::new(h::Expr::Lit {
+                            lit: h::Literal::I64(v as i64),
+                            span: span.clone(),
+                        }),
+                        ty: ty.clone(),
+                        span,
+                    };
+                }
                 let hlit = match lit {
                     a::Literal::Bool(b) => h::Literal::Bool(*b),
                     a::Literal::Int(s) => {
@@ -1872,12 +1924,29 @@ impl<'a> HirCtx<'a> {
                 }
                 if segments.len() == 1
                     && !self.locals.contains_key(&segments[0].name)
-                    && let Some((_, lit)) = self.consts.get(&segments[0].name)
+                    && let Some((cty, lit)) = self.consts.get(&segments[0].name)
                 {
-                    return h::Expr::Lit {
+                    let lit_expr = h::Expr::Lit {
                         lit: lit.clone(),
-                        span,
+                        span: span.clone(),
                     };
+                    if matches!(
+                        cty,
+                        h::Type::I8
+                            | h::Type::I16
+                            | h::Type::Isize
+                            | h::Type::U8
+                            | h::Type::U16
+                            | h::Type::U32
+                            | h::Type::U64
+                    ) {
+                        return h::Expr::Cast {
+                            expr: Box::new(lit_expr),
+                            ty: cty.clone(),
+                            span,
+                        };
+                    }
+                    return lit_expr;
                 }
                 if let Some(p) = lower_place(self.source, expr) {
                     let place_expr = h::Expr::Place(p.clone());
@@ -2195,6 +2264,52 @@ impl<'a> HirCtx<'a> {
                         .as_ref()
                         .map(|t| Box::new(self.lower_expr(t, hint)));
                     h::Expr::Block { stmts, tail, span }
+                }
+            }
+            a::ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                let h_cond = self.lower_expr(cond, Some(&h::Type::Bool));
+                let saved_locals = self.locals.clone();
+                let then_span = map_span(self.source, then_branch.span);
+                let h_then = if then_branch.stmts.is_empty() {
+                    if let Some(tail) = &then_branch.tail {
+                        self.lower_expr(tail, hint)
+                    } else {
+                        h::Expr::Lit {
+                            lit: h::Literal::Unit,
+                            span: then_span,
+                        }
+                    }
+                } else {
+                    let mut stmts = Vec::new();
+                    for s in &then_branch.stmts {
+                        self.lower_stmt(s, &mut stmts);
+                    }
+                    let tail = then_branch
+                        .tail
+                        .as_ref()
+                        .map(|t| Box::new(self.lower_expr(t, hint)));
+                    h::Expr::Block {
+                        stmts,
+                        tail,
+                        span: then_span,
+                    }
+                };
+                self.locals = saved_locals.clone();
+                let h_else = else_branch.as_ref().map(|eb| {
+                    let lowered_eb = self.lower_expr(eb, hint);
+                    self.locals = saved_locals;
+                    Box::new(lowered_eb)
+                });
+                h::Expr::If {
+                    cond: Box::new(h_cond),
+                    then_branch: Box::new(h_then),
+                    else_branch: h_else,
+                    span,
                 }
             }
             a::ExprKind::Return { value } => {

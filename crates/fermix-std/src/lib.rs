@@ -148,9 +148,10 @@ pub fn build_static_runtime(out_dir: &Path) -> Result<PathBuf, String> {
     let compiler = find_c23_compiler_command();
     let mut cc = Command::new(&compiler.program);
     configure_compiler_env(&mut cc, &compiler.program);
-    cc.args(&compiler.prefix_args)
-        .args(C23_STRICT_FLAGS)
-        .arg("-I")
+    cc.args(&compiler.prefix_args).args(C23_STRICT_FLAGS);
+    #[cfg(not(target_os = "windows"))]
+    cc.arg("-fPIC");
+    cc.arg("-I")
         .arg(out_dir)
         .arg("-c")
         .arg(&source_path)
