@@ -1,6 +1,9 @@
-[English](README.md) | 简体中文
+<h3><a href="README.md">English</a> | 简体中文</h3>
 
 # Fermix 编程语言（v0.2 Stage-0 编译器）
+
+[![CI](https://github.com/3y3y3y-huaiji/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/3y3y3y-huaiji/fermix/actions/workflows/ci.yml)
+[![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
 
 **Fermix**（源自费米子 *Fermion* 与泡利不相容原理，精准呼应局部可变值语义中独占 `inout` 引用禁止别名重叠的核心保证）是一门面向人类与 AI 协同设计的系统编程语言：零 UB 默认、无 `'a` 生命周期标注的局部可变值语义（`let` / `inout` / `sink`）、确定性自动 `Drop` + `defer` + `@must_use`、非逃逸 `subscript`/`yield` 借用投影、定义点泛型接口检查、显式能力（`using`）、零开销寄存器错误返回（`! E`）、双轨 `where` 静态/运行时契约（`requires` / `static requires`）、带燃料上限的 `comptime` 元编程、双轨 `frozen` / `resilient` 稳定 ABI，以及双向 C23 / Rust FFI。
 
