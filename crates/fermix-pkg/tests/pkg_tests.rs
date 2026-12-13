@@ -128,13 +128,13 @@ pub fn scale(x: i32, factor: i32) -> i32 {
     )
     .expect("write ops.fmx");
 
-    // Middle module: src/math.fmx (imports util::ops)
+    // Middle module: src/math.fmx (imports util.ops)
     fs::write(
         src.join("math.fmx"),
         r#"
 module math;
 
-import util::ops;
+import util.ops;
 
 pub struct Vec2 {
     pub x: i32,
@@ -148,14 +148,14 @@ pub fn add_scaled(a: i32, b: i32) -> i32 {
     )
     .expect("write math.fmx");
 
-    // Entry module: src/main.fmx (imports math::{Vec2, add_scaled} and util::ops)
+    // Entry module: src/main.fmx (imports math.{Vec2, add_scaled} and util.ops)
     fs::write(
         src.join("main.fmx"),
         r#"
 module main;
 
-import math::{Vec2, add_scaled};
-import util::ops;
+import math.{Vec2, add_scaled};
+import util.ops;
 
 pub fn main() -> i32 {
     let v = Vec2 { x: 1, y: 2 };
@@ -226,7 +226,7 @@ fn resolver_missing_symbol_error() {
     .expect("write lib.fmx");
     fs::write(
         root.join("main.fmx"),
-        "module main;\nimport lib::{does_not_exist};\npub fn main() -> i32 { return 0; }\n",
+        "module main;\nimport lib.{does_not_exist};\npub fn main() -> i32 { return 0; }\n",
     )
     .expect("write main.fmx");
 
@@ -267,7 +267,7 @@ let mask=~b;
 let sum=neg+mask*2;
 
 
-if sum>0{return sum;}else{fail Color::Red;}
+if sum>0{return sum;}else{fail Color.Red;}
 }
 "#;
 
@@ -288,7 +288,7 @@ if sum>0{return sum;}else{fail Color::Red;}
     assert!(formatted.contains("    let mask = ~b;\n"));
     assert!(formatted.contains("    let sum = neg + mask * 2;\n"));
     assert!(formatted.contains(
-        "    if sum > 0 {\n        return sum;\n    } else {\n        fail Color::Red;\n    }\n"
+        "    if sum > 0 {\n        return sum;\n    } else {\n        fail Color.Red;\n    }\n"
     ));
 
     // Strict idempotence: fmt(fmt(src)) == fmt(src)
@@ -575,4 +575,34 @@ fn lsp_full_json_rpc_session() {
     // 5: shutdown
     assert_eq!(messages[5].get("id").and_then(JsonValue::as_i64), Some(4));
     assert_eq!(messages[5].get("result"), Some(&JsonValue::Null));
+}
+
+#[test]
+fn formatter_adr11_syntax_unification_and_where_parens() {
+    let messy = r#"
+module adr11.fmt_test;
+enum Color{Red,Rgb(i32,i32,i32)}
+fn helper[T](p:*u8,q:*var u8,x:T)->*u8 using(Mem) where requires (x>0),static requires ((x+1)>0),requires (x>0)&&(x<10){
+let c=Color.Rgb(1,2,3);
+let y=id.[i32](x);
+let z=fallible() catch e=>e+1;
+let w=fallible() catch 0;
+raw(Mem){return p;}
+}
+"#;
+    let formatted = format_fermix_source(messy).expect("format ADR-11 source");
+    let formatted_again = format_fermix_source(&formatted).expect("re-format ADR-11 source");
+    assert_eq!(formatted, formatted_again, "ADR-11 formatting must be idempotent");
+
+    assert!(formatted.contains("p: *u8, q: *var u8"), "got:\n{formatted}");
+    assert!(formatted.contains("-> *u8"), "got:\n{formatted}");
+    assert!(
+        formatted.contains("where requires x > 0, static requires (x + 1) > 0, requires (x > 0) && (x < 10)"),
+        "got:\n{formatted}"
+    );
+    assert!(formatted.contains("Color.Rgb(1, 2, 3);"), "got:\n{formatted}");
+    assert!(formatted.contains("id.[i32](x);"), "got:\n{formatted}");
+    assert!(formatted.contains("fallible() catch e => e + 1;"), "got:\n{formatted}");
+    assert!(formatted.contains("fallible() catch 0;"), "got:\n{formatted}");
+    assert!(formatted.contains("raw(Mem) {"), "got:\n{formatted}");
 }

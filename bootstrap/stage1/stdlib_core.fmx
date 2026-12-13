@@ -17,31 +17,31 @@ frozen struct SliceRange {
 }
 
 pub fn slice_new(start: i64, len: i64) -> SliceRange
-    where requires(start >= 0 && len >= 0)
+    where requires start >= 0 && len >= 0
 {
     return SliceRange { start: start, len: len };
 }
 
 pub fn slice_is_empty(s: SliceRange) -> bool
-    where requires(s.start >= 0 && s.len >= 0)
+    where requires s.start >= 0 && s.len >= 0
 {
     return s.len == 0;
 }
 
 pub fn slice_end(s: SliceRange) -> i64
-    where requires(s.start >= 0 && s.len >= 0)
+    where requires s.start >= 0 && s.len >= 0
 {
     return s.start + s.len;
 }
 
 pub fn slice_contains(s: SliceRange, idx: i64) -> bool
-    where requires(s.start >= 0 && s.len >= 0)
+    where requires s.start >= 0 && s.len >= 0
 {
     return idx >= s.start && idx < s.start + s.len;
 }
 
 pub fn slice_subrange(s: SliceRange, rel_start: i64, rel_len: i64) -> SliceRange
-    where requires(s.start >= 0 && s.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= s.len)
+    where requires s.start >= 0 && s.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= s.len
 {
     return SliceRange {
         start: s.start + rel_start,
@@ -59,7 +59,7 @@ frozen struct RingState {
 }
 
 pub fn ring_new(cap: i64) -> RingState
-    where requires(cap > 0)
+    where requires cap > 0
 {
     return RingState {
         head: 0,
@@ -70,19 +70,19 @@ pub fn ring_new(cap: i64) -> RingState
 }
 
 pub fn ring_is_empty(r: RingState) -> bool
-    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap)
+    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap
 {
     return r.count == 0;
 }
 
 pub fn ring_is_full(r: RingState) -> bool
-    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap)
+    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap
 {
     return r.count == r.cap;
 }
 
 pub fn ring_push_slot(inout r: RingState) -> i64
-    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.tail >= 0 && r.tail < r.cap)
+    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.tail >= 0 && r.tail < r.cap
 {
     if r.count == r.cap {
         return -1;
@@ -94,7 +94,7 @@ pub fn ring_push_slot(inout r: RingState) -> i64
 }
 
 pub fn ring_pop_slot(inout r: RingState) -> i64
-    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.head >= 0 && r.head < r.cap)
+    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.head >= 0 && r.head < r.cap
 {
     if r.count == 0 {
         return -1;
@@ -108,7 +108,7 @@ pub fn ring_pop_slot(inout r: RingState) -> i64
 // ---- Pure-Fermix FNV-1a (32-bit, overflow-free in i64) and math helpers ----
 
 fn xor_u8(a: i64, b: i64) -> i64
-    where requires(a >= 0 && a < 256 && b >= 0 && b < 256)
+    where requires a >= 0 && a < 256 && b >= 0 && b < 256
 {
     var x: i64 = a;
     var y: i64 = b;
@@ -130,7 +130,7 @@ fn xor_u8(a: i64, b: i64) -> i64
 }
 
 pub fn fnv1a_step(hash: i64, byte_val: i64) -> i64
-    where requires(hash >= 0 && hash < FNV1A_32_MOD && byte_val >= 0 && byte_val < 256)
+    where requires hash >= 0 && hash < FNV1A_32_MOD && byte_val >= 0 && byte_val < 256
 {
     let low: i64 = hash % 256;
     let high: i64 = hash - low;
@@ -139,7 +139,7 @@ pub fn fnv1a_step(hash: i64, byte_val: i64) -> i64
 }
 
 pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64
-    where requires(lo <= hi)
+    where requires lo <= hi
 {
     if val < lo {
         return lo;
@@ -151,7 +151,7 @@ pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64
 }
 
 pub fn next_pow2(n: i64) -> i64
-    where requires(n >= 0 && n <= MAX_POW2_I64)
+    where requires n >= 0 && n <= MAX_POW2_I64
 {
     if n <= 1 {
         return 1;

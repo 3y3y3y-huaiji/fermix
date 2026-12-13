@@ -45,16 +45,16 @@ fn ok_loops_and_mvs() -> i64 {
     return total + a + b;
 }
 
-fn ok_capabilities() -> i64 using (FFI, RawMem, Asm) {
-    unsafe(RawMem) {
+fn ok_capabilities() -> i64 using (FFI, Mem, Asm) {
+    raw(Mem) {
         let r: i64 = 1;
         r;
     }
-    unsafe(Asm) {
+    raw(Asm) {
         let a: i64 = 2;
         a;
     }
-    unsafe(FFI) {
+    raw(FFI) {
         c_ping(42);
     }
     return c_ping(7);
@@ -68,33 +68,33 @@ fn bad_loop_control() {
     continue;
 }
 
-// E2006: bare unscoped unsafe + unknown raw capability + empty unsafe()
-fn bad_unscoped_unsafe() {
-    unsafe {
+// E2006: bare unscoped raw + unknown raw capability + empty raw()
+fn bad_unscoped_raw() {
+    raw {
         let x: i64 = 1;
         x;
     }
-    unsafe(Quantum) {
+    raw(Quantum) {
         let y: i64 = 2;
         y;
     }
-    unsafe() {
+    raw() {
         let z: i64 = 3;
         z;
     }
 }
 
-// E2007: missing RawMem, Asm, and FFI capabilities on non-main function
+// E2007: missing Mem, Asm, and FFI capabilities on non-main function
 fn bad_missing_raw_caps() {
-    unsafe(RawMem) {
+    raw(Mem) {
         let a: i64 = 1;
         a;
     }
-    unsafe(Asm) {
+    raw(Asm) {
         let b: i64 = 2;
         b;
     }
-    unsafe(FFI) {
+    raw(FFI) {
         let c: i64 = 3;
         c;
     }
@@ -117,17 +117,17 @@ fn bad_mvs_and_aliasing() {
     swap_i64(inout immut, inout x);
 }
 
-// `main` has implicit FFI, but NEVER implicit RawMem or Asm (E2007)
+// `main` has implicit FFI, but NEVER implicit Mem or Asm (E2007)
 fn main() -> i32 {
     c_ping(0);
-    unsafe(FFI) {
+    raw(FFI) {
         c_ping(1);
     }
-    unsafe(RawMem) {
+    raw(Mem) {
         let r: i64 = 1;
         r;
     }
-    unsafe(Asm) {
+    raw(Asm) {
         let a: i64 = 2;
         a;
     }

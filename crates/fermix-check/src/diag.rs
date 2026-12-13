@@ -56,9 +56,9 @@ pub enum DiagnosticCode {
     E2004MissingFfiCapability,
     /// Discarded `@must_use` return value.
     E2005UnusedMustUse,
-    /// Bare unscoped `unsafe { ... }` or unrecognized raw capability in `unsafe(...)` (ADR-09).
-    E2006UnscopedUnsafe,
-    /// `unsafe(Cap)` block used without declaring `using (Cap)` on the enclosing function (ADR-09).
+    /// Bare unscoped `raw { ... }` or unrecognized raw capability in `raw(...)` (ADR-09 / ADR-11).
+    E2006UnscopedRaw,
+    /// `raw(Cap)` block used without declaring `using (Cap)` on the enclosing function (ADR-09 / ADR-11).
     E2007MissingRawCapability,
     /// Reading from an uninitialized or partially initialized `UninitBuf`.
     E3001ReadUninitBuf,
@@ -98,7 +98,7 @@ impl DiagnosticCode {
             DiagnosticCode::E2003InvalidErrorPropagation => "E2003",
             DiagnosticCode::E2004MissingFfiCapability => "E2004",
             DiagnosticCode::E2005UnusedMustUse => "E2005",
-            DiagnosticCode::E2006UnscopedUnsafe => "E2006",
+            DiagnosticCode::E2006UnscopedRaw => "E2006",
             DiagnosticCode::E2007MissingRawCapability => "E2007",
             DiagnosticCode::E3001ReadUninitBuf => "E3001",
             DiagnosticCode::E3002FreezeUninitBuf => "E3002",

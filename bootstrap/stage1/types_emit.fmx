@@ -84,7 +84,7 @@ fn is_alnum(c: i64) -> bool {
     return is_alpha(c) || is_digit(c);
 }
 
-// ---- Lexer (compatible with `fermix1.fmx`; `=>` = EQ+GT, `::` = COLON+COLON) ----
+// ---- Lexer (compatible with `fermix1.fmx`; `=>` = EQ+GT, `.` = DOT) ----
 fn lex_source(src: i64, toks: i64) -> i64 using (FFI) {
     let n: i64 = fmx_str_len(src);
     var i: i64 = 0;
@@ -277,6 +277,17 @@ fn emit_tok_text(toks: i64, src: i64, out: i64, pos: i64) using (FFI) {
 }
 
 fn emit_c_type(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_STAR {
+        if tok_is_kw(toks, src, pos + 1, "var") {
+            let next: i64 = emit_c_type(toks, src, out, pos + 2);
+            fmx_str_push_cstr(out, "*");
+            return next;
+        }
+        fmx_str_push_cstr(out, "const ");
+        let next: i64 = emit_c_type(toks, src, out, pos + 1);
+        fmx_str_push_cstr(out, "*");
+        return next;
+    }
     if tok_is_kw(toks, src, pos, "i64") {
         fmx_str_push_cstr(out, "int64_t");
         return pos + 1;
@@ -724,11 +735,28 @@ fn emit_struct_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) 
         if tok_kind(toks, p) == TOK_COLON {
             p += 1;
         }
-        fmx_str_push_cstr(out, "    ");
-        p = emit_c_type(toks, src, out, p);
-        fmx_str_push_cstr(out, " ");
-        emit_tok_text(toks, src, out, field_pos);
-        fmx_str_push_cstr(out, ";\n");
+        if tok_kind(toks, p) == TOK_LBRACKET {
+            p += 1;
+            fmx_str_push_cstr(out, "    ");
+            p = emit_c_type(toks, src, out, p);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, field_pos);
+            fmx_str_push_cstr(out, "[");
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            p = emit_expr(toks, src, out, p);
+            fmx_str_push_cstr(out, "];\n");
+            if tok_kind(toks, p) == TOK_RBRACKET {
+                p += 1;
+            }
+        } else {
+            fmx_str_push_cstr(out, "    ");
+            p = emit_c_type(toks, src, out, p);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, field_pos);
+            fmx_str_push_cstr(out, ";\n");
+        }
         field_count += 1;
 
         if tok_kind(toks, p) == TOK_COMMA || tok_kind(toks, p) == TOK_SEMI {
@@ -846,14 +874,14 @@ fn emit_match_stmt(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i64 u
             fmx_str_push_i64(out, fmx_ast_c(toks, p));
             fmx_str_push_cstr(out, ": {\n");
             p += 1;
-        } else if k == TOK_IDENT && tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON {
-            // Enum variant pattern `Enum::Variant` or `Enum::Variant(binding)`
+        } else if k == TOK_IDENT && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
+            // Enum variant pattern `Enum.Variant` or `Enum.Variant(binding)`
             fmx_str_push_cstr(out, "case ");
             emit_tok_text(toks, src, out, p);
             fmx_str_push_cstr(out, "_");
-            emit_tok_text(toks, src, out, p + 3);
+            emit_tok_text(toks, src, out, p + 2);
             fmx_str_push_cstr(out, ": {\n");
-            p += 4;
+            p += 3;
             if tok_kind(toks, p) == TOK_LPAREN {
                 p = skip_balanced_parens(toks, p);
             }
@@ -993,7 +1021,7 @@ fn test_types_emit() -> bool using (FFI) {
         "enum Shape_Tag {\n    Shape_Circle = 0,\n    Shape_Rect = 1,\n    Shape_Point = 2\n};\n\ntypedef struct Shape {\n    int32_t tag;\n    int64_t payload;\n} Shape;\n"
     );
     let ok_match_enum: bool = check_match_case(
-        "match s.tag { Shape::Circle(r) => { res = 1; }, Shape::Point => { res = 0; }, _ => { res = -1; } }",
+        "match s.tag { Shape.Circle(r) => { res = 1; }, Shape.Point => { res = 0; }, _ => { res = -1; } }",
         "    switch (s.tag) {\n        case Shape_Circle: {\n            res = 1;\n            break;\n        }\n        case Shape_Point: {\n            res = 0;\n            break;\n        }\n        default: {\n            res = (-1);\n            break;\n        }\n    }\n"
     );
     let ok_match_int: bool = check_match_case(

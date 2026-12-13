@@ -5,9 +5,9 @@ module checker;
 //
 // Enforces:
 //   - E1010: `break` / `continue` outside any enclosing `while` / `for` loop
-//   - E2006: bare unscoped `unsafe { ... }` or unknown raw capability
-//   - E2007: `unsafe(RawMem)` / `unsafe(Asm)` / `unsafe(FFI)` missing from
-//            enclosing function's `using (...)` clause (`RawMem` and `Asm`
+//   - E2006: bare unscoped `raw { ... }` or unknown raw capability
+//   - E2007: `raw(Mem)` / `raw(Asm)` / `raw(FFI)` missing from
+//            enclosing function's `using (...)` clause (`Mem` and `Asm`
 //            are never implicitly granted to `main`)
 //   - E2004: call to `extern "C"` (or `using (FFI)`) function from a non-`main`
 //            caller without `using (FFI)`
@@ -404,7 +404,7 @@ fn skip_fn_ret(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
 }
 
 // Encodes `using (...)` capability flags as arithmetic sum:
-//   1 = FFI, 2 = RawMem, 4 = Asm
+//   1 = FFI, 2 = Mem, 4 = Asm
 fn parse_using_flags(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     var p: i64 = pos;
     if !tok_is_kw(toks, src, p, "using") {
@@ -421,7 +421,7 @@ fn parse_using_flags(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
         while p < end_p {
             if tok_is_kw(toks, src, p, "FFI") {
                 has_ffi = true;
-            } else if tok_is_kw(toks, src, p, "RawMem") {
+            } else if tok_is_kw(toks, src, p, "Mem") {
                 has_raw_mem = true;
             } else if tok_is_kw(toks, src, p, "Asm") {
                 has_asm = true;
@@ -431,7 +431,7 @@ fn parse_using_flags(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     } else if tok_kind(toks, p) == TOK_IDENT {
         if tok_is_kw(toks, src, p, "FFI") {
             has_ffi = true;
-        } else if tok_is_kw(toks, src, p, "RawMem") {
+        } else if tok_is_kw(toks, src, p, "Mem") {
             has_raw_mem = true;
         } else if tok_is_kw(toks, src, p, "Asm") {
             has_asm = true;
@@ -594,12 +594,12 @@ fn check_loop_control(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
 }
 
 // ============================================================================
-// Check 2: Scoped `unsafe` & Raw Capabilities (`E2006`, `E2007`)
-// Rejects bare `unsafe { ... }` or unknown raw capabilities (`E2006`), and
-// checks `unsafe(RawMem)` / `unsafe(Asm)` / `unsafe(FFI)` against `using (...)`
-// (`E2007`; `RawMem` and `Asm` are never implicitly granted to `main`).
+// Check 2: Scoped `raw` & Raw Capabilities (`E2006`, `E2007`)
+// Rejects bare `raw { ... }` or unknown raw capabilities (`E2006`), and
+// checks `raw(Mem)` / `raw(Asm)` / `raw(FFI)` against `using (...)`
+// (`E2007`; `Mem` and `Asm` are never implicitly granted to `main`).
 // ============================================================================
-fn check_unsafe_cap(
+fn check_raw_cap(
     toks: i64,
     src: i64,
     diag_out: i64,
@@ -608,7 +608,7 @@ fn check_unsafe_cap(
     is_main: bool,
     flags: i64
 ) -> i64 using (FFI) {
-    if tok_is_kw(toks, src, cap_pos, "RawMem") {
+    if tok_is_kw(toks, src, cap_pos, "Mem") {
         if !has_flag_raw_mem(flags) {
             emit_diag(
                 diag_out,
@@ -617,7 +617,7 @@ fn check_unsafe_cap(
                 cap_pos,
                 "E2007",
                 fn_pos,
-                "`unsafe(RawMem)` requires explicit `using (RawMem)` capability"
+                "`raw(Mem)` requires explicit `using (Mem)` capability"
             );
             return 1;
         }
@@ -632,7 +632,7 @@ fn check_unsafe_cap(
                 cap_pos,
                 "E2007",
                 fn_pos,
-                "`unsafe(Asm)` requires explicit `using (Asm)` capability"
+                "`raw(Asm)` requires explicit `using (Asm)` capability"
             );
             return 1;
         }
@@ -647,7 +647,7 @@ fn check_unsafe_cap(
                 cap_pos,
                 "E2007",
                 fn_pos,
-                "`unsafe(FFI)` requires explicit `using (FFI)` capability"
+                "`raw(FFI)` requires explicit `using (FFI)` capability"
             );
             return 1;
         }
@@ -662,12 +662,12 @@ fn check_unsafe_cap(
         fn_pos,
         "unknown raw capability `",
         cap_pos,
-        "` in `unsafe(...)`"
+        "` in `raw(...)`"
     );
     return 1;
 }
 
-fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+fn check_scoped_raw(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -686,7 +686,7 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                 let body_end: i64 = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
                 var q: i64 = p + 1;
                 while q < body_end - 1 && tok_kind(toks, q) != TOK_EOF {
-                    if tok_is_kw(toks, src, q, "unsafe") {
+                    if tok_is_kw(toks, src, q, "raw") {
                         let u_pos: i64 = q;
                         q += 1;
                         if tok_kind(toks, q) == TOK_LBRACE {
@@ -697,7 +697,7 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                                 u_pos,
                                 "E2006",
                                 name_pos,
-                                "unscoped `unsafe { ... }` block is forbidden"
+                                "unscoped `raw { ... }` block is forbidden"
                             );
                             errs += 1;
                             continue;
@@ -709,7 +709,7 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                             while q < paren_end - 1 && tok_kind(toks, q) != TOK_EOF {
                                 if tok_kind(toks, q) == TOK_IDENT {
                                     cap_count += 1;
-                                    errs += check_unsafe_cap(toks, src, diag_out, q, name_pos, is_main, flags);
+                                    errs += check_raw_cap(toks, src, diag_out, q, name_pos, is_main, flags);
                                 }
                                 q += 1;
                             }
@@ -721,7 +721,7 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                                     u_pos,
                                     "E2006",
                                     name_pos,
-                                    "empty `unsafe()` capability list is forbidden"
+                                    "empty `raw()` capability list is forbidden"
                                 );
                                 errs += 1;
                             }
@@ -735,7 +735,7 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                             u_pos,
                             "E2006",
                             name_pos,
-                            "unscoped `unsafe` is forbidden"
+                            "unscoped `raw` is forbidden"
                         );
                         errs += 1;
                         continue;
@@ -887,7 +887,7 @@ fn is_non_call_kw(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_is_kw(toks, src, pos, "for") || tok_is_kw(toks, src, pos, "return") {
         return true;
     }
-    if tok_is_kw(toks, src, pos, "unsafe") || tok_is_kw(toks, src, pos, "using") {
+    if tok_is_kw(toks, src, pos, "raw") || tok_is_kw(toks, src, pos, "using") {
         return true;
     }
     return false;
@@ -1066,7 +1066,7 @@ fn check_mvs_block(
         }
 
         // Assignment `ident [= | += | -=] ...` or `ident[idx] [= | += | -=] ...`
-        if tok_kind(toks, p) == TOK_IDENT {
+        if tok_kind(toks, p) == TOK_IDENT && (p == 0 || tok_kind(toks, p - 1) != TOK_STAR) {
             let lhs_pos: i64 = p;
             var after_lhs: i64 = p + 1;
             while tok_kind(toks, after_lhs) == TOK_LBRACKET {
@@ -1183,7 +1183,7 @@ fn check_mvs_immutability_and_aliasing(toks: i64, src: i64, diag_out: i64) -> i6
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
     errs += check_loop_control(toks, src, diag_out);
-    errs += check_scoped_unsafe(toks, src, diag_out);
+    errs += check_scoped_raw(toks, src, diag_out);
     errs += check_ffi_capabilities(toks, src, diag_out);
     errs += check_mvs_immutability_and_aliasing(toks, src, diag_out);
     return errs;

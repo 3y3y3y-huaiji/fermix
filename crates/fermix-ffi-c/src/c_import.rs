@@ -946,7 +946,7 @@ impl<'a> CParser<'a> {
             self.module.diagnostics.push(FfiDiagnostic::warning(
                 start_tok.line,
                 start_tok.col,
-                format!("function pointer typedef `{alias}` mapped to opaque `*const u8`"),
+                format!("function pointer typedef `{alias}` mapped to opaque `*u8`"),
             ));
             self.skip_to_semi();
             self.module.typedefs.push(CTypedefDecl {
@@ -1091,7 +1091,7 @@ impl<'a> CParser<'a> {
                 self.module.diagnostics.push(FfiDiagnostic::warning(
                     start_tok.line,
                     start_tok.col,
-                    format!("function pointer field `{name}` mapped to opaque `*const u8`"),
+                    format!("function pointer field `{name}` mapped to opaque `*u8`"),
                 ));
                 fields.push(CFieldDecl {
                     name,
@@ -1349,7 +1349,7 @@ impl<'a> CParser<'a> {
                     param_tok.line,
                     param_tok.col,
                     format!(
-                        "function pointer parameter `{name}` in `{fn_name}` mapped to `*const u8`"
+                        "function pointer parameter `{name}` in `{fn_name}` mapped to `*u8`"
                     ),
                 ));
                 params.push(CParamDecl {

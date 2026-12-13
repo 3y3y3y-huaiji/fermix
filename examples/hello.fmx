@@ -6,7 +6,7 @@ frozen struct Vec2 {
 }
 
 fn dot_scaled(a: Vec2, b: Vec2, scale: i64) -> i64
-    where requires(scale > 0)
+    where requires scale > 0
 {
     let prod: i64 = a.x * b.x + a.y * b.y;
     return prod * scale;

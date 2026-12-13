@@ -7,7 +7,7 @@
 
 ## 1. Design Principles
 
-1. **Strict Context-Free Grammar (LL(k) + Pratt Expressions):** Every syntactic form is unambiguous without symbol-table feedback. Type parameters and generic arguments use `[T, U]` in declaration/type positions and `::[T, U]` in expression positions, eliminating `< >` shift/comparison ambiguity.
+1. **Strict Context-Free Grammar (LL(k) + Pratt Expressions):** Every syntactic form is unambiguous without symbol-table feedback. Type parameters and generic arguments use `[T, U]` in declaration/type positions and `.[T, U]` in expression positions (ADR-11), eliminating `< >` shift/comparison ambiguity.
 2. **No Black-Box Macros:** Fermix has no C preprocessor, token-tree macros, or procedural macros. Metaprogramming is expressed solely through fuel-bounded typed `comptime` functions, `comptime` blocks/control flow, and lexical built-in intrinsics (`@name(...)`).
 3. **Zero Lifetime Annotations (`'a`-free) with Complete Resource Safety:** Memory safety is enforced through **Mutable Value Semantics (MVS)**, non-escaping `inout` projections, non-escaping `subscript`/`yield` borrowed views (ADR-03), explicit `sink` ownership transfer, deterministic LIFO `Drop` + `defer` + `@must_use` (ADR-01), and scoped capability arenas.
 4. **Definition-Site Generic Verification:** Generic functions, structs, and enums are type-checked against their declared `where T: Interface` bounds **before** monomorphization (ADR-02), ensuring library code is independently checkable without instantiation-site template noise.
@@ -27,7 +27,7 @@ Source files are valid UTF-8. Byte offsets (`Span { start, end }`) are 0-based U
 
 ### 2.2 Keywords
 **Reserved keywords:**
-`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `mut`, `pub`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `unsafe`, `using`, `var`, `where`, `while`, `with`, `yield`
+`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `pub`, `raw`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `using`, `var`, `where`, `while`, `with`, `yield`
 
 **Primitive type keywords / predeclared identifiers:**
 `bool`, `char`, `str`, `unit`, `Never`, `Type`, `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `u8`, `u16`, `u32`, `u64`, `u128`, `usize`, `f32`, `f64`
@@ -56,7 +56,7 @@ Every parameter in a function, method, or `subscript` signature has an explicit 
 
 Local bindings:
 - `let x: T = expr;` — immutable local value binding (type annotation optional if inferable).
-- `var x: T = expr;` — mutable local value binding (eligible for `inout x` projections and assignments). Note: Fermix uses `var`, never `let mut`.
+- `var x: T = expr;` — mutable local value binding (eligible for `inout x` projections and assignments). Note: Fermix uses `var` (and `*var T` for mutable raw pointers), never `let mut` or `*mut T`.
 
 ### 3.2 Deterministic `Drop`, `defer`, and `@must_use` (ADR-01)
 - **Built-in `Drop` interface:**
@@ -68,7 +68,7 @@ Local bindings:
 - Any local binding whose type implements `Drop` (directly or transitively) and has not been moved out via `sink` or returned has its `drop` invoked deterministically in **LIFO (reverse declaration) order** on every scope exit (`return`, `fail`, `break`, or block end).
 - `defer { ... }` / `defer expr;` executes in LIFO order interleaved with local `Drop` cleanups for untyped resources (file descriptors, locks, C handles).
 - `@must_use` on a function or struct marks return values that must be bound, returned, or explicitly consumed; discarding a `@must_use` call result as a bare statement produces `E2005`.
-- When a `resilient struct` implements `Drop`, `fermix-abi` sets `ValueWitnessFlags::HAS_DESTRUCTOR` and wires its `ValueWitnessTable.destroy_symbol` to invoke the concrete `Drop::drop` implementation.
+- When a `resilient struct` implements `Drop`, `fermix-abi` sets `ValueWitnessFlags::HAS_DESTRUCTOR` and wires its `ValueWitnessTable.destroy_symbol` to invoke the concrete `Drop.drop` implementation.
 
 ### 3.3 Non-Escaping Borrowed Projections (`subscript` / `yield`, ADR-03)
 Instead of `'a` lifetime annotations on return types, containers and views expose zero-copy borrowed projections via `subscript`:
@@ -93,6 +93,7 @@ subscript at_mut(inout self: RingBuf, idx: usize) -> inout i64
 
 ### 3.4 Definition-Site Generic Verification & Interface Dispatch (ADR-02)
 - **Definition-site checking:** Generic functions (`fn f[T](x: T) where T: Area`) are statically verified against their declared `where T: Interface` bounds **prior to monomorphization**. Calling a method on `T` that is not declared in any bound interface emits `E3008` even if `f` is never instantiated.
+- **Explicit generic calls:** When explicit type arguments are supplied in expression position, callers write `f.[T](x)` (ADR-11).
 - **Existential dynamic dispatch:** An `interface` name may appear directly as a parameter type (`fn measure(shape: Area) -> i64`). At call sites, concrete types implementing `Area` coerce into a two-word witness fat pointer `{ data_ptr, vtable_ptr }` lowered to static vtables in MIR/C23.
 
 ### 3.5 Explicit Capabilities (`using`)
@@ -112,16 +113,16 @@ fn submit_read(
 - Capability parameters support `let` (default) and `inout` modes, and may be named (`ring: IoRing`) or anonymous (`Allocator`, `FFI`).
 - Callers provide capabilities either implicitly from an enclosing `using(...)` scope or explicitly via a `with(...)` block.
 - Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
-- Low-level escape hatches are capability-scoped rather than monolithic (ADR-09): bare `unsafe { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`) and declare matching `using(RawMem)` / `using(Asm)` / `using(FFI)` on the enclosing function (`E2007`). `RawMem` and `Asm` are never granted implicitly, even to `main`.
+- Low-level escape hatches are capability-scoped rather than monolithic (ADR-09, ADR-11): bare `raw { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`raw(Mem)`, `raw(Asm)`, or `raw(FFI)`) and declare matching `using(Mem)` / `using(Asm)` / `using(FFI)` on the enclosing function (`E2007`). `Mem` and `Asm` are never granted implicitly, even to `main`.
 
 ### 3.6 Register Error Returns (`! ErrorType`)
 Functions that can fail declare `! ErrorType` immediately after the return type (or after the parameter list when returning `unit`):
 - **ABI:** Lowered to a tagged multi-register return value, never heap-allocated and never unwound.
 - **Returning errors:** `fail err_expr;` exits on the error path; `return val;` exits on the success path.
-- **Propagation & handling:** Postfix `?` propagates errors; `expr catch |err| { ... }` or `expr catch fallback` handles errors inline. Unhandled fallible values produce `E2002`.
+- **Propagation & handling:** Postfix `?` propagates errors; `expr catch err => { ... }` or `expr catch fallback` handles errors inline (ADR-11). Unhandled fallible values produce `E2002`.
 
 ### 3.7 Dual-Track Contracts (`where`, ADR-04)
-`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks:
+`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates omit outer parentheses (`where requires x > 0`, `where static requires x > 0`, ADR-11):
 
 - `T: InterfaceA + InterfaceB` — interface bound on type parameter `T` (checked at definition site and instantiation site).
 - `requires <bool_expr>` / bare `<bool_expr>` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
@@ -133,7 +134,8 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - `struct Foo { ... }` — **Internal layout:** compiler may reorder fields, pad, or scalar-replace freely; cannot cross an `export module ... abi(...)` public boundary by value.
 - `frozen struct Foo { ... }` — **ABI-frozen layout:** exact C-compatible field order, size, and alignment are locked into the ABI contract and verified via C23 `static_assert`.
 - `resilient struct Foo { ... }` — **ABI-resilient layout:** fields may be added or reordered in future minor ABI revisions; cross-module callers access size/offsets/destructors through `"FMX1"` `ValueWitnessTable` symbols. Passing a `resilient struct` by value across `extern "C"` / `export "C"` emits `E4001`.
-- `enum` / `frozen enum` / `resilient enum` — algebraic sum types with exhaustive `match` (`E3005`).
+- `enum` / `frozen enum` / `resilient enum` — algebraic sum types with dot-qualified variants (`Enum.Variant`, ADR-11) and exhaustive `match` (`E3005`).
+- Raw pointer types use `*T` (read-only raw pointer) and `*var T` (mutable raw pointer, ADR-11), usable only within `raw(Mem)` capability scopes.
 - `export module pkg.path abi("1.0");` — versioned Fermix ABI module boundary.
 - `export "C" fn ...` / `export abi("1.0") fn ...` — exported symbol linkage (`"C"` = unmangled C ABI; `abi("1.0")` = versioned SHA-256 mangled Fermix ABI).
 - `extern "C" fn ...;` — foreign C ABI declaration (must terminate with `;`, no body).
@@ -171,7 +173,7 @@ ItemBody       = ExternFnDecl
 (* Declarations *)
 ExternFnDecl   = "extern" StringLit FnDecl ;
 
-FnDecl         = [ "comptime" ] [ "unsafe" ] "fn" Ident [ GenericParams ]
+FnDecl         = [ "comptime" ] "fn" Ident [ GenericParams ]
                  "(" [ ParamList ] ")"
                  [ "->" TypeExpr ]
                  [ "!" TypeExpr ]
@@ -229,7 +231,7 @@ TypeAliasDecl  = [ "comptime" ] "type" Ident [ GenericParams ] [ "=" TypeExpr ] 
 ConstDecl      = [ "comptime" ] "const" Ident ":" TypeExpr "=" Expr ";" ;
 
 (* Types *)
-TypeExpr       = "*" ( "const" | "mut" ) TypeExpr
+TypeExpr       = "*" [ "var" ] TypeExpr
                | "[" TypeExpr [ ";" Expr ] "]"
                | "(" [ TypeExpr { "," TypeExpr } [ "," ] ] ")"
                | "fn" "(" [ FnTypeParam { "," FnTypeParam } [ "," ] ] ")"
@@ -239,7 +241,7 @@ TypeExpr       = "*" ( "const" | "mut" ) TypeExpr
                | TypePath ;
 
 FnTypeParam    = [ ParamMode ] TypeExpr ;
-TypePath       = Ident { ( "::" | "." ) Ident } [ "[" TypeArg { "," TypeArg } [ "," ] "]" ] ;
+TypePath       = Ident { "." Ident } [ "[" TypeArg { "," TypeArg } [ "," ] "]" ] ;
 TypeArg        = TypeExpr | Expr ;
 
 (* Statements *)
@@ -271,15 +273,16 @@ ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolo
   10. Additive:         +  -                                          (left-assoc)
   11. Multiplicative:   *  /  %                                       (left-assoc)
   12. Cast:             expr as TypeExpr                              (left-assoc)
-  13. Catch:            expr catch [ "|" Ident "|" ] Expr             (left-assoc)
+  13. Catch:            expr catch [ Ident "=>" ] Expr                (left-assoc)
   14. Prefix Unary:     -  !  ~  *                                    (right-assoc)
-  15. Postfix:          .field  .method[..](args)  [idx]  (args)  ?   (left-assoc)
-  16. Primary:          literals, paths, ::[TypeArgs], StructLit, ArrayLit,
+  15. Postfix:          .field  .[TypeArgs]  .method.[..](args)  [idx]  (args)  ?   (left-assoc)
+  16. Primary:          literals, paths (Enum.Variant), StructLit, ArrayLit,
                         TupleLit, Block, If, While, For, Loop, Match,
-                        With, Comptime, Unsafe, Return, Yield, Fail, Break,
+                        With, Comptime, Raw, Return, Yield, Fail, Break,
                         Continue, @builtin(args)
 *)
 
+RawExpr        = "raw" "(" Ident ")" Block ;
 YieldExpr      = "yield" [ "inout" ] Expr ;
 CallArg        = [ "inout" | "sink" ] Expr ;
 WithExpr       = "with" "(" WithBinding { "," WithBinding } [ "," ] ")" Block ;
@@ -290,8 +293,8 @@ Pattern        = SinglePat { "|" SinglePat } ;
 SinglePat      = "_"
                | Literal [ ( ".." | "..=" ) Literal ]
                | "(" [ Pattern { "," Pattern } [ "," ] ] ")"
-               | Ident { "::" Ident } [ "(" [ Pattern { "," Pattern } [ "," ] ] ")"
-                                      | "{" [ PatField { "," PatField } [ "," ] ] "}" ] ;
+               | Ident { "." Ident } [ "(" [ Pattern { "," Pattern } [ "," ] ] ")"
+                                     | "{" [ PatField { "," PatField } [ "," ] ] "}" ] ;
 PatField       = Ident [ ":" Pattern ] | ".." ;
 ```
 
@@ -343,8 +346,8 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function |
 | `E2004` | Effects | Calling `extern "C"` without `using(FFI)` capability |
 | `E2005` | Resource Safety | Discarded `@must_use` return value |
-| `E2006` | Effects | Unscoped `unsafe { ... }` block or unknown raw capability in `unsafe(...)` (ADR-09) |
-| `E2007` | Effects | `unsafe(Cap)` block used without explicit `using (Cap)` capability (ADR-09) |
+| `E2006` | Effects | Unscoped `raw { ... }` block or unknown raw capability in `raw(...)` (ADR-09, ADR-11) |
+| `E2007` | Effects | `raw(Cap)` block used without explicit `using(Cap)` capability (ADR-09, ADR-11) |
 | `E3001` | Initialization | Reading uninitialized or partially initialized `UninitBuf` |
 | `E3002` | Initialization | Freezing uninitialized `UninitBuf` |
 | `E3003` | Bounds | Invalid buffer operation or static out-of-bounds index |

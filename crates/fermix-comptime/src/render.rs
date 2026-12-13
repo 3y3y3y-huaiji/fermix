@@ -221,9 +221,6 @@ fn write_fn_decl_inline(out: &mut String, decl: &FnDecl, indent: usize) {
     if decl.is_comptime {
         out.push_str("comptime ");
     }
-    if decl.is_unsafe {
-        out.push_str("unsafe ");
-    }
     let _ = write!(out, "fn {}", decl.name.name);
     write_generics(out, &decl.generics);
     out.push('(');
@@ -309,7 +306,7 @@ fn write_type_expr(out: &mut String, ty: &TypeExpr) {
             out.push(')');
         }
         TypeKind::RawPtr { is_mut, target } => {
-            out.push_str(if *is_mut { "*mut " } else { "*const " });
+            out.push_str(if *is_mut { "*var " } else { "*" });
             write_type_expr(out, target);
         }
         TypeKind::Fn {
@@ -343,7 +340,7 @@ fn write_type_expr(out: &mut String, ty: &TypeExpr) {
 fn write_type_path(out: &mut String, path: &TypePath) {
     for (i, seg) in path.segments.iter().enumerate() {
         if i > 0 {
-            out.push_str("::");
+            out.push('.');
         }
         out.push_str(&seg.name);
     }
@@ -444,13 +441,17 @@ fn write_literal(out: &mut String, lit: &Literal) {
 fn write_expr(out: &mut String, expr: &Expr, indent: usize) {
     match &expr.kind {
         ExprKind::Literal(lit) => write_literal(out, lit),
-        ExprKind::Path { segments, .. } => {
+        ExprKind::Path {
+            segments,
+            type_args,
+        } => {
             for (i, seg) in segments.iter().enumerate() {
                 if i > 0 {
-                    out.push_str("::");
+                    out.push('.');
                 }
                 out.push_str(&seg.name);
             }
+            write_expr_type_args(out, type_args);
         }
         ExprKind::Unary { op, expr } => {
             out.push_str(match op {
@@ -522,17 +523,38 @@ fn write_expr(out: &mut String, expr: &Expr, indent: usize) {
             write_expr(out, callee, indent);
             write_call_args(out, args, indent);
         }
-        ExprKind::BuiltinCall { name, args, .. } => {
-            let _ = write!(out, "@{}", name.name);
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            type_args,
+            args,
+        } => {
+            write_expr(out, receiver, indent);
+            let _ = write!(out, ".{}", method.name);
+            write_expr_type_args(out, type_args);
             write_call_args(out, args, indent);
         }
-        ExprKind::StructLit { path, fields, .. } => {
+        ExprKind::BuiltinCall {
+            name,
+            type_args,
+            args,
+        } => {
+            let _ = write!(out, "@{}", name.name);
+            write_expr_type_args(out, type_args);
+            write_call_args(out, args, indent);
+        }
+        ExprKind::StructLit {
+            path,
+            type_args,
+            fields,
+        } => {
             for (i, seg) in path.iter().enumerate() {
                 if i > 0 {
-                    out.push_str("::");
+                    out.push('.');
                 }
                 out.push_str(&seg.name);
             }
+            write_expr_type_args(out, type_args);
             out.push_str(" { ");
             for (i, f) in fields.iter().enumerate() {
                 if i > 0 {
@@ -597,8 +619,52 @@ fn write_expr(out: &mut String, expr: &Expr, indent: usize) {
             write_type_expr(out, ty);
             out.push(')');
         }
+        ExprKind::Raw { caps, body } => {
+            out.push_str("raw");
+            if !caps.is_empty() {
+                out.push('(');
+                for (i, cap) in caps.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&cap.name);
+                }
+                out.push(')');
+            }
+            out.push(' ');
+            write_block(out, body, indent);
+        }
+        ExprKind::Catch {
+            expr,
+            err_binding,
+            handler,
+        } => {
+            write_expr(out, expr, indent);
+            out.push_str(" catch ");
+            if let Some(binding) = err_binding {
+                let _ = write!(out, "{} => ", binding.name);
+            }
+            write_expr(out, handler, indent);
+        }
         _ => out.push_str("()"),
     }
+}
+
+fn write_expr_type_args(out: &mut String, type_args: &[TypeArg]) {
+    if type_args.is_empty() {
+        return;
+    }
+    out.push_str(".[");
+    for (i, arg) in type_args.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        match arg {
+            TypeArg::Type(t) => write_type_expr(out, t),
+            TypeArg::ConstExpr(e) => write_expr(out, e, 0),
+        }
+    }
+    out.push(']');
 }
 
 fn write_call_args(out: &mut String, args: &[CallArg], indent: usize) {

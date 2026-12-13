@@ -156,7 +156,6 @@ pub struct SubscriptDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnDecl {
     pub is_comptime: bool,
-    pub is_unsafe: bool,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
@@ -658,9 +657,9 @@ pub enum ExprKind {
     Comptime {
         body: Block,
     },
-    Unsafe {
-        /// Fine-grained raw capabilities (e.g. `unsafe(RawMem, Asm) { ... }`).
-        /// Empty denotes a bare `unsafe { ... }` block (rejected by checker with E2006).
+    Raw {
+        /// Fine-grained raw capabilities (e.g. `raw(Mem, Asm) { ... }`).
+        /// Empty denotes a bare `raw { ... }` block (rejected by checker with E2006).
         caps: Vec<Ident>,
         body: Block,
     },

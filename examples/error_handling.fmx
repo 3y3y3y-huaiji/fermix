@@ -13,16 +13,16 @@ fn div_and_add(a: i64, b: i64, c: i64) -> i64 ! i32 {
 }
 
 fn test_errors() -> bool {
-    let ok_val: i64 = div_and_add(84, 2, 8) catch |e| -1;
-    let err_val: i64 = div_and_add(84, 0, 8) catch |e| -99;
+    let ok_val: i64 = div_and_add(84, 2, 8) catch e => -1;
+    let err_val: i64 = div_and_add(84, 0, 8) catch e => -99;
     let direct_ok: i64 = safe_div(100, 4) catch -1;
     let direct_err: i64 = safe_div(100, 0) catch -42;
     return ok_val == 50 && err_val == -99 && direct_ok == 25 && direct_err == -42;
 }
 
 fn main() -> i32 {
-    let ok_val: i64 = div_and_add(84, 2, 8) catch |e| -1;
-    let err_val: i64 = div_and_add(84, 0, 8) catch |e| -99;
+    let ok_val: i64 = div_and_add(84, 2, 8) catch e => -1;
+    let err_val: i64 = div_and_add(84, 0, 8) catch e => -99;
     @print("ok_val", ok_val);
     @print("err_val", err_val);
     return 0;

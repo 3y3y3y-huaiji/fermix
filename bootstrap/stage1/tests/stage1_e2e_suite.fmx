@@ -2,7 +2,7 @@ module stage1_e2e_suite;
 
 // Unified Stage-1 end-to-end feature test fixture.
 // Exercises consts, frozen structs, enums, inout mutation, match,
-// capability-scoped unsafe(FFI), static contracts, loops, and defer.
+// capability-scoped raw(FFI), static contracts, loops, and defer.
 
 const BASE_OFFSET: i64 = 10;
 const LOOP_LIMIT: i64 = 8;
@@ -28,10 +28,10 @@ fn add_in_place(inout acc: i64, delta: i64) {
 fn status_score(s: Status) -> i64 {
     var score: i64 = 0;
     match s {
-        Status::Ok => {
+        Status.Ok => {
             score = 100;
         },
-        Status::Err => {
+        Status.Err => {
             score = -1;
         },
     }
@@ -40,13 +40,13 @@ fn status_score(s: Status) -> i64 {
 
 fn ffi_scoped_add(x: i64) -> i64 using (FFI) {
     var out: i64 = x;
-    unsafe(FFI) {
+    raw(FFI) {
         out += BASE_OFFSET;
     }
     return out;
 }
 
-fn static_contract_boost(x: i64) -> i64 where static requires(10 > 0) {
+fn static_contract_boost(x: i64) -> i64 where static requires 10 > 0 {
     return x + BASE_OFFSET;
 }
 
@@ -97,8 +97,8 @@ fn main() -> i32 {
         return 2;
     }
 
-    let ok_s: Status = Status::Ok;
-    let err_s: Status = Status::Err;
+    let ok_s: Status = Status.Ok;
+    let err_s: Status = Status.Err;
     if status_score(ok_s) != 100 || status_score(err_s) != -1 {
         return 3;
     }

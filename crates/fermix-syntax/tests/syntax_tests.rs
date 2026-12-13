@@ -56,34 +56,34 @@ pub enum AllocError {
 }
 
 pub interface Allocator {
-    fn alloc(inout self: Self, size: usize, align: usize) -> *mut u8 ! AllocError
+    fn alloc(inout self: Self, size: usize, align: usize) -> *var u8 ! AllocError
         where requires align > 0, requires (align & (align - 1)) == 0;
-    fn dealloc(inout self: Self, ptr: *mut u8, size: usize) -> unit;
+    fn dealloc(inout self: Self, ptr: *var u8, size: usize) -> unit;
 }
 
 @align(64)
 pub frozen struct Arena {
-    pub base: *mut u8,
+    pub base: *var u8,
     pub cap: usize,
     pub offset: usize,
 }
 
 impl Allocator for Arena {
-    fn alloc(inout self: Arena, size: usize, align: usize) -> *mut u8 ! AllocError
+    fn alloc(inout self: Arena, size: usize, align: usize) -> *var u8 ! AllocError
         where requires align > 0
     {
         let mask = align - 1;
         let aligned = (self.offset + mask) & ~mask;
         if aligned + size > self.cap {
-            fail AllocError::OutOfMemory;
+            fail AllocError.OutOfMemory;
         }
         self.offset = aligned + size;
-        unsafe {
+        raw(Mem) {
             return self.base;
         }
     }
 
-    fn dealloc(inout self: Arena, ptr: *mut u8, size: usize) -> unit {
+    fn dealloc(inout self: Arena, ptr: *var u8, size: usize) -> unit {
         let _ = (ptr, size);
     }
 }
@@ -95,8 +95,8 @@ pub fn transfer_buffer(sink buf: Slice[u8], inout dst: Arena) -> usize ! AllocEr
     defer {
         dst.offset = 0;
     }
-    let raw = alloc.alloc(buf.len, 16)?;
-    let _ = raw;
+    let ptr = alloc.alloc(buf.len, 16)?;
+    let _ = ptr;
     return buf.len;
 }
 "#;
@@ -182,10 +182,10 @@ pub fn submit_read(
         len: buf.len as u32,
         user_data: 42u64,
     };
-    let res = ring.enqueue(sink sqe) catch |err| {
+    let res = ring.enqueue(sink sqe) catch err => {
         match err {
-            IoError::WouldBlock => return 0u64,
-            IoError::Interrupted | IoError::Closed => fail err,
+            IoError.WouldBlock => return 0u64,
+            IoError.Interrupted | IoError.Closed => fail err,
         }
     };
     return res;
@@ -244,7 +244,7 @@ pub comptime type ParticlePool = SoA[Particle, 1024];
 
 comptime {
     let bytes = soa_stride(Particle, MAX_PARTICLES);
-    let _ = @size_of::[Particle]();
+    let _ = @size_of.[Particle]();
     let _ = bytes;
 }
 
@@ -684,4 +684,106 @@ subscript write_elem(inout buf: [i64; 4], idx: usize) -> inout i64
         }
         other => panic!("expected Subscript, got {other:?}"),
     }
+}
+
+#[test]
+fn parse_adr11_surface_syntax_unification() {
+    let src = r#"
+module adr11.demo;
+
+enum Shape {
+    Circle(i32),
+    Unit,
+}
+
+fn id[T](x: T) -> T {
+    return x;
+}
+
+fn pair[T, U](a: T, b: U) -> T {
+    return a;
+}
+
+fn ptr_demo(ro: *u8, rw: *var u8) -> *u8
+    using(Mem)
+    where requires true, static requires 1 > 0
+{
+    let unsafe = 1;
+    let mut = 2;
+    let _ = unsafe + mut;
+    raw(Mem) {
+        return ro;
+    }
+}
+
+fn catch_and_enum(arr: [i32; 3], s: Shape) -> i32 {
+    let a = id.[i32](arr[0]);
+    let b = pair.[i32, bool](a, true);
+    let c = Shape.Circle(5);
+    let u = Shape.Unit;
+    let _ = (b, c, u);
+    let v1 = fallible() catch 42;
+    let v2 = fallible() catch e => e + 1;
+    let v3 = fallible() catch err => {
+        return err;
+    };
+    let _ = (v1, v2, v3);
+    match s {
+        Shape.Circle(r) => r,
+        Shape.Unit => 0,
+    }
+}
+"#;
+    let res = parse_named("adr11.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected ADR-11 parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 5);
+
+    // Check `*u8` vs `*var u8` in ptr_demo
+    let ItemKind::Fn(ptr_fn) = &res.module.items[3].kind else {
+        panic!("expected ptr_demo fn");
+    };
+    assert!(matches!(
+        ptr_fn.params[0].ty.kind,
+        TypeKind::RawPtr { is_mut: false, .. }
+    ));
+    assert!(matches!(
+        ptr_fn.params[1].ty.kind,
+        TypeKind::RawPtr { is_mut: true, .. }
+    ));
+    assert!(matches!(
+        ptr_fn.ret_type.as_ref().expect("ret").kind,
+        TypeKind::RawPtr { is_mut: false, .. }
+    ));
+
+    // Check bare `raw { ... }` parses with empty caps (for checker E2006)
+    let bare = parse("fn f() { raw { let x = 1; } }");
+    assert!(!bare.has_errors(), "bare raw block should parse for E2006");
+    let ItemKind::Fn(bf) = &bare.module.items[0].kind else {
+        panic!("expected fn");
+    };
+    let body = bf.body.as_ref().expect("body");
+    let raw_expr = body
+        .tail
+        .as_deref()
+        .or_else(|| match &body.stmts[0].kind {
+            StmtKind::Expr { expr, .. } => Some(expr),
+            _ => None,
+        })
+        .expect("raw expr");
+    assert!(matches!(
+        &raw_expr.kind,
+        ExprKind::Raw { caps, .. } if caps.is_empty()
+    ));
+
+    // Check retired `unsafe fn` is rejected
+    let old_unsafe_fn = parse("unsafe fn bad() {}");
+    assert!(old_unsafe_fn.has_errors(), "unsafe fn must be rejected");
+
+    // Check retired `::` is rejected in expressions and patterns
+    let old_sep = parse("fn bad() { let x = Shape::Circle(1); }");
+    assert!(old_sep.has_errors(), ":: path separator must be rejected");
 }

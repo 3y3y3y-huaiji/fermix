@@ -57,8 +57,8 @@ pub enum TokenKind {
     KwLoop,
     KwMatch,
     KwModule,
-    KwMut,
     KwPub,
+    KwRaw,
     KwRequires,
     KwResilient,
     KwReturn,
@@ -68,7 +68,6 @@ pub enum TokenKind {
     KwSubscript,
     KwTrue,
     KwType,
-    KwUnsafe,
     KwUsing,
     KwVar,
     KwWhere,
@@ -88,7 +87,6 @@ pub enum TokenKind {
     Comma,      // ,
     Semi,       // ;
     Colon,      // :
-    ColonColon, // ::
     Dot,        // .
     DotDot,     // ..
     DotDotEq,   // ..=
@@ -166,8 +164,8 @@ impl TokenKind {
             "loop" => Self::KwLoop,
             "match" => Self::KwMatch,
             "module" => Self::KwModule,
-            "mut" => Self::KwMut,
             "pub" => Self::KwPub,
+            "raw" => Self::KwRaw,
             "requires" => Self::KwRequires,
             "resilient" => Self::KwResilient,
             "return" => Self::KwReturn,
@@ -177,7 +175,6 @@ impl TokenKind {
             "subscript" => Self::KwSubscript,
             "true" => Self::KwTrue,
             "type" => Self::KwType,
-            "unsafe" => Self::KwUnsafe,
             "using" => Self::KwUsing,
             "var" => Self::KwVar,
             "where" => Self::KwWhere,
@@ -225,8 +222,8 @@ impl TokenKind {
             Self::KwLoop => "`loop`",
             Self::KwMatch => "`match`",
             Self::KwModule => "`module`",
-            Self::KwMut => "`mut`",
             Self::KwPub => "`pub`",
+            Self::KwRaw => "`raw`",
             Self::KwRequires => "`requires`",
             Self::KwResilient => "`resilient`",
             Self::KwReturn => "`return`",
@@ -236,7 +233,6 @@ impl TokenKind {
             Self::KwSubscript => "`subscript`",
             Self::KwTrue => "`true`",
             Self::KwType => "`type`",
-            Self::KwUnsafe => "`unsafe`",
             Self::KwUsing => "`using`",
             Self::KwVar => "`var`",
             Self::KwWhere => "`where`",
@@ -252,7 +248,6 @@ impl TokenKind {
             Self::Comma => "`,`",
             Self::Semi => "`;`",
             Self::Colon => "`:`",
-            Self::ColonColon => "`::`",
             Self::Dot => "`.`",
             Self::DotDot => "`..`",
             Self::DotDotEq => "`..=`",

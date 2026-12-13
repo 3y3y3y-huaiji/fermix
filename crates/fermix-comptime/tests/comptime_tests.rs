@@ -427,14 +427,14 @@ fn max[T](a: T, b: T) -> T {
 }
 
 fn use_generics() -> i64 {
-    let p: Pair[i64, f64] = Pair::[i64, f64] { first: 10, second: 3.5 };
-    let nested: Pair[Pair[i64, f64], bool] = Pair::[Pair[i64, f64], bool] {
+    let p: Pair[i64, f64] = Pair.[i64, f64] { first: 10, second: 3.5 };
+    let nested: Pair[Pair[i64, f64], bool] = Pair.[Pair[i64, f64], bool] {
         first: p,
         second: true,
     };
-    let a: i64 = max::[i64](10, 42);
-    let b: i64 = max::[i64](1, 2);
-    let c: f64 = max::[f64](1.5, 2.5);
+    let a: i64 = max.[i64](10, 42);
+    let b: i64 = max.[i64](1, 2);
+    let c: f64 = max.[f64](1.5, 2.5);
     return a + b;
 }
 "#;
@@ -545,11 +545,11 @@ fn id_rec[T](x: T, n: i64) -> T {
     if n <= 0 {
         return x;
     }
-    return id_rec::[T](x, n - 1);
+    return id_rec.[T](x, n - 1);
 }
 
 fn entry() -> i64 {
-    return id_rec::[i64](7, 3);
+    return id_rec.[i64](7, 3);
 }
 "#;
     let self_rec_mod = parse_clean(self_rec_src);
@@ -568,12 +568,12 @@ struct Wrap[T] {
 }
 
 fn diverge[T](x: T) -> i64 {
-    let w: Wrap[T] = Wrap::[T] { inner: x };
-    return diverge::[Wrap[T]](w);
+    let w: Wrap[T] = Wrap.[T] { inner: x };
+    return diverge.[Wrap[T]](w);
 }
 
 fn entry() -> i64 {
-    return diverge::[i64](0);
+    return diverge.[i64](0);
 }
 "#;
     let blowup_mod = parse_clean(blowup_src);

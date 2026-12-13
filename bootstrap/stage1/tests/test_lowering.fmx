@@ -2,21 +2,21 @@ module test_lowering;
 
 // Stage-1 lowering test fixture exercising:
 // - `defer` deterministic LIFO cleanup
-// - `unsafe(RawMem)` capability-scoped blocks (ADR-09)
+// - `raw(Mem)` capability-scoped blocks (ADR-09)
 // - `where static requires(...)` and dynamic `where requires(...)` contracts
 // - Generic function `identity[T]`
 
-fn safe_div(a: i64, b: i64) -> i64 where requires(b != 0) {
+fn safe_div(a: i64, b: i64) -> i64 where requires b != 0 {
     return a / b;
 }
 
-fn proven_contract(x: i64) -> i64 where static requires(10 > 0) {
+fn proven_contract(x: i64) -> i64 where static requires 10 > 0 {
     return x + 1;
 }
 
-fn scoped_raw_access(x: i64) -> i64 using (RawMem) {
+fn scoped_raw_access(x: i64) -> i64 using (Mem) {
     var out: i64 = x;
-    unsafe(RawMem) {
+    raw(Mem) {
         out += 1;
     }
     return out;
@@ -35,12 +35,12 @@ fn identity[T](x: T) -> T {
     return copy;
 }
 
-fn main() -> i32 using (RawMem) {
+fn main() -> i32 using (Mem) {
     let a: i64 = safe_div(20, 4);
     let b: i64 = proven_contract(a);
     let c: i64 = scoped_raw_access(b);
     let d: i64 = defer_order();
-    let e: i64 = identity::[i64](c + d);
+    let e: i64 = identity.[i64](c + d);
     if e > 0 {
         return 0;
     }

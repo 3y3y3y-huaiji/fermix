@@ -499,14 +499,7 @@ impl<'a> Lexer<'a> {
             b'?' => TokenKind::Question,
             b'@' => TokenKind::At,
             b'~' => TokenKind::Tilde,
-            b':' => {
-                if self.peek_byte() == Some(b':') {
-                    self.pos += 1;
-                    TokenKind::ColonColon
-                } else {
-                    TokenKind::Colon
-                }
-            }
+            b':' => TokenKind::Colon,
             b'.' => {
                 if self.peek_byte() == Some(b'.') {
                     self.pos += 1;

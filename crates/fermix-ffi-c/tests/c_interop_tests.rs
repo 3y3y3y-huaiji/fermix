@@ -146,9 +146,7 @@ bool entity_is_valid(EntityId id);
     assert!(fermix.contains("pub frozen struct Transform {"));
     assert!(fermix.contains("pub type EntityId = u64;"));
     assert!(
-        fermix.contains(
-            "pub extern \"C\" fn vec3_dot(let a: *const Vec3, let b: *const Vec3) -> f64;"
-        ),
+        fermix.contains("pub extern \"C\" fn vec3_dot(let a: *Vec3, let b: *Vec3) -> f64;"),
         "unexpected fermix:\n{fermix}"
     );
     assert!(
@@ -156,7 +154,7 @@ bool entity_is_valid(EntityId id);
         "unexpected fermix:\n{fermix}"
     );
     assert!(
-        fermix.contains("pub extern \"C\" fn transform_apply(let tx: *const Transform, inout out_pt: Vec3, count: usize) -> GeomStatus;"),
+        fermix.contains("pub extern \"C\" fn transform_apply(let tx: *Transform, inout out_pt: Vec3, count: usize) -> GeomStatus;"),
         "unexpected fermix:\n{fermix}"
     );
     assert!(fermix.contains("pub extern \"C\" fn entity_is_valid(id: EntityId) -> bool;"));

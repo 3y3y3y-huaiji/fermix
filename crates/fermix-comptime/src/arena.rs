@@ -214,7 +214,6 @@ fn build_is_valid_fn(arena_name: &str, handle_name: &str) -> FnDecl {
 
     FnDecl {
         is_comptime: false,
-        is_unsafe: false,
         name: ident("is_valid"),
         generics: Vec::new(),
         params: vec![
@@ -243,7 +242,6 @@ fn build_live_count_fn(arena_name: &str) -> FnDecl {
     let span = Span::default();
     FnDecl {
         is_comptime: false,
-        is_unsafe: false,
         name: ident("live_count"),
         generics: Vec::new(),
         params: vec![param(ParamMode::Let, "self", path_ty(arena_name))],
@@ -269,7 +267,6 @@ fn build_tombstone_count_fn(arena_name: &str) -> FnDecl {
     let span = Span::default();
     FnDecl {
         is_comptime: false,
-        is_unsafe: false,
         name: ident("tombstone_count"),
         generics: Vec::new(),
         params: vec![param(ParamMode::Let, "self", path_ty(arena_name))],
@@ -374,7 +371,6 @@ fn build_remove_fn(arena_name: &str, handle_name: &str) -> FnDecl {
 
     FnDecl {
         is_comptime: false,
-        is_unsafe: false,
         name: ident("remove"),
         generics: Vec::new(),
         params: vec![
@@ -560,7 +556,6 @@ fn build_compact_fn(arena_name: &str) -> FnDecl {
 
     FnDecl {
         is_comptime: false,
-        is_unsafe: false,
         name: ident("compact"),
         generics: Vec::new(),
         params: vec![param(ParamMode::Inout, "self", path_ty(arena_name))],

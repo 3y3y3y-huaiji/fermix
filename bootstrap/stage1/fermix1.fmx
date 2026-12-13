@@ -103,6 +103,7 @@ const CTX_MONO_INSTS: i64 = 4;
 const CTX_FN_PARAMS: i64 = 5;
 const CTX_RES_TYPES: i64 = 6;
 const CTX_STRUCT_DEFS: i64 = 7;
+const CTX_ENUM_DEFS: i64 = 8;
 
 const LINK_STATIC: i64 = 0;
 const LINK_EXTERN: i64 = 1;
@@ -402,33 +403,33 @@ fn uses_print(toks: i64, src: i64) -> bool using (FFI) {
 }
 
 // ---- Multi-file `import "relative/path.fmx";` resolver ----
-fn normalize_path(raw: i64) -> i64 using (FFI) {
-    let n: i64 = fmx_str_len(raw);
-    let is_abs: bool = n > 0 && fmx_str_byte_at(raw, 0) == 47;
+fn normalize_path(raw_path: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(raw_path);
+    let is_abs: bool = n > 0 && fmx_str_byte_at(raw_path, 0) == 47;
     let segs: i64 = fmx_ast_new();
     var seg_head: i64 = -1;
 
     var i: i64 = 0;
     while i < n {
-        while i < n && fmx_str_byte_at(raw, i) == 47 {
+        while i < n && fmx_str_byte_at(raw_path, i) == 47 {
             i += 1;
         }
         if i >= n {
             break;
         }
         let start: i64 = i;
-        while i < n && fmx_str_byte_at(raw, i) != 47 {
+        while i < n && fmx_str_byte_at(raw_path, i) != 47 {
             i += 1;
         }
         let seg_len: i64 = i - start;
-        if seg_len == 1 && fmx_str_byte_at(raw, start) == 46 {
+        if seg_len == 1 && fmx_str_byte_at(raw_path, start) == 46 {
             continue;
         }
-        if seg_len == 2 && fmx_str_byte_at(raw, start) == 46 && fmx_str_byte_at(raw, start + 1) == 46 {
+        if seg_len == 2 && fmx_str_byte_at(raw_path, start) == 46 && fmx_str_byte_at(raw_path, start + 1) == 46 {
             if seg_head >= 0 {
                 let ps: i64 = fmx_ast_a(segs, seg_head);
                 let pe: i64 = fmx_ast_b(segs, seg_head);
-                let is_dotdot: bool = (pe - ps) == 2 && fmx_str_byte_at(raw, ps) == 46 && fmx_str_byte_at(raw, ps + 1) == 46;
+                let is_dotdot: bool = (pe - ps) == 2 && fmx_str_byte_at(raw_path, ps) == 46 && fmx_str_byte_at(raw_path, ps + 1) == 46;
                 if !is_dotdot {
                     seg_head = fmx_ast_c(segs, seg_head);
                     continue;
@@ -462,7 +463,7 @@ fn normalize_path(raw: i64) -> i64 using (FFI) {
             fmx_str_push_byte(out, 47);
         }
         first = false;
-        let part: i64 = fmx_str_slice(raw, fmx_ast_a(rev, cur), fmx_ast_b(rev, cur));
+        let part: i64 = fmx_str_slice(raw_path, fmx_ast_a(rev, cur), fmx_ast_b(rev, cur));
         fmx_str_push_handle(out, part);
         fmx_str_free(part);
         cur = fmx_ast_c(rev, cur);
@@ -781,6 +782,19 @@ fn ctx_is_payload_enum(ctx: i64, toks: i64, src: i64, name_pos: i64) -> bool usi
     return false;
 }
 
+fn ctx_is_enum(ctx: i64, toks: i64, src: i64, name_pos: i64) -> bool using (FFI) {
+    let arr: i64 = fmx_ast_tag(ctx, CTX_ENUM_DEFS);
+    let n: i64 = fmx_ast_a(ctx, CTX_ENUM_DEFS);
+    var i: i64 = 0;
+    while i < n {
+        if tok_eq_tok(toks, src, fmx_ast_a(arr, i), name_pos) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 fn ctx_is_drop_type(ctx: i64, toks: i64, src: i64, type_pos: i64) -> bool using (FFI) {
     let arr: i64 = fmx_ast_tag(ctx, CTX_DROP_TYPES);
     let n: i64 = fmx_ast_a(ctx, CTX_DROP_TYPES);
@@ -829,6 +843,7 @@ fn free_ctx(ctx: i64) using (FFI) {
     fmx_ast_free(fmx_ast_tag(ctx, CTX_FN_PARAMS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_RES_TYPES));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_STRUCT_DEFS));
+    fmx_ast_free(fmx_ast_tag(ctx, CTX_ENUM_DEFS));
     fmx_ast_free(ctx);
 }
 
@@ -849,6 +864,8 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
     var rt_count: i64 = 0;
     let struct_defs: i64 = fmx_ast_new();
     var sd_count: i64 = 0;
+    let enum_defs: i64 = fmx_ast_new();
+    var ed_count: i64 = 0;
 
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -893,6 +910,8 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
             let name_pos: i64 = p + 1;
             let lb: i64 = p + 2;
             if tok_kind(toks, lb) == TOK_LBRACE {
+                fmx_ast_push(enum_defs, 1, name_pos, lb, 0);
+                ed_count += 1;
                 var scan: i64 = lb + 1;
                 var has_p: bool = false;
                 while tok_kind(toks, scan) != TOK_RBRACE && tok_kind(toks, scan) != TOK_EOF {
@@ -1024,13 +1043,13 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
         p += 1;
     }
 
-    // Scan entire token stream for generic instantiations `fn_name::[Type](`
+    // Scan entire token stream for generic instantiations `fn_name.[Type](`
     if gf_count > 0 {
         p = 0;
         while tok_kind(toks, p) != TOK_EOF {
-            if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET && tok_kind(toks, p + 6) == TOK_LPAREN {
+            if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACKET && tok_kind(toks, p + 3) == TOK_IDENT && tok_kind(toks, p + 4) == TOK_RBRACKET && tok_kind(toks, p + 5) == TOK_LPAREN {
                 let fn_p: i64 = p;
-                let targ_p: i64 = p + 4;
+                let targ_p: i64 = p + 3;
                 var gi: i64 = 0;
                 while gi < gf_count {
                     if tok_eq_tok(toks, src, fmx_ast_a(generic_fns, gi), fn_p) {
@@ -1051,7 +1070,7 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
                     }
                     gi += 1;
                 }
-                p += 6;
+                p += 5;
                 continue;
             }
             p += 1;
@@ -1130,6 +1149,7 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
     fmx_ast_push(ctx, fn_params, fp_count, 0, 0);
     fmx_ast_push(ctx, res_types, rt_count, 0, 0);
     fmx_ast_push(ctx, struct_defs, sd_count, 0, 0);
+    fmx_ast_push(ctx, enum_defs, ed_count, 0, 0);
     return ctx;
 }
 
@@ -1202,6 +1222,17 @@ fn is_drop_local(toks: i64, src: i64, cleanups: i64, top: i64, ident_pos: i64) -
 
 // ---- Type & top-level struct/enum/interface/result emitters ----
 fn emit_c_type(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_STAR {
+        if tok_is_kw(toks, src, pos + 1, "var") {
+            let next: i64 = emit_c_type(toks, src, out, pos + 2);
+            fmx_str_push_cstr(out, "*");
+            return next;
+        }
+        fmx_str_push_cstr(out, "const ");
+        let next: i64 = emit_c_type(toks, src, out, pos + 1);
+        fmx_str_push_cstr(out, "*");
+        return next;
+    }
     if tok_is_kw(toks, src, pos, "i64") {
         fmx_str_push_cstr(out, "int64_t");
         return pos + 1;
@@ -1267,6 +1298,17 @@ fn emit_c_type(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) {
 }
 
 fn emit_c_type_subst(toks: i64, src: i64, out: i64, pos: i64, fc: i64) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_STAR {
+        if tok_is_kw(toks, src, pos + 1, "var") {
+            let next: i64 = emit_c_type_subst(toks, src, out, pos + 2, fc);
+            fmx_str_push_cstr(out, "*");
+            return next;
+        }
+        fmx_str_push_cstr(out, "const ");
+        let next: i64 = emit_c_type_subst(toks, src, out, pos + 1, fc);
+        fmx_str_push_cstr(out, "*");
+        return next;
+    }
     let eff: i64 = resolve_type_pos(toks, src, fc, pos);
     emit_c_type(toks, src, out, eff);
     return pos + 1;
@@ -1311,11 +1353,28 @@ fn emit_struct_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) 
         if tok_kind(toks, p) == TOK_COLON {
             p += 1;
         }
-        fmx_str_push_cstr(out, "    ");
-        p = emit_c_type(toks, src, out, p);
-        fmx_str_push_cstr(out, " ");
-        emit_tok_text(toks, src, out, field_pos);
-        fmx_str_push_cstr(out, ";\n");
+        if tok_kind(toks, p) == TOK_LBRACKET {
+            p += 1;
+            fmx_str_push_cstr(out, "    ");
+            p = emit_c_type(toks, src, out, p);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, field_pos);
+            fmx_str_push_cstr(out, "[");
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            p = emit_expr(toks, src, out, p);
+            fmx_str_push_cstr(out, "];\n");
+            if tok_kind(toks, p) == TOK_RBRACKET {
+                p += 1;
+            }
+        } else {
+            fmx_str_push_cstr(out, "    ");
+            p = emit_c_type(toks, src, out, p);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, field_pos);
+            fmx_str_push_cstr(out, ";\n");
+        }
         field_count += 1;
 
         if tok_kind(toks, p) == TOK_COMMA || tok_kind(toks, p) == TOK_SEMI {
@@ -1729,6 +1788,14 @@ fn emit_primary_ctx(
     var p: i64 = pos;
     let k: i64 = tok_kind(toks, p);
 
+    if k == TOK_AT && tok_is_kw(toks, src, p + 1, "zeroed") {
+        fmx_str_push_cstr(out, "{}");
+        p += 2;
+        if tok_kind(toks, p) == TOK_LPAREN {
+            p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+        }
+        return p;
+    }
     if k == TOK_INT {
         fmx_str_push_i64(out, fmx_ast_c(toks, p));
         return p + 1;
@@ -1764,28 +1831,37 @@ fn emit_primary_ctx(
             }
             return emit_primary_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
         }
-        // Generic call `fn_name::[Type](args...)` -> `fn_name__Type(args...)`
-        if tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET && tok_kind(toks, p + 6) == TOK_LPAREN {
+        // Generic call `fn_name.[Type](args...)` -> `fn_name__Type(args...)`
+        if tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACKET && tok_kind(toks, p + 3) == TOK_IDENT && tok_kind(toks, p + 4) == TOK_RBRACKET && tok_kind(toks, p + 5) == TOK_LPAREN {
             emit_tok_text(toks, src, out, p);
             fmx_str_push_cstr(out, "__");
-            emit_tok_text(toks, src, out, p + 4);
-            p = emit_call_args(toks, src, out, p + 6, ctx, fc, locals_head, cur_top, -1);
+            emit_tok_text(toks, src, out, p + 3);
+            p = emit_call_args(toks, src, out, p + 5, ctx, fc, locals_head, cur_top, -1);
             return p;
         }
-        // Enum variant expression `Enum::Variant` or `Enum::Variant(args...)`
-        if tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT {
-            let enum_pos: i64 = p;
-            let var_pos: i64 = p + 3;
-            emit_tok_text(toks, src, out, enum_pos);
-            fmx_str_push_cstr(out, "_");
-            emit_tok_text(toks, src, out, var_pos);
-            p += 4;
-            if tok_kind(toks, p) == TOK_LPAREN {
-                p = emit_call_args(toks, src, out, p, ctx, fc, locals_head, cur_top, -1);
-            } else if ctx >= 0 && ctx_is_payload_enum(ctx, toks, src, enum_pos) {
-                fmx_str_push_cstr(out, "()");
+        // Enum variant expression `Enum.Variant` or `Enum.Variant(args...)`
+        if tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
+            var is_enum_expr: bool = ctx >= 0 && ctx_is_enum(ctx, toks, src, p);
+            if !is_enum_expr {
+                let b0: i64 = fmx_str_byte_at(src, fmx_ast_a(toks, p));
+                let b1: i64 = fmx_str_byte_at(src, fmx_ast_a(toks, p + 2));
+                let in_locals: bool = fc >= 0 && locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, p), fmx_ast_b(toks, p)) >= 0;
+                is_enum_expr = b0 >= 65 && b0 <= 90 && b1 >= 65 && b1 <= 90 && !in_locals;
             }
-            return p;
+            if is_enum_expr {
+                let enum_pos: i64 = p;
+                let var_pos: i64 = p + 2;
+                emit_tok_text(toks, src, out, enum_pos);
+                fmx_str_push_cstr(out, "_");
+                emit_tok_text(toks, src, out, var_pos);
+                p += 3;
+                if tok_kind(toks, p) == TOK_LPAREN {
+                    p = emit_call_args(toks, src, out, p, ctx, fc, locals_head, cur_top, -1);
+                } else if ctx >= 0 && ctx_is_payload_enum(ctx, toks, src, enum_pos) {
+                    fmx_str_push_cstr(out, "()");
+                }
+                return p;
+            }
         }
         // Struct literal `TypeName { field: expr, ... }` -> `(TypeName){ .field = expr, ... }`
         if tok_kind(toks, p + 1) == TOK_LBRACE && tok_kind(toks, p + 2) == TOK_IDENT && tok_kind(toks, p + 3) == TOK_COLON && tok_kind(toks, p + 4) != TOK_COLON {
@@ -1896,6 +1972,12 @@ fn emit_unary_ctx(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, lo
     }
     if k == TOK_BANG {
         fmx_str_push_cstr(out, "(!");
+        let next: i64 = emit_unary_ctx(toks, src, out, pos + 1, ctx, fc, locals_head, cur_top);
+        fmx_str_push_cstr(out, ")");
+        return next;
+    }
+    if k == TOK_STAR {
+        fmx_str_push_cstr(out, "(*");
         let next: i64 = emit_unary_ctx(toks, src, out, pos + 1, ctx, fc, locals_head, cur_top);
         fmx_str_push_cstr(out, ")");
         return next;
@@ -2116,7 +2198,7 @@ fn emit_return_cleanups(toks: i64, src: i64, out: i64, cleanups: i64, top: i64, 
     }
 }
 
-// ---- `where [static] requires(...)` and parenthesis-free contract lowering ----
+// ---- `where [static] requires <expr>` contract lowering ----
 fn eval_const_int_operand(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI) {
     var p: i64 = pos;
     var sign: i64 = 1;
@@ -2166,11 +2248,16 @@ fn is_cmp_op(k: i64) -> bool {
     return k == TOK_LT || k == TOK_LE || k == TOK_GT || k == TOK_GE || k == TOK_EQEQ || k == TOK_NE;
 }
 
+fn is_contract_end(toks: i64, pos: i64) -> bool using (FFI) {
+    let k: i64 = tok_kind(toks, pos);
+    return k == TOK_RPAREN || k == TOK_LBRACE || k == TOK_COMMA || k == TOK_SEMI || k == TOK_EOF;
+}
+
 fn fold_contract_condition(toks: i64, src: i64, cond_pos: i64) -> i64 using (FFI) {
-    if tok_is_kw(toks, src, cond_pos, "true") && tok_kind(toks, cond_pos + 1) == TOK_RPAREN {
+    if tok_is_kw(toks, src, cond_pos, "true") && is_contract_end(toks, cond_pos + 1) {
         return PROOF_PROVEN;
     }
-    if tok_is_kw(toks, src, cond_pos, "false") && tok_kind(toks, cond_pos + 1) == TOK_RPAREN {
+    if tok_is_kw(toks, src, cond_pos, "false") && is_contract_end(toks, cond_pos + 1) {
         return PROOF_VIOLATED;
     }
 
@@ -2197,7 +2284,7 @@ fn fold_contract_condition(toks: i64, src: i64, cond_pos: i64) -> i64 using (FFI
     let end_pos: i64 = fmx_ast_b(scratch, rhs_id);
     fmx_ast_free(scratch);
 
-    if tok_kind(toks, end_pos) != TOK_RPAREN {
+    if !is_contract_end(toks, end_pos) {
         return PROOF_UNKNOWN;
     }
 
@@ -2235,7 +2322,14 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i
             if tok_is_kw(toks, src, p, "requires") || tok_is_kw(toks, src, p, "ensures") {
                 let is_requires: bool = tok_is_kw(toks, src, p, "requires");
                 p += 1;
+                var has_outer_parens: bool = false;
                 if tok_kind(toks, p) == TOK_LPAREN {
+                    let after_par: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                    if is_contract_end(toks, after_par) {
+                        has_outer_parens = true;
+                    }
+                }
+                if has_outer_parens {
                     let cond_pos: i64 = p + 1;
                     if is_requires {
                         let status: i64 = fold_contract_condition(toks, src, cond_pos);
@@ -2253,15 +2347,19 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i
                     }
                     p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
                 } else {
+                    let cond_pos: i64 = p;
                     let cond_buf: i64 = fmx_str_new();
                     p = emit_expr(toks, src, cond_buf, p);
                     if is_requires {
-                        emit_indent(out, depth);
-                        fmx_str_push_cstr(out, "if (!(");
-                        fmx_str_push_handle(out, cond_buf);
-                        fmx_str_push_cstr(out, ")) { fprintf(stderr, \"contract violated: requires(");
-                        fmx_str_push_handle(out, cond_buf);
-                        fmx_str_push_cstr(out, ")\\n\"); abort(); }\n");
+                        let status: i64 = fold_contract_condition(toks, src, cond_pos);
+                        if status != PROOF_PROVEN {
+                            emit_indent(out, depth);
+                            fmx_str_push_cstr(out, "if (!(");
+                            fmx_str_push_handle(out, cond_buf);
+                            fmx_str_push_cstr(out, ")) { fprintf(stderr, \"contract violated: requires(");
+                            fmx_str_push_handle(out, cond_buf);
+                            fmx_str_push_cstr(out, ")\\n\"); abort(); }\n");
+                        }
                     }
                     fmx_str_free(cond_buf);
                 }
@@ -2285,7 +2383,7 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i
     return p;
 }
 
-// ---- Statement emitters: match, unsafe, @print, and general statements ----
+// ---- Statement emitters: match, raw, @print, and general statements ----
 fn match_uses_payload_enum(toks: i64, src: i64, ctx: i64, lbrace_pos: i64) -> bool using (FFI) {
     if ctx < 0 || tok_kind(toks, lbrace_pos) != TOK_LBRACE {
         return false;
@@ -2293,7 +2391,7 @@ fn match_uses_payload_enum(toks: i64, src: i64, ctx: i64, lbrace_pos: i64) -> bo
     let end_p: i64 = skip_balanced(toks, lbrace_pos, TOK_LBRACE, TOK_RBRACE);
     var p: i64 = lbrace_pos + 1;
     while p < end_p - 1 && tok_kind(toks, p) != TOK_EOF {
-        if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON {
+        if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
             if ctx_is_payload_enum(ctx, toks, src, p) {
                 return true;
             }
@@ -2430,9 +2528,9 @@ fn emit_match_stmt(
             fmx_str_push_i64(out, fmx_ast_c(toks, p));
             fmx_str_push_cstr(out, ": {\n");
             p += 1;
-        } else if k == TOK_IDENT && tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON {
+        } else if k == TOK_IDENT && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
             let enum_pos: i64 = p;
-            let var_pos: i64 = p + 3;
+            let var_pos: i64 = p + 2;
             fmx_str_push_cstr(out, "case ");
             emit_tok_text(toks, src, out, enum_pos);
             if is_payload {
@@ -2442,7 +2540,7 @@ fn emit_match_stmt(
             }
             emit_tok_text(toks, src, out, var_pos);
             fmx_str_push_cstr(out, ": {\n");
-            p += 4;
+            p += 3;
             if tok_kind(toks, p) == TOK_LPAREN {
                 let rp: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
                 if is_payload {
@@ -2523,7 +2621,7 @@ fn emit_match_stmt(
     return p;
 }
 
-fn emit_unsafe_block(
+fn emit_raw_block(
     toks: i64,
     src: i64,
     out: i64,
@@ -2539,7 +2637,7 @@ fn emit_unsafe_block(
     emit_indent(out, depth);
     if tok_kind(toks, p) == TOK_LPAREN {
         p += 1;
-        fmx_str_push_cstr(out, "{ /* unsafe(");
+        fmx_str_push_cstr(out, "{ /* raw(");
         var first: bool = true;
         while tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
             if tok_kind(toks, p) == TOK_IDENT {
@@ -2556,7 +2654,7 @@ fn emit_unsafe_block(
         }
         fmx_str_push_cstr(out, ") */\n");
     } else {
-        fmx_str_push_cstr(out, "{ /* unsafe */\n");
+        fmx_str_push_cstr(out, "{ /* raw */\n");
     }
 
     p = emit_block_body(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth + 1, depth + 1);
@@ -2687,7 +2785,7 @@ fn emit_stmt(
         }
         let type_buf: i64 = fmx_str_new();
         p = emit_c_type_subst(toks, src, type_buf, p, fc);
-        if tok_kind(toks, p) == TOK_EQ && tok_is_kw(toks, src, p + 1, "unsafe") {
+        if tok_kind(toks, p) == TOK_EQ && tok_is_kw(toks, src, p + 1, "raw") {
             emit_indent(out, depth);
             fmx_str_push_handle(out, type_buf);
             fmx_str_free(type_buf);
@@ -2696,7 +2794,7 @@ fn emit_stmt(
             fmx_str_push_cstr(out, ";\n");
             p += 2;
             emit_indent(out, depth);
-            fmx_str_push_cstr(out, "{ /* unsafe");
+            fmx_str_push_cstr(out, "{ /* raw");
             if tok_kind(toks, p) == TOK_LPAREN {
                 fmx_str_push_cstr(out, "(");
                 p += 1;
@@ -2722,7 +2820,7 @@ fn emit_stmt(
                 p += 1;
             }
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
-                if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "if") || tok_is_kw(toks, src, p, "while") || tok_is_kw(toks, src, p, "for") || tok_is_kw(toks, src, p, "match") || tok_is_kw(toks, src, p, "unsafe") || tok_is_kw(toks, src, p, "return") || tok_is_kw(toks, src, p, "yield") || tok_is_kw(toks, src, p, "fail") || tok_is_kw(toks, src, p, "break") || tok_is_kw(toks, src, p, "continue") {
+                if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "if") || tok_is_kw(toks, src, p, "while") || tok_is_kw(toks, src, p, "for") || tok_is_kw(toks, src, p, "match") || tok_is_kw(toks, src, p, "raw") || tok_is_kw(toks, src, p, "return") || tok_is_kw(toks, src, p, "yield") || tok_is_kw(toks, src, p, "fail") || tok_is_kw(toks, src, p, "break") || tok_is_kw(toks, src, p, "continue") {
                     p = emit_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth + 1, depth + 1);
                     continue;
                 }
@@ -2787,15 +2885,9 @@ fn emit_stmt(
             } else if tok_is_kw(toks, src, p, "catch") {
                 p += 1;
                 var err_var_pos: i64 = -1;
-                if tok_kind(toks, p) == TOK_PIPE {
-                    p += 1;
-                    if tok_kind(toks, p) == TOK_IDENT {
-                        err_var_pos = p;
-                        p += 1;
-                    }
-                    if tok_kind(toks, p) == TOK_PIPE {
-                        p += 1;
-                    }
+                if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_EQ && tok_kind(toks, p + 2) == TOK_GT {
+                    err_var_pos = p;
+                    p += 3;
                 }
                 let fb_buf: i64 = fmx_str_new();
                 p = emit_expr_ctx(toks, src, fb_buf, p, ctx, fc, locals_head, cur_top);
@@ -2871,9 +2963,9 @@ fn emit_stmt(
         return emit_match_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth, depth, false);
     }
 
-    // `unsafe(Cap) { ... }`
-    if tok_is_kw(toks, src, p, "unsafe") {
-        return emit_unsafe_block(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
+    // `raw(Cap) { ... }`
+    if tok_is_kw(toks, src, p, "raw") {
+        return emit_raw_block(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
     }
 
     // `if cond { ... } else if cond { ... } else { ... }`
@@ -3980,7 +4072,7 @@ fn emit_diag_ident(
     fmx_str_push_byte(diag_out, 10);
 }
 
-// Encodes `using (...)` capability flags as arithmetic sum: 1=FFI, 2=RawMem, 4=Asm
+// Encodes `using (...)` capability flags as arithmetic sum: 1=FFI, 2=Mem, 4=Asm
 fn parse_using_flags(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     var p: i64 = pos;
     if !tok_is_kw(toks, src, p, "using") {
@@ -3997,7 +4089,7 @@ fn parse_using_flags(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
         while p < end_p {
             if tok_is_kw(toks, src, p, "FFI") {
                 has_ffi = true;
-            } else if tok_is_kw(toks, src, p, "RawMem") {
+            } else if tok_is_kw(toks, src, p, "Mem") {
                 has_raw_mem = true;
             } else if tok_is_kw(toks, src, p, "Asm") {
                 has_asm = true;
@@ -4007,7 +4099,7 @@ fn parse_using_flags(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     } else if tok_kind(toks, p) == TOK_IDENT {
         if tok_is_kw(toks, src, p, "FFI") {
             has_ffi = true;
-        } else if tok_is_kw(toks, src, p, "RawMem") {
+        } else if tok_is_kw(toks, src, p, "Mem") {
             has_raw_mem = true;
         } else if tok_is_kw(toks, src, p, "Asm") {
             has_asm = true;
@@ -4139,8 +4231,8 @@ fn check_loop_control(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     return errs;
 }
 
-// Check 2: Scoped `unsafe` & Raw Capabilities (`E2006`, `E2007`)
-fn check_unsafe_cap(
+// Check 2: Scoped `raw` & Raw Capabilities (`E2006`, `E2007`)
+fn check_raw_cap(
     toks: i64,
     src: i64,
     diag_out: i64,
@@ -4149,32 +4241,32 @@ fn check_unsafe_cap(
     is_main: bool,
     flags: i64
 ) -> i64 using (FFI) {
-    if tok_is_kw(toks, src, cap_pos, "RawMem") {
+    if tok_is_kw(toks, src, cap_pos, "Mem") {
         if !has_flag_raw_mem(flags) {
-            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`unsafe(RawMem)` requires explicit `using (RawMem)` capability");
+            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(Mem)` requires explicit `using (Mem)` capability");
             return 1;
         }
         return 0;
     }
     if tok_is_kw(toks, src, cap_pos, "Asm") {
         if !has_flag_asm(flags) {
-            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`unsafe(Asm)` requires explicit `using (Asm)` capability");
+            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(Asm)` requires explicit `using (Asm)` capability");
             return 1;
         }
         return 0;
     }
     if tok_is_kw(toks, src, cap_pos, "FFI") {
         if !is_main && !has_flag_ffi(flags) {
-            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`unsafe(FFI)` requires explicit `using (FFI)` capability");
+            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(FFI)` requires explicit `using (FFI)` capability");
             return 1;
         }
         return 0;
     }
-    emit_diag_ident(diag_out, src, toks, cap_pos, "E2006", fn_pos, "unknown raw capability `", cap_pos, "` in `unsafe(...)`");
+    emit_diag_ident(diag_out, src, toks, cap_pos, "E2006", fn_pos, "unknown raw capability `", cap_pos, "` in `raw(...)`");
     return 1;
 }
 
-fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+fn check_scoped_raw(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -4198,11 +4290,11 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                 let body_end: i64 = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
                 var q: i64 = p + 1;
                 while q < body_end - 1 && tok_kind(toks, q) != TOK_EOF {
-                    if tok_is_kw(toks, src, q, "unsafe") {
+                    if tok_is_kw(toks, src, q, "raw") {
                         let u_pos: i64 = q;
                         q += 1;
                         if tok_kind(toks, q) == TOK_LBRACE {
-                            emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `unsafe { ... }` block is forbidden");
+                            emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `raw { ... }` block is forbidden");
                             errs += 1;
                             continue;
                         }
@@ -4213,18 +4305,18 @@ fn check_scoped_unsafe(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                             while q < paren_end - 1 && tok_kind(toks, q) != TOK_EOF {
                                 if tok_kind(toks, q) == TOK_IDENT {
                                     cap_count += 1;
-                                    errs += check_unsafe_cap(toks, src, diag_out, q, name_pos, is_main, flags);
+                                    errs += check_raw_cap(toks, src, diag_out, q, name_pos, is_main, flags);
                                 }
                                 q += 1;
                             }
                             if cap_count == 0 {
-                                emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "empty `unsafe()` capability list is forbidden");
+                                emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "empty `raw()` capability list is forbidden");
                                 errs += 1;
                             }
                             q = paren_end;
                             continue;
                         }
-                        emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `unsafe` is forbidden");
+                        emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `raw` is forbidden");
                         errs += 1;
                         continue;
                     }
@@ -4336,7 +4428,7 @@ fn is_non_call_kw(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_is_kw(toks, src, pos, "for") || tok_is_kw(toks, src, pos, "return") {
         return true;
     }
-    if tok_is_kw(toks, src, pos, "unsafe") || tok_is_kw(toks, src, pos, "using") {
+    if tok_is_kw(toks, src, pos, "raw") || tok_is_kw(toks, src, pos, "using") {
         return true;
     }
     return false;
@@ -4478,7 +4570,7 @@ fn check_mvs_block(
             continue;
         }
 
-        if tok_kind(toks, p) == TOK_IDENT {
+        if tok_kind(toks, p) == TOK_IDENT && (p == 0 || tok_kind(toks, p - 1) != TOK_STAR) {
             let lhs_pos: i64 = p;
             var after_lhs: i64 = p + 1;
             while tok_kind(toks, after_lhs) == TOK_LBRACKET {
@@ -4574,7 +4666,7 @@ fn check_mvs_immutability_and_aliasing(toks: i64, src: i64, diag_out: i64) -> i6
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
     errs += check_loop_control(toks, src, diag_out);
-    errs += check_scoped_unsafe(toks, src, diag_out);
+    errs += check_scoped_raw(toks, src, diag_out);
     errs += check_ffi_capabilities(toks, src, diag_out);
     errs += check_mvs_immutability_and_aliasing(toks, src, diag_out);
     return errs;
