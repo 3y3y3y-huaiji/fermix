@@ -1654,7 +1654,9 @@ impl<'a> FnLowerer<'a> {
                 {
                     let struct_var = self.resolve_var_name(&segments[0].name);
                     let elem_ty = match self.var_types.get(&struct_var) {
-                        Some(m::MirType::FrozenStruct(sname)) => self
+                        Some(
+                            m::MirType::FrozenStruct(sname) | m::MirType::ResilientHandle(sname),
+                        ) => self
                             .struct_fields
                             .get(sname)
                             .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
@@ -2165,15 +2167,16 @@ impl<'a> FnLowerer<'a> {
                 {
                     let (recv_op, recv_ty) = self.lower_expr(srecv, None)?;
                     let elem_ty = match &recv_ty {
-                        m::MirType::FrozenStruct(sname) => self
-                            .struct_fields
-                            .get(sname)
-                            .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
-                            .and_then(|(_, ft)| match ft {
-                                m::MirType::Array { elem, .. } => Some((**elem).clone()),
-                                _ => None,
-                            })
-                            .unwrap_or(m::MirType::F32),
+                        m::MirType::FrozenStruct(sname) | m::MirType::ResilientHandle(sname) => {
+                            self.struct_fields
+                                .get(sname)
+                                .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                                .and_then(|(_, ft)| match ft {
+                                    m::MirType::Array { elem, .. } => Some((**elem).clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or(m::MirType::F32)
+                        }
                         _ => m::MirType::F32,
                     };
                     let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;

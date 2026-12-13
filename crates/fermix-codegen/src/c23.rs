@@ -1699,13 +1699,35 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     } => {
                         let field_c = sanitize_c_ident(field);
                         let idx_expr = emit_operand(index, inout_params);
-                        if let Operand::Local(name) = target
-                            && let Some(MirType::FrozenStruct(sname)) = var_types.get(name)
-                            && let Some(len) = self.frozen_array_field_len(sname, field)
+                        let resilient_sname = if let Operand::Local(name) = target
+                            && let Some(MirType::ResilientHandle(sname)) = var_types.get(name)
                         {
-                            self.emit_array_bounds_check(&pad, &idx_expr, index, len);
-                        }
+                            if let Some(len) = self.resilient_array_field_len(sname, field) {
+                                self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                            }
+                            Some(sname.clone())
+                        } else {
+                            if let Operand::Local(name) = target
+                                && let Some(MirType::FrozenStruct(sname)) = var_types.get(name)
+                                && let Some(len) = self.frozen_array_field_len(sname, field)
+                            {
+                                self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                            }
+                            None
+                        };
                         match target {
+                            Operand::Local(name) if resilient_sname.is_some() => {
+                                let c_impl = format!(
+                                    "fermix_resilient_impl_{}",
+                                    sanitize_c_ident(resilient_sname.as_deref().unwrap())
+                                );
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = ((const {c_impl} *)({}))->{field_c}[(size_t)({idx_expr})];",
+                                    sanitize_c_ident(name)
+                                )
+                                .unwrap();
+                            }
                             Operand::Local(name) if inout_params.contains(name.as_str()) => {
                                 writeln!(
                                     self.out,
@@ -2016,23 +2038,36 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 let field_c = sanitize_c_ident(field);
                 let idx_expr = emit_operand(index, inout_params);
                 let val_expr = emit_operand(value, inout_params);
-                if let Some(MirType::FrozenStruct(sname)) = var_types.get(dst_struct)
-                    && let Some(len) = self.frozen_array_field_len(sname, field)
-                {
-                    self.emit_array_bounds_check(&pad, &idx_expr, index, len);
-                }
-                if inout_params.contains(dst_struct.as_str()) {
+                if let Some(MirType::ResilientHandle(sname)) = var_types.get(dst_struct) {
+                    let sname = sname.clone();
+                    if let Some(len) = self.resilient_array_field_len(&sname, field) {
+                        self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                    }
+                    let c_impl = format!("fermix_resilient_impl_{}", sanitize_c_ident(&sname));
                     writeln!(
                         self.out,
-                        "{pad}{dst_c}->{field_c}[(size_t)({idx_expr})] = {val_expr};"
+                        "{pad}(({c_impl} *)({dst_c}))->{field_c}[(size_t)({idx_expr})] = {val_expr};"
                     )
                     .unwrap();
                 } else {
-                    writeln!(
-                        self.out,
-                        "{pad}{dst_c}.{field_c}[(size_t)({idx_expr})] = {val_expr};"
-                    )
-                    .unwrap();
+                    if let Some(MirType::FrozenStruct(sname)) = var_types.get(dst_struct)
+                        && let Some(len) = self.frozen_array_field_len(sname, field)
+                    {
+                        self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                    }
+                    if inout_params.contains(dst_struct.as_str()) {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_c}->{field_c}[(size_t)({idx_expr})] = {val_expr};"
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_c}.{field_c}[(size_t)({idx_expr})] = {val_expr};"
+                        )
+                        .unwrap();
+                    }
                 }
             }
             Statement::ArraySet {
@@ -2536,6 +2571,20 @@ impl<'a> LoweringCtx<'a> {
     fn frozen_array_field_len(&self, struct_name: &str, field: &str) -> Option<usize> {
         self.frozen_layouts.get(struct_name).and_then(|layout| {
             layout.fields.iter().find_map(|f| {
+                if f.name == field
+                    && let AbiType::Array { len, .. } = f.ty
+                {
+                    Some(len)
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    fn resilient_array_field_len(&self, struct_name: &str, field: &str) -> Option<usize> {
+        self.local_resilient_vwts.get(struct_name).and_then(|vwt| {
+            vwt.concrete_layout.fields.iter().find_map(|f| {
                 if f.name == field
                     && let AbiType::Array { len, .. } = f.ty
                 {
