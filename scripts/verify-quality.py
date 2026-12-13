@@ -123,8 +123,10 @@ CHECK1_TARGETS: tuple[TargetSpec, ...] = (
     TargetSpec("examples/interface_dispatch.fmx"),
     TargetSpec("bootstrap/stage1/tests/stage1_e2e_suite.fmx"),
     TargetSpec("bootstrap/stage1/tests/test_stack_array_struct.fmx"),
+    TargetSpec("bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx"),
+    TargetSpec("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
     TargetSpec("bootstrap/stage1/stdlib_core.fmx"),
-    TargetSpec("bootstrap/stage1/tests/test_stdlib_core.fmx", optional=True),
+    TargetSpec("bootstrap/stage1/tests/test_stdlib_core.fmx"),
     TargetSpec(
         "examples/prod_packet_kernel/packet_kernel.fmx",
         is_lib_with_host=True,
@@ -135,10 +137,9 @@ CHECK1_TARGETS: tuple[TargetSpec, ...] = (
 CHECK4_TSAN_TARGETS: tuple[TargetSpec, ...] = (
     TargetSpec("examples/concurrency_safe.fmx", link_std=True, link_pthread=True),
     TargetSpec(
-        "bootstrap/stage1/tests/test_adr12_safety_and_concurrency.fmx",
+        "bootstrap/stage1/tests/test_memory_safety_and_concurrency.fmx",
         link_std=True,
         link_pthread=True,
-        optional=True,
     ),
 )
 

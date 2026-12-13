@@ -11,7 +11,7 @@
 依据 [ADR-10](DECISIONS.md#adr-10)，仓库内 `crates/` 下的 Rust Stage-0 编译器工作区现正式进入**仅维护（maintenance-only）冻结状态**。
 
 - **冻结范围（`crates/`）**：`crates/` 中的 11 个 Rust crate 仅作为只读参考实现与历史基线保留。仅允许合入**安全补丁**、**CI/工具链兼容性修复**，以及共享 C23 运行时（`crates/fermix-std/runtime/fermix_std.c`）的关键缺陷修复。
-- **活跃开发目录（`bootstrap/stage1/`）**：所有新语言特性、语义检查、降级（lowering）管线、优化与编译器架构演进均直接在 `bootstrap/stage1/` 下使用纯 Fermix 编写。经过目录整合后，`bootstrap/stage1/` 顶层仅保留干净的四项：`fermix1.fmx`（薄编排入口）、`stdlib_core.fmx`（纯 Fermix、零 C 运行时标准库）、`src/`（模块化编译器源码）以及 `tests/`（独立验证模块与测试夹具，包含 `tests/{types_emit,lowering,checker}.fmx`）。
+- **活跃开发目录（`bootstrap/stage1/`）**：所有新语言特性、语义检查、降级（lowering）管线、优化与编译器架构演进均直接在 `bootstrap/stage1/` 下使用纯 Fermix 编写。经过目录整合后，`bootstrap/stage1/` 顶层仅保留干净的四项：`fermix1.fmx`（薄编排入口）、`stdlib_core.fmx`（纯 Fermix、零 C 运行时标准库）、`src/`（模块化编译器源码）以及 `tests/`（按契约组织的 Stage-1 测试夹具与统一运行器 `verify_examples.py`）。
 - **不可回退的治理红线**：
   - `crates/*` 保持零外部 Rust crate 依赖基线不变（[ADR-05](DECISIONS.md#adr-05)）。
   - 严禁往仓库提交不可审计的预编译二进制自举种子（如 `.wasm` 或原生二进制）；仓库仅维护可读的纯文本 ISO C23 种子 `bootstrap/seed/fermix1.c`（[ADR-10](DECISIONS.md#adr-10)）。
@@ -74,7 +74,7 @@ python3 scripts/verify-bootstrap.py --from-seed
 1. 以 `-std=c23 -O2 -Wall -Wextra -Werror` 将 `bootstrap/seed/fermix1.c` 与 `crates/fermix-std/runtime/fermix_std.c` 编译为 `stage1_seed`。
 2. 使用 `stage1_seed` 编译薄编排入口 `bootstrap/stage1/fermix1.fmx`（导入 `bootstrap/stage1/src/` 下的内聚编译器模块），生成 `stage2.c`。
 3. 断言 `bootstrap/seed/fermix1.c` 与 `stage2.c` 的 **SHA-256 逐字节完全一致**。
-4. 使用 `stage1_seed` 自编译并执行已整合至 `bootstrap/stage1/tests/` 下的全部独立验证模块（`bootstrap/stage1/tests/{types_emit,lowering,checker}.fmx`，均复用 `bootstrap/stage1/src/` 下的模块化词法分析器，消除重复词法实现），同时校验正向自检、反例夹具 `bootstrap/stage1/tests/test_checker.fmx` 的诊断码（`E1010`、`E2006`、`E2007`、`E2004`、`E1008`、`E1002`），以及通过 `bootstrap/stage1/tests/test_stdlib_core.fmx` 对零 C 运行时标准库 `bootstrap/stage1/stdlib_core.fmx` 进行端到端验证。
+4. 若需在零 Rust 环境下同时运行完整示例与契约测试矩阵，可追加 `--full`（或运行默认的 `python3 scripts/verify-bootstrap.py`），通过统一的 `bootstrap/stage1/tests/verify_examples.py` 与 `examples/prod_packet_kernel` 双宿主完成端到端校验。
 
 ### 定量质量门禁（已接入 CI）
 
@@ -137,9 +137,7 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | **扁平整数句柄 HIR** | `fmx_ast_*` / `fmx_str_*` | 基于统一扁平节点池（`tag`、`a`、`b`、`c` 整数槽位），在无需指针图与 `'a` 生命周期标注的前提下解耦词法/语法分析、语义检查、降级与 C23 代码发射。 |
 | **Stage-1 薄编排入口** | `bootstrap/stage1/fermix1.fmx` | 精简的纯 Fermix 顶层入口，提供完整独立 CLI（`build`、`run`、`test`、`check`、`export-h`、`bindgen-rust`、`emit`、`emit --lib`、`cache status\|gc\|clean`、`version`），并可自我编译在 `bootstrap/seed/fermix1.c` 中收敛至 SHA-256 逐字节固定点。 |
 | **模块化编译器源码** | `bootstrap/stage1/src/` | 内聚的纯 Fermix 编译器模块（共享词法分析器、语法/HIR 辅助模块、依据 [ADR-12](DECISIONS.md#adr-12) 默认启用 `-fwrapv` 与数组越界 `fermix_trap` 检查的双遍 ISO C23 发射器、ADR-08 构建缓存与 CLI 驱动），由 `fermix1.fmx` 导入并供各子系统复用。 |
-| **复合类型与 `inout` 发射验证** | `bootstrap/stage1/tests/types_emit.fmx` | 独立验证模块，覆盖游标传递式零警告 ISO C23 发射（`struct`、`enum`、`match` 与独占 `inout` 值投影，复用 `bootstrap/stage1/src/` 下的共享词法分析器）。 |
-| **语义检查器验证** | `bootstrap/stage1/tests/checker.fmx` | 纯 Fermix 静态分析器独立验证模块（复用 `bootstrap/stage1/src/` 下的共享词法分析器），校验循环控制流（`E1010`）、按能力隔离的 `raw(Cap)`（[ADR-09](DECISIONS.md#adr-09) / [ADR-11](DECISIONS.md#adr-11)，`E2006`/`E2007`）、`using(FFI)` 传播（`E2004`）、不可变 `let` 保护（`E1008`）、流敏感 `sink` 移动追踪（`E1002`）、字段级 `inout` 非别名校验（`E1003`）以及 [ADR-12](DECISIONS.md#adr-12) 并发规则（`E5001`/`E5002`）。 |
-| **降级（Lowering）子系统验证** | `bootstrap/stage1/tests/lowering.fmx` | 独立验证模块，覆盖 `defer` 与确定性 LIFO `Drop` 作用域栈、带能力作用域的 `raw(Mem\|Asm\|FFI)` 代码块、默认数组越界检查（`fermix_trap`）、双轨 `where requires` / `static requires` 契约常量折叠与运行时 `fermix_trap` 守卫（`E3004`/`E3007`），以及 `emit_generic_fn_instance` 泛型单态化。 |
+| **Stage-1 契约测试与统一运行器** | `bootstrap/stage1/tests/` | 按语言契约边界组织的 Stage-1 测试夹具（`stage1_e2e_suite.fmx`、`test_checker.fmx`、`test_stack_array_struct.fmx`、`test_stdlib_core.fmx`、`test_bitwise_pack_and_result.fmx`、`test_exhaustive_match_and_catch.fmx`、`test_memory_safety_and_concurrency.fmx`、`multi_file/`），由统一的 `verify_examples.py` 针对真实 `fermix1` 编译器端到端验证。 |
 | **零 C 运行时核心标准库** | `bootstrap/stage1/stdlib_core.fmx` | 纯 Fermix、零 C 运行时标准库，提供 `StrView`、`RingBuf`（支持 `subscript`/`yield inout`）、`IntVec` 与开放寻址 `IntMap`，由 `bootstrap/stage1/tests/test_stdlib_core.fmx` 提供端到端测试覆盖。 |
 | **零 Rust C23 引导种子** | `bootstrap/seed/fermix1.c` | 确定性生成、可读可审计的纯文本 ISO C23 引导种子，仅需标准 C23 编译器即可完成零 Rust 自举验证。 |
 | **零 Rust 安装脚本** | `install.sh` | POSIX Shell 安装脚本，无需 Rust 工具链即可直接从 ISO C23 种子构建并安装 `fermix1`（支持远程或 `--from-local` 本地安装）。 |

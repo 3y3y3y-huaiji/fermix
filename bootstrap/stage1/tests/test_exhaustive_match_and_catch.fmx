@@ -1,6 +1,6 @@
-module test_stage1_edge_cases;
+module test_exhaustive_match_and_catch;
 
-// Stage-1 edge-case test fixture (ADR-11 syntax):
+// Contract test fixture verifying:
 //   1. Exhaustive `match` over an `enum` inside a non-void function with no
 //      trailing fallback `return` statement (verifies `-Werror=return-type` safety).
 //   2. Fallible function `-> i64 ! i32` handled via `catch e => -(e as i64)`.

@@ -1,6 +1,6 @@
-module test_adr12_safety_and_concurrency;
+module test_memory_safety_and_concurrency;
 
-// ADR-12 E2E Safety & Concurrency Test Fixture (ADR-11 + ADR-12 syntax).
+// Memory safety & concurrency contract test fixture.
 // Exercises:
 //   1. Deterministic two's-complement wrap-around (-fwrapv)
 //   2. Default bounds-checked fixed-size array [i64; 16] & disjoint field inout
