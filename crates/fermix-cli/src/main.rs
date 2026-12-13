@@ -1084,12 +1084,12 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
             if !is_export_c && !is_pub_or_export {
                 continue;
             }
-            if !is_export_c {
-                if let Some(origin_mod) = item_origins.get(&f.name.name) {
-                    if origin_mod != &extracted.module_name {
-                        continue;
-                    }
-                }
+            if !is_export_c
+                && item_origins
+                    .get(&f.name.name)
+                    .is_some_and(|origin_mod| origin_mod != &extracted.module_name)
+            {
+                continue;
             }
             if f.name.name == "main" || f.name.name.starts_with("test_") {
                 continue;
