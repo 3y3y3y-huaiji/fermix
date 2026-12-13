@@ -8185,3 +8185,535 @@ fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
         bad_ext_rep.diagnostics
     );
 }
+
+#[test]
+fn catch_diverging_fallback_blocks_and_non_diverging_e1006() {
+    use fermix_check::{
+        EnumDef, EnumVariantDef, ExtendedModule, V02ModuleMeta, check_extended_module_v02,
+    };
+
+    let my_err = EnumDef {
+        name: "MyErr".into(),
+        variants: vec![EnumVariantDef {
+            name: "Bad".into(),
+            payload: vec![Type::I64],
+            span: sp(2, 5),
+        }],
+        span: sp(1, 1),
+    };
+
+    let fallible_fn = FnDef {
+        name: "fallible_i64".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::Enum("MyErr".into())),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::OkVal {
+                expr: Box::new(Expr::Lit {
+                    lit: Literal::I64(42),
+                    span: sp(4, 15),
+                }),
+                err_ty: Type::Enum("MyErr".into()),
+                span: sp(4, 12),
+            }),
+            span: sp(4, 5),
+        }]),
+        span: sp(3, 1),
+    };
+
+    let call_fallible = Expr::Call {
+        callee: "fallible_i64".into(),
+        args: vec![],
+        span: sp(10, 20),
+    };
+
+    // 1. `let v: i64 = f() catch e => { return -1; };` passes
+    let fn_return_catch = FnDef {
+        name: "test_return_catch".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "v".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Catch {
+                    expr: Box::new(call_fallible.clone()),
+                    err_binding: "e".into(),
+                    fallback: Box::new(Expr::Block {
+                        stmts: vec![Stmt::Return {
+                            value: Some(Expr::Lit {
+                                lit: Literal::I64(-1),
+                                span: sp(10, 48),
+                            }),
+                            span: sp(10, 41),
+                        }],
+                        tail: None,
+                        span: sp(10, 39),
+                    }),
+                    span: sp(10, 20),
+                },
+                span: sp(10, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Place(Place::var("v", sp(11, 12)))),
+                span: sp(11, 5),
+            },
+        ]),
+        span: sp(9, 1),
+    };
+
+    // 2. `let v: i64 = f() catch e => { fail MyErr.Bad(1); };` passes in fallible function
+    let fn_fail_catch = FnDef {
+        name: "test_fail_catch".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::Enum("MyErr".into())),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "v".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Catch {
+                    expr: Box::new(call_fallible.clone()),
+                    err_binding: "e".into(),
+                    fallback: Box::new(Expr::Block {
+                        stmts: vec![Stmt::Expr {
+                            expr: Expr::Fail {
+                                expr: Box::new(Expr::EnumConstruct {
+                                    enum_name: "MyErr".into(),
+                                    variant: "Bad".into(),
+                                    payload: vec![Expr::Lit {
+                                        lit: Literal::I64(1),
+                                        span: sp(20, 55),
+                                    }],
+                                    span: sp(20, 45),
+                                }),
+                                span: sp(20, 40),
+                            },
+                            span: sp(20, 40),
+                        }],
+                        tail: None,
+                        span: sp(20, 38),
+                    }),
+                    span: sp(20, 20),
+                },
+                span: sp(20, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::OkVal {
+                    expr: Box::new(Expr::Place(Place::var("v", sp(21, 15)))),
+                    err_ty: Type::Enum("MyErr".into()),
+                    span: sp(21, 12),
+                }),
+                span: sp(21, 5),
+            },
+        ]),
+        span: sp(19, 1),
+    };
+
+    // 3. `while cond { let v: i64 = f() catch e => { break; }; }` passes
+    let fn_break_catch = FnDef {
+        name: "test_break_catch".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "cond".into(),
+            mode: ParamMode::Let,
+            ty: Type::Bool,
+            span: sp(29, 22),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::While {
+                cond: Expr::Place(Place::var("cond", sp(30, 11))),
+                body: vec![Stmt::Let {
+                    name: "v".into(),
+                    mutable: false,
+                    ty: Some(Type::I64),
+                    value: Expr::Catch {
+                        expr: Box::new(call_fallible.clone()),
+                        err_binding: "e".into(),
+                        fallback: Box::new(Expr::Block {
+                            stmts: vec![Stmt::Break { span: sp(31, 45) }],
+                            tail: None,
+                            span: sp(31, 43),
+                        }),
+                        span: sp(31, 24),
+                    },
+                    span: sp(31, 9),
+                }],
+                span: sp(30, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Lit {
+                    lit: Literal::I64(0),
+                    span: sp(33, 12),
+                }),
+                span: sp(33, 5),
+            },
+        ]),
+        span: sp(29, 1),
+    };
+
+    // 4. Diverging `if`/`else` inside `catch` block passes
+    let fn_if_catch = FnDef {
+        name: "test_if_catch".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "cond".into(),
+            mode: ParamMode::Let,
+            ty: Type::Bool,
+            span: sp(40, 19),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "v".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Catch {
+                    expr: Box::new(call_fallible.clone()),
+                    err_binding: "e".into(),
+                    fallback: Box::new(Expr::Block {
+                        stmts: vec![Stmt::If {
+                            cond: Expr::Place(Place::var("cond", sp(41, 42))),
+                            then_branch: vec![Stmt::Return {
+                                value: Some(Expr::Lit {
+                                    lit: Literal::I64(-1),
+                                    span: sp(41, 56),
+                                }),
+                                span: sp(41, 49),
+                            }],
+                            else_branch: vec![Stmt::Return {
+                                value: Some(Expr::Lit {
+                                    lit: Literal::I64(-2),
+                                    span: sp(41, 74),
+                                }),
+                                span: sp(41, 67),
+                            }],
+                            span: sp(41, 39),
+                        }],
+                        tail: None,
+                        span: sp(41, 37),
+                    }),
+                    span: sp(41, 20),
+                },
+                span: sp(41, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Place(Place::var("v", sp(42, 12)))),
+                span: sp(42, 5),
+            },
+        ]),
+        span: sp(40, 1),
+    };
+
+    let pass_ext = ExtendedModule {
+        module: Module {
+            name: "catch_diverge_pass".into(),
+            structs: vec![],
+            functions: vec![
+                fallible_fn.clone(),
+                fn_return_catch,
+                fn_fail_catch,
+                fn_break_catch,
+                fn_if_catch,
+            ],
+        },
+        enums: vec![my_err.clone()],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let pass_rep = check_extended_module_v02(&pass_ext, &V02ModuleMeta::default());
+    assert!(
+        pass_rep.is_ok(),
+        "diverging catch blocks should pass cleanly, got: {:?}",
+        pass_rep.diagnostics
+    );
+
+    // 5. Non-diverging `catch e => { let x: i64 = 1; }` still fails E1006 when T is i64!
+    let fn_non_diverging_catch = FnDef {
+        name: "test_non_diverging_catch".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "v".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Catch {
+                    expr: Box::new(call_fallible),
+                    err_binding: "e".into(),
+                    fallback: Box::new(Expr::Block {
+                        stmts: vec![Stmt::Let {
+                            name: "x".into(),
+                            mutable: false,
+                            ty: Some(Type::I64),
+                            value: Expr::Lit {
+                                lit: Literal::I64(1),
+                                span: sp(51, 51),
+                            },
+                            span: sp(51, 40),
+                        }],
+                        tail: None,
+                        span: sp(51, 38),
+                    }),
+                    span: sp(51, 20),
+                },
+                span: sp(51, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Place(Place::var("v", sp(52, 12)))),
+                span: sp(52, 5),
+            },
+        ]),
+        span: sp(50, 1),
+    };
+
+    let fail_ext = ExtendedModule {
+        module: Module {
+            name: "catch_non_diverge_fail".into(),
+            structs: vec![],
+            functions: vec![fallible_fn, fn_non_diverging_catch],
+        },
+        enums: vec![my_err],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let fail_rep = check_extended_module_v02(&fail_ext, &V02ModuleMeta::default());
+    assert!(
+        fail_rep.has_error(DiagnosticCode::E1006TypeMismatch),
+        "non-diverging `catch` block returning () for i64 must emit E1006, got: {:?}",
+        fail_rep.diagnostics
+    );
+}
+
+#[test]
+fn primitive_as_casts_and_interval_widening() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let point_struct = StructDef {
+        name: "Point".into(),
+        fields: vec![FieldDef {
+            name: "x".into(),
+            ty: Type::I64,
+            span: sp(2, 5),
+        }],
+        is_resilient: false,
+        span: sp(1, 1),
+    };
+
+    let require_non_neg = FnDef {
+        name: "require_non_neg".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "x".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(5, 21),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Ge,
+                lhs: ContractTerm::Var("x".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(5, 35),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Place(Place::var("x", sp(6, 12)))),
+            span: sp(6, 5),
+        }]),
+        span: sp(5, 1),
+    };
+
+    // Valid casts: u8 as i64 (preserving [0, 255] to satisfy static requires x >= 0),
+    // usize as i64, i64 as u32, bool as i64, f64 as i64
+    let cast_pass_fn = FnDef {
+        name: "test_casts".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "b".into(),
+                mode: ParamMode::Let,
+                ty: Type::U8,
+                span: sp(10, 15),
+            },
+            Param {
+                name: "u".into(),
+                mode: ParamMode::Let,
+                ty: Type::Usize,
+                span: sp(10, 23),
+            },
+            Param {
+                name: "flag".into(),
+                mode: ParamMode::Let,
+                ty: Type::Bool,
+                span: sp(10, 34),
+            },
+            Param {
+                name: "flt".into(),
+                mode: ParamMode::Let,
+                ty: Type::F64,
+                span: sp(10, 46),
+            },
+        ],
+        ret_ty: Type::U32,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "wide".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Cast {
+                    expr: Box::new(Expr::Place(Place::var("b", sp(11, 20)))),
+                    ty: Type::I64,
+                    span: sp(11, 22),
+                },
+                span: sp(11, 5),
+            },
+            Stmt::Let {
+                name: "checked".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Call {
+                    callee: "require_non_neg".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: Expr::Place(Place::var("wide", sp(12, 35))),
+                        span: sp(12, 35),
+                    }],
+                    span: sp(12, 20),
+                },
+                span: sp(12, 5),
+            },
+            Stmt::Let {
+                name: "u_as_i64".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Cast {
+                    expr: Box::new(Expr::Place(Place::var("u", sp(13, 24)))),
+                    ty: Type::I64,
+                    span: sp(13, 26),
+                },
+                span: sp(13, 5),
+            },
+            Stmt::Let {
+                name: "b_as_i64".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Cast {
+                    expr: Box::new(Expr::Place(Place::var("flag", sp(14, 24)))),
+                    ty: Type::I64,
+                    span: sp(14, 29),
+                },
+                span: sp(14, 5),
+            },
+            Stmt::Let {
+                name: "f_as_i64".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: Expr::Cast {
+                    expr: Box::new(Expr::Place(Place::var("flt", sp(15, 24)))),
+                    ty: Type::I64,
+                    span: sp(15, 28),
+                },
+                span: sp(15, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Cast {
+                    expr: Box::new(Expr::Place(Place::var("checked", sp(16, 12)))),
+                    ty: Type::U32,
+                    span: sp(16, 20),
+                }),
+                span: sp(16, 5),
+            },
+        ]),
+        span: sp(10, 1),
+    };
+
+    let pass_ext = ExtendedModule {
+        module: Module {
+            name: "cast_pass".into(),
+            structs: vec![point_struct.clone()],
+            functions: vec![require_non_neg, cast_pass_fn],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let mut static_meta = V02ModuleMeta::default();
+    static_meta
+        .static_contract_clauses
+        .insert(("require_non_neg".into(), 0));
+    let pass_rep = check_extended_module_v02(&pass_ext, &static_meta);
+    assert!(
+        pass_rep.is_ok(),
+        "valid primitive `as` casts and u8->i64 static contract proof should pass, got: {:?}",
+        pass_rep.diagnostics
+    );
+
+    // Invalid cast: struct as i64 must emit E1006
+    let bad_cast_fn = FnDef {
+        name: "bad_struct_cast".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "p".into(),
+            mode: ParamMode::Let,
+            ty: Type::Struct("Point".into()),
+            span: sp(20, 20),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Cast {
+                expr: Box::new(Expr::Place(Place::var("p", sp(21, 12)))),
+                ty: Type::I64,
+                span: sp(21, 14),
+            }),
+            span: sp(21, 5),
+        }]),
+        span: sp(20, 1),
+    };
+
+    let fail_ext = ExtendedModule {
+        module: Module {
+            name: "cast_fail".into(),
+            structs: vec![point_struct],
+            functions: vec![bad_cast_fn],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let fail_rep = check_extended_module_v02(&fail_ext, &V02ModuleMeta::default());
+    assert!(
+        fail_rep.has_error(DiagnosticCode::E1006TypeMismatch),
+        "casting struct as i64 must emit E1006, got: {:?}",
+        fail_rep.diagnostics
+    );
+}

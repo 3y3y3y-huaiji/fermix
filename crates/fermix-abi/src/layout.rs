@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::types::{
-    AbiType, FieldDef, FieldVisibility, StructDef, StructResilience, TargetAbi, TypeLayout,
+    AbiType, EnumDef, FieldDef, FieldVisibility, StructDef, StructResilience, TargetAbi, TypeLayout,
 };
 
 /// Errors returned by the ABI layout engine.
@@ -186,6 +186,7 @@ pub fn compute_type_layout(ty: &AbiType, target: &TargetAbi) -> Result<TypeLayou
             Ok(TypeLayout::new(total, elem_layout.align))
         }
         AbiType::FrozenStruct(layout) => Ok(TypeLayout::new(layout.size, layout.align)),
+        AbiType::Enum(layout) => Ok(TypeLayout::new(layout.size, layout.align)),
         AbiType::ResilientRef { module, name } => Err(LayoutError::ResilientTypeNotInlineable {
             struct_name: format!("{module}::{name}"),
             detail: "resilient structs have opaque layout and cannot be embedded inline by value"
@@ -314,5 +315,114 @@ pub(crate) fn compute_fields_layout(
         align: max_align,
         stride: size,
         tail_padding,
+    })
+}
+
+/// Computed ABI layout for a single variant of a Fermix `enum`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnumVariantLayout {
+    pub name: String,
+    pub tag: u32,
+    pub is_tuple: bool,
+    pub fields: Vec<FieldLayout>,
+    pub payload_size: usize,
+    pub payload_align: usize,
+}
+
+/// Deterministic C23-compatible ABI layout for a Fermix `enum`:
+/// ```c
+/// typedef struct <Name> {
+///     uint32_t tag;
+///     union {
+///         uint8_t _fermix_unit;
+///         struct { ... } v_<Variant>;
+///     } payload;
+/// } <Name>;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnumLayout {
+    pub module: String,
+    pub name: String,
+    pub variants: Vec<EnumVariantLayout>,
+    pub tag_offset: usize,
+    pub payload_offset: usize,
+    pub payload_size: usize,
+    pub payload_align: usize,
+    pub size: usize,
+    pub align: usize,
+    pub is_unit_only: bool,
+}
+
+/// Computes the deterministic C23-ABI-compatible layout for a Fermix `enum`.
+pub fn compute_enum_layout(def: &EnumDef, target: &TargetAbi) -> Result<EnumLayout, LayoutError> {
+    let mut variant_layouts = Vec::with_capacity(def.variants.len());
+    let mut max_payload_size: usize = 1; // `uint8_t _fermix_unit`
+    let mut max_payload_align: usize = 1;
+    let mut is_unit_only = true;
+
+    for v in &def.variants {
+        if v.fields.is_empty() {
+            variant_layouts.push(EnumVariantLayout {
+                name: v.name.clone(),
+                tag: v.tag,
+                is_tuple: v.is_tuple,
+                fields: Vec::new(),
+                payload_size: 0,
+                payload_align: 1,
+            });
+        } else {
+            is_unit_only = false;
+            let struct_layout = compute_fields_layout(
+                &def.module,
+                &format!("{}::{}", def.name, v.name),
+                &v.fields,
+                target,
+            )?;
+            let vsize = struct_layout.c_storage_size();
+            let valign = struct_layout.align.max(1);
+            max_payload_size = max_payload_size.max(vsize);
+            max_payload_align = max_payload_align.max(valign);
+            variant_layouts.push(EnumVariantLayout {
+                name: v.name.clone(),
+                tag: v.tag,
+                is_tuple: v.is_tuple,
+                fields: struct_layout.fields,
+                payload_size: vsize,
+                payload_align: valign,
+            });
+        }
+    }
+
+    let payload_size = checked_align_up(max_payload_size, max_payload_align).ok_or_else(|| {
+        LayoutError::SizeOverflow {
+            context: format!("enum {} payload", def.name),
+        }
+    })?;
+    let align = 4usize.max(max_payload_align);
+    let payload_offset =
+        checked_align_up(4, max_payload_align).ok_or_else(|| LayoutError::SizeOverflow {
+            context: format!("enum {} payload_offset", def.name),
+        })?;
+    let raw_end =
+        payload_offset
+            .checked_add(payload_size)
+            .ok_or_else(|| LayoutError::SizeOverflow {
+                context: format!("enum {} raw_end", def.name),
+            })?;
+    let size = checked_align_up(raw_end, align).ok_or_else(|| LayoutError::SizeOverflow {
+        context: format!("enum {} total size", def.name),
+    })?;
+
+    Ok(EnumLayout {
+        module: def.module.clone(),
+        name: def.name.clone(),
+        variants: variant_layouts,
+        tag_offset: 0,
+        payload_offset,
+        payload_size,
+        payload_align: max_payload_align,
+        size,
+        align,
+        is_unit_only,
     })
 }

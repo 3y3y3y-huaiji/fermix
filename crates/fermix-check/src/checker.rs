@@ -188,11 +188,31 @@ impl ExprResult {
 
 fn default_interval_for_type(ty: &Type) -> Interval {
     match ty {
+        Type::I8 => Interval::range(i8::MIN as i128, i8::MAX as i128),
+        Type::I16 => Interval::range(i16::MIN as i128, i16::MAX as i128),
         Type::I32 => Interval::range(i32::MIN as i128, i32::MAX as i128),
-        Type::I64 => Interval::range(i64::MIN as i128, i64::MAX as i128),
+        Type::I64 | Type::Isize => Interval::range(i64::MIN as i128, i64::MAX as i128),
+        Type::U8 => Interval::range(0, u8::MAX as i128),
+        Type::U16 => Interval::range(0, u16::MAX as i128),
+        Type::U32 => Interval::range(0, u32::MAX as i128),
+        Type::U64 => Interval::range(0, u64::MAX as i128),
         Type::Usize => Interval::non_negative(),
         _ => Interval::top(),
     }
+}
+
+fn interval_contained_in(src: Interval, target: Interval) -> bool {
+    let min_ok = match (src.min, target.min) {
+        (_, None) => true,
+        (Some(s), Some(t)) => s >= t,
+        (None, Some(_)) => false,
+    };
+    let max_ok = match (src.max, target.max) {
+        (_, None) => true,
+        (Some(s), Some(t)) => s <= t,
+        (None, Some(_)) => false,
+    };
+    min_ok && max_ok
 }
 
 /// Runs all static checks over a Fermix HIR module and returns a `CheckReport`.
@@ -1190,7 +1210,10 @@ impl<'a> Checker<'a> {
                 };
 
                 if final_ty.is_int() {
-                    ctx.env.set_interval(name.clone(), res.interval);
+                    ctx.env.set_interval(
+                        name.clone(),
+                        res.interval.meet(default_interval_for_type(&final_ty)),
+                    );
                 }
 
                 let unhandled_err = if matches!(final_ty, Type::Fallible { .. }) {
@@ -2355,8 +2378,10 @@ impl<'a> Checker<'a> {
                         let interval = match op {
                             BinOp::Shr => {
                                 let max_shift = match lr.ty {
-                                    Type::I32 => 32,
-                                    Type::I64 => 63,
+                                    Type::I8 | Type::U8 => 8,
+                                    Type::I16 | Type::U16 => 16,
+                                    Type::I32 | Type::U32 => 32,
+                                    Type::I64 | Type::U64 | Type::Isize => 63,
                                     Type::Usize => 32,
                                     _ => 0,
                                 };
@@ -2518,7 +2543,14 @@ impl<'a> Checker<'a> {
                 match inner_res.ty {
                     Type::Fallible { ok, err } => {
                         self.record_local_type(&ctx.func.name, err_binding, &err);
-                        let saved = ctx.vars.insert(
+                        let mut fb_ctx = FnContext {
+                            func: ctx.func,
+                            vars: ctx.vars.clone(),
+                            env: ctx.env.clone(),
+                            temp_counter: ctx.temp_counter,
+                            loop_depth: ctx.loop_depth,
+                        };
+                        fb_ctx.vars.insert(
                             err_binding.clone(),
                             VarInfo {
                                 ty: *err,
@@ -2529,11 +2561,50 @@ impl<'a> Checker<'a> {
                                 unhandled_err: None,
                             },
                         );
-                        let fb_res = self.check_expr(fallback, ctx);
-                        if let Some(prev) = saved {
-                            ctx.vars.insert(err_binding.clone(), prev);
-                        } else {
-                            ctx.vars.remove(err_binding);
+                        let fb_res = self.check_expr(fallback, &mut fb_ctx);
+                        ctx.temp_counter = fb_ctx.temp_counter;
+
+                        if fb_res.ty != Type::Never {
+                            ctx.env = ctx.env.join(&fb_ctx.env);
+                            let existing_keys: Vec<String> = ctx.vars.keys().cloned().collect();
+                            for k in existing_keys {
+                                if k == *err_binding {
+                                    continue;
+                                }
+                                if let (Some(cur), Some(fb)) =
+                                    (ctx.vars.get(&k), fb_ctx.vars.get(&k))
+                                {
+                                    let merged_ownership = match (&cur.ownership, &fb.ownership) {
+                                        (OwnershipState::Moved { moved_at }, _) => {
+                                            OwnershipState::Moved {
+                                                moved_at: moved_at.clone(),
+                                            }
+                                        }
+                                        (_, OwnershipState::Moved { moved_at }) => {
+                                            OwnershipState::Moved {
+                                                moved_at: moved_at.clone(),
+                                            }
+                                        }
+                                        (
+                                            OwnershipState::Initialized,
+                                            OwnershipState::Initialized,
+                                        ) => OwnershipState::Initialized,
+                                    };
+                                    let merged_buf = match (&cur.buf_state, &fb.buf_state) {
+                                        (Some(a), Some(b)) => Some(a.join(b)),
+                                        _ => cur.buf_state.clone(),
+                                    };
+                                    let merged_unhandled = cur
+                                        .unhandled_err
+                                        .clone()
+                                        .or_else(|| fb.unhandled_err.clone());
+                                    if let Some(dst) = ctx.vars.get_mut(&k) {
+                                        dst.ownership = merged_ownership;
+                                        dst.buf_state = merged_buf;
+                                        dst.unhandled_err = merged_unhandled;
+                                    }
+                                }
+                            }
                         }
 
                         if !types_compatible(&ok, &fb_res.ty) {
@@ -2547,7 +2618,12 @@ impl<'a> Checker<'a> {
                                 "Fallback branch of `catch` must match the success type `T`.",
                             ));
                         }
-                        ExprResult::new(*ok)
+                        if ok.is_int() {
+                            let iv = default_interval_for_type(&ok);
+                            ExprResult::with_interval(*ok, iv)
+                        } else {
+                            ExprResult::new(*ok)
+                        }
                     }
                     other => {
                         self.diagnostics.push(Diagnostic::error(
@@ -3408,7 +3484,345 @@ impl<'a> Checker<'a> {
                     );
                 }
 
-                ExprResult::new(unified_ty.unwrap_or(Type::Unit))
+                let res_ty = unified_ty.unwrap_or(if arms.is_empty() {
+                    Type::Unit
+                } else {
+                    Type::Never
+                });
+                ExprResult::new(res_ty)
+            }
+
+            Expr::Block { stmts, tail, .. } => {
+                let existing_keys: BTreeSet<String> = ctx.vars.keys().cloned().collect();
+                let mut block_ctx = FnContext {
+                    func: ctx.func,
+                    vars: ctx.vars.clone(),
+                    env: ctx.env.clone(),
+                    temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth,
+                };
+                self.check_stmts(stmts, &mut block_ctx);
+                let terminates = block_always_terminates(stmts);
+                let res = if let Some(tail_expr) = tail {
+                    let tail_res = self.check_expr(tail_expr, &mut block_ctx);
+                    if terminates {
+                        ExprResult::new(Type::Never)
+                    } else {
+                        tail_res
+                    }
+                } else if terminates {
+                    ExprResult::new(Type::Never)
+                } else {
+                    ExprResult::new(Type::Unit)
+                };
+                ctx.temp_counter = block_ctx.temp_counter;
+
+                let unhandled_local: Vec<(String, Span)> = block_ctx
+                    .vars
+                    .iter()
+                    .filter(|(k, _)| !existing_keys.contains(*k))
+                    .filter_map(|(name, info)| {
+                        info.unhandled_err.clone().map(|sp| (name.clone(), sp))
+                    })
+                    .collect();
+                for (name, sp) in unhandled_local {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E2002UnhandledError,
+                            sp,
+                            format!("unhandled fallible binding `{name}`"),
+                            "Fermix requires every `! Err` binding to be propagated with `try` or handled with `catch` before scope exit.",
+                        )
+                        .with_suggestion(format!(
+                            "handle `{name}` with `catch` or propagate it with `try`"
+                        )),
+                    );
+                }
+
+                if res.ty != Type::Never {
+                    for k in &existing_keys {
+                        if let Some(updated) = block_ctx.vars.get(k) {
+                            ctx.vars.insert(k.clone(), updated.clone());
+                        }
+                    }
+                    ctx.env = block_ctx.env;
+                }
+                res
+            }
+
+            Expr::If {
+                cond,
+                then_branch,
+                else_branch,
+                span,
+            } => {
+                let cond_res = self.check_expr(cond, ctx);
+                if !types_compatible(&Type::Bool, &cond_res.ty) {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1006TypeMismatch,
+                        cond.span().clone(),
+                        format!("`if` condition must be `bool`, found `{}`", cond_res.ty),
+                        "Conditional expressions require a boolean condition.",
+                    ));
+                }
+                let pred = expr_to_predicate(cond);
+                let mut then_ctx = FnContext {
+                    func: ctx.func,
+                    vars: ctx.vars.clone(),
+                    env: ctx.env.clone(),
+                    temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth,
+                };
+                if let Some(ref p) = pred {
+                    assume_predicate_refined(&mut then_ctx.env, p);
+                }
+                let then_res = self.check_expr(then_branch, &mut then_ctx);
+
+                if let Some(else_expr) = else_branch {
+                    let mut else_ctx = FnContext {
+                        func: ctx.func,
+                        vars: ctx.vars.clone(),
+                        env: ctx.env.clone(),
+                        temp_counter: then_ctx.temp_counter,
+                        loop_depth: ctx.loop_depth,
+                    };
+                    if let Some(ref p) = pred
+                        && let Some(neg_p) = negate_predicate(p)
+                    {
+                        assume_predicate_refined(&mut else_ctx.env, &neg_p);
+                    }
+                    let else_res = self.check_expr(else_expr, &mut else_ctx);
+                    ctx.temp_counter = else_ctx.temp_counter;
+
+                    let then_div = then_res.ty == Type::Never;
+                    let else_div = else_res.ty == Type::Never;
+                    match (then_div, else_div) {
+                        (true, false) => {
+                            ctx.env = else_ctx.env;
+                        }
+                        (false, true) => {
+                            ctx.env = then_ctx.env;
+                        }
+                        (false, false) => {
+                            ctx.env = then_ctx.env.join(&else_ctx.env);
+                        }
+                        (true, true) => {}
+                    }
+                    if !(then_div && else_div) {
+                        let existing_keys: Vec<String> = ctx.vars.keys().cloned().collect();
+                        for k in existing_keys {
+                            if let (Some(t_info), Some(e_info)) =
+                                (then_ctx.vars.get(&k), else_ctx.vars.get(&k))
+                            {
+                                let (merged_ownership, merged_buf) = match (then_div, else_div) {
+                                    (true, false) => {
+                                        (e_info.ownership.clone(), e_info.buf_state.clone())
+                                    }
+                                    (false, true) => {
+                                        (t_info.ownership.clone(), t_info.buf_state.clone())
+                                    }
+                                    _ => {
+                                        let mo = match (&t_info.ownership, &e_info.ownership) {
+                                            (OwnershipState::Moved { moved_at }, _) => {
+                                                OwnershipState::Moved {
+                                                    moved_at: moved_at.clone(),
+                                                }
+                                            }
+                                            (_, OwnershipState::Moved { moved_at }) => {
+                                                OwnershipState::Moved {
+                                                    moved_at: moved_at.clone(),
+                                                }
+                                            }
+                                            (
+                                                OwnershipState::Initialized,
+                                                OwnershipState::Initialized,
+                                            ) => OwnershipState::Initialized,
+                                        };
+                                        let mb = match (&t_info.buf_state, &e_info.buf_state) {
+                                            (Some(a), Some(b)) => Some(a.join(b)),
+                                            _ => t_info.buf_state.clone(),
+                                        };
+                                        (mo, mb)
+                                    }
+                                };
+                                let merged_unhandled = t_info
+                                    .unhandled_err
+                                    .clone()
+                                    .or_else(|| e_info.unhandled_err.clone());
+                                if let Some(dst) = ctx.vars.get_mut(&k) {
+                                    dst.ownership = merged_ownership;
+                                    dst.buf_state = merged_buf;
+                                    dst.unhandled_err = merged_unhandled;
+                                }
+                            }
+                        }
+                    }
+
+                    match (then_div, else_div) {
+                        (true, true) => ExprResult::new(Type::Never),
+                        (true, false) => else_res,
+                        (false, true) => then_res,
+                        (false, false) => {
+                            if !expr_compatible_with_type(&then_res.ty, &else_res)
+                                && !expr_compatible_with_type(&else_res.ty, &then_res)
+                            {
+                                self.diagnostics.push(Diagnostic::error(
+                                    DiagnosticCode::E1006TypeMismatch,
+                                    span.clone(),
+                                    format!(
+                                        "`if` branch type mismatch: expected `{}`, found `{}`",
+                                        then_res.ty, else_res.ty
+                                    ),
+                                    "Both branches of an `if` expression must evaluate to compatible types.",
+                                ));
+                            }
+                            if then_res.ty.is_int() {
+                                ExprResult::with_interval(
+                                    then_res.ty,
+                                    then_res.interval.join(else_res.interval),
+                                )
+                            } else {
+                                ExprResult::new(then_res.ty)
+                            }
+                        }
+                    }
+                } else {
+                    ctx.temp_counter = then_ctx.temp_counter;
+                    if !types_compatible(&Type::Unit, &then_res.ty) {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            span.clone(),
+                            format!(
+                                "`if` without `else` must evaluate to `()`, found `{}`",
+                                then_res.ty
+                            ),
+                            "An `if` expression without an `else` branch must return `()`.",
+                        ));
+                    }
+                    if then_res.ty != Type::Never {
+                        ctx.env = ctx.env.join(&then_ctx.env);
+                        let existing_keys: Vec<String> = ctx.vars.keys().cloned().collect();
+                        for k in existing_keys {
+                            if let (Some(cur), Some(t_info)) =
+                                (ctx.vars.get(&k), then_ctx.vars.get(&k))
+                            {
+                                let mo = match (&cur.ownership, &t_info.ownership) {
+                                    (OwnershipState::Moved { moved_at }, _) => {
+                                        OwnershipState::Moved {
+                                            moved_at: moved_at.clone(),
+                                        }
+                                    }
+                                    (_, OwnershipState::Moved { moved_at }) => {
+                                        OwnershipState::Moved {
+                                            moved_at: moved_at.clone(),
+                                        }
+                                    }
+                                    (OwnershipState::Initialized, OwnershipState::Initialized) => {
+                                        OwnershipState::Initialized
+                                    }
+                                };
+                                let mb = match (&cur.buf_state, &t_info.buf_state) {
+                                    (Some(a), Some(b)) => Some(a.join(b)),
+                                    _ => cur.buf_state.clone(),
+                                };
+                                let mu = cur
+                                    .unhandled_err
+                                    .clone()
+                                    .or_else(|| t_info.unhandled_err.clone());
+                                if let Some(dst) = ctx.vars.get_mut(&k) {
+                                    dst.ownership = mo;
+                                    dst.buf_state = mb;
+                                    dst.unhandled_err = mu;
+                                }
+                            }
+                        }
+                    }
+                    ExprResult::new(Type::Unit)
+                }
+            }
+
+            Expr::Fail { expr, span } => {
+                if let Expr::Place(p) = expr.as_ref()
+                    && p.fields.is_empty()
+                    && let Some(info) = ctx.vars.get_mut(&p.root)
+                {
+                    info.unhandled_err = None;
+                }
+                let err_res = self.check_expr(expr, ctx);
+                self.consume_if_move_only(expr, &err_res.ty, span, ctx);
+                match &ctx.func.ret_ty {
+                    Type::Fallible { err: fn_err, .. } => {
+                        if !types_compatible(fn_err, &err_res.ty) {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E1006TypeMismatch,
+                                span.clone(),
+                                format!(
+                                    "`fail` error type mismatch: expected `{fn_err}`, found `{}`",
+                                    err_res.ty
+                                ),
+                                "Failed error value must match the enclosing function's `! Err` type.",
+                            ));
+                        }
+                    }
+                    _ => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                DiagnosticCode::E2003InvalidErrorPropagation,
+                                span.clone(),
+                                format!(
+                                    "cannot use `fail` in non-fallible function `{}`",
+                                    ctx.func.name
+                                ),
+                                format!(
+                                    "Function `{}` returns `{}`, which cannot fail with `{}`.",
+                                    ctx.func.name, ctx.func.ret_ty, err_res.ty
+                                ),
+                            )
+                            .with_suggestion(format!(
+                                "change return type to `{} ! {}`",
+                                ctx.func.ret_ty, err_res.ty
+                            )),
+                        );
+                    }
+                }
+                ExprResult::new(Type::Never)
+            }
+
+            Expr::Cast { expr, ty, span } => {
+                self.validate_type_exists(ty, span);
+                let src_res = self.check_expr(expr, ctx);
+                if src_res.ty == Type::Never {
+                    return ExprResult::new(Type::Never);
+                }
+                if !src_res.ty.is_primitive_scalar() || !ty.is_primitive_scalar() {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1006TypeMismatch,
+                        span.clone(),
+                        format!("cannot cast `{}` as `{ty}`", src_res.ty),
+                        "Primitive `as` casts are only supported between scalar primitive types (integers, floats, and `bool`).",
+                    ));
+                    return ExprResult::new(ty.clone());
+                }
+                let interval = if ty.is_int() {
+                    let target_bounds = default_interval_for_type(ty);
+                    if src_res.ty == Type::Bool {
+                        Interval::range(0, 1).meet(target_bounds)
+                    } else if src_res.ty.is_int() {
+                        let src_interval = src_res
+                            .interval
+                            .meet(default_interval_for_type(&src_res.ty));
+                        if interval_contained_in(src_interval, target_bounds) {
+                            src_interval
+                        } else {
+                            target_bounds
+                        }
+                    } else {
+                        target_bounds
+                    }
+                } else {
+                    Interval::top()
+                };
+                ExprResult::with_interval(ty.clone(), interval)
             }
         }
     }
@@ -4383,8 +4797,22 @@ fn stmt_always_terminates(stmt: &Stmt) -> bool {
 
 fn expr_always_terminates(expr: &Expr) -> bool {
     match expr {
+        Expr::Fail { .. } => true,
+        Expr::Block { stmts, tail, .. } => {
+            block_always_terminates(stmts) || tail.as_deref().is_some_and(expr_always_terminates)
+        }
+        Expr::If {
+            then_branch,
+            else_branch,
+            ..
+        } => else_branch
+            .as_deref()
+            .is_some_and(|e| expr_always_terminates(then_branch) && expr_always_terminates(e)),
         Expr::Match { arms, .. } => {
             !arms.is_empty() && arms.iter().all(|a| expr_always_terminates(&a.body))
+        }
+        Expr::Catch { expr, fallback, .. } => {
+            expr_always_terminates(expr) && expr_always_terminates(fallback)
         }
         _ => false,
     }
@@ -4447,6 +4875,27 @@ fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
             for arm in arms {
                 collect_mutated_vars_expr(&arm.body, out);
             }
+        }
+        Expr::Block { stmts, tail, .. } => {
+            collect_mutated_vars(stmts, out);
+            if let Some(t) = tail {
+                collect_mutated_vars_expr(t, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_mutated_vars_expr(cond, out);
+            collect_mutated_vars_expr(then_branch, out);
+            if let Some(e) = else_branch {
+                collect_mutated_vars_expr(e, out);
+            }
+        }
+        Expr::Fail { expr, .. } | Expr::Cast { expr, .. } => {
+            collect_mutated_vars_expr(expr, out);
         }
         Expr::Lit { .. }
         | Expr::Place(_)
@@ -5016,6 +5465,28 @@ fn collect_parallel_accesses_expr(
                 collect_parallel_accesses_expr(&arm.body, outer_vars, &arm_shadow, out);
             }
         }
+        Expr::Block { stmts, tail, .. } => {
+            let mut blk_shadow = shadowed.clone();
+            collect_parallel_accesses_stmts(stmts, outer_vars, &mut blk_shadow, out);
+            if let Some(t) = tail {
+                collect_parallel_accesses_expr(t, outer_vars, &blk_shadow, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_parallel_accesses_expr(cond, outer_vars, shadowed, out);
+            collect_parallel_accesses_expr(then_branch, outer_vars, shadowed, out);
+            if let Some(e) = else_branch {
+                collect_parallel_accesses_expr(e, outer_vars, shadowed, out);
+            }
+        }
+        Expr::Fail { expr, .. } | Expr::Cast { expr, .. } => {
+            collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+        }
         Expr::Lit { .. } | Expr::UninitBufNew { .. } => {}
     }
 }
@@ -5259,8 +5730,15 @@ impl<'a> Checker<'a> {
             Type::RawPtr { .. } | Type::BorrowedRef { .. } => false,
             Type::Unit
             | Type::Bool
+            | Type::I8
+            | Type::I16
             | Type::I32
             | Type::I64
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
             | Type::Usize
             | Type::F32
             | Type::F64
@@ -5330,8 +5808,15 @@ impl<'a> Checker<'a> {
         match ty {
             Type::Unit
             | Type::Bool
+            | Type::I8
+            | Type::I16
             | Type::I32
             | Type::I64
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
             | Type::Usize
             | Type::F32
             | Type::F64
@@ -5405,8 +5890,15 @@ impl<'a> Checker<'a> {
         match ty {
             Type::Unit
             | Type::Bool
+            | Type::I8
+            | Type::I16
             | Type::I32
             | Type::I64
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
             | Type::Usize
             | Type::F32
             | Type::F64

@@ -448,6 +448,7 @@ fn fermix_type_name(ty: &AbiType) -> String {
         }
         AbiType::Array { elem, len } => format!("[{}; {len}]", fermix_type_name(elem)),
         AbiType::FrozenStruct(layout) => layout.name.clone(),
+        AbiType::Enum(layout) => layout.name.clone(),
         AbiType::ResilientRef { name, .. } => name.clone(),
     }
 }
@@ -472,6 +473,7 @@ fn c23_type_name(ty: &AbiType) -> String {
         },
         AbiType::Ptr => "void*".to_string(),
         AbiType::FrozenStruct(layout) => layout.name.clone(),
+        AbiType::Enum(layout) => layout.name.clone(),
         AbiType::ResilientRef { .. } => "void*".to_string(),
         AbiType::Array { elem, .. } => format!("{}*", c23_type_name(elem)),
         AbiType::Slice(_) | AbiType::Result { .. } => "void*".to_string(),

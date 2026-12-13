@@ -2121,3 +2121,374 @@ fn main() -> i32 {
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert_eq!(stdout, "fn_ptr_ok=1\n", "unexpected stdout:\n{stdout}");
 }
+
+#[test]
+fn short_circuit_and_or_prevents_oob_trap_e2e() {
+    let tmp = std::env::temp_dir().join("fermix_cli_e2e_short_circuit.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+module sc_e2e;
+
+fn check_and(buf: [i64], i: usize) -> i64 {
+    if i < buf.len && buf[i] == 0 {
+        return 1;
+    }
+    return 0;
+}
+
+fn check_or(buf: [i64], x: i64, bad: usize) -> i64 {
+    if x == 0 || buf[bad] == 0 {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    let arr: [i64; 3] = [10, 20, 0];
+    let a: i64 = check_and(arr, 3);
+    let b: i64 = check_and(arr, 2);
+    let c: i64 = check_or(arr, 0, 99);
+    @print("sc", a + b * 10 + c * 100);
+    return 0;
+}
+"#,
+    )
+    .expect("write short_circuit temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "sc=110\n");
+}
+
+#[test]
+fn explicit_scalar_as_casts_e2e() {
+    let tmp = std::env::temp_dir().join("fermix_cli_e2e_scalar_casts.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+module cast_e2e;
+
+fn cast_u8_to_i64(b: u8) -> i64 {
+    return b as i64;
+}
+
+fn cast_usize_to_i64(u: usize) -> i64 {
+    return u as i64;
+}
+
+fn cast_i64_to_u8(v: i64) -> u8 {
+    return v as u8;
+}
+
+fn cast_i64_to_u32(v: i64) -> u32 {
+    return v as u32;
+}
+
+fn main() -> i32 {
+    let a: i64 = cast_u8_to_i64(250);
+    let b: i64 = cast_usize_to_i64(77);
+    let c: u8 = cast_i64_to_u8(256 + 19);
+    let d: u32 = cast_i64_to_u32(4294967296 + 55);
+    @print("a", a);
+    @print("b", b);
+    @print("c", c as i64);
+    @print("d", d as i64);
+    return 0;
+}
+"#,
+    )
+    .expect("write scalar_casts temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "a=250\nb=77\nc=19\nd=55\n"
+    );
+}
+
+#[test]
+fn catch_diverging_return_and_fail_e2e() {
+    let tmp = std::env::temp_dir().join("fermix_cli_e2e_catch_diverge.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+module catch_div_e2e;
+
+fn might_fail(x: i64) -> i64!i32 {
+    if x < 0 {
+        fail 42;
+    }
+    return x * 2;
+}
+
+fn handle_with_return(x: i64) -> i64 {
+    let v: i64 = might_fail(x) catch e => {
+        return -1 - (e as i64);
+    };
+    return v + 1;
+}
+
+fn handle_with_fail(x: i64) -> i64!i32 {
+    let v: i64 = might_fail(x) catch e => {
+        fail e + 10;
+    };
+    return v + 5;
+}
+
+fn main() -> i32 {
+    let r1: i64 = handle_with_return(-1);
+    let r2: i64 = handle_with_return(5);
+    let r3: i64 = handle_with_fail(-1) catch e => e as i64;
+    let r4: i64 = handle_with_fail(5) catch _ => -999;
+    @print("r1", r1);
+    @print("r2", r2);
+    @print("r3", r3);
+    @print("r4", r4);
+    return 0;
+}
+"#,
+    )
+    .expect("write catch_diverge temp file");
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "r1=-43\nr2=11\nr3=52\nr4=15\n"
+    );
+}
+
+#[test]
+fn resilient_struct_vwt_destroy_cascades_drop_asan_e2e() {
+    let dir = std::env::temp_dir().join("fermix_cli_e2e_resilient_vwt_asan");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let fmx_path = dir.join("session_lib.fmx");
+    std::fs::write(
+        &fmx_path,
+        r#"
+module session_lib;
+
+extern "C" fn malloc(size: usize) -> *void;
+extern "C" fn free(ptr: *void) -> unit;
+
+frozen struct SafeString {
+    pub ptr: *void,
+    pub len: usize,
+}
+
+impl Drop for SafeString {
+    fn drop(sink self: SafeString) using (FFI) {
+        raw(FFI) {
+            free(self.ptr);
+        }
+    }
+}
+
+frozen struct VecI64 {
+    pub data: *void,
+    pub len: usize,
+}
+
+impl Drop for VecI64 {
+    fn drop(sink self: VecI64) using (FFI) {
+        raw(FFI) {
+            free(self.data);
+        }
+    }
+}
+
+pub resilient struct Session {
+    name: SafeString,
+    items: VecI64,
+}
+
+export "C" fn session_init_buffers(inout s: Session) -> unit using (FFI) {
+    raw(FFI) {
+        let p1: *void = malloc(32);
+        let p2: *void = malloc(64);
+        s.name = SafeString { ptr: p1, len: 32 };
+        s.items = VecI64 { data: p2, len: 8 };
+    }
+    return;
+}
+"#,
+    )
+    .expect("write session_lib.fmx");
+
+    let c_out = dir.join("session_lib.c");
+    let emit = fermix_cmd()
+        .args(["build", "--lib", "--emit-c", fmx_path.to_str().unwrap()])
+        .output()
+        .expect("run fermix build --lib --emit-c");
+    assert!(
+        emit.status.success(),
+        "emit-c failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&emit.stdout),
+        String::from_utf8_lossy(&emit.stderr)
+    );
+
+    let c_src = String::from_utf8_lossy(&emit.stdout).into_owned();
+    std::fs::write(&c_out, &c_src).expect("write generated C");
+    let vwt_sym = c_src
+        .lines()
+        .find_map(|line| {
+            let marker = "FERMIX_EXPORT const FermixValueWitnessTable *";
+            let rest = line.strip_prefix(marker)?;
+            let name = rest.split('(').next()?;
+            Some(name.to_string())
+        })
+        .expect("find exported VWT symbol in generated C");
+
+    let so_path = dir.join("libsession_lib.so");
+    let cc_so = std::process::Command::new("gcc")
+        .args([
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-shared",
+            "-fPIC",
+            "-fsanitize=address,undefined",
+            "-g",
+            c_out.to_str().unwrap(),
+            "-o",
+            so_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile .so with ASan");
+    assert!(
+        cc_so.status.success(),
+        "gcc .so failed:\n{}",
+        String::from_utf8_lossy(&cc_so.stderr)
+    );
+
+    let host_c = dir.join("host.c");
+    std::fs::write(
+        &host_c,
+        format!(
+            r#"#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct FermixValueWitnessTable {{
+    uint32_t magic;
+    uint16_t abi_major;
+    uint16_t abi_minor;
+    size_t size;
+    size_t stride;
+    size_t align;
+    uint64_t flags;
+    void (*init_default)(void *dst);
+    void (*init_with_copy)(void *dst, const void *src);
+    void (*assign_with_copy)(void *dst, const void *src);
+    void (*destroy)(void *val);
+}} FermixValueWitnessTable;
+
+extern const FermixValueWitnessTable *{vwt_sym}(void);
+extern void session_init_buffers(void *s);
+
+int main(void) {{
+    const FermixValueWitnessTable *vwt = {vwt_sym}();
+    assert((vwt->flags & 1ULL) != 0);
+    void *obj = aligned_alloc(vwt->align < 16 ? 16 : vwt->align, vwt->stride);
+    assert(obj != NULL);
+    vwt->init_default(obj);
+    session_init_buffers(obj);
+    vwt->destroy(obj);
+    free(obj);
+    return 0;
+}}
+"#
+        ),
+    )
+    .expect("write host.c");
+
+    let host_exe = dir.join("host_asan");
+    let cc_host = std::process::Command::new("gcc")
+        .args([
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsanitize=address,undefined",
+            "-g",
+            host_c.to_str().unwrap(),
+            so_path.to_str().unwrap(),
+            "-Wl,-rpath",
+            dir.to_str().unwrap(),
+            "-o",
+            host_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile host_asan");
+    assert!(
+        cc_host.status.success(),
+        "gcc host failed:\n{}",
+        String::from_utf8_lossy(&cc_host.stderr)
+    );
+
+    let run = std::process::Command::new(&host_exe)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .expect("run host_asan");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "ASan/LSan failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

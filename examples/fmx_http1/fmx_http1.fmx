@@ -1,0 +1,557 @@
+module fmx_http1;
+
+import "../../crates/fermix-std/std/collections.fmx";
+
+// Pure-Fermix Adversarial-Hardened HTTP/1.1 Request Parser
+//
+// Zero `raw(FFI)`, zero `using(FFI)`, zero `extern "C"`, zero `as *void`.
+// Stress-tests:
+//   1. High-frequency short-circuit `&&` / `||` bounds-safe byte scanning
+//   2. Explicit primitive scalar `as` casts (`u8 as i64`, `usize as i64`, `i64 as u32`, `i64 as usize`)
+//   3. Diverging `catch` blocks (`let v = ... catch e => { return ...; };` / `fail ...;`)
+//   4. `pub resilient struct HttpRequest` directly holding `Drop` fields (`VecI64`, `SafeString`)
+//   5. Exported `HttpMethod` / `HttpErr` / `HttpSummary` via `export-h` and `bindgen-rust`
+
+const MAX_REQUEST_LINE: i64 = 4096;
+const MAX_HEADER_LINE: i64 = 4096;
+const MAX_HEADERS: i64 = 64;
+const MAX_CONTENT_LENGTH: i64 = 10485760;
+
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Head,
+}
+
+pub enum HttpErr {
+    EmptyInput,
+    InvalidMethod,
+    InvalidTarget(i64),
+    InvalidVersion(i64),
+    InvalidCrlf(i64),
+    MalformedHeader(i64),
+    RequestSmuggling,
+    DuplicateContentLength,
+    NegativeContentLength,
+    InvalidContentLength,
+    TooManyHeaders(i64),
+    HeaderTooLarge(i64),
+    TruncatedRequest(i64),
+    TruncatedBody(i64),
+    NullByte(i64),
+}
+
+// Note: `method_code` is `u32` (0=Get..4=Head) because MIR lowering does not yet
+// support enum-typed fields directly inside structs. `http_request_method` exports
+// `HttpMethod ! HttpErr` directly across the C/Rust ABI.
+pub frozen struct HttpSummary {
+    pub method_code: u32,
+    pub version_minor: u32,
+    pub target_start: i64,
+    pub target_len: i64,
+    pub header_count: i64,
+    pub content_length: i64,
+    pub body_start: i64,
+    pub body_len: i64,
+    pub has_content_length: bool,
+    pub is_chunked: bool,
+}
+
+pub resilient struct HttpRequest {
+    method_code: u32,
+    version_minor: u32,
+    target_start: i64,
+    target_len: i64,
+    header_count: i64,
+    content_length: i64,
+    body_start: i64,
+    body_len: i64,
+    header_spans: VecI64,
+    diag_note: SafeString,
+}
+
+fn byte_at(buf: [u8], pos: i64) -> i64 {
+    return buf[pos] as i64;
+}
+
+fn to_lower_ascii(b: i64) -> i64 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    return b;
+}
+
+fn is_tchar(b: i64) -> bool {
+    // RFC 9110 token character: DIGIT / ALPHA / !#$%&'*+-.^_`|~
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true;
+    }
+    if b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 {
+        return true;
+    }
+    if b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126 {
+        return true;
+    }
+    return false;
+}
+
+fn is_ows(b: i64) -> bool {
+    return b == 32 || b == 9;
+}
+
+fn eq_ci_content_length(buf: [u8], start: i64, len: i64) -> bool {
+    // "content-length" (14 bytes)
+    if len != 14 {
+        return false;
+    }
+    let b0: i64 = to_lower_ascii(byte_at(buf, start));
+    let b1: i64 = to_lower_ascii(byte_at(buf, start + 1));
+    let b2: i64 = to_lower_ascii(byte_at(buf, start + 2));
+    let b3: i64 = to_lower_ascii(byte_at(buf, start + 3));
+    let b4: i64 = to_lower_ascii(byte_at(buf, start + 4));
+    let b5: i64 = to_lower_ascii(byte_at(buf, start + 5));
+    let b6: i64 = to_lower_ascii(byte_at(buf, start + 6));
+    let b7: i64 = to_lower_ascii(byte_at(buf, start + 7));
+    let b8: i64 = to_lower_ascii(byte_at(buf, start + 8));
+    let b9: i64 = to_lower_ascii(byte_at(buf, start + 9));
+    let b10: i64 = to_lower_ascii(byte_at(buf, start + 10));
+    let b11: i64 = to_lower_ascii(byte_at(buf, start + 11));
+    let b12: i64 = to_lower_ascii(byte_at(buf, start + 12));
+    let b13: i64 = to_lower_ascii(byte_at(buf, start + 13));
+    return b0 == 99 && b1 == 111 && b2 == 110 && b3 == 116 && b4 == 101 && b5 == 110 && b6 == 116
+        && b7 == 45 && b8 == 108 && b9 == 101 && b10 == 110 && b11 == 103 && b12 == 116 && b13 == 104;
+}
+
+fn eq_ci_transfer_encoding(buf: [u8], start: i64, len: i64) -> bool {
+    // "transfer-encoding" (17 bytes)
+    if len != 17 {
+        return false;
+    }
+    let b0: i64 = to_lower_ascii(byte_at(buf, start));
+    let b1: i64 = to_lower_ascii(byte_at(buf, start + 1));
+    let b2: i64 = to_lower_ascii(byte_at(buf, start + 2));
+    let b3: i64 = to_lower_ascii(byte_at(buf, start + 3));
+    let b4: i64 = to_lower_ascii(byte_at(buf, start + 4));
+    let b5: i64 = to_lower_ascii(byte_at(buf, start + 5));
+    let b6: i64 = to_lower_ascii(byte_at(buf, start + 6));
+    let b7: i64 = to_lower_ascii(byte_at(buf, start + 7));
+    let b8: i64 = to_lower_ascii(byte_at(buf, start + 8));
+    let b9: i64 = to_lower_ascii(byte_at(buf, start + 9));
+    let b10: i64 = to_lower_ascii(byte_at(buf, start + 10));
+    let b11: i64 = to_lower_ascii(byte_at(buf, start + 11));
+    let b12: i64 = to_lower_ascii(byte_at(buf, start + 12));
+    let b13: i64 = to_lower_ascii(byte_at(buf, start + 13));
+    let b14: i64 = to_lower_ascii(byte_at(buf, start + 14));
+    let b15: i64 = to_lower_ascii(byte_at(buf, start + 15));
+    let b16: i64 = to_lower_ascii(byte_at(buf, start + 16));
+    return b0 == 116 && b1 == 114 && b2 == 97 && b3 == 110 && b4 == 115 && b5 == 102 && b6 == 101
+        && b7 == 114 && b8 == 45 && b9 == 101 && b10 == 110 && b11 == 99 && b12 == 111 && b13 == 100
+        && b14 == 105 && b15 == 110 && b16 == 103;
+}
+
+fn contains_ci_chunked(buf: [u8], start: i64, len: i64) -> bool {
+    // Case-insensitive search for "chunked" (7 bytes)
+    if len < 7 {
+        return false;
+    }
+    var i: i64 = 0;
+    let limit: i64 = len - 7;
+    while i <= limit {
+        let p: i64 = start + i;
+        if to_lower_ascii(byte_at(buf, p)) == 99
+            && to_lower_ascii(byte_at(buf, p + 1)) == 104
+            && to_lower_ascii(byte_at(buf, p + 2)) == 117
+            && to_lower_ascii(byte_at(buf, p + 3)) == 110
+            && to_lower_ascii(byte_at(buf, p + 4)) == 107
+            && to_lower_ascii(byte_at(buf, p + 5)) == 101
+            && to_lower_ascii(byte_at(buf, p + 6)) == 100 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn find_line_crlf(buf: [u8], total_len: i64, start: i64, max_line: i64) -> i64 ! HttpErr {
+    var i: i64 = start;
+    while i < total_len {
+        if i - start > max_line {
+            fail HttpErr.HeaderTooLarge(i);
+        }
+        let b: i64 = byte_at(buf, i);
+        if b == 0 {
+            fail HttpErr.NullByte(i);
+        }
+        if b == 13 {
+            if i + 1 >= total_len || byte_at(buf, i + 1) != 10 {
+                fail HttpErr.InvalidCrlf(i);
+            }
+            return i;
+        }
+        if b == 10 {
+            fail HttpErr.InvalidCrlf(i);
+        }
+        i += 1;
+    }
+    fail HttpErr.TruncatedRequest(total_len);
+}
+
+fn parse_method_token(buf: [u8], start: i64, len: i64) -> u32 ! HttpErr {
+    if len <= 0 {
+        fail HttpErr.InvalidMethod;
+    }
+    // Check GET (3)
+    if len == 3 && byte_at(buf, start) == 71 && byte_at(buf, start + 1) == 69 && byte_at(buf, start + 2) == 84 {
+        return 0 as u32;
+    }
+    // Check PUT (3)
+    if len == 3 && byte_at(buf, start) == 80 && byte_at(buf, start + 1) == 85 && byte_at(buf, start + 2) == 84 {
+        return 2 as u32;
+    }
+    // Check POST (4)
+    if len == 4 && byte_at(buf, start) == 80 && byte_at(buf, start + 1) == 79
+        && byte_at(buf, start + 2) == 83 && byte_at(buf, start + 3) == 84 {
+        return 1 as u32;
+    }
+    // Check HEAD (4)
+    if len == 4 && byte_at(buf, start) == 72 && byte_at(buf, start + 1) == 69
+        && byte_at(buf, start + 2) == 65 && byte_at(buf, start + 3) == 68 {
+        return 4 as u32;
+    }
+    // Check DELETE (6)
+    if len == 6 && byte_at(buf, start) == 68 && byte_at(buf, start + 1) == 69
+        && byte_at(buf, start + 2) == 76 && byte_at(buf, start + 3) == 69
+        && byte_at(buf, start + 4) == 84 && byte_at(buf, start + 5) == 69 {
+        return 3 as u32;
+    }
+    fail HttpErr.InvalidMethod;
+}
+
+fn parse_http_version(buf: [u8], start: i64, end: i64) -> u32 ! HttpErr {
+    // Must be exactly 8 bytes: "HTTP/1.0" or "HTTP/1.1"
+    if end - start != 8 {
+        fail HttpErr.InvalidVersion(start);
+    }
+    if byte_at(buf, start) != 72 || byte_at(buf, start + 1) != 84
+        || byte_at(buf, start + 2) != 84 || byte_at(buf, start + 3) != 80
+        || byte_at(buf, start + 4) != 47 || byte_at(buf, start + 5) != 49
+        || byte_at(buf, start + 6) != 46 {
+        fail HttpErr.InvalidVersion(start);
+    }
+    let minor: i64 = byte_at(buf, start + 7);
+    if minor == 48 {
+        return 0 as u32;
+    }
+    if minor == 49 {
+        return 1 as u32;
+    }
+    fail HttpErr.InvalidVersion(start);
+}
+
+fn parse_content_length_val(buf: [u8], start: i64, end: i64) -> i64 ! HttpErr {
+    var s: i64 = start;
+    var e: i64 = end;
+    while s < e && is_ows(byte_at(buf, s)) {
+        s += 1;
+    }
+    while e > s && is_ows(byte_at(buf, e - 1)) {
+        e -= 1;
+    }
+    if s >= e {
+        fail HttpErr.InvalidContentLength;
+    }
+    if byte_at(buf, s) == 45 {
+        fail HttpErr.NegativeContentLength;
+    }
+    var acc: i64 = 0;
+    var i: i64 = s;
+    while i < e {
+        let d: i64 = byte_at(buf, i);
+        if d < 48 || d > 57 {
+            fail HttpErr.InvalidContentLength;
+        }
+        let digit: i64 = d - 48;
+        if acc > (MAX_CONTENT_LENGTH - digit) / 10 {
+            fail HttpErr.InvalidContentLength;
+        }
+        acc = acc * 10 + digit;
+        i += 1;
+    }
+    return acc;
+}
+
+fn method_name_str(code: u32) -> str {
+    if code == (0 as u32) {
+        return "GET";
+    }
+    if code == (1 as u32) {
+        return "POST";
+    }
+    if code == (2 as u32) {
+        return "PUT";
+    }
+    if code == (3 as u32) {
+        return "DELETE";
+    }
+    return "HEAD";
+}
+
+
+fn collect_header_spans(buf: [u8], total_len: i64, start_pos: i64, expected_count: i64) -> VecI64 {
+    var spans: VecI64 = vec_i64_new();
+    var pos: i64 = start_pos;
+    var count: i64 = 0;
+    while count < expected_count && pos < total_len {
+        var line_end: i64 = pos;
+        while line_end < total_len && byte_at(buf, line_end) != 13 {
+            line_end += 1;
+        }
+        var colon: i64 = pos;
+        while colon < line_end && byte_at(buf, colon) != 58 {
+            colon += 1;
+        }
+        let name_len: i64 = colon - pos;
+        var val_start: i64 = colon + 1;
+        var val_end: i64 = line_end;
+        while val_start < val_end && is_ows(byte_at(buf, val_start)) {
+            val_start += 1;
+        }
+        while val_end > val_start && is_ows(byte_at(buf, val_end - 1)) {
+            val_end -= 1;
+        }
+        vec_i64_push(inout spans, pos);
+        vec_i64_push(inout spans, name_len);
+        vec_i64_push(inout spans, val_start);
+        vec_i64_push(inout spans, val_end - val_start);
+        count += 1;
+        pos = line_end + 2;
+    }
+    return spans;
+}
+
+fn format_diag_note(method_code: u32, version_minor: u32, header_count: i64, body_len: i64) -> SafeString {
+    var note: SafeString = string_new();
+    string_push_cstr(inout note, method_name_str(method_code));
+    string_push_cstr(inout note, " HTTP/1.");
+    string_push_i64(inout note, version_minor as i64);
+    string_push_cstr(inout note, " headers=");
+    string_push_i64(inout note, header_count);
+    string_push_cstr(inout note, " body=");
+    string_push_i64(inout note, body_len);
+    return note;
+}
+
+fn parse_request_core(buf: [u8], inout req: HttpRequest) -> HttpSummary ! HttpErr {
+    let total_len: i64 = buf.len as i64;
+    if total_len <= 0 {
+        fail HttpErr.EmptyInput;
+    }
+
+
+
+    // 1. Parse Request-Line: METHOD SP request-target SP HTTP/1.x CRLF
+    let rl_end: i64 = find_line_crlf(buf, total_len, 0, MAX_REQUEST_LINE) catch e => {
+        fail e;
+    };
+
+    // Find first SP
+    var sp1: i64 = 0;
+    while sp1 < rl_end && byte_at(buf, sp1) != 32 {
+        sp1 += 1;
+    }
+    if sp1 >= rl_end {
+        // No space at all -> InvalidMethod if empty or invalid
+        let _m_chk: u32 = parse_method_token(buf, 0, rl_end) catch _e => {
+            fail HttpErr.InvalidMethod;
+        };
+        fail HttpErr.InvalidTarget(rl_end);
+    }
+
+    let method_code: u32 = parse_method_token(buf, 0, sp1) catch e => {
+        fail e;
+    };
+
+    // Target starts right after single SP
+    let target_start: i64 = sp1 + 1;
+    var sp2: i64 = target_start;
+    while sp2 < rl_end && byte_at(buf, sp2) != 32 {
+        let tb: i64 = byte_at(buf, sp2);
+        if tb < 33 || tb > 126 {
+            fail HttpErr.InvalidTarget(sp2);
+        }
+        sp2 += 1;
+    }
+    let target_len: i64 = sp2 - target_start;
+    if target_len <= 0 || byte_at(buf, target_start) != 47 {
+        fail HttpErr.InvalidTarget(target_start);
+    }
+    if sp2 >= rl_end {
+        fail HttpErr.InvalidVersion(sp2);
+    }
+
+    let version_start: i64 = sp2 + 1;
+    let version_minor: u32 = parse_http_version(buf, version_start, rl_end) catch e => {
+        fail e;
+    };
+
+    // 2. Parse Headers until empty CRLF line
+    var pos: i64 = rl_end + 2;
+    var header_count: i64 = 0;
+    var has_content_length: bool = false;
+    var content_length: i64 = 0;
+    var is_chunked: bool = false;
+    var done_headers: bool = false;
+
+    while !done_headers {
+        let line_end: i64 = find_line_crlf(buf, total_len, pos, MAX_HEADER_LINE) catch e => {
+            fail e;
+        };
+        if line_end == pos {
+            pos = line_end + 2;
+            done_headers = true;
+        } else {
+            if header_count >= MAX_HEADERS {
+                fail HttpErr.TooManyHeaders(header_count + 1);
+            }
+            // Find ':' separating header-name and header-value
+            var colon: i64 = pos;
+            while colon < line_end && byte_at(buf, colon) != 58 {
+                let nb: i64 = byte_at(buf, colon);
+                if !is_tchar(nb) {
+                    fail HttpErr.MalformedHeader(colon);
+                }
+                colon += 1;
+            }
+            let name_len: i64 = colon - pos;
+            if name_len <= 0 || colon >= line_end {
+                fail HttpErr.MalformedHeader(pos);
+            }
+
+            // Trim OWS around header value and validate no control chars
+            var val_start: i64 = colon + 1;
+            var val_end: i64 = line_end;
+            while val_start < val_end && is_ows(byte_at(buf, val_start)) {
+                val_start += 1;
+            }
+            while val_end > val_start && is_ows(byte_at(buf, val_end - 1)) {
+                val_end -= 1;
+            }
+            var vi: i64 = val_start;
+            while vi < val_end {
+                let vb: i64 = byte_at(buf, vi);
+                if (vb < 32 && vb != 9) || vb == 127 {
+                    fail HttpErr.MalformedHeader(vi);
+                }
+                vi += 1;
+            }
+            let val_len: i64 = val_end - val_start;
+
+            // Check Content-Length and Transfer-Encoding
+            if eq_ci_content_length(buf, pos, name_len) {
+                if has_content_length {
+                    fail HttpErr.DuplicateContentLength;
+                }
+                let parsed_cl: i64 = parse_content_length_val(buf, val_start, val_end) catch e => {
+                    fail e;
+                };
+                has_content_length = true;
+                content_length = parsed_cl;
+            }
+            if eq_ci_transfer_encoding(buf, pos, name_len) {
+                if contains_ci_chunked(buf, val_start, val_len) {
+                    is_chunked = true;
+                }
+            }
+            if has_content_length && is_chunked {
+                fail HttpErr.RequestSmuggling;
+            }
+
+            // spans collected in collect_header_spans after validation
+
+            header_count += 1;
+            pos = line_end + 2;
+        }
+    }
+
+    // 3. Validate body length
+    let body_start: i64 = pos;
+    let remaining: i64 = total_len - body_start;
+    var body_len: i64 = 0;
+    if has_content_length {
+        if remaining < content_length {
+            fail HttpErr.TruncatedBody(total_len);
+        }
+        body_len = content_length;
+    }
+
+    req.method_code = method_code;
+    req.version_minor = version_minor;
+    req.target_start = target_start;
+    req.target_len = target_len;
+    req.header_count = header_count;
+    req.content_length = content_length;
+    req.body_start = body_start;
+    req.body_len = body_len;
+
+    req.header_spans = collect_header_spans(buf, total_len, rl_end + 2, header_count);
+    req.diag_note = format_diag_note(method_code, version_minor, header_count, body_len);
+
+    return HttpSummary {
+        method_code: method_code,
+        version_minor: version_minor,
+        target_start: target_start,
+        target_len: target_len,
+        header_count: header_count,
+        content_length: content_length,
+        body_start: body_start,
+        body_len: body_len,
+        has_content_length: has_content_length,
+        is_chunked: is_chunked,
+    };
+}
+
+export "C" fn http_parse_request(buf: [u8], inout req: HttpRequest) -> HttpSummary ! HttpErr {
+    let summary: HttpSummary = parse_request_core(buf, inout req) catch e => {
+        fail e;
+    };
+    return summary;
+}
+
+export "C" fn http_request_method(inout req: HttpRequest) -> HttpMethod ! HttpErr {
+    if req.method_code == (0 as u32) {
+        return HttpMethod.Get;
+    }
+    if req.method_code == (1 as u32) {
+        return HttpMethod.Post;
+    }
+    if req.method_code == (2 as u32) {
+        return HttpMethod.Put;
+    }
+    if req.method_code == (3 as u32) {
+        return HttpMethod.Delete;
+    }
+    if req.method_code == (4 as u32) {
+        return HttpMethod.Head;
+    }
+    fail HttpErr.InvalidMethod;
+}
+
+export "C" fn http_request_header_count(inout req: HttpRequest) -> i64 {
+    let total_slots: i64 = vec_i64_len(req.header_spans) as i64;
+    return total_slots / 4;
+}
+
+export "C" fn http_request_header_span(inout req: HttpRequest, idx: i64, field: i64) -> i64 {
+    let total_slots: i64 = vec_i64_len(req.header_spans) as i64;
+    let slot: i64 = idx * 4 + field;
+    if idx < 0 || field < 0 || field >= 4 || slot >= total_slots {
+        return -1;
+    }
+    return vec_i64_get(req.header_spans, slot as usize);
+}
+
+export "C" fn http_request_diag_len(inout req: HttpRequest) -> i64 {
+    return string_len(req.diag_note) as i64;
+}

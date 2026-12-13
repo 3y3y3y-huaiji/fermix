@@ -14,10 +14,10 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use fermix_abi::{
-    AbiType, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError, PrimitiveType, StructDef,
-    StructResilience, SymbolKey, SymbolKind, TargetAbi, ValueWitnessTable,
-    build_value_witness_table, compute_frozen_layout, compute_result_layout, compute_slice_layout,
-    mangle_symbol,
+    AbiType, EnumDef, EnumLayout, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError, PrimitiveType,
+    StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi, ValueWitnessTable,
+    build_value_witness_table, compute_enum_layout, compute_frozen_layout, compute_result_layout,
+    compute_slice_layout, mangle_symbol,
 };
 
 use crate::types::{CHeaderConfig, ExportedFn, ExportedParam, ParamPassMode};
@@ -55,6 +55,8 @@ pub struct ExportedHeader {
     pub header_source: String,
     /// Computed layouts for all exported `frozen struct` definitions.
     pub frozen_layouts: Vec<FrozenStructLayout>,
+    /// Computed layouts for all exported `enum` definitions.
+    pub enum_layouts: Vec<EnumLayout>,
     /// Computed `ValueWitnessTable` descriptors for all exported `resilient struct` definitions.
     pub value_witness_tables: Vec<ValueWitnessTable>,
     /// Pairs of `(logical_name, c_symbol_name)` for all exported functions.
@@ -65,6 +67,16 @@ pub struct ExportedHeader {
 pub fn export_c_header(
     config: &CHeaderConfig,
     structs: &[StructDef],
+    functions: &[ExportedFn],
+) -> Result<ExportedHeader, ExportError> {
+    export_c_header_with_enums(config, structs, &[], functions)
+}
+
+/// Generates a strict C23/C++23 header from `fermix-abi` struct and enum definitions and exported functions.
+pub fn export_c_header_with_enums(
+    config: &CHeaderConfig,
+    structs: &[StructDef],
+    enums: &[EnumDef],
     functions: &[ExportedFn],
 ) -> Result<ExportedHeader, ExportError> {
     let mut frozen_layouts = Vec::new();
@@ -83,8 +95,25 @@ pub fn export_c_header(
         }
     }
 
-    // Collect any auxiliary `Slice<T>` or `Result<T, E>` typedefs needed before structs/functions.
+    let mut enum_layouts = Vec::with_capacity(enums.len());
+    for def in enums {
+        enum_layouts.push(compute_enum_layout(def, &config.target)?);
+    }
+
+    // Collect any auxiliary `Slice<T>` or `Result<T, E>` typedefs needed.
     let mut aux_defs: BTreeMap<String, String> = BTreeMap::new();
+    for elayout in &enum_layouts {
+        for v in &elayout.variants {
+            for f in &v.fields {
+                collect_aux_types(
+                    &f.ty,
+                    &config.target,
+                    config.emit_static_asserts,
+                    &mut aux_defs,
+                )?;
+            }
+        }
+    }
     for layout in &frozen_layouts {
         for field in &layout.fields {
             collect_aux_types(
@@ -163,22 +192,56 @@ pub fn export_c_header(
         let _ = writeln!(out);
     }
 
-    // Emit auxiliary `Slice` and `Result` ABI types if used.
-    if !aux_defs.is_empty() {
-        let _ = writeln!(out, "/* Fermix composite ABI types (Slice / Result) */");
-        for def_src in aux_defs.values() {
-            out.push_str(def_src);
-            out.push('\n');
+    // Emit `Slice`, `frozen struct`, `enum`, and `Result` definitions in dependency order.
+    let mut emitted_types = std::collections::HashSet::new();
+    for layout in &frozen_layouts {
+        emit_type_with_deps(
+            &AbiType::FrozenStruct(layout.clone()),
+            &config.target,
+            config.emit_static_asserts,
+            &mut emitted_types,
+            &mut out,
+        )?;
+    }
+    for elayout in &enum_layouts {
+        emit_type_with_deps(
+            &AbiType::Enum(elayout.clone()),
+            &config.target,
+            config.emit_static_asserts,
+            &mut emitted_types,
+            &mut out,
+        )?;
+    }
+    for func in functions {
+        for param in &func.params {
+            emit_type_with_deps(
+                &param.ty,
+                &config.target,
+                config.emit_static_asserts,
+                &mut emitted_types,
+                &mut out,
+            )?;
+        }
+        emit_type_with_deps(
+            &func.ret,
+            &config.target,
+            config.emit_static_asserts,
+            &mut emitted_types,
+            &mut out,
+        )?;
+    }
+    for vwt in &value_witness_tables {
+        for field in &vwt.public_fields {
+            emit_type_with_deps(
+                &field.ty,
+                &config.target,
+                config.emit_static_asserts,
+                &mut emitted_types,
+                &mut out,
+            )?;
         }
     }
-
-    // Emit `frozen struct` definitions with `_Static_assert` layout verification.
-    if !frozen_layouts.is_empty() {
-        let _ = writeln!(out, "/* ABI-frozen struct definitions */");
-        for layout in &frozen_layouts {
-            emit_frozen_struct(&mut out, layout, config.emit_static_asserts);
-        }
-    }
+    let _ = aux_defs; // aux_defs validation already ran above
 
     // Emit `resilient struct` ValueWitnessTable accessors, lifecycle functions, and public field accessors.
     if !value_witness_tables.is_empty() {
@@ -209,6 +272,7 @@ pub fn export_c_header(
     Ok(ExportedHeader {
         header_source: out,
         frozen_layouts,
+        enum_layouts,
         value_witness_tables,
         exported_symbols,
     })
@@ -463,6 +527,7 @@ fn c_type_name(ty: &AbiType) -> String {
             format!("fermix_array_{}_{len}_t", sanitize_type_ident(elem))
         }
         AbiType::FrozenStruct(layout) => layout.name.clone(),
+        AbiType::Enum(layout) => layout.name.clone(),
         AbiType::ResilientRef { name, .. } => format!("{name}*"),
     }
 }
@@ -559,6 +624,119 @@ fn collect_aux_types(
             collect_aux_types(elem, target, emit_asserts, aux_defs)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn emit_enum(out: &mut String, layout: &EnumLayout, emit_asserts: bool) {
+    let name = &layout.name;
+    let _ = writeln!(out, "typedef struct {name} {{");
+    let _ = writeln!(out, "    uint32_t tag;");
+    let _ = writeln!(out, "    union {{");
+    let _ = writeln!(out, "        uint8_t _fermix_unit;");
+    for v in &layout.variants {
+        if !v.fields.is_empty() {
+            let _ = writeln!(out, "        struct {{");
+            for field in &v.fields {
+                let decl = format_c_field_decl(&field.name, &field.ty);
+                let _ = writeln!(out, "            {decl};");
+            }
+            let _ = writeln!(out, "        }} v_{};", v.name);
+        }
+    }
+    let _ = writeln!(out, "    }} payload;");
+    let _ = writeln!(out, "}} {name};");
+
+    for v in &layout.variants {
+        let _ = writeln!(out, "#define {name}_{} UINT32_C({})", v.name, v.tag);
+    }
+
+    if emit_asserts {
+        let _ = writeln!(
+            out,
+            "_Static_assert(sizeof({name}) == {}, \"Fermix ABI size mismatch for {name}\");",
+            layout.size
+        );
+        let _ = writeln!(
+            out,
+            "_Static_assert(alignof({name}) == {}, \"Fermix ABI align mismatch for {name}\");",
+            layout.align
+        );
+        let _ = writeln!(
+            out,
+            "_Static_assert(offsetof({name}, tag) == {}, \"Fermix ABI offset mismatch for {name}.tag\");",
+            layout.tag_offset
+        );
+        let _ = writeln!(
+            out,
+            "_Static_assert(offsetof({name}, payload) == {}, \"Fermix ABI offset mismatch for {name}.payload\");",
+            layout.payload_offset
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn emit_type_with_deps(
+    ty: &AbiType,
+    target: &TargetAbi,
+    emit_asserts: bool,
+    emitted: &mut std::collections::HashSet<String>,
+    out: &mut String,
+) -> Result<(), LayoutError> {
+    match ty {
+        AbiType::FrozenStruct(layout) => {
+            if emitted.contains(&layout.name) {
+                return Ok(());
+            }
+            for f in &layout.fields {
+                emit_type_with_deps(&f.ty, target, emit_asserts, emitted, out)?;
+            }
+            if emitted.insert(layout.name.clone()) {
+                emit_frozen_struct(out, layout, emit_asserts);
+            }
+        }
+        AbiType::Enum(layout) => {
+            if emitted.contains(&layout.name) {
+                return Ok(());
+            }
+            for v in &layout.variants {
+                for f in &v.fields {
+                    emit_type_with_deps(&f.ty, target, emit_asserts, emitted, out)?;
+                }
+            }
+            if emitted.insert(layout.name.clone()) {
+                emit_enum(out, layout, emit_asserts);
+            }
+        }
+        AbiType::Slice(elem) => {
+            emit_type_with_deps(elem, target, emit_asserts, emitted, out)?;
+            let name = c_type_name(ty);
+            if emitted.insert(name.clone()) {
+                let mut tmp = BTreeMap::new();
+                collect_aux_types(ty, target, emit_asserts, &mut tmp)?;
+                if let Some(def_src) = tmp.get(&name) {
+                    out.push_str(def_src);
+                    out.push('\n');
+                }
+            }
+        }
+        AbiType::Result { ok, err } => {
+            emit_type_with_deps(ok, target, emit_asserts, emitted, out)?;
+            emit_type_with_deps(err, target, emit_asserts, emitted, out)?;
+            let name = c_type_name(ty);
+            if emitted.insert(name.clone()) {
+                let mut tmp = BTreeMap::new();
+                collect_aux_types(ty, target, emit_asserts, &mut tmp)?;
+                if let Some(def_src) = tmp.get(&name) {
+                    out.push_str(def_src);
+                    out.push('\n');
+                }
+            }
+        }
+        AbiType::Array { elem, .. } => {
+            emit_type_with_deps(elem, target, emit_asserts, emitted, out)?;
+        }
+        AbiType::Primitive(_) | AbiType::Ptr | AbiType::ResilientRef { .. } => {}
     }
     Ok(())
 }

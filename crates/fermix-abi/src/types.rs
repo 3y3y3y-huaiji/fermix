@@ -1,6 +1,6 @@
 //! Core ABI type system and target architecture descriptions for Fermix.
 
-use crate::layout::FrozenStructLayout;
+use crate::layout::{EnumLayout, FrozenStructLayout};
 
 /// Target platform ABI parameters controlling pointer width and scalar alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +159,8 @@ pub enum AbiType {
     },
     /// Inline by-value `frozen struct` with fixed layout.
     FrozenStruct(FrozenStructLayout),
+    /// Inline by-value tagged `enum` with C23-compatible `tag` + `union payload` layout.
+    Enum(EnumLayout),
     /// Opaque `resilient struct` passed indirectly across ABI boundaries.
     /// Its concrete size/alignment are only known at runtime via its `ValueWitnessTable`.
     ResilientRef {
@@ -179,6 +181,7 @@ impl AbiType {
             }
             Self::Array { elem, len } => format!("array<{};{}>", elem.fingerprint(), len),
             Self::FrozenStruct(layout) => format!("frozen<{}:{}>", layout.module, layout.name),
+            Self::Enum(layout) => format!("enum<{}:{}>", layout.module, layout.name),
             Self::ResilientRef { module, name } => format!("resilient<{module}:{name}>"),
         }
     }
@@ -233,4 +236,57 @@ pub struct StructDef {
     pub name: String,
     pub resilience: StructResilience,
     pub fields: Vec<FieldDef>,
+}
+
+/// A single variant in a Fermix `enum` definition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnumVariantDef {
+    pub name: String,
+    pub tag: u32,
+    /// True for tuple-style variants (`Variant(T0, T1)`), false for unit or struct-style variants.
+    pub is_tuple: bool,
+    /// Payload fields (empty for unit variants; `f0, f1, ...` for tuple variants).
+    pub fields: Vec<FieldDef>,
+}
+
+impl EnumVariantDef {
+    pub fn unit(name: impl Into<String>, tag: u32) -> Self {
+        Self {
+            name: name.into(),
+            tag,
+            is_tuple: false,
+            fields: Vec::new(),
+        }
+    }
+
+    pub fn tuple(name: impl Into<String>, tag: u32, tys: Vec<AbiType>) -> Self {
+        let fields = tys
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| FieldDef::public(format!("f{i}"), ty))
+            .collect();
+        Self {
+            name: name.into(),
+            tag,
+            is_tuple: true,
+            fields,
+        }
+    }
+
+    pub fn struct_variant(name: impl Into<String>, tag: u32, fields: Vec<FieldDef>) -> Self {
+        Self {
+            name: name.into(),
+            tag,
+            is_tuple: false,
+            fields,
+        }
+    }
+}
+
+/// Complete `enum` definition passed into the ABI layout engine and FFI generators.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnumDef {
+    pub module: String,
+    pub name: String,
+    pub variants: Vec<EnumVariantDef>,
 }

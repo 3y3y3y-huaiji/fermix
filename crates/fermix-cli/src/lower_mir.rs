@@ -122,7 +122,7 @@ pub fn lower_module_to_mir(
                     });
                     mir_fields.push((f.name.name.clone(), mty));
                 }
-                struct_fields.insert(s.name.name.clone(), mir_fields);
+                struct_fields.insert(s.name.name.clone(), mir_fields.clone());
                 let resilience = match s.layout {
                     a::LayoutModifier::Resilient => StructResilience::Resilient,
                     a::LayoutModifier::Frozen | a::LayoutModifier::Default => {
@@ -149,6 +149,7 @@ pub fn lower_module_to_mir(
                             fields: abi_fields,
                         },
                         default_inits: Vec::new(),
+                        field_mir_types: mir_fields,
                     });
                 }
             }
@@ -2030,6 +2031,60 @@ impl<'a> FnLowerer<'a> {
                 Ok((m::Operand::Local(dst), inner_ty))
             }
             a::ExprKind::Binary { op, lhs, rhs } => {
+                if matches!(op, a::BinaryOp::And) {
+                    let res_tmp = self.fresh_tmp(m::MirType::Bool);
+                    let (lhs_op, _) = self.lower_expr(lhs, Some(&m::MirType::Bool))?;
+                    let eval_rhs_bb = self.fresh_bb("and_rhs");
+                    let false_bb = self.fresh_bb("and_false");
+                    let join_bb = self.fresh_bb("and_join");
+                    self.finish_block(
+                        m::Terminator::Branch {
+                            cond: lhs_op,
+                            then_bb: eval_rhs_bb.clone(),
+                            else_bb: false_bb.clone(),
+                        },
+                        eval_rhs_bb,
+                    );
+                    let (rhs_op, _) = self.lower_expr(rhs, Some(&m::MirType::Bool))?;
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Use(rhs_op),
+                    });
+                    self.finish_block(m::Terminator::Goto(join_bb.clone()), false_bb);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Use(m::Operand::Const(m::ConstValue::Bool(false))),
+                    });
+                    self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
+                    return Ok((m::Operand::Local(res_tmp), m::MirType::Bool));
+                }
+                if matches!(op, a::BinaryOp::Or) {
+                    let res_tmp = self.fresh_tmp(m::MirType::Bool);
+                    let (lhs_op, _) = self.lower_expr(lhs, Some(&m::MirType::Bool))?;
+                    let true_bb = self.fresh_bb("or_true");
+                    let eval_rhs_bb = self.fresh_bb("or_rhs");
+                    let join_bb = self.fresh_bb("or_join");
+                    self.finish_block(
+                        m::Terminator::Branch {
+                            cond: lhs_op,
+                            then_bb: true_bb.clone(),
+                            else_bb: eval_rhs_bb.clone(),
+                        },
+                        true_bb,
+                    );
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Use(m::Operand::Const(m::ConstValue::Bool(true))),
+                    });
+                    self.finish_block(m::Terminator::Goto(join_bb.clone()), eval_rhs_bb);
+                    let (rhs_op, _) = self.lower_expr(rhs, Some(&m::MirType::Bool))?;
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Use(rhs_op),
+                    });
+                    self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
+                    return Ok((m::Operand::Local(res_tmp), m::MirType::Bool));
+                }
                 let is_cmp = matches!(
                     op,
                     a::BinaryOp::Eq
@@ -2662,12 +2717,17 @@ impl<'a> FnLowerer<'a> {
                         rvalue: m::Rvalue::ResultUnwrapErr(res_op),
                     });
                 }
-                let (fb_op, _) = self.lower_expr(handler, Some(&inner_ok))?;
+                let (fb_op, fb_ty) = self.lower_expr(handler, Some(&inner_ok))?;
                 self.local_aliases = saved_aliases;
-                self.cur_stmts.push(m::Statement::Assign {
-                    dst: out_tmp.clone(),
-                    rvalue: m::Rvalue::Use(fb_op),
-                });
+                if !self.cur_label.starts_with("after_")
+                    && !(fb_ty == m::MirType::Unit && inner_ok != m::MirType::Unit)
+                    && inner_ok != m::MirType::Unit
+                {
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: out_tmp.clone(),
+                        rvalue: m::Rvalue::Use(fb_op),
+                    });
+                }
                 self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
                 Ok((m::Operand::Local(out_tmp), inner_ok))
             }
@@ -2758,7 +2818,34 @@ impl<'a> FnLowerer<'a> {
             }
             a::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty = lower_mir_type(ty, self.catalog)?;
-                self.lower_expr(inner, Some(&target_ty))
+                let (inner_op, inner_ty) = self.lower_expr(inner, Some(&target_ty))?;
+                if inner_ty == target_ty {
+                    return Ok((inner_op, target_ty));
+                }
+                let dst = self.fresh_tmp(target_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::Cast {
+                        val: inner_op,
+                        target_ty: target_ty.clone(),
+                    },
+                });
+                Ok((m::Operand::Local(dst), target_ty))
+            }
+            a::ExprKind::Return { value } => {
+                match value {
+                    Some(v) => self.emit_return_expr(v)?,
+                    None => {
+                        self.emit_scheduled_drops(None);
+                        let dead = self.fresh_bb("after_ret");
+                        self.finish_block(m::Terminator::Return(None), dead);
+                    }
+                }
+                Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
+            }
+            a::ExprKind::Fail { error } => {
+                self.emit_fail(error)?;
+                Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
             }
             a::ExprKind::Block(blk) | a::ExprKind::Raw { body: blk, .. } => {
                 for s in &blk.stmts {
@@ -3275,8 +3362,10 @@ fn expr_has_control_flow(expr: &a::Expr) -> bool {
         a::ExprKind::Assign { target, value, .. } => {
             expr_has_control_flow(target) || expr_has_control_flow(value)
         }
-        a::ExprKind::Binary { lhs, rhs, .. } => {
-            expr_has_control_flow(lhs) || expr_has_control_flow(rhs)
+        a::ExprKind::Binary { op, lhs, rhs } => {
+            matches!(op, a::BinaryOp::And | a::BinaryOp::Or)
+                || expr_has_control_flow(lhs)
+                || expr_has_control_flow(rhs)
         }
         a::ExprKind::Unary { expr: inner, .. } | a::ExprKind::Cast { expr: inner, .. } => {
             expr_has_control_flow(inner)

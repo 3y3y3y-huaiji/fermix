@@ -4,8 +4,8 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fermix_abi::{
-    AbiType, AbiVersion, FERMIX_VWT_MAGIC, FieldDef, PrimitiveType, StructDef, StructResilience,
-    TargetAbi, compute_frozen_layout,
+    AbiType, AbiVersion, EnumDef, EnumVariantDef, FERMIX_VWT_MAGIC, FieldDef, PrimitiveType,
+    StructDef, StructResilience, TargetAbi, compute_enum_layout, compute_frozen_layout,
 };
 use fermix_ffi_rust::{
     BindgenError, ExportManifest, ExportedFn, ExportedParam, FermixFunction, FermixModuleSpec,
@@ -185,6 +185,7 @@ fn e2e_rust_calling_fermix_abi_c23_library() {
         module: "bank::core".to_string(),
         abi_version: AbiVersion::V1_0,
         structs: vec![vec2_def, account_def],
+        enums: vec![],
         functions: vec![
             scale_fn.clone(),
             dot_fn.clone(),
@@ -730,6 +731,7 @@ fn mvs_mode_and_layout_safety_assertions() {
         module: "net::wire".to_string(),
         abi_version: AbiVersion::V1_0,
         structs: vec![packet_def],
+        enums: vec![],
         functions: vec![process_fn.clone()],
     };
 
@@ -801,6 +803,7 @@ fn mvs_mode_and_layout_safety_assertions() {
                 },
             )],
         }],
+        enums: vec![],
         functions: vec![],
     };
     let err = generate_rust_bindings(&bad_spec, &RustBindgenConfig::default()).unwrap_err();
@@ -840,6 +843,7 @@ fn e2e_rust_resilient_move_witnesses_zero_copy() {
         module: "bank::move_abi".to_string(),
         abi_version: AbiVersion::V1_1,
         structs: vec![account_def],
+        enums: vec![],
         functions: vec![stats_fn.clone()],
     };
 
@@ -1166,6 +1170,7 @@ fn e2e_frozen_struct_pub_fields_forbid_unsafe_roundtrip() {
         module: "net::frame".to_string(),
         abi_version: AbiVersion::V1_0,
         structs: vec![frame_header_def],
+        enums: vec![],
         functions: vec![update_fn.clone(), checksum_fn.clone()],
     };
 
@@ -1229,6 +1234,7 @@ fn e2e_frozen_struct_pub_fields_forbid_unsafe_roundtrip() {
                 FieldDef::public("session_id", AbiType::Primitive(PrimitiveType::U64)),
             ],
         }],
+        enums: vec![],
         functions: vec![],
     };
     let resilient_gen = generate_rust_bindings(
@@ -1398,6 +1404,248 @@ fn main() {
 
     let stdout = String::from_utf8_lossy(&run_out.stdout).trim().to_string();
     assert_eq!(stdout, "version=3 flags=25 payload_len=192 checksum=5692");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn e2e_enum_and_result_into_result_forbid_unsafe() {
+    let target = TargetAbi::host();
+    let tmp = make_temp_dir("fermix_ffi_rust_enum_result");
+
+    let method_def = EnumDef {
+        module: "http_proto".to_string(),
+        name: "HttpMethod".to_string(),
+        variants: vec![
+            EnumVariantDef::unit("Get", 0),
+            EnumVariantDef::unit("Post", 1),
+            EnumVariantDef::unit("Put", 2),
+        ],
+    };
+    let err_def = EnumDef {
+        module: "http_proto".to_string(),
+        name: "HttpErr".to_string(),
+        variants: vec![
+            EnumVariantDef::unit("InvalidMethod", 0),
+            EnumVariantDef::tuple("BadHeader", 1, vec![AbiType::Primitive(PrimitiveType::I64)]),
+            EnumVariantDef::struct_variant(
+                "TooLarge",
+                2,
+                vec![
+                    FieldDef::public("size", AbiType::Primitive(PrimitiveType::U64)),
+                    FieldDef::public("limit", AbiType::Primitive(PrimitiveType::U64)),
+                ],
+            ),
+        ],
+    };
+    let method_layout = compute_enum_layout(&method_def, &target).expect("method layout");
+    let err_layout = compute_enum_layout(&err_def, &target).expect("err layout");
+
+    let parse_fn = FermixFunction {
+        module: "http_proto".to_string(),
+        name: "parse_method".to_string(),
+        abi_version: AbiVersion::V1_0,
+        pin_minor_version: false,
+        params: vec![FermixParam::sink_param(
+            "code",
+            AbiType::Primitive(PrimitiveType::I32),
+        )],
+        return_ty: AbiType::Result {
+            ok: Box::new(AbiType::Enum(method_layout)),
+            err: Box::new(AbiType::Enum(err_layout.clone())),
+        },
+        link_symbol_override: Some("parse_method".to_string()),
+        doc: None,
+    };
+    let inspect_err_fn = FermixFunction {
+        module: "http_proto".to_string(),
+        name: "err_score".to_string(),
+        abi_version: AbiVersion::V1_0,
+        pin_minor_version: false,
+        params: vec![FermixParam::sink_param("e", AbiType::Enum(err_layout))],
+        return_ty: AbiType::Primitive(PrimitiveType::I64),
+        link_symbol_override: Some("err_score".to_string()),
+        doc: None,
+    };
+
+    let spec = FermixModuleSpec {
+        module: "http_proto".to_string(),
+        abi_version: AbiVersion::V1_0,
+        structs: vec![],
+        enums: vec![method_def, err_def],
+        functions: vec![parse_fn, inspect_err_fn],
+    };
+
+    let generated =
+        generate_rust_bindings(&spec, &RustBindgenConfig::default()).expect("generate bindings");
+    fs::write(tmp.join("bindings.rs"), &generated.source).expect("write bindings.rs");
+
+    // Compile a C23 shared library matching c23.rs's exact enum + Result ABI layout.
+    let c_src = r#"
+#include <stdint.h>
+
+typedef struct fermix_enum_HttpMethod {
+    uint32_t tag;
+    union {
+        uint8_t _fermix_unit;
+    } payload;
+} fermix_enum_HttpMethod;
+
+typedef struct fermix_enum_HttpErr {
+    uint32_t tag;
+    union {
+        uint8_t _fermix_unit;
+        struct { int64_t f0; } v_BadHeader;
+        struct { uint64_t size; uint64_t limit; } v_TooLarge;
+    } payload;
+} fermix_enum_HttpErr;
+
+typedef struct fermix_res_method_err {
+    uint8_t tag;
+    union {
+        fermix_enum_HttpMethod ok;
+        fermix_enum_HttpErr err;
+    } payload;
+} fermix_res_method_err;
+
+fermix_res_method_err parse_method(int32_t code) {
+    fermix_res_method_err res = {0};
+    if (code == 0) {
+        res.tag = 0;
+        res.payload.ok = (fermix_enum_HttpMethod){ .tag = 1u, .payload = { ._fermix_unit = 0u } };
+    } else if (code == 1) {
+        res.tag = 1;
+        res.payload.err = (fermix_enum_HttpErr){ .tag = 0u, .payload = { ._fermix_unit = 0u } };
+    } else if (code == 2) {
+        res.tag = 1;
+        res.payload.err = (fermix_enum_HttpErr){ .tag = 1u, .payload = { .v_BadHeader = { .f0 = 77 } } };
+    } else {
+        res.tag = 1;
+        res.payload.err = (fermix_enum_HttpErr){ .tag = 2u, .payload = { .v_TooLarge = { .size = 2048, .limit = 1024 } } };
+    }
+    return res;
+}
+
+int64_t err_score(fermix_enum_HttpErr e) {
+    if (e.tag == 0u) return 1;
+    if (e.tag == 1u) return e.payload.v_BadHeader.f0;
+    if (e.tag == 2u) return (int64_t)(e.payload.v_TooLarge.size - e.payload.v_TooLarge.limit);
+    return -1;
+}
+"#;
+    let c_path = tmp.join("http_proto.c");
+    let so_path = tmp.join("libhttp_proto.so");
+    fs::write(&c_path, c_src).expect("write http_proto.c");
+
+    let cc_out = cc_command()
+        .args([
+            "-std=c23", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-o",
+        ])
+        .arg(&so_path)
+        .arg(&c_path)
+        .output()
+        .expect("compile libhttp_proto.so");
+    assert!(
+        cc_out.status.success(),
+        "gcc failed:
+{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let caller_rs = r#"
+mod bindings;
+
+mod caller {
+    #![forbid(unsafe_code)]
+
+    use crate::bindings::{self, HttpErr, HttpMethod, RawHttpErr};
+
+    pub fn run() {
+        let ok = bindings::parse_method(0)
+            .into_result()
+            .map(|m| m.into_enum())
+            .map_err(|e| e.into_enum());
+        assert_eq!(ok, Ok(HttpMethod::Post));
+
+        let e1 = bindings::parse_method(1)
+            .into_result()
+            .map(|m| m.into_enum())
+            .map_err(HttpErr::from);
+        assert_eq!(e1, Err(HttpErr::InvalidMethod));
+
+        let e2 = bindings::parse_method(2)
+            .into_result()
+            .map(|m| m.into_enum())
+            .map_err(HttpErr::from);
+        assert_eq!(e2, Err(HttpErr::BadHeader(77)));
+
+        let e3 = bindings::parse_method(3)
+            .into_result()
+            .map(|m| m.into_enum())
+            .map_err(HttpErr::from);
+        assert_eq!(
+            e3,
+            Err(HttpErr::TooLarge {
+                size: 2048,
+                limit: 1024
+            })
+        );
+
+        let score = bindings::err_score(RawHttpErr::from_enum(HttpErr::TooLarge {
+            size: 5000,
+            limit: 1000,
+        }));
+        assert_eq!(score, 4000);
+        println!("enum_ok");
+    }
+}
+
+fn main() {
+    caller::run();
+}
+"#;
+    let main_rs_path = tmp.join("main.rs");
+    let bin_path = tmp.join("enum_caller");
+    fs::write(&main_rs_path, caller_rs).expect("write main.rs");
+
+    let rustc_out = Command::new(rustc_bin())
+        .args([
+            "--edition",
+            "2024",
+            "-D",
+            "warnings",
+            "-L",
+            &format!("native={}", tmp.display()),
+            "-l",
+            "dylib=http_proto",
+            "-C",
+            &format!("link-arg=-Wl,-rpath,{}", tmp.display()),
+            "-o",
+        ])
+        .arg(&bin_path)
+        .arg(&main_rs_path)
+        .output()
+        .expect("invoke rustc");
+    assert!(
+        rustc_out.status.success(),
+        "rustc failed:
+stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&rustc_out.stdout),
+        String::from_utf8_lossy(&rustc_out.stderr)
+    );
+
+    let run_out = Command::new(&bin_path)
+        .env("LD_LIBRARY_PATH", ld_library_path_with(&tmp))
+        .output()
+        .expect("run enum_caller");
+    assert!(
+        run_out.status.success(),
+        "enum_caller failed:
+{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "enum_ok");
 
     let _ = fs::remove_dir_all(&tmp);
 }
