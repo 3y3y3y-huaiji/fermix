@@ -18,6 +18,11 @@ const LINK_STATIC: i64 = 0;
 const LINK_EXTERN: i64 = 1;
 const LINK_EXPORT: i64 = 2;
 
+const PARAM_VAL: i64 = 0;
+const PARAM_INOUT: i64 = 1;
+const PARAM_CONST_PTR: i64 = 2;
+const LARGE_STRUCT_BYTES: i64 = 16;
+
 // ---- Cursor navigation helpers ----
 fn skip_balanced(toks: i64, pos: i64, open_tok: i64, close_tok: i64) -> i64 using (FFI) {
     var p: i64 = pos;
@@ -192,6 +197,129 @@ fn ctx_is_interface(ctx: i64, toks: i64, src: i64, type_pos: i64) -> bool using 
     return false;
 }
 
+fn parse_fixed_array_len(toks: i64, lbrack_pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, lbrack_pos) != TOK_LBRACKET {
+        return -1;
+    }
+    let rb: i64 = skip_balanced(toks, lbrack_pos, TOK_LBRACKET, TOK_RBRACKET);
+    var ap: i64 = lbrack_pos + 1;
+    while ap < rb - 1 && tok_kind(toks, ap) != TOK_SEMI && tok_kind(toks, ap) != TOK_EOF {
+        if tok_kind(toks, ap) == TOK_LBRACKET {
+            ap = skip_balanced(toks, ap, TOK_LBRACKET, TOK_RBRACKET);
+        } else {
+            ap += 1;
+        }
+    }
+    if tok_kind(toks, ap) == TOK_SEMI && tok_kind(toks, ap + 1) == TOK_INT && tok_kind(toks, ap + 2) == TOK_RBRACKET {
+        let n: i64 = fmx_ast_c(toks, ap + 1);
+        if n > 0 {
+            return n;
+        }
+    }
+    return -1;
+}
+
+fn ctx_find_struct_lbrace(ctx: i64, toks: i64, src: i64, type_pos: i64) -> i64 using (FFI) {
+    if ctx < 0 || type_pos < 0 {
+        return -1;
+    }
+    let sd_arr: i64 = fmx_ast_tag(ctx, CTX_STRUCT_DEFS);
+    let sd_n: i64 = fmx_ast_a(ctx, CTX_STRUCT_DEFS);
+    var si: i64 = 0;
+    while si < sd_n {
+        if tok_eq_tok(toks, src, fmx_ast_a(sd_arr, si), type_pos) {
+            return fmx_ast_b(sd_arr, si);
+        }
+        si += 1;
+    }
+    return -1;
+}
+
+fn estimate_type_size(ctx: i64, toks: i64, src: i64, pos: i64, depth: i64) -> i64 using (FFI) {
+    if depth > 8 {
+        return 64;
+    }
+    let k: i64 = tok_kind(toks, pos);
+    if k == TOK_STAR {
+        return 8;
+    }
+    if k == TOK_LBRACKET {
+        let n: i64 = parse_fixed_array_len(toks, pos);
+        if n > 0 {
+            let esz: i64 = estimate_type_size(ctx, toks, src, pos + 1, depth + 1);
+            return esz * n;
+        }
+        return 16;
+    }
+    if k == TOK_IDENT {
+        if tok_is_kw(toks, src, pos, "u8") || tok_is_kw(toks, src, pos, "i8") || tok_is_kw(toks, src, pos, "bool") {
+            return 1;
+        }
+        if tok_is_kw(toks, src, pos, "u16") || tok_is_kw(toks, src, pos, "i16") {
+            return 2;
+        }
+        if tok_is_kw(toks, src, pos, "u32") || tok_is_kw(toks, src, pos, "i32") || tok_is_kw(toks, src, pos, "f32") {
+            return 4;
+        }
+        if tok_is_kw(toks, src, pos, "u64") || tok_is_kw(toks, src, pos, "i64") || tok_is_kw(toks, src, pos, "f64") || tok_is_kw(toks, src, pos, "usize") || tok_is_kw(toks, src, pos, "isize") || tok_is_kw(toks, src, pos, "str") {
+            return 8;
+        }
+        let slb: i64 = ctx_find_struct_lbrace(ctx, toks, src, pos);
+        if slb >= 0 {
+            return estimate_struct_size_at(ctx, toks, src, slb, depth + 1);
+        }
+        if ctx >= 0 && ctx_is_interface(ctx, toks, src, pos) {
+            return 16;
+        }
+        if ctx >= 0 && ctx_is_payload_enum(ctx, toks, src, pos) {
+            return 16;
+        }
+    }
+    return 8;
+}
+
+fn estimate_struct_size_at(ctx: i64, toks: i64, src: i64, slb: i64, depth: i64) -> i64 using (FFI) {
+    if depth > 8 {
+        return 64;
+    }
+    var total: i64 = 0;
+    var fp: i64 = slb + 1;
+    while tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+        if tok_is_kw(toks, src, fp, "pub") {
+            fp += 1;
+        }
+        fp += 1;
+        if tok_kind(toks, fp) == TOK_COLON {
+            fp += 1;
+        }
+        total += estimate_type_size(ctx, toks, src, fp, depth + 1);
+        while tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_SEMI && tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+            if tok_kind(toks, fp) == TOK_LBRACKET {
+                fp = skip_balanced(toks, fp, TOK_LBRACKET, TOK_RBRACKET);
+            } else if tok_kind(toks, fp) == TOK_LPAREN {
+                fp = skip_balanced(toks, fp, TOK_LPAREN, TOK_RPAREN);
+            } else {
+                fp += 1;
+            }
+        }
+        if tok_kind(toks, fp) == TOK_COMMA || tok_kind(toks, fp) == TOK_SEMI {
+            fp += 1;
+        }
+    }
+    return total;
+}
+
+fn ctx_is_large_struct(ctx: i64, toks: i64, src: i64, type_pos: i64) -> bool using (FFI) {
+    if ctx < 0 || type_pos < 0 || tok_kind(toks, type_pos) != TOK_IDENT {
+        return false;
+    }
+    let slb: i64 = ctx_find_struct_lbrace(ctx, toks, src, type_pos);
+    if slb < 0 {
+        return false;
+    }
+    return estimate_struct_size_at(ctx, toks, src, slb, 0) > LARGE_STRUCT_BYTES;
+}
+
 fn ctx_find_fn_param_type(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, param_idx: i64) -> i64 using (FFI) {
     let arr: i64 = fmx_ast_tag(ctx, CTX_FN_PARAMS);
     let n: i64 = fmx_ast_a(ctx, CTX_FN_PARAMS);
@@ -199,6 +327,25 @@ fn ctx_find_fn_param_type(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, param
     while i < n {
         if fmx_ast_tag(arr, i) == param_idx && tok_eq_tok(toks, src, fmx_ast_a(arr, i), fn_name_pos) {
             return fmx_ast_b(arr, i);
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn ctx_find_fn_param_const_ptr(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, param_idx: i64) -> i64 using (FFI) {
+    let arr: i64 = fmx_ast_tag(ctx, CTX_FN_PARAMS);
+    let n: i64 = fmx_ast_a(ctx, CTX_FN_PARAMS);
+    var i: i64 = 0;
+    while i < n {
+        if fmx_ast_tag(arr, i) == param_idx && tok_eq_tok(toks, src, fmx_ast_a(arr, i), fn_name_pos) {
+            if fmx_ast_c(arr, i) == 1 {
+                let tp: i64 = fmx_ast_b(arr, i);
+                if ctx_is_large_struct(ctx, toks, src, tp) {
+                    return tp;
+                }
+            }
+            return -1;
         }
         i += 1;
     }
@@ -218,7 +365,7 @@ fn free_ctx(ctx: i64) using (FFI) {
     fmx_ast_free(ctx);
 }
 
-fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
+fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
     let payload_enums: i64 = fmx_ast_new();
     var pe_count: i64 = 0;
     let drop_types: i64 = fmx_ast_new();
@@ -244,16 +391,18 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
             p = skip_decorator(toks, p);
             continue;
         }
+        var is_pub: bool = false;
+        var is_export: bool = false;
         if tok_is_kw(toks, src, p, "pub") {
+            is_pub = true;
             p += 1;
-            continue;
         }
         if tok_is_kw(toks, src, p, "export") {
+            is_export = true;
             p += 1;
             if tok_kind(toks, p) == TOK_STR {
                 p += 1;
             }
-            continue;
         }
         if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") {
             p = skip_extern_decl(toks, p + 1);
@@ -353,7 +502,11 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
                 var pp: i64 = cur + 1;
                 var pidx: i64 = 0;
                 while pp < end_par - 1 && tok_kind(toks, pp) != TOK_EOF {
-                    if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                    var is_mut_or_sink: bool = false;
+                    if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "var") {
+                        is_mut_or_sink = true;
+                        pp += 1;
+                    } else if tok_is_kw(toks, src, pp, "let") {
                         pp += 1;
                     }
                     if pp < end_par - 1 && tok_kind(toks, pp) == TOK_IDENT {
@@ -363,7 +516,11 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
                         pp += 1;
                     }
                     if pp < end_par - 1 && tok_kind(toks, pp) == TOK_IDENT {
-                        fmx_ast_push(fn_params, pidx, name_pos, pp, 0);
+                        var const_ptr_cand: i64 = 0;
+                        if !is_export && !(lib_mode && is_pub) && !is_mut_or_sink && !(tok_is_kw(toks, src, pp, "fn") && tok_kind(toks, pp + 1) == TOK_LPAREN) {
+                            const_ptr_cand = 1;
+                        }
+                        fmx_ast_push(fn_params, pidx, name_pos, pp, const_ptr_cand);
                         fp_count += 1;
                     }
                     while pp < end_par - 1 && tok_kind(toks, pp) != TOK_COMMA && tok_kind(toks, pp) != TOK_EOF {
@@ -564,6 +721,33 @@ fn resolve_type_pos(toks: i64, src: i64, fc: i64, type_pos: i64) -> i64 using (F
         }
     }
     return type_pos;
+}
+
+fn encode_local_tag(eff_tp: i64, kind: i64) -> i64 using (FFI) {
+    if eff_tp >= 0 {
+        return eff_tp * 4 + kind;
+    }
+    if kind == PARAM_INOUT {
+        return -3;
+    }
+    return -2;
+}
+
+fn local_tag_type(tag: i64) -> i64 using (FFI) {
+    if tag >= 0 {
+        return tag / 4;
+    }
+    return -1;
+}
+
+fn local_tag_kind(tag: i64) -> i64 using (FFI) {
+    if tag >= 0 {
+        return tag % 4;
+    }
+    if tag == -3 {
+        return PARAM_INOUT;
+    }
+    return PARAM_VAL;
 }
 
 fn locals_lookup(locals: i64, src: i64, head: i64, start: i64, end: i64) -> i64 using (FFI) {

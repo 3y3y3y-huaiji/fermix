@@ -53,6 +53,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_stdlib_core.fmx",
     "bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx",
     "bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx",
+    "bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -87,6 +88,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/stage1_e2e_suite.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -353,6 +355,110 @@ def verify_stage1_build(
         print(f"[PASS] stage1 {label}: {rel_path}")
 
 
+
+def verify_inout_inplace_and_e1008(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify in-place inout, const-ptr large structs, C-ABI preservation, and E1008 root checks."""
+    src = root / "bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx"
+    out_c = work / "test_inout_inplace_and_e1008_audit.c"
+    run_cmd([str(stage1), "emit", str(src), str(out_c)], cwd=root, env=env, expect_success=True)
+    emitted = out_c.read_text(encoding="utf-8")
+
+    # 1. `inout` must use direct in-place pointer access with zero copy-in/copy-out
+    for expected in (
+        "RingQueue * restrict __fmx_inout_q",
+        "__fmx_inout_q->head = head;",
+        "__fmx_inout_q->buf[",
+        "(*__fmx_inout_q) = (*replacement);",
+        "(*__fmx_inout_x) += delta;",
+        "const RingQueue * restrict q",
+        "q->head",
+        "q->buf[",
+        "int64_t ffi_ring_len(RingQueue q)",
+        "int64_t small_sum(SmallPair p)",
+        "int64_t ring_mutate_local_copy(RingQueue q, int64_t head)",
+    ):
+        if expected not in emitted:
+            raise RuntimeError(f"Expected C23 pattern missing in emitted output: {expected!r}")
+
+    for forbidden in (
+        "= *__fmx_inout_",
+        "*__fmx_inout_q = q;",
+        "*__fmx_inout_x = x;",
+        "int64_t ffi_ring_len(const RingQueue * restrict",
+    ):
+        if forbidden in emitted:
+            raise RuntimeError(f"Forbidden C23 pattern found in emitted output: {forbidden!r}")
+
+    # 2. Compile & execute with -std=c23 -O2 -fwrapv -Wall -Wextra -Werror
+    opt_bin = work / f"test_inout_inplace_opt{exe_suffix}"
+    run_cmd(
+        [cc, "-std=c23", "-O2", "-fwrapv", "-Wall", "-Wextra", "-Werror", str(out_c), "-o", str(opt_bin)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    run_cmd([str(opt_bin)], cwd=root, env=env, expect_success=True)
+    print("[PASS] stage1 C23 in-place inout & const-ptr audit (-O2 -fwrapv)")
+
+    # 3. Compile & execute under ASan+UBSan on non-Windows hosts
+    if os.name != "nt":
+        san_bin = work / f"test_inout_inplace_san{exe_suffix}"
+        san_proc = subprocess.run(
+            [
+                cc,
+                "-std=c23",
+                "-O1",
+                "-g",
+                "-fwrapv",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(out_c),
+                "-o",
+                str(san_bin),
+            ],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if san_proc.returncode == 0:
+            run_cmd([str(san_bin)], cwd=root, env=env, expect_success=True)
+            print("[PASS] stage1 C23 in-place inout & const-ptr runtime (ASan+UBSan)")
+        else:
+            raise RuntimeError(
+                f"ASan+UBSan compilation failed:\nstdout:\n{san_proc.stdout}\nstderr:\n{san_proc.stderr}"
+            )
+
+    # 4. Negative E1008 test: mutating a field of an immutable `let` struct must still fail with E1008
+    neg_fmx = work / "neg_e1008_immutable_field.fmx"
+    neg_fmx.write_text(
+        "module neg_e1008_immutable_field;\n"
+        "struct Pair { head: i64, tail: i64 }\n"
+        "fn bad(q: Pair) -> i64 {\n"
+        "    q.head = 1;\n"
+        "    return q.head;\n"
+        "}\n"
+        "fn main() -> i32 { return 0; }\n",
+        encoding="utf-8",
+    )
+    neg_diag = work / "neg_e1008_immutable_field.diag"
+    run_cmd([str(stage1), "check", str(neg_fmx), str(neg_diag)], cwd=root, env=env, expect_success=False)
+    diag_text = neg_diag.read_text(encoding="utf-8") if neg_diag.is_file() else ""
+    if "E1008" not in diag_text or "`q`" not in diag_text:
+        raise RuntimeError(f"Expected E1008 on root receiver `q`, got: {diag_text!r}")
+    print("[PASS] stage1 E1008 immutable struct field mutation check")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -392,6 +498,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_negative_checks(stage1, root, work, env)
             verify_emit_compile_run(stage1, cc, root, work, env, exe_suffix)
             verify_library_export(stage1, cc, root, work, env)
+            verify_inout_inplace_and_e1008(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

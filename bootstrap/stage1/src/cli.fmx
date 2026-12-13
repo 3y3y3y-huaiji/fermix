@@ -78,7 +78,7 @@ fn compile_file_to_c_buf(in_path: str) -> i64 using (FFI) {
     let out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src);
+        let ctx: i64 = prescan_module(toks, src, false);
         let emit_os_args: bool = uses_os_args(toks, src);
         emit_declarations_pass(toks, src, out, ctx, emit_os_args);
         emit_definitions_pass(toks, src, out, ctx, emit_os_args, false);
@@ -128,7 +128,7 @@ fn compile_file_to_lib(in_path: str, out_prefix: str) -> i32 using (FFI) {
     let c_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src);
+        let ctx: i64 = prescan_module(toks, src, true);
         let emit_os_args: bool = uses_os_args(toks, src);
 
         emit_c_header(toks, src, h_out, ctx);
@@ -530,7 +530,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     }
 
     let c_out: i64 = fmx_str_new();
-    let ctx: i64 = prescan_module(toks, src);
+    let ctx: i64 = prescan_module(toks, src, false);
     let emit_os_args: bool = uses_os_args(toks, src);
 
     if has_main {
@@ -682,7 +682,7 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     let h_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src);
+        let ctx: i64 = prescan_module(toks, src, true);
         emit_c_header(toks, src, h_out, ctx);
         free_ctx(ctx);
     }

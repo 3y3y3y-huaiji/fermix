@@ -83,16 +83,19 @@ fn emit_simple_stmt_inline(
     return p;
 }
 
-fn emit_cleanup_entry(toks: i64, src: i64, out: i64, cleanups: i64, entry_id: i64, depth: i64) using (FFI) {
+fn emit_cleanup_entry(
+    toks: i64,
+    src: i64,
+    out: i64,
+    cleanups: i64,
+    entry_id: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    depth: i64
+) using (FFI) {
     let kind: i64 = fmx_ast_tag(cleanups, entry_id) % 4;
     if kind == CLEANUP_INOUT {
-        let name_pos: i64 = fmx_ast_a(cleanups, entry_id);
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "*__fmx_inout_");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, " = ");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, ";\n");
         return;
     }
     if kind == CLEANUP_DROP {
@@ -114,30 +117,51 @@ fn emit_cleanup_entry(toks: i64, src: i64, out: i64, cleanups: i64, entry_id: i6
         fmx_str_push_cstr(out, "{ /* defer */\n");
         var p: i64 = defer_pos + 1;
         while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
-            p = emit_simple_stmt_inline(toks, src, out, p, -1, -1, -1, -1, depth + 1);
+            p = emit_simple_stmt_inline(toks, src, out, p, ctx, fc, locals_head, -1, depth + 1);
         }
         emit_indent(out, depth);
         fmx_str_push_cstr(out, "}\n");
     } else {
-        emit_simple_stmt_inline(toks, src, out, defer_pos, -1, -1, -1, -1, depth);
+        emit_simple_stmt_inline(toks, src, out, defer_pos, ctx, fc, locals_head, -1, depth);
     }
 }
 
-fn emit_scope_cleanups(toks: i64, src: i64, out: i64, cleanups: i64, top: i64, min_scope: i64, depth: i64) using (FFI) {
+fn emit_scope_cleanups(
+    toks: i64,
+    src: i64,
+    out: i64,
+    cleanups: i64,
+    top: i64,
+    min_scope: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    depth: i64
+) using (FFI) {
     var cur: i64 = top;
     while cur >= 0 {
         if cleanup_entry_scope(cleanups, cur) < min_scope {
             break;
         }
-        emit_cleanup_entry(toks, src, out, cleanups, cur, depth);
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth);
         cur = fmx_ast_c(cleanups, cur);
     }
 }
 
-fn emit_return_cleanups(toks: i64, src: i64, out: i64, cleanups: i64, top: i64, depth: i64) using (FFI) {
+fn emit_return_cleanups(
+    toks: i64,
+    src: i64,
+    out: i64,
+    cleanups: i64,
+    top: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    depth: i64
+) using (FFI) {
     var cur: i64 = top;
     while cur >= 0 {
-        emit_cleanup_entry(toks, src, out, cleanups, cur, depth);
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth);
         cur = fmx_ast_c(cleanups, cur);
     }
 }
@@ -255,7 +279,7 @@ fn fold_contract_condition(toks: i64, src: i64, cond_pos: i64) -> i64 using (FFI
     return PROOF_VIOLATED;
 }
 
-fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i64 using (FFI) {
+fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, locals_head: i64, depth: i64) -> i64 using (FFI) {
     var p: i64 = pos;
     while tok_is_kw(toks, src, p, "where") {
         p += 1;
@@ -279,7 +303,7 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i
                         let status: i64 = fold_contract_condition(toks, src, cond_pos);
                         if status != PROOF_PROVEN {
                             let cond_buf: i64 = fmx_str_new();
-                            emit_expr(toks, src, cond_buf, cond_pos);
+                            emit_expr_ctx(toks, src, cond_buf, cond_pos, ctx, fc, locals_head, -1);
                             emit_indent(out, depth);
                             fmx_str_push_cstr(out, "if (!(");
                             fmx_str_push_handle(out, cond_buf);
@@ -293,7 +317,7 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, depth: i64) -> i
                 } else {
                     let cond_pos: i64 = p;
                     let cond_buf: i64 = fmx_str_new();
-                    p = emit_expr(toks, src, cond_buf, p);
+                    p = emit_expr_ctx(toks, src, cond_buf, p, ctx, fc, locals_head, -1);
                     if is_requires {
                         let status: i64 = fold_contract_condition(toks, src, cond_pos);
                         if status != PROOF_PROVEN {

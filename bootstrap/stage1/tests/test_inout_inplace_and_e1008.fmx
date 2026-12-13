@@ -1,0 +1,172 @@
+module test_inout_inplace_and_e1008;
+
+// Regression & performance test for:
+// 1. Direct in-place `inout` pointer access (`__fmx_inout_q->field`, `(*__fmx_inout_q)`)
+//    with zero copy-in / copy-out.
+// 2. Internal large `struct` `let` parameters lowered to `const T * restrict`
+//    while preserving C-ABI by-value signatures on `export "C"` functions,
+//    small structs (<= 16 bytes), and `var` parameters.
+// 3. No false-positive `E1008` when assigning to a mutable struct's field whose
+//    name shadows an in-scope immutable `let` binding or parameter (`q.head = head;`).
+
+pub frozen struct SmallPair {
+    pub a: i64,
+    pub b: i64,
+}
+
+pub frozen struct RingQueue {
+    pub buf: [u64; 16],
+    pub head: i64,
+    pub tail: i64,
+    pub len: i64,
+}
+
+pub frozen struct OuterBox {
+    pub inner: RingQueue,
+    pub tag: i64,
+}
+
+fn make_ring(seed: u64) -> RingQueue {
+    var q: RingQueue = RingQueue.{
+        buf: [0; 16],
+        head: 0,
+        tail: 0,
+        len: 0,
+    };
+    q.buf[0] = seed;
+    q.len = 1;
+    q.tail = 1;
+    return q;
+}
+
+// Small struct (16 bytes): stays by value.
+fn small_sum(p: SmallPair) -> i64 {
+    return p.a + p.b;
+}
+
+// Internal large struct `let` param (152 bytes): lowered to `const RingQueue * restrict`.
+fn ring_checksum(q: RingQueue) -> u64 {
+    var sum: u64 = (q.head + q.tail + q.len) as u64;
+    var i: i64 = 0;
+    while i < 16 {
+        sum += q.buf[i];
+        i += 1;
+    }
+    return sum;
+}
+
+// Forward a `const RingQueue * restrict` param to another internal `const RingQueue * restrict` fn.
+fn ring_checksum_plus(q: RingQueue, extra: u64) -> u64 {
+    return ring_checksum(q) + extra;
+}
+
+// `var` large struct param: must remain by-value so caller is unaffected.
+fn ring_mutate_local_copy(var q: RingQueue, head: i64) -> i64 {
+    q.head = head;
+    q.buf[0] = 9999 as u64;
+    return q.head;
+}
+
+// `export "C"` large struct `let` param: must preserve C-ABI by-value signature.
+export "C" fn ffi_ring_len(q: RingQueue) -> i64 {
+    return q.len + q.head;
+}
+
+// In-place `inout` mutation + E1008 regression:
+// `head` and `tail` are immutable `let` parameters/locals shadowing `q.head` / `q.tail`.
+fn ring_set_cursors(inout q: RingQueue, head: i64, tail: i64) {
+    let len: i64 = tail - head;
+    q.head = head;
+    q.tail = tail;
+    q.len = len;
+}
+
+// In-place `inout` push + re-borrow + passing `inout` to internal `const RingQueue * restrict` and `export "C"`.
+fn ring_push_and_audit(inout q: RingQueue, val: u64) -> u64 {
+    let idx: i64 = q.tail & 15;
+    q.buf[idx] = val;
+    let tail: i64 = (q.tail + 1) & 15;
+    q.tail = tail;
+    q.len += 1;
+    let c1: u64 = ring_checksum(q);
+    let c2: i64 = ffi_ring_len(q);
+    return c1 + (c2 as u64);
+}
+
+// Whole-value read & write on `inout` parameter + forwarding `inout` to another `inout` fn.
+fn ring_replace_and_advance(inout q: RingQueue, replacement: RingQueue) -> u64 {
+    let old_sum: u64 = ring_checksum(q);
+    q = replacement;
+    ring_set_cursors(inout q, 2, 5);
+    return old_sum + ring_checksum(q);
+}
+
+// Scalar `inout` parameter (whole-value deref read/write).
+fn bump_scalar(inout x: i64, delta: i64) {
+    x += delta;
+}
+
+fn main() -> i32 {
+    let sp: SmallPair = SmallPair.{ a: 17, b: 25 };
+    if small_sum(sp) != 42 {
+        return 1;
+    }
+
+    var q: RingQueue = make_ring(100 as u64);
+    let head: i64 = 1;
+    q.head = head;
+    if q.head != 1 {
+        return 2;
+    }
+
+    // Mutating a `var` copy must NOT affect `q`.
+    let copy_head: i64 = ring_mutate_local_copy(q, 77);
+    if copy_head != 77 || q.head != 1 || q.buf[0] != (100 as u64) {
+        return 3;
+    }
+
+    // `inout` in-place mutation and re-borrow.
+    let audit: u64 = ring_push_and_audit(inout q, 200 as u64);
+    // q.buf[0]=100, q.buf[1]=200, head=1, tail=2, len=2 -> checksum = 1+2+2+300 = 305; ffi_ring_len = 2+1 = 3 -> 308
+    if audit != (308 as u64) || q.buf[1] != (200 as u64) || q.tail != 2 || q.len != 2 {
+        return 4;
+    }
+
+    // Forward `const RingQueue * restrict` -> `const RingQueue * restrict`.
+    if ring_checksum_plus(q, 10 as u64) != (315 as u64) {
+        return 5;
+    }
+
+    // Pass rvalue (function call result) to `const RingQueue * restrict` param.
+    if ring_checksum(make_ring(50 as u64)) != (52 as u64) {
+        return 6;
+    }
+
+    // Pass struct literal to `const RingQueue * restrict` param.
+    if ring_checksum(RingQueue.{ buf: [0; 16], head: 3, tail: 4, len: 1 }) != (8 as u64) {
+        return 7;
+    }
+
+    // Pass nested struct field lvalue to `const RingQueue * restrict` param.
+    let box_val: OuterBox = OuterBox.{ inner: make_ring(7 as u64), tag: 9 };
+    if ring_checksum(box_val.inner) != (9 as u64) {
+        return 8;
+    }
+
+    // Whole-value assignment to `inout` + nested `inout` call.
+    let repl: RingQueue = make_ring(500 as u64);
+    let combined: u64 = ring_replace_and_advance(inout q, repl);
+    // old_sum = 305; after replace & set_cursors(2, 5): head=2, tail=5, len=3, buf[0]=500 -> 510; total = 815
+    if combined != (815 as u64) || q.head != 2 || q.tail != 5 || q.len != 3 || q.buf[0] != (500 as u64) {
+        return 9;
+    }
+
+    // Scalar `inout` check.
+    var count: i64 = 10;
+    bump_scalar(inout count, 32);
+    if count != 42 {
+        return 10;
+    }
+
+    return 0;
+}
