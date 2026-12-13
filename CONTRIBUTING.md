@@ -27,4 +27,4 @@
 
 ## 联系方式
 
-如有问题请在 [3y3y3y-huaiji/fermix](https://github.com/3y3y3y-huaiji/fermix) 提交 Issue / Discussion，或邮件联系 <sumingkai1@outlook.com>。
+如有问题请在 [fermix-lang/fermix](https://github.com/fermix-lang/fermix) 提交 Issue / Discussion，或邮件联系 <sumingkai1@outlook.com>。

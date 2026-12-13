@@ -27,4 +27,4 @@ Thanks for helping build Fermix. This repository follows an independent single-m
 
 ## Contact
 
-Open an Issue or Discussion on [3y3y3y-huaiji/fermix](https://github.com/3y3y3y-huaiji/fermix), or email <sumingkai1@outlook.com>.
+Open an Issue or Discussion on [fermix-lang/fermix](https://github.com/fermix-lang/fermix), or email <sumingkai1@outlook.com>.
