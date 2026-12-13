@@ -21,6 +21,7 @@ module fermix1;
 extern "C" fn fermix_os_argc() -> i64;
 extern "C" fn fermix_os_argv(idx: i64) -> str;
 extern "C" fn fermix_os_exec(cmd: str) -> i32;
+extern "C" fn fermix_os_getenv(name: str) -> str;
 
 extern "C" fn fmx_str_new() -> i64;
 extern "C" fn fmx_str_from_cstr(s: str) -> i64;
@@ -101,6 +102,7 @@ const CTX_GENERIC_FNS: i64 = 3;
 const CTX_MONO_INSTS: i64 = 4;
 const CTX_FN_PARAMS: i64 = 5;
 const CTX_RES_TYPES: i64 = 6;
+const CTX_STRUCT_DEFS: i64 = 7;
 
 const LINK_STATIC: i64 = 0;
 const LINK_EXTERN: i64 = 1;
@@ -826,6 +828,7 @@ fn free_ctx(ctx: i64) using (FFI) {
     fmx_ast_free(fmx_ast_tag(ctx, CTX_MONO_INSTS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_FN_PARAMS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_RES_TYPES));
+    fmx_ast_free(fmx_ast_tag(ctx, CTX_STRUCT_DEFS));
     fmx_ast_free(ctx);
 }
 
@@ -844,6 +847,8 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
     var fp_count: i64 = 0;
     let res_types: i64 = fmx_ast_new();
     var rt_count: i64 = 0;
+    let struct_defs: i64 = fmx_ast_new();
+    var sd_count: i64 = 0;
 
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -867,8 +872,19 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
             continue;
         }
         if tok_is_kw(toks, src, p, "struct") || tok_is_kw(toks, src, p, "frozen") || tok_is_kw(toks, src, p, "resilient") {
+            if tok_is_kw(toks, src, p, "frozen") || tok_is_kw(toks, src, p, "resilient") {
+                p += 1;
+            }
+            if tok_is_kw(toks, src, p, "struct") {
+                p += 1;
+            }
+            let sname_pos: i64 = p;
             while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
                 p += 1;
+            }
+            if tok_kind(toks, sname_pos) == TOK_IDENT && tok_kind(toks, p) == TOK_LBRACE {
+                fmx_ast_push(struct_defs, 1, sname_pos, p, 0);
+                sd_count += 1;
             }
             p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
             continue;
@@ -1042,6 +1058,69 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
         }
     }
 
+    // Fixed-point propagation: structs without manual `impl Drop` containing any
+    // Drop-typed field become auto-drop types (tag = 2, b = struct lbrace).
+    var drop_changed: bool = true;
+    while drop_changed {
+        drop_changed = false;
+        var si: i64 = 0;
+        while si < sd_count {
+            let sname_pos: i64 = fmx_ast_a(struct_defs, si);
+            let slb: i64 = fmx_ast_b(struct_defs, si);
+            var already_drop: bool = false;
+            var di: i64 = 0;
+            while di < dt_count {
+                if tok_eq_tok(toks, src, fmx_ast_a(drop_types, di), sname_pos) {
+                    already_drop = true;
+                    break;
+                }
+                di += 1;
+            }
+            if !already_drop {
+                var has_drop_field: bool = false;
+                var fp: i64 = slb + 1;
+                while tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+                    if tok_is_kw(toks, src, fp, "pub") {
+                        fp += 1;
+                    }
+                    fp += 1;
+                    if tok_kind(toks, fp) == TOK_COLON {
+                        fp += 1;
+                    }
+                    let ftype_pos: i64 = fp;
+                    if tok_kind(toks, ftype_pos) == TOK_IDENT {
+                        var dj: i64 = 0;
+                        while dj < dt_count {
+                            if tok_eq_tok(toks, src, fmx_ast_a(drop_types, dj), ftype_pos) {
+                                has_drop_field = true;
+                                break;
+                            }
+                            dj += 1;
+                        }
+                    }
+                    while tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_SEMI && tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+                        if tok_kind(toks, fp) == TOK_LBRACKET {
+                            fp = skip_balanced(toks, fp, TOK_LBRACKET, TOK_RBRACKET);
+                        } else if tok_kind(toks, fp) == TOK_LPAREN {
+                            fp = skip_balanced(toks, fp, TOK_LPAREN, TOK_RPAREN);
+                        } else {
+                            fp += 1;
+                        }
+                    }
+                    if tok_kind(toks, fp) == TOK_COMMA || tok_kind(toks, fp) == TOK_SEMI {
+                        fp += 1;
+                    }
+                }
+                if has_drop_field {
+                    fmx_ast_push(drop_types, 2, sname_pos, slb, 0);
+                    dt_count += 1;
+                    drop_changed = true;
+                }
+            }
+            si += 1;
+        }
+    }
+
     let ctx: i64 = fmx_ast_new();
     fmx_ast_push(ctx, payload_enums, pe_count, 0, 0);
     fmx_ast_push(ctx, drop_types, dt_count, 0, 0);
@@ -1050,6 +1129,7 @@ fn prescan_module(toks: i64, src: i64) -> i64 using (FFI) {
     fmx_ast_push(ctx, mono_insts, mi_count, 0, 0);
     fmx_ast_push(ctx, fn_params, fp_count, 0, 0);
     fmx_ast_push(ctx, res_types, rt_count, 0, 0);
+    fmx_ast_push(ctx, struct_defs, sd_count, 0, 0);
     return ctx;
 }
 
@@ -1671,6 +1751,19 @@ fn emit_primary_ctx(
         return p;
     }
     if k == TOK_IDENT {
+        // Move expression `sink ident` -> `(__fmx_alive_ident = false, ident)` when drop-tracked
+        if tok_is_kw(toks, src, p, "sink") {
+            let arg_p: i64 = p + 1;
+            if fc >= 0 && tok_kind(toks, arg_p) == TOK_IDENT && tok_kind(toks, arg_p + 1) != TOK_DOT && tok_kind(toks, arg_p + 1) != TOK_LPAREN && is_drop_local(toks, src, fc_cleanups(fc), cur_top, arg_p) {
+                fmx_str_push_cstr(out, "(__fmx_alive_");
+                emit_tok_text(toks, src, out, arg_p);
+                fmx_str_push_cstr(out, " = false, ");
+                emit_tok_text(toks, src, out, arg_p);
+                fmx_str_push_cstr(out, ")");
+                return arg_p + 1;
+            }
+            return emit_primary_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
+        }
         // Generic call `fn_name::[Type](args...)` -> `fn_name__Type(args...)`
         if tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET && tok_kind(toks, p + 6) == TOK_LPAREN {
             emit_tok_text(toks, src, out, p);
@@ -3552,6 +3645,24 @@ fn emit_protos_pass(toks: i64, src: i64, out: i64, ctx: i64, lib_mode: bool, hea
         p += 1;
     }
 
+    // Auto-generated recursive Drop glue prototypes for nested structs
+    if !header_only {
+        let d_arr: i64 = fmx_ast_tag(ctx, CTX_DROP_TYPES);
+        let d_n: i64 = fmx_ast_a(ctx, CTX_DROP_TYPES);
+        var di: i64 = 0;
+        while di < d_n {
+            if fmx_ast_tag(d_arr, di) == 2 {
+                let sname_pos: i64 = fmx_ast_a(d_arr, di);
+                fmx_str_push_cstr(out, "[[maybe_unused]] static void ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "_drop(");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, " self);\n");
+            }
+            di += 1;
+        }
+    }
+
     // Monomorphized generic function prototypes
     if !header_only {
         let g_arr: i64 = fmx_ast_tag(ctx, CTX_GENERIC_FNS);
@@ -3733,6 +3844,66 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
             continue;
         }
         p += 1;
+    }
+
+    // Emit auto-generated recursive Drop glue bodies (reverse field order)
+    let d_arr: i64 = fmx_ast_tag(ctx, CTX_DROP_TYPES);
+    let d_n: i64 = fmx_ast_a(ctx, CTX_DROP_TYPES);
+    var di: i64 = 0;
+    while di < d_n {
+        if fmx_ast_tag(d_arr, di) == 2 {
+            let sname_pos: i64 = fmx_ast_a(d_arr, di);
+            let slb: i64 = fmx_ast_b(d_arr, di);
+            let drop_fields: i64 = fmx_ast_new();
+            var df_count: i64 = 0;
+            var fp: i64 = slb + 1;
+            while tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+                if tok_is_kw(toks, src, fp, "pub") {
+                    fp += 1;
+                }
+                let fname_pos: i64 = fp;
+                fp += 1;
+                if tok_kind(toks, fp) == TOK_COLON {
+                    fp += 1;
+                }
+                let ftype_pos: i64 = fp;
+                if tok_kind(toks, ftype_pos) == TOK_IDENT && ctx_is_drop_type(ctx, toks, src, ftype_pos) {
+                    fmx_ast_push(drop_fields, 1, fname_pos, ftype_pos, 0);
+                    df_count += 1;
+                }
+                while tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_SEMI && tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+                    if tok_kind(toks, fp) == TOK_LBRACKET {
+                        fp = skip_balanced(toks, fp, TOK_LBRACKET, TOK_RBRACKET);
+                    } else if tok_kind(toks, fp) == TOK_LPAREN {
+                        fp = skip_balanced(toks, fp, TOK_LPAREN, TOK_RPAREN);
+                    } else {
+                        fp += 1;
+                    }
+                }
+                if tok_kind(toks, fp) == TOK_COMMA || tok_kind(toks, fp) == TOK_SEMI {
+                    fp += 1;
+                }
+            }
+            fmx_str_push_cstr(out, "[[maybe_unused]] static void ");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "_drop(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, " self) {\n");
+            var ri: i64 = df_count - 1;
+            while ri >= 0 {
+                let fname_pos: i64 = fmx_ast_a(drop_fields, ri);
+                let ftype_pos: i64 = fmx_ast_b(drop_fields, ri);
+                fmx_str_push_cstr(out, "    ");
+                emit_tok_text(toks, src, out, ftype_pos);
+                fmx_str_push_cstr(out, "_drop(self.");
+                emit_tok_text(toks, src, out, fname_pos);
+                fmx_str_push_cstr(out, ");\n");
+                ri -= 1;
+            }
+            fmx_str_push_cstr(out, "}\n\n");
+            fmx_ast_free(drop_fields);
+        }
+        di += 1;
     }
 
     // Emit monomorphized generic function bodies
@@ -4597,8 +4768,14 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         return emit_rc;
     }
 
+    let cc_env: str = fermix_os_getenv("CC");
     let cmd: i64 = fmx_str_new();
-    fmx_str_push_cstr(cmd, "gcc -std=c23 -O2 -Wall -Wextra -Werror ");
+    if !cstr_eq(cc_env, "") {
+        fmx_str_push_cstr(cmd, cc_env);
+    } else {
+        fmx_str_push_cstr(cmd, "gcc");
+    }
+    fmx_str_push_cstr(cmd, " -std=c23 -O2 -Wall -Wextra -Werror ");
     fmx_str_push_handle(cmd, c_path);
     if link_std {
         fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");

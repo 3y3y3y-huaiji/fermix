@@ -508,6 +508,7 @@ impl<'a> LoweringCtx<'a> {
                     .or_insert_with(|| ((**ok).clone(), (**err).clone()));
             }
             MirType::Array { elem, .. } => self.register_type(elem),
+            MirType::MutPtr(inner) => self.register_type(inner),
             _ => {}
         }
     }
@@ -1792,6 +1793,64 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         )
                         .unwrap();
                     }
+                    Rvalue::AddrOfPlace { root, fields } => {
+                        let base = sanitize_c_ident(root);
+                        let is_ptr = inout_params.contains(root.as_str());
+                        if fields.is_empty() {
+                            if is_ptr {
+                                writeln!(self.out, "{pad}{dst_lval} = {base};").unwrap();
+                            } else {
+                                writeln!(self.out, "{pad}{dst_lval} = (&{base});").unwrap();
+                            }
+                        } else {
+                            let mut access = if is_ptr {
+                                format!("{base}->{}", sanitize_c_ident(&fields[0]))
+                            } else {
+                                format!("{base}.{}", sanitize_c_ident(&fields[0]))
+                            };
+                            for f in &fields[1..] {
+                                access.push('.');
+                                access.push_str(&sanitize_c_ident(f));
+                            }
+                            writeln!(self.out, "{pad}{dst_lval} = (&({access}));").unwrap();
+                        }
+                    }
+                    Rvalue::AddrOfIndex {
+                        root,
+                        fields,
+                        index,
+                    } => {
+                        let base = sanitize_c_ident(root);
+                        let is_ptr = inout_params.contains(root.as_str());
+                        let idx_expr = emit_operand(index, inout_params);
+                        let access = if fields.is_empty() {
+                            if is_ptr {
+                                format!("(*{base})[(size_t)({idx_expr})]")
+                            } else {
+                                format!("{base}[(size_t)({idx_expr})]")
+                            }
+                        } else {
+                            let mut acc = if is_ptr {
+                                format!("{base}->{}", sanitize_c_ident(&fields[0]))
+                            } else {
+                                format!("{base}.{}", sanitize_c_ident(&fields[0]))
+                            };
+                            for f in &fields[1..] {
+                                acc.push('.');
+                                acc.push_str(&sanitize_c_ident(f));
+                            }
+                            format!("{acc}[(size_t)({idx_expr})]")
+                        };
+                        writeln!(self.out, "{pad}{dst_lval} = (&({access}));").unwrap();
+                    }
+                    Rvalue::DerefPtr(ptr_op) => {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = (*({}));",
+                            emit_operand(ptr_op, inout_params)
+                        )
+                        .unwrap();
+                    }
                     Rvalue::Call { target, args } => {
                         let callee = self.resolve_call_target(target)?;
                         let args_c = self.emit_call_args(target, args, inout_params)?;
@@ -1990,6 +2049,15 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
             }
             Statement::Continue => {
                 writeln!(self.out, "{pad}continue;").unwrap();
+            }
+            Statement::PtrStore { ptr, value } => {
+                writeln!(
+                    self.out,
+                    "{pad}*({}) = {};",
+                    emit_operand(ptr, inout_params),
+                    emit_operand(value, inout_params)
+                )
+                .unwrap();
             }
             Statement::PrintLine { label, value, ty } => {
                 let expr = emit_operand(value, inout_params);
@@ -2251,7 +2319,8 @@ fn is_vectorizable_loop_body(body: &[Statement]) -> bool {
         | Statement::WhereTrap { .. }
         | Statement::ResilientLocalFieldSet { .. }
         | Statement::ResilientExternFieldSet { .. }
-        | Statement::ResilientDestroy { .. } => false,
+        | Statement::ResilientDestroy { .. }
+        | Statement::PtrStore { .. } => false,
     })
 }
 
@@ -2394,6 +2463,7 @@ fn mir_type_to_c(ty: &MirType) -> Result<String, C23Error> {
         MirType::FrozenStruct(name) => format!("fermix_frozen_{}", sanitize_c_ident(name)),
         MirType::Enum(name) => format!("fermix_enum_{}", sanitize_c_ident(name)),
         MirType::DynInterface(name) => format!("fermix_dyn_{}", sanitize_c_ident(name)),
+        MirType::MutPtr(inner) => format!("{} *", mir_type_to_c(inner)?),
         MirType::Array { .. } => {
             return Err(C23Error::Codegen(
                 "array types must be declared via mir_var_decl".to_string(),
@@ -2573,5 +2643,10 @@ fn binop_to_c(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::And => "&&",
         BinOp::Or => "||",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
     }
 }

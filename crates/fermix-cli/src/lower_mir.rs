@@ -255,8 +255,13 @@ pub fn lower_module_to_mir(
                     });
                 }
             }
-            a::ItemKind::Subscript(s) if s.yield_mode == a::ParamMode::Let => {
-                let ret_ty = lower_mir_type(&s.yield_type, &catalog)?;
+            a::ItemKind::Subscript(s) => {
+                let yield_ty = lower_mir_type(&s.yield_type, &catalog)?;
+                let ret_ty = if s.yield_mode == a::ParamMode::Inout {
+                    m::MirType::MutPtr(Box::new(yield_ty))
+                } else {
+                    yield_ty
+                };
                 let mut param_tys = Vec::with_capacity(s.params.len());
                 for p in &s.params {
                     param_tys.push(lower_mir_type(&p.ty, &catalog)?);
@@ -289,6 +294,8 @@ pub fn lower_module_to_mir(
                     linkage,
                     export_c,
                     None,
+                    false,
+                    None,
                     &catalog,
                     &struct_fields,
                     &enum_defs,
@@ -301,8 +308,14 @@ pub fn lower_module_to_mir(
                 )?;
                 mir_mod.functions.push(mir_fn);
             }
-            a::ItemKind::Subscript(s) if s.yield_mode == a::ParamMode::Let && s.body.is_some() => {
+            a::ItemKind::Subscript(s) if s.body.is_some() => {
                 let body = s.body.as_ref().expect("checked is_some");
+                let yield_ty = lower_mir_type(&s.yield_type, &catalog)?;
+                let ret_override = if s.yield_mode == a::ParamMode::Inout {
+                    Some(m::MirType::MutPtr(Box::new(yield_ty)))
+                } else {
+                    None
+                };
                 let synth_fn = a::FnDecl {
                     is_comptime: false,
                     is_unsafe: false,
@@ -324,6 +337,8 @@ pub fn lower_module_to_mir(
                     m::Linkage::Internal,
                     false,
                     None,
+                    false,
+                    ret_override,
                     &catalog,
                     &struct_fields,
                     &enum_defs,
@@ -360,6 +375,8 @@ pub fn lower_module_to_mir(
                                 } else {
                                     Some(&concrete_type)
                                 },
+                                is_drop_impl,
+                                None,
                                 &catalog,
                                 &struct_fields,
                                 &enum_defs,
@@ -529,7 +546,9 @@ struct FnLowerer<'a> {
     next_tmp: usize,
     next_bb: usize,
     ret_ty: m::MirType,
-    drop_schedule: Vec<(String, String)>,
+    drop_order: Vec<(String, m::MirType, String)>,
+    drop_flags: HashMap<String, String>,
+    drop_self_struct: Option<String>,
     loop_stack: Vec<(String, String)>,
 }
 
@@ -547,7 +566,6 @@ impl<'a> FnLowerer<'a> {
         fn_sigs: &'a HashMap<String, m::MirType>,
         fn_param_types: &'a HashMap<String, Vec<m::MirType>>,
         extern_c_fns: &'a HashSet<String>,
-        drop_schedule: Vec<(String, String)>,
     ) -> Self {
         let mut var_types = HashMap::new();
         for p in params {
@@ -572,31 +590,233 @@ impl<'a> FnLowerer<'a> {
             next_tmp: 0,
             next_bb: 0,
             ret_ty,
-            drop_schedule,
+            drop_order: Vec::new(),
+            drop_flags: HashMap::new(),
+            drop_self_struct: None,
             loop_stack: Vec::new(),
         }
     }
 
-    fn emit_scheduled_drops(&mut self, skip_var: Option<&str>) {
-        let schedule = self.drop_schedule.clone();
-        for (var_name, ty_name) in schedule {
-            if skip_var == Some(var_name.as_str()) {
-                continue;
+    fn type_needs_drop(&self, ty: &m::MirType) -> bool {
+        let mut visited = HashSet::new();
+        self.type_needs_drop_inner(ty, &mut visited)
+    }
+
+    fn type_needs_drop_inner(&self, ty: &m::MirType, visited: &mut HashSet<String>) -> bool {
+        match ty {
+            m::MirType::FrozenStruct(sname) => {
+                if !visited.insert(sname.clone()) {
+                    return false;
+                }
+                if self
+                    .impl_pairs
+                    .contains(&("Drop".to_string(), sname.clone()))
+                {
+                    return true;
+                }
+                if let Some(fields) = self.struct_fields.get(sname) {
+                    for (_, fty) in fields {
+                        if self.type_needs_drop_inner(fty, visited) {
+                            return true;
+                        }
+                    }
+                }
+                false
             }
-            let resolved = self.resolve_var_name(&var_name);
-            if !self.var_types.contains_key(&resolved) {
-                continue;
-            }
-            if self
+            m::MirType::Enum(ename) => self
                 .impl_pairs
-                .contains(&("Drop".to_string(), ty_name.clone()))
+                .contains(&("Drop".to_string(), ename.clone())),
+            _ => false,
+        }
+    }
+
+    fn register_drop_local(&mut self, local_name: &str, ty: &m::MirType) {
+        if !self.type_needs_drop(ty) {
+            return;
+        }
+        let flag = if let Some(existing) = self.drop_flags.get(local_name) {
+            existing.clone()
+        } else {
+            let flag_name = format!("_drop_{local_name}");
+            let declared = self.declare_local(&flag_name, m::MirType::Bool);
+            self.drop_flags
+                .insert(local_name.to_string(), declared.clone());
+            self.drop_order
+                .push((local_name.to_string(), ty.clone(), declared.clone()));
+            declared
+        };
+        self.cur_stmts.push(m::Statement::Assign {
+            dst: flag,
+            rvalue: m::Rvalue::Use(m::Operand::Const(m::ConstValue::Bool(true))),
+        });
+    }
+
+    fn mark_local_moved(&mut self, raw_name: &str) {
+        let resolved = self.resolve_var_name(raw_name);
+        if let Some(flag) = self.drop_flags.get(&resolved).cloned() {
+            self.cur_stmts.push(m::Statement::Assign {
+                dst: flag,
+                rvalue: m::Rvalue::Use(m::Operand::Const(m::ConstValue::Bool(false))),
+            });
+        }
+    }
+
+    fn mark_expr_moved(&mut self, expr: &a::Expr) {
+        if let a::ExprKind::Path { segments, .. } = &expr.kind
+            && segments.len() == 1
+        {
+            self.mark_local_moved(&segments[0].name);
+        }
+    }
+
+    fn emit_drop_value(&mut self, val_op: m::Operand, ty: &m::MirType) {
+        match ty {
+            m::MirType::FrozenStruct(sname) => {
+                if self
+                    .impl_pairs
+                    .contains(&("Drop".to_string(), sname.clone()))
+                {
+                    self.cur_stmts.push(m::Statement::CallVoid {
+                        target: m::CallTarget::Local(format!("__impl_Drop_{sname}_drop")),
+                        args: vec![val_op],
+                    });
+                } else {
+                    self.emit_drop_struct_fields(val_op, sname);
+                }
+            }
+            m::MirType::Enum(ename)
+                if self
+                    .impl_pairs
+                    .contains(&("Drop".to_string(), ename.clone())) =>
             {
                 self.cur_stmts.push(m::Statement::CallVoid {
-                    target: m::CallTarget::Local(format!("__impl_Drop_{ty_name}_drop")),
-                    args: vec![m::Operand::Local(resolved)],
+                    target: m::CallTarget::Local(format!("__impl_Drop_{ename}_drop")),
+                    args: vec![val_op],
                 });
             }
+            _ => {}
         }
+    }
+
+    fn emit_drop_struct_fields(&mut self, val_op: m::Operand, sname: &str) {
+        let Some(fields) = self.struct_fields.get(sname).cloned() else {
+            return;
+        };
+        for (fname, fty) in fields.into_iter().rev() {
+            if !self.type_needs_drop(&fty) {
+                continue;
+            }
+            let field_tmp = self.fresh_tmp(fty.clone());
+            self.cur_stmts.push(m::Statement::Assign {
+                dst: field_tmp.clone(),
+                rvalue: m::Rvalue::FrozenFieldGet {
+                    target: val_op.clone(),
+                    field: fname,
+                },
+            });
+            self.emit_drop_value(m::Operand::Local(field_tmp), &fty);
+        }
+    }
+
+    fn emit_scheduled_drops(&mut self, skip_var: Option<&str>) {
+        let skip_resolved = skip_var.map(|v| self.resolve_var_name(v));
+        let schedule: Vec<(String, m::MirType, String)> =
+            self.drop_order.iter().rev().cloned().collect();
+        for (var_name, ty, flag_name) in schedule {
+            if skip_resolved.as_deref() == Some(var_name.as_str()) {
+                continue;
+            }
+            let do_bb = self.fresh_bb("drop_do");
+            let skip_bb = self.fresh_bb("drop_skip");
+            self.finish_block(
+                m::Terminator::Branch {
+                    cond: m::Operand::Local(flag_name.clone()),
+                    then_bb: do_bb.clone(),
+                    else_bb: skip_bb.clone(),
+                },
+                do_bb,
+            );
+            self.cur_stmts.push(m::Statement::Assign {
+                dst: flag_name,
+                rvalue: m::Rvalue::Use(m::Operand::Const(m::ConstValue::Bool(false))),
+            });
+            self.emit_drop_value(m::Operand::Local(var_name), &ty);
+            self.finish_block(m::Terminator::Goto(skip_bb.clone()), skip_bb);
+        }
+        if let Some(self_struct) = self.drop_self_struct.clone() {
+            self.emit_drop_struct_fields(m::Operand::Local("self".to_string()), &self_struct);
+        }
+    }
+
+    fn extract_place_chain(
+        &self,
+        expr: &a::Expr,
+    ) -> Result<(String, Vec<String>, m::MirType), LowerError> {
+        let mut fields = Vec::new();
+        let mut cur = expr;
+        while let a::ExprKind::Field { receiver, field } = &cur.kind {
+            fields.push(field.name.clone());
+            cur = receiver;
+        }
+        fields.reverse();
+        let root_raw = match &cur.kind {
+            a::ExprKind::Path { segments, .. } if segments.len() == 1 => &segments[0].name,
+            _ => {
+                return Err(LowerError {
+                    message: "`yield inout` requires a local or field place expression".to_string(),
+                });
+            }
+        };
+        let root = self.resolve_var_name(root_raw);
+        let mut ty = self
+            .var_types
+            .get(&root)
+            .cloned()
+            .unwrap_or(m::MirType::I64);
+        for f in &fields {
+            if let m::MirType::FrozenStruct(sname) = &ty {
+                ty = self
+                    .struct_fields
+                    .get(sname)
+                    .and_then(|fs| fs.iter().find(|(n, _)| n == f))
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(m::MirType::I64);
+            }
+        }
+        Ok((root, fields, ty))
+    }
+
+    fn lower_addr_of_place(
+        &mut self,
+        expr: &a::Expr,
+    ) -> Result<(m::Operand, m::MirType), LowerError> {
+        if let a::ExprKind::Index { receiver, index } = &expr.kind {
+            let (root, fields, arr_ty) = self.extract_place_chain(receiver)?;
+            let elem_ty = match arr_ty {
+                m::MirType::Array { elem, .. } => *elem,
+                other => other,
+            };
+            let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+            let ptr_ty = m::MirType::MutPtr(Box::new(elem_ty));
+            let dst = self.fresh_tmp(ptr_ty.clone());
+            self.cur_stmts.push(m::Statement::Assign {
+                dst: dst.clone(),
+                rvalue: m::Rvalue::AddrOfIndex {
+                    root,
+                    fields,
+                    index: idx_op,
+                },
+            });
+            return Ok((m::Operand::Local(dst), ptr_ty));
+        }
+        let (root, fields, place_ty) = self.extract_place_chain(expr)?;
+        let ptr_ty = m::MirType::MutPtr(Box::new(place_ty));
+        let dst = self.fresh_tmp(ptr_ty.clone());
+        self.cur_stmts.push(m::Statement::Assign {
+            dst: dst.clone(),
+            rvalue: m::Rvalue::AddrOfPlace { root, fields },
+        });
+        Ok((m::Operand::Local(dst), ptr_ty))
     }
 
     fn resolve_var_name(&self, name: &str) -> String {
@@ -797,11 +1017,15 @@ impl<'a> FnLowerer<'a> {
                 };
                 let (op, inferred_ty) = self.lower_expr(value, hint.as_ref())?;
                 let final_ty = hint.unwrap_or(inferred_ty);
-                let dst = self.declare_local(&name, final_ty);
+                if self.type_needs_drop(&final_ty) {
+                    self.mark_expr_moved(value);
+                }
+                let dst = self.declare_local(&name, final_ty.clone());
                 self.cur_stmts.push(m::Statement::Assign {
-                    dst,
+                    dst: dst.clone(),
                     rvalue: m::Rvalue::Use(op),
                 });
+                self.register_drop_local(&dst, &final_ty);
             }
             a::StmtKind::Var { name, ty, value } => {
                 let hint = match ty {
@@ -812,15 +1036,20 @@ impl<'a> FnLowerer<'a> {
                     && bname.name == "zeroed"
                     && let Some(final_ty) = hint
                 {
-                    let _ = self.declare_local(&name.name, final_ty);
+                    let dst = self.declare_local(&name.name, final_ty.clone());
+                    self.register_drop_local(&dst, &final_ty);
                 } else {
                     let (op, inferred_ty) = self.lower_expr(value, hint.as_ref())?;
                     let final_ty = hint.unwrap_or(inferred_ty);
-                    let dst = self.declare_local(&name.name, final_ty);
+                    if self.type_needs_drop(&final_ty) {
+                        self.mark_expr_moved(value);
+                    }
+                    let dst = self.declare_local(&name.name, final_ty.clone());
                     self.cur_stmts.push(m::Statement::Assign {
-                        dst,
+                        dst: dst.clone(),
                         rvalue: m::Rvalue::Use(op),
                     });
+                    self.register_drop_local(&dst, &final_ty);
                 }
             }
             a::StmtKind::Expr { expr, .. } => match &expr.kind {
@@ -848,8 +1077,15 @@ impl<'a> FnLowerer<'a> {
                     let dead = self.fresh_bb("after_continue");
                     self.finish_block(m::Terminator::Goto(continue_bb), dead);
                 }
-                a::ExprKind::Yield { value, .. } => {
-                    self.emit_return_expr(value)?;
+                a::ExprKind::Yield { is_inout, value } => {
+                    if *is_inout {
+                        let (ptr_op, _) = self.lower_addr_of_place(value)?;
+                        self.emit_scheduled_drops(None);
+                        let dead = self.fresh_bb("after_yield");
+                        self.finish_block(m::Terminator::Return(Some(ptr_op)), dead);
+                    } else {
+                        self.emit_return_expr(value)?;
+                    }
                 }
                 a::ExprKind::Fail { error } => {
                     self.emit_fail(error)?;
@@ -1035,6 +1271,9 @@ impl<'a> FnLowerer<'a> {
                     for (idx, arg) in args.iter().enumerate() {
                         let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
                         margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                        if arg.mode == a::ArgMode::Sink {
+                            self.mark_expr_moved(&arg.expr);
+                        }
                     }
                     let target = self.call_target_for(callee_name);
                     self.cur_stmts.push(m::Statement::CallVoid {
@@ -1059,6 +1298,9 @@ impl<'a> FnLowerer<'a> {
                         for (idx, arg) in args.iter().enumerate() {
                             let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
                             margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                            if arg.mode == a::ArgMode::Sink {
+                                self.mark_expr_moved(&arg.expr);
+                            }
                         }
                         self.cur_stmts.push(m::Statement::DynCallVoid {
                             receiver: recv_op,
@@ -1118,7 +1360,31 @@ impl<'a> FnLowerer<'a> {
                         lhs: m::Operand::Local(name.clone()),
                         rhs: rhs_op,
                     },
-                    _ => m::Rvalue::Use(rhs_op),
+                    a::AssignOp::BitAndAssign => m::Rvalue::Binary {
+                        op: m::BinOp::BitAnd,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::BitOrAssign => m::Rvalue::Binary {
+                        op: m::BinOp::BitOr,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::BitXorAssign => m::Rvalue::Binary {
+                        op: m::BinOp::BitXor,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::ShlAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Shl,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::ShrAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Shr,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
                 };
                 let dst = self.declare_local(&name, ty);
                 self.cur_stmts.push(m::Statement::Assign {
@@ -1203,7 +1469,13 @@ impl<'a> FnLowerer<'a> {
                             a::AssignOp::SubAssign => m::BinOp::Sub,
                             a::AssignOp::MulAssign => m::BinOp::Mul,
                             a::AssignOp::DivAssign => m::BinOp::Div,
-                            _ => m::BinOp::Add,
+                            a::AssignOp::RemAssign => m::BinOp::Rem,
+                            a::AssignOp::BitAndAssign => m::BinOp::BitAnd,
+                            a::AssignOp::BitOrAssign => m::BinOp::BitOr,
+                            a::AssignOp::BitXorAssign => m::BinOp::BitXor,
+                            a::AssignOp::ShlAssign => m::BinOp::Shl,
+                            a::AssignOp::ShrAssign => m::BinOp::Shr,
+                            a::AssignOp::Assign => m::BinOp::Add,
                         };
                         let res_tmp = self.fresh_tmp(ety);
                         self.cur_stmts.push(m::Statement::Assign {
@@ -1251,7 +1523,12 @@ impl<'a> FnLowerer<'a> {
                             a::AssignOp::MulAssign => m::BinOp::Mul,
                             a::AssignOp::DivAssign => m::BinOp::Div,
                             a::AssignOp::RemAssign => m::BinOp::Rem,
-                            _ => m::BinOp::Add,
+                            a::AssignOp::BitAndAssign => m::BinOp::BitAnd,
+                            a::AssignOp::BitOrAssign => m::BinOp::BitOr,
+                            a::AssignOp::BitXorAssign => m::BinOp::BitXor,
+                            a::AssignOp::ShlAssign => m::BinOp::Shl,
+                            a::AssignOp::ShrAssign => m::BinOp::Shr,
+                            a::AssignOp::Assign => m::BinOp::Add,
                         };
                         let res_tmp = self.fresh_tmp(ety);
                         self.cur_stmts.push(m::Statement::Assign {
@@ -1275,6 +1552,84 @@ impl<'a> FnLowerer<'a> {
                         message: "unsupported indexed assignment target in M1 MIR".to_string(),
                     })
                 }
+            }
+            a::ExprKind::Call { callee, args } => {
+                let callee_name = match &callee.kind {
+                    a::ExprKind::Path { segments, .. } => {
+                        segments.last().map(|s| s.name.clone()).unwrap_or_default()
+                    }
+                    _ => {
+                        return Err(LowerError {
+                            message: "indirect call assignment target not supported in M1 MIR"
+                                .to_string(),
+                        });
+                    }
+                };
+                let param_hints = self.fn_param_types.get(&callee_name).cloned();
+                let mut margs = Vec::with_capacity(args.len());
+                for (idx, arg) in args.iter().enumerate() {
+                    let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
+                    margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                    if arg.mode == a::ArgMode::Sink {
+                        self.mark_expr_moved(&arg.expr);
+                    }
+                }
+                let call_ret_ty = self
+                    .fn_sigs
+                    .get(&callee_name)
+                    .cloned()
+                    .unwrap_or_else(|| m::MirType::MutPtr(Box::new(m::MirType::I64)));
+                let elem_ty = match &call_ret_ty {
+                    m::MirType::MutPtr(inner) => (**inner).clone(),
+                    other => other.clone(),
+                };
+                let ptr_tmp = self.fresh_tmp(call_ret_ty);
+                let target_fn = self.call_target_for(callee_name);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: ptr_tmp.clone(),
+                    rvalue: m::Rvalue::Call {
+                        target: target_fn,
+                        args: margs,
+                    },
+                });
+                let (rhs_op, _) = self.lower_expr(value, Some(&elem_ty))?;
+                let final_val = if op == a::AssignOp::Assign {
+                    rhs_op
+                } else {
+                    let cur_tmp = self.fresh_tmp(elem_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: cur_tmp.clone(),
+                        rvalue: m::Rvalue::DerefPtr(m::Operand::Local(ptr_tmp.clone())),
+                    });
+                    let mop = match op {
+                        a::AssignOp::AddAssign => m::BinOp::Add,
+                        a::AssignOp::SubAssign => m::BinOp::Sub,
+                        a::AssignOp::MulAssign => m::BinOp::Mul,
+                        a::AssignOp::DivAssign => m::BinOp::Div,
+                        a::AssignOp::RemAssign => m::BinOp::Rem,
+                        a::AssignOp::BitAndAssign => m::BinOp::BitAnd,
+                        a::AssignOp::BitOrAssign => m::BinOp::BitOr,
+                        a::AssignOp::BitXorAssign => m::BinOp::BitXor,
+                        a::AssignOp::ShlAssign => m::BinOp::Shl,
+                        a::AssignOp::ShrAssign => m::BinOp::Shr,
+                        a::AssignOp::Assign => m::BinOp::Add,
+                    };
+                    let res_tmp = self.fresh_tmp(elem_ty);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: res_tmp.clone(),
+                        rvalue: m::Rvalue::Binary {
+                            op: mop,
+                            lhs: m::Operand::Local(cur_tmp),
+                            rhs: rhs_op,
+                        },
+                    });
+                    m::Operand::Local(res_tmp)
+                };
+                self.cur_stmts.push(m::Statement::PtrStore {
+                    ptr: m::Operand::Local(ptr_tmp),
+                    value: final_val,
+                });
+                Ok(())
             }
             _ => Err(LowerError {
                 message: "unsupported assignment target in M1 MIR".to_string(),
@@ -1477,11 +1832,11 @@ impl<'a> FnLowerer<'a> {
                     a::BinaryOp::Ge => m::BinOp::Ge,
                     a::BinaryOp::And => m::BinOp::And,
                     a::BinaryOp::Or => m::BinOp::Or,
-                    other => {
-                        return Err(LowerError {
-                            message: format!("binary op `{other:?}` not yet supported in M1 MIR"),
-                        });
-                    }
+                    a::BinaryOp::BitAnd => m::BinOp::BitAnd,
+                    a::BinaryOp::BitOr => m::BinOp::BitOr,
+                    a::BinaryOp::BitXor => m::BinOp::BitXor,
+                    a::BinaryOp::Shl => m::BinOp::Shl,
+                    a::BinaryOp::Shr => m::BinOp::Shr,
                 };
                 let res_ty = if is_cmp || matches!(op, a::BinaryOp::And | a::BinaryOp::Or) {
                     m::MirType::Bool
@@ -1546,8 +1901,19 @@ impl<'a> FnLowerer<'a> {
                         .and_then(|fs| fs.iter().find(|(n, _)| n == &fi.name.name))
                         .map(|(_, t)| t.clone());
                     let val_op = match &fi.value {
-                        Some(v) => self.lower_expr(v, fhint.as_ref())?.0,
-                        None => m::Operand::Local(self.resolve_var_name(&fi.name.name)),
+                        Some(v) => {
+                            let op = self.lower_expr(v, fhint.as_ref())?.0;
+                            if fhint.as_ref().is_some_and(|t| self.type_needs_drop(t)) {
+                                self.mark_expr_moved(v);
+                            }
+                            op
+                        }
+                        None => {
+                            if fhint.as_ref().is_some_and(|t| self.type_needs_drop(t)) {
+                                self.mark_local_moved(&fi.name.name);
+                            }
+                            m::Operand::Local(self.resolve_var_name(&fi.name.name))
+                        }
                     };
                     mfields.push((fi.name.name.clone(), val_op));
                 }
@@ -1729,6 +2095,9 @@ impl<'a> FnLowerer<'a> {
                 for (idx, arg) in args.iter().enumerate() {
                     let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
                     margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                    if arg.mode == a::ArgMode::Sink {
+                        self.mark_expr_moved(&arg.expr);
+                    }
                 }
                 let ret_ty = self
                     .fn_sigs
@@ -1744,6 +2113,14 @@ impl<'a> FnLowerer<'a> {
                         args: margs,
                     },
                 });
+                if let m::MirType::MutPtr(inner) = ret_ty {
+                    let val_tmp = self.fresh_tmp((*inner).clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: val_tmp.clone(),
+                        rvalue: m::Rvalue::DerefPtr(m::Operand::Local(dst)),
+                    });
+                    return Ok((m::Operand::Local(val_tmp), *inner));
+                }
                 Ok((m::Operand::Local(dst), ret_ty))
             }
             a::ExprKind::MethodCall {
@@ -1789,6 +2166,9 @@ impl<'a> FnLowerer<'a> {
                     for (idx, arg) in args.iter().enumerate() {
                         let phint = mdef.params.get(idx);
                         margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                        if arg.mode == a::ArgMode::Sink {
+                            self.mark_expr_moved(&arg.expr);
+                        }
                     }
                     if mdef.ret_ty == m::MirType::Unit {
                         self.cur_stmts.push(m::Statement::DynCallVoid {
@@ -1869,6 +2249,7 @@ impl<'a> FnLowerer<'a> {
                         value: m::Operand::Local(err_val),
                     },
                 });
+                self.emit_scheduled_drops(None);
                 self.finish_block(
                     m::Terminator::Return(Some(m::Operand::Local(ret_err))),
                     ok_bb,
@@ -2118,6 +2499,8 @@ fn lower_fn(
     linkage: m::Linkage,
     export_c: bool,
     witness_self_struct: Option<&str>,
+    is_drop_impl: bool,
+    ret_ty_override: Option<m::MirType>,
     catalog: &TypeCatalog,
     struct_fields: &HashMap<String, Vec<(String, m::MirType)>>,
     enum_defs: &HashMap<String, m::MirEnumDef>,
@@ -2129,6 +2512,8 @@ fn lower_fn(
     report: &CheckReport,
 ) -> Result<m::MirFunction, LowerError> {
     let mut params = Vec::new();
+    let mut sink_drop_params: Vec<(String, m::MirType)> = Vec::new();
+    let mut drop_self_struct: Option<String> = None;
     for (idx, p) in f.params.iter().enumerate() {
         if witness_self_struct.is_some() && idx == 0 && p.name.name == "self" {
             // Witness vtable methods always receive erased `void *self`.
@@ -2137,13 +2522,25 @@ fn lower_fn(
         }
         let mty = lower_mir_type(&p.ty, catalog)?;
         let is_resilient = matches!(mty, m::MirType::ResilientHandle(_));
+        if p.mode == a::ParamMode::Sink {
+            if is_drop_impl && p.name.name == "self" {
+                if let m::MirType::FrozenStruct(sname) = &mty {
+                    drop_self_struct = Some(sname.clone());
+                }
+            } else {
+                sink_drop_params.push((p.name.name.clone(), mty.clone()));
+            }
+        }
         params.push(if p.mode == a::ParamMode::Inout && !is_resilient {
             m::MirParam::inout(p.name.name.clone(), mty)
         } else {
             m::MirParam::new(p.name.name.clone(), mty)
         });
     }
-    let ret_ty = lower_fn_ret_mir_type(f, catalog, linkage == m::Linkage::EntryMain)?;
+    let ret_ty = match ret_ty_override {
+        Some(ty) => ty,
+        None => lower_fn_ret_mir_type(f, catalog, linkage == m::Linkage::EntryMain)?,
+    };
 
     let mut lowerer = FnLowerer::new(
         &params,
@@ -2157,12 +2554,11 @@ fn lower_fn(
         fn_sigs,
         fn_param_types,
         extern_c_fns,
-        report
-            .drop_schedule
-            .get(&f.name.name)
-            .cloned()
-            .unwrap_or_default(),
     );
+    lowerer.drop_self_struct = drop_self_struct;
+    for (pname, pty) in &sink_drop_params {
+        lowerer.register_drop_local(pname, pty);
+    }
 
     // Lower `where` clauses: omit runtime trap when `fermix-check` statically proved the contract!
     // `where static requires` is guaranteed statically proven by `E3007` and emits zero trap.
@@ -2193,7 +2589,12 @@ fn lower_fn(
     lowerer.lower_block(body)?;
 
     // Ensure the trailing block emits deterministic LIFO drops and terminates cleanly.
-    if ret_ty == m::MirType::Unit || (linkage == m::Linkage::EntryMain && ret_ty == m::MirType::I32)
+    let trailing_dead = lowerer.cur_label.starts_with("after_ret")
+        || lowerer.cur_label.starts_with("after_fail")
+        || lowerer.cur_label.starts_with("after_yield");
+    if !trailing_dead
+        && (ret_ty == m::MirType::Unit
+            || (linkage == m::Linkage::EntryMain && ret_ty == m::MirType::I32))
     {
         lowerer.emit_scheduled_drops(None);
     }

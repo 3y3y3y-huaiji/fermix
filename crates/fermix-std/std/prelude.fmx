@@ -176,6 +176,7 @@ pub extern "C" fn fermix_os_init_args(argc: i32, let argv: *const *const i8) -> 
 pub extern "C" fn fermix_os_argc() -> i64 using (IO);
 pub extern "C" fn fermix_os_argv(idx: i64) -> *const i8 using (IO);
 pub extern "C" fn fermix_os_exec(let cmd: *const i8) -> i32 using (IO);
+pub extern "C" fn fermix_os_getenv(name: str) -> str;
 
 // =========================================================================
 // Integer-Handle Byte-String Pool & Handle File I/O

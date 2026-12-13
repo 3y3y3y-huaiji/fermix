@@ -2215,6 +2215,38 @@ impl<'a> Checker<'a> {
                         };
                         ExprResult::with_interval(lr.ty, interval)
                     }
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                        if !lr.ty.is_int() || !types_compatible(&lr.ty, &rr.ty) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E1006TypeMismatch,
+                                    span.clone(),
+                                    format!(
+                                        "bitwise operator requires matching integer operands, found `{}` and `{}`",
+                                        lr.ty, rr.ty
+                                    ),
+                                    "Bitwise `&`, `|`, and `^` require matching integer operands.",
+                                ),
+                            );
+                            return ExprResult::new(lr.ty);
+                        }
+                        ExprResult::new(lr.ty)
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        if !lr.ty.is_int() || !rr.ty.is_int() {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E1006TypeMismatch,
+                                span.clone(),
+                                format!(
+                                    "shift operator requires integer operands, found `{}` and `{}`",
+                                    lr.ty, rr.ty
+                                ),
+                                "Shift `<<` and `>>` require integer operands.",
+                            ));
+                            return ExprResult::new(lr.ty);
+                        }
+                        ExprResult::new(lr.ty)
+                    }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         if !types_compatible(&lr.ty, &rr.ty) {
                             self.diagnostics.push(

@@ -255,6 +255,8 @@ fn test_2_export_c23_header_compile_and_run_c23_and_cpp23_clients() {
     let sym_copy = &vwt.init_with_copy_symbol;
     let sym_assign = &vwt.assign_with_copy_symbol;
     let sym_destroy = &vwt.destroy_symbol;
+    let sym_init_take = &vwt.init_with_take_symbol;
+    let sym_assign_take = &vwt.assign_with_take_symbol;
     let sym_get_id = &vwt.public_fields[0].getter_symbol;
     let sym_set_id = &vwt.public_fields[0].setter_symbol;
     let sym_get_bal = &vwt.public_fields[1].getter_symbol;
@@ -296,23 +298,41 @@ void {sym_destroy}(Account* ptr) {{
     ptr->internal_salt = 0;
 }}
 
+void {sym_init_take}(Account* dst, Account* src) {{
+    *dst = *src;
+    src->internal_salt = 0;
+}}
+
+void {sym_assign_take}(Account* dst, Account* src) {{
+    if (dst == src) {{
+        return;
+    }}
+    {sym_destroy}(dst);
+    *dst = *src;
+    src->internal_salt = 0;
+}}
+
 static void vwt_init_trampoline(void* dst) {{ {sym_init}((Account*)dst); }}
 static void vwt_copy_trampoline(void* dst, const void* src) {{ {sym_copy}((Account*)dst, (const Account*)src); }}
 static void vwt_assign_trampoline(void* dst, const void* src) {{ {sym_assign}((Account*)dst, (const Account*)src); }}
 static void vwt_destroy_trampoline(void* ptr) {{ {sym_destroy}((Account*)ptr); }}
+static void vwt_init_take_trampoline(void* dst, void* src) {{ {sym_init_take}((Account*)dst, (Account*)src); }}
+static void vwt_assign_take_trampoline(void* dst, void* src) {{ {sym_assign_take}((Account*)dst, (Account*)src); }}
 
-static const fermix_vwt_t ACCOUNT_VWT = {{
+static const FermixValueWitnessTable ACCOUNT_VWT = {{
     .magic = FERMIX_VWT_MAGIC,
     .abi_major = 1,
-    .abi_minor = 0,
+    .abi_minor = 1,
     .size = sizeof(struct Account),
     .stride = sizeof(struct Account),
     .align = alignof(struct Account),
-    .flags = 3U,
+    .flags = 11U,
     .init_default = vwt_init_trampoline,
     .init_with_copy = vwt_copy_trampoline,
     .assign_with_copy = vwt_assign_trampoline,
     .destroy = vwt_destroy_trampoline,
+    .init_with_take = vwt_init_take_trampoline,
+    .assign_with_take = vwt_assign_take_trampoline,
 }};
 
 const fermix_vwt_t* {sym_vwt}(void) {{
@@ -824,4 +844,205 @@ fn test_6_bidirectional_roundtrip_export_then_import() {
         "unexpected roundtrip fermix:\n{}",
         imported.fermix_source
     );
+}
+
+/// Test 7: Verify C23 `FermixValueWitnessTable` / `fermix_vwt_t` ABI layout matches
+/// `fermix_abi::FermixValueWitnessTable` byte-for-byte, including P2 move witnesses
+/// (`init_with_take` and `assign_with_take`), and validate zero-copy move semantics.
+#[test]
+fn test_7_vwt_move_witnesses_c23_abi_layout_and_zero_copy_semantics() {
+    use fermix_abi::FermixValueWitnessTable;
+
+    let target = TargetAbi::host();
+    let config = CHeaderConfig::new("move_test", target).with_abi_version(AbiVersion::V1_1);
+
+    let buf_def = StructDef {
+        module: "move_test".to_string(),
+        name: "Buffer".to_string(),
+        resilience: StructResilience::Resilient,
+        fields: vec![
+            FieldDef::public("len", AbiType::Primitive(PrimitiveType::U64)),
+            FieldDef::private("heap_ptr", AbiType::Ptr),
+        ],
+    };
+
+    let exported = export_c_header(&config, &[buf_def], &[]).expect("export move_test.h");
+    assert!(
+        exported
+            .header_source
+            .contains("void (*init_with_take)(void* dst, void* src);")
+    );
+    assert!(
+        exported
+            .header_source
+            .contains("void (*assign_with_take)(void* dst, void* src);")
+    );
+    assert!(
+        exported
+            .header_source
+            .contains("typedef fermix_vwt_t FermixValueWitnessTable;")
+    );
+
+    let vwt = &exported.value_witness_tables[0];
+    assert!(exported.header_source.contains(&vwt.init_with_take_symbol));
+    assert!(
+        exported
+            .header_source
+            .contains(&vwt.assign_with_take_symbol)
+    );
+
+    let rust_size = core::mem::size_of::<FermixValueWitnessTable>();
+    let rust_align = core::mem::align_of::<FermixValueWitnessTable>();
+    let off_destroy = core::mem::offset_of!(FermixValueWitnessTable, destroy);
+    let off_init_take = core::mem::offset_of!(FermixValueWitnessTable, init_with_take);
+    let off_assign_take = core::mem::offset_of!(FermixValueWitnessTable, assign_with_take);
+
+    let dir = make_temp_dir("test7_vwt_move");
+    let header_path = dir.join("move_test.h");
+    fs::write(&header_path, &exported.header_source).expect("write move_test.h");
+
+    let c_code = format!(
+        r#"
+#include "move_test.h"
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+_Static_assert(sizeof(FermixValueWitnessTable) == {rust_size}, "VWT size mismatch");
+_Static_assert(alignof(FermixValueWitnessTable) == {rust_align}, "VWT align mismatch");
+_Static_assert(offsetof(FermixValueWitnessTable, destroy) == {off_destroy}, "destroy offset mismatch");
+_Static_assert(offsetof(FermixValueWitnessTable, init_with_take) == {off_init_take}, "init_with_take offset mismatch");
+_Static_assert(offsetof(FermixValueWitnessTable, assign_with_take) == {off_assign_take}, "assign_with_take offset mismatch");
+
+struct Buffer {{
+    uint64_t len;
+    void* heap_ptr;
+}};
+
+static uint64_t g_copy_count = 0;
+static uint64_t g_destroy_count = 0;
+
+static void buf_init(void* dst) {{
+    struct Buffer* b = (struct Buffer*)dst;
+    b->len = 64;
+    b->heap_ptr = malloc(64);
+}}
+
+static void buf_copy(void* dst, const void* src) {{
+    g_copy_count += 1;
+    struct Buffer* d = (struct Buffer*)dst;
+    const struct Buffer* s = (const struct Buffer*)src;
+    d->len = s->len;
+    d->heap_ptr = malloc((size_t)s->len);
+    memcpy(d->heap_ptr, s->heap_ptr, (size_t)s->len);
+}}
+
+static void buf_destroy(void* ptr) {{
+    struct Buffer* b = (struct Buffer*)ptr;
+    free(b->heap_ptr);
+    b->heap_ptr = nullptr;
+    b->len = 0;
+    g_destroy_count += 1;
+}}
+
+static void buf_init_with_take(void* dst, void* src) {{
+    struct Buffer* d = (struct Buffer*)dst;
+    struct Buffer* s = (struct Buffer*)src;
+    *d = *s;
+    s->heap_ptr = nullptr;
+    s->len = 0;
+}}
+
+static void buf_assign_with_take(void* dst, void* src) {{
+    if (dst == src) {{
+        return;
+    }}
+    buf_destroy(dst);
+    buf_init_with_take(dst, src);
+}}
+
+static const FermixValueWitnessTable BUF_VWT = {{
+    .magic = FERMIX_VWT_MAGIC,
+    .abi_major = 1,
+    .abi_minor = 1,
+    .size = sizeof(struct Buffer),
+    .stride = sizeof(struct Buffer),
+    .align = alignof(struct Buffer),
+    .flags = 0xDU,
+    .init_default = buf_init,
+    .init_with_copy = buf_copy,
+    .assign_with_copy = buf_copy,
+    .destroy = buf_destroy,
+    .init_with_take = buf_init_with_take,
+    .assign_with_take = buf_assign_with_take,
+}};
+
+int main(void) {{
+    struct Buffer a, b, c;
+    BUF_VWT.init_default(&a);
+    void* ptr_a = a.heap_ptr;
+
+    BUF_VWT.init_with_take(&b, &a);
+    if (b.heap_ptr != ptr_a || a.heap_ptr != nullptr || g_copy_count != 0 || g_destroy_count != 0) {{
+        return 1;
+    }}
+
+    BUF_VWT.init_default(&c);
+    void* ptr_c = c.heap_ptr;
+    BUF_VWT.assign_with_take(&b, &c);
+    if (b.heap_ptr != ptr_c || c.heap_ptr != nullptr || g_copy_count != 0 || g_destroy_count != 1) {{
+        return 2;
+    }}
+
+    /* Self-move must be a no-op */
+    BUF_VWT.assign_with_take(&b, &b);
+    if (b.heap_ptr != ptr_c || g_destroy_count != 1) {{
+        return 3;
+    }}
+
+    BUF_VWT.destroy(&b);
+    if (g_copy_count != 0 || g_destroy_count != 2) {{
+        return 4;
+    }}
+
+    printf("C23_MOVE_OK:copies=%llu,destroys=%llu\n",
+           (unsigned long long)g_copy_count,
+           (unsigned long long)g_destroy_count);
+    return 0;
+}}
+"#
+    );
+
+    let c_path = dir.join("check_vwt_move.c");
+    let bin_path = dir.join("check_vwt_move");
+    fs::write(&c_path, c_code).expect("write check_vwt_move.c");
+
+    let compile = compiler_cmd(gcc_path())
+        .args(["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("compile check_vwt_move.c");
+    assert!(
+        compile.status.success(),
+        "check_vwt_move.c failed to compile:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("run check_vwt_move");
+    assert!(
+        run.status.success(),
+        "check_vwt_move exited with {:?}: {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "C23_MOVE_OK:copies=0,destroys=2"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

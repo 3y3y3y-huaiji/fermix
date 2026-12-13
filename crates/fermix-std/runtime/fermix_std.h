@@ -182,6 +182,7 @@ void fermix_os_init_args(int argc, char **argv);
 int64_t fermix_os_argc(void);
 const char *fermix_os_argv(int64_t idx);
 int32_t fermix_os_exec(const char *cmd);
+const char *fermix_os_getenv(const char *name);
 
 /* =========================================================================
  * Integer-Handle Byte-String Pool & Handle File I/O

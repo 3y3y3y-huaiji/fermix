@@ -239,7 +239,10 @@ fn emit_vwt_typedef(out: &mut String) {
         "    void (*assign_with_copy)(void* dst, const void* src);"
     );
     let _ = writeln!(out, "    void (*destroy)(void* ptr);");
+    let _ = writeln!(out, "    void (*init_with_take)(void* dst, void* src);");
+    let _ = writeln!(out, "    void (*assign_with_take)(void* dst, void* src);");
     let _ = writeln!(out, "}} fermix_vwt_t;");
+    let _ = writeln!(out, "typedef fermix_vwt_t FermixValueWitnessTable;");
     let _ = writeln!(out);
 }
 
@@ -298,6 +301,16 @@ fn emit_resilient_accessors(out: &mut String, vwt: &ValueWitnessTable) {
         vwt.assign_with_copy_symbol
     );
     let _ = writeln!(out, "void {}({name}* ptr);", vwt.destroy_symbol);
+    let _ = writeln!(
+        out,
+        "void {}({name}* dst, {name}* src);",
+        vwt.init_with_take_symbol
+    );
+    let _ = writeln!(
+        out,
+        "void {}({name}* dst, {name}* src);",
+        vwt.assign_with_take_symbol
+    );
 
     for field in &vwt.public_fields {
         let c_ty = c_type_name(&field.ty);

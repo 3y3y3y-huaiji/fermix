@@ -895,6 +895,14 @@ int32_t fermix_os_exec(const char *cmd) {
     return (int32_t)rc;
 }
 
+const char *fermix_os_getenv(const char *name) {
+    if (name == nullptr) {
+        return "";
+    }
+    const char *val = getenv(name);
+    return (val != nullptr) ? val : "";
+}
+
 /* =========================================================================
  * Integer-Handle Byte-String Pool & Handle File I/O
  * ========================================================================= */

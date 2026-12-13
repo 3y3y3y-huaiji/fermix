@@ -350,6 +350,28 @@ pub fn generate_rust_bindings(
             vwt.destroy_symbol
         );
 
+        register_symbol(
+            &mut seen_symbols,
+            &mut referenced_symbols,
+            &vwt.init_with_take_symbol,
+        )?;
+        let _ = writeln!(
+            extern_decls,
+            "        pub(super) fn {}(dst: *mut core::ffi::c_void, src: *mut core::ffi::c_void);",
+            vwt.init_with_take_symbol
+        );
+
+        register_symbol(
+            &mut seen_symbols,
+            &mut referenced_symbols,
+            &vwt.assign_with_take_symbol,
+        )?;
+        let _ = writeln!(
+            extern_decls,
+            "        pub(super) fn {}(dst: *mut core::ffi::c_void, src: *mut core::ffi::c_void);",
+            vwt.assign_with_take_symbol
+        );
+
         for field in &vwt.public_fields {
             let field_ty = rust_ffi_value_type(&field.ty, &format!("{}.{}", vwt.name, field.name))?;
             register_symbol(
@@ -538,6 +560,14 @@ fn emit_vwt_runtime_type(out: &mut String) {
         out,
         "    pub destroy: Option<unsafe extern \"C\" fn(*mut core::ffi::c_void)>,"
     );
+    let _ = writeln!(
+        out,
+        "    pub init_with_take: Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *mut core::ffi::c_void)>,"
+    );
+    let _ = writeln!(
+        out,
+        "    pub assign_with_take: Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *mut core::ffi::c_void)>,"
+    );
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 }
@@ -718,6 +748,76 @@ fn emit_resilient_struct_wrapper(
         "    fn as_raw_mut_ptr(&mut self) -> *mut core::ffi::c_void {{"
     );
     let _ = writeln!(out, "        self.ptr.as_ptr()");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(
+        out,
+        "    /// Moves `src` into newly allocated storage via the P2 `init_with_take` witness without copying."
+    );
+    let _ = writeln!(out, "    pub fn take_from(src: Self) -> Self {{");
+    let _ = writeln!(out, "        let src = core::mem::ManuallyDrop::new(src);");
+    let _ = writeln!(out, "        let vwt_ref = unsafe {{ &*src.vwt }};");
+    let _ = writeln!(
+        out,
+        "        let raw = unsafe {{ std::alloc::alloc_zeroed(src.layout) }};"
+    );
+    let _ = writeln!(
+        out,
+        "        let dst = core::ptr::NonNull::new(raw.cast::<core::ffi::c_void>()).expect(\"allocation failed taking `{name}`\");"
+    );
+    let _ = writeln!(
+        out,
+        "        if let Some(take_fn) = vwt_ref.init_with_take {{"
+    );
+    let _ = writeln!(
+        out,
+        "            unsafe {{ take_fn(dst.as_ptr(), src.ptr.as_ptr()) }};"
+    );
+    let _ = writeln!(out, "        }} else {{");
+    let _ = writeln!(
+        out,
+        "            unsafe {{ ffi::{}(dst.as_ptr(), src.ptr.as_ptr()) }};",
+        vwt.init_with_take_symbol
+    );
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(
+        out,
+        "        unsafe {{ std::alloc::dealloc(src.ptr.as_ptr().cast::<u8>(), src.layout) }};"
+    );
+    let _ = writeln!(
+        out,
+        "        Self {{ ptr: dst, vwt: src.vwt, layout: src.layout }}"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(
+        out,
+        "    /// Move-assigns `src` into `self` via the P2 `assign_with_take` witness without copying."
+    );
+    let _ = writeln!(out, "    pub fn assign_from_take(&mut self, src: Self) {{");
+    let _ = writeln!(out, "        let src = core::mem::ManuallyDrop::new(src);");
+    let _ = writeln!(out, "        let vwt_ref = unsafe {{ &*self.vwt }};");
+    let _ = writeln!(
+        out,
+        "        if let Some(assign_take_fn) = vwt_ref.assign_with_take {{"
+    );
+    let _ = writeln!(
+        out,
+        "            unsafe {{ assign_take_fn(self.ptr.as_ptr(), src.ptr.as_ptr()) }};"
+    );
+    let _ = writeln!(out, "        }} else {{");
+    let _ = writeln!(
+        out,
+        "            unsafe {{ ffi::{}(self.ptr.as_ptr(), src.ptr.as_ptr()) }};",
+        vwt.assign_with_take_symbol
+    );
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(
+        out,
+        "        unsafe {{ std::alloc::dealloc(src.ptr.as_ptr().cast::<u8>(), src.layout) }};"
+    );
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
