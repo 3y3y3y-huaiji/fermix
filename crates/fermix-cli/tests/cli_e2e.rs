@@ -365,6 +365,23 @@ fn v02_examples_check_and_emit_c_drop_schedule() {
         idx_g2 < idx_g1,
         "expected LIFO drop order (g2 before g1) in main"
     );
+
+    for ex in [
+        "examples/subscript_yield.fmx",
+        "examples/static_contracts.fmx",
+        "examples/generic_bounds.fmx",
+    ] {
+        let emit_ex = fermix_cmd()
+            .args(["build", "--emit-c", ex])
+            .output()
+            .expect("run fermix build --emit-c");
+        assert!(
+            emit_ex.status.success(),
+            "fermix build --emit-c {ex} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&emit_ex.stdout),
+            String::from_utf8_lossy(&emit_ex.stderr)
+        );
+    }
 }
 
 #[test]

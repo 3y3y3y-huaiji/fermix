@@ -723,6 +723,8 @@ impl<'a> FnLowerer<'a> {
                     a::ExprKind::For { .. }
                         | a::ExprKind::While { .. }
                         | a::ExprKind::Assign { .. }
+                        | a::ExprKind::If { .. }
+                        | a::ExprKind::Yield { .. }
                 )
             {
                 let wrapped = a::Stmt::new(
