@@ -236,10 +236,6 @@ pub enum WherePredicate {
         expr: Expr,
         span: Span,
     },
-    Expr {
-        expr: Expr,
-        span: Span,
-    },
 }
 
 /// Memory layout stability modifier for structs and enums.

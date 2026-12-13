@@ -1070,10 +1070,6 @@ fn substitute_where(w: WherePredicate, subst: &HashMap<String, TypeArg>) -> Wher
             expr: substitute_expr(expr, subst),
             span,
         },
-        WherePredicate::Expr { expr, span } => WherePredicate::Expr {
-            expr: substitute_expr(expr, subst),
-            span,
-        },
     }
 }
 

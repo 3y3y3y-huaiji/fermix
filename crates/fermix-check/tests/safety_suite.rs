@@ -9334,3 +9334,99 @@ fn diagnostics_display_exact_primitive_integer_widths() {
         assert_eq!(ty.to_string(), expected);
     }
 }
+
+#[test]
+fn s2_multi_capability_raw_block_checks_all_listed_capabilities() {
+    // 1. Passing: `raw(Mem, Asm)` with `using(Mem, Asm)`
+    let ok_mod = Module {
+        name: "s2_raw_multi_ok".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "kernel_ok".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Mem, Capability::Asm],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![Stmt::RawBlock {
+                caps: vec!["Mem".into(), "Asm".into()],
+                body: vec![],
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let ok_report = check_module(&ok_mod);
+    assert!(
+        ok_report.is_ok(),
+        "raw(Mem, Asm) with using(Mem, Asm) should pass, got: {:?}",
+        ok_report.diagnostics
+    );
+
+    // 2. Failing: `raw(Mem, Asm)` with only `using(Mem)` -> E2007 for Asm
+    let partial_mod = Module {
+        name: "s2_raw_multi_partial".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "kernel_missing_asm".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Mem],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![Stmt::RawBlock {
+                caps: vec!["Mem".into(), "Asm".into()],
+                body: vec![],
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let partial_report = check_module(&partial_mod);
+    let e2007s: Vec<_> = partial_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E2007MissingRawCapability)
+        .collect();
+    assert_eq!(
+        e2007s.len(),
+        1,
+        "expected 1 E2007 for missing Asm, got: {:?}",
+        partial_report.diagnostics
+    );
+    assert!(e2007s[0].message.contains("Asm"));
+
+    // 3. Failing: `raw(Mem, Asm)` with no `using` -> 2 E2007 diagnostics (Mem and Asm)
+    let none_mod = Module {
+        name: "s2_raw_multi_none".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "kernel_missing_both".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![Stmt::RawBlock {
+                caps: vec!["Mem".into(), "Asm".into()],
+                body: vec![],
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let none_report = check_module(&none_mod);
+    let both_e2007s: Vec<_> = none_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E2007MissingRawCapability)
+        .collect();
+    assert_eq!(
+        both_e2007s.len(),
+        2,
+        "expected 2 E2007 for missing Mem and Asm, got: {:?}",
+        none_report.diagnostics
+    );
+    assert!(both_e2007s.iter().any(|d| d.message.contains("Mem")));
+    assert!(both_e2007s.iter().any(|d| d.message.contains("Asm")));
+}

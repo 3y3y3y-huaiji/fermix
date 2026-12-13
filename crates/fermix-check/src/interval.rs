@@ -81,51 +81,73 @@ impl Interval {
         Self { min, max }
     }
 
+    /// Sound `-fwrapv` 64-bit two's-complement addition (`[i64::MIN, i64::MAX]`).
+    ///
+    /// Widens conservatively to `Interval::top()` if either operand is unbounded or
+    /// any endpoint sum overflows `[i64::MIN, i64::MAX]`.
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Self) -> Self {
-        let min = match (self.min, other.min) {
-            (Some(a), Some(b)) => Some(a.saturating_add(b)),
-            _ => None,
-        };
-        let max = match (self.max, other.max) {
-            (Some(a), Some(b)) => Some(a.saturating_add(b)),
-            _ => None,
-        };
-        Self { min, max }
-    }
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn sub(self, other: Self) -> Self {
-        let min = match (self.min, other.max) {
-            (Some(a), Some(b)) => Some(a.saturating_sub(b)),
-            _ => None,
-        };
-        let max = match (self.max, other.min) {
-            (Some(a), Some(b)) => Some(a.saturating_sub(b)),
-            _ => None,
-        };
-        Self { min, max }
-    }
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn neg(self) -> Self {
-        Self {
-            min: self.max.map(|v| v.saturating_neg()),
-            max: self.min.map(|v| v.saturating_neg()),
+        match (self.min, self.max, other.min, other.max) {
+            (Some(a), Some(b), Some(c), Some(d)) => match (a.checked_add(c), b.checked_add(d)) {
+                (Some(lo), Some(hi)) if in_i64_range(lo) && in_i64_range(hi) => Self::range(lo, hi),
+                _ => Self::top(),
+            },
+            _ => Self::top(),
         }
     }
 
+    /// Sound `-fwrapv` 64-bit two's-complement subtraction (`[i64::MIN, i64::MAX]`).
+    ///
+    /// Widens conservatively to `Interval::top()` if either operand is unbounded or
+    /// any endpoint difference overflows `[i64::MIN, i64::MAX]`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn sub(self, other: Self) -> Self {
+        match (self.min, self.max, other.min, other.max) {
+            (Some(a), Some(b), Some(c), Some(d)) => match (a.checked_sub(d), b.checked_sub(c)) {
+                (Some(lo), Some(hi)) if in_i64_range(lo) && in_i64_range(hi) => Self::range(lo, hi),
+                _ => Self::top(),
+            },
+            _ => Self::top(),
+        }
+    }
+
+    /// Sound `-fwrapv` 64-bit two's-complement negation (`[i64::MIN, i64::MAX]`).
+    ///
+    /// Widens conservatively to `Interval::top()` if unbounded or if `-i64::MIN`
+    /// overflows `i64::MAX`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn neg(self) -> Self {
+        match (self.min, self.max) {
+            (Some(a), Some(b)) => match (b.checked_neg(), a.checked_neg()) {
+                (Some(lo), Some(hi)) if in_i64_range(lo) && in_i64_range(hi) => Self::range(lo, hi),
+                _ => Self::top(),
+            },
+            _ => Self::top(),
+        }
+    }
+
+    /// Sound `-fwrapv` 64-bit two's-complement multiplication (`[i64::MIN, i64::MAX]`).
+    ///
+    /// Widens conservatively to `Interval::top()` if either operand is unbounded or
+    /// any corner product overflows `[i64::MIN, i64::MAX]`.
     #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: Self) -> Self {
         match (self.min, self.max, other.min, other.max) {
             (Some(a), Some(b), Some(c), Some(d)) => {
-                let p1 = a.saturating_mul(c);
-                let p2 = a.saturating_mul(d);
-                let p3 = b.saturating_mul(c);
-                let p4 = b.saturating_mul(d);
-                Self {
-                    min: Some(p1.min(p2).min(p3).min(p4)),
-                    max: Some(p1.max(p2).max(p3).max(p4)),
+                let (Some(p1), Some(p2), Some(p3), Some(p4)) = (
+                    a.checked_mul(c),
+                    a.checked_mul(d),
+                    b.checked_mul(c),
+                    b.checked_mul(d),
+                ) else {
+                    return Self::top();
+                };
+                let lo = p1.min(p2).min(p3).min(p4);
+                let hi = p1.max(p2).max(p3).max(p4);
+                if in_i64_range(lo) && in_i64_range(hi) {
+                    Self::range(lo, hi)
+                } else {
+                    Self::top()
                 }
             }
             _ => Self::top(),
@@ -245,6 +267,14 @@ impl Interval {
     pub fn shr(self, other: Self) -> Self {
         self.shr_bounded(other, 63)
     }
+}
+
+const I64_MIN: i128 = i64::MIN as i128;
+const I64_MAX: i128 = i64::MAX as i128;
+
+#[inline]
+const fn in_i64_range(v: i128) -> bool {
+    v >= I64_MIN && v <= I64_MAX
 }
 
 /// Returns the smallest `(2^k - 1) >= v` for non-negative `v` (or `0` when `v <= 0`).
@@ -748,6 +778,98 @@ mod tests {
         assert_eq!(
             Interval::range(0, 255).shr_bounded(Interval::constant(32), 32),
             Interval::top()
+        );
+    }
+
+    #[test]
+    fn fwrapv_overflow_widens_add_sub_neg_mul_to_top() {
+        let i64_min = i64::MIN as i128;
+        let i64_max = i64::MAX as i128;
+
+        // #34 G3 witness: [1, I64_MAX] + [1, 1] wraps to I64_MIN < 0 under -fwrapv,
+        // so it must widen to Top instead of falsely proving > 0.
+        let pos_to_max = Interval::range(1, i64_max);
+        assert_eq!(pos_to_max.add(Interval::constant(1)), Interval::top());
+
+        let mut env = AbstractEnv::new();
+        env.set_interval("x", pos_to_max);
+        let pred = Predicate::Cmp {
+            op: CmpOp::Gt,
+            lhs: ContractTerm::Add(
+                Box::new(ContractTerm::Var("x".into())),
+                Box::new(ContractTerm::Int(1)),
+            ),
+            rhs: ContractTerm::Int(0),
+        };
+        let (verdict, _) = env.eval_predicate(&pred);
+        assert_eq!(verdict, ContractVerdict::RuntimeTrapRequired);
+
+        // Negation of I64_MIN overflows I64_MAX and wraps to I64_MIN.
+        assert_eq!(Interval::constant(i64_min).neg(), Interval::top());
+        assert_eq!(Interval::range(i64_min, 0).neg(), Interval::top());
+
+        // Subtraction underflowing I64_MIN or overflowing I64_MAX widens to Top.
+        assert_eq!(
+            Interval::constant(i64_min).sub(Interval::constant(1)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::range(0, i64_max).sub(Interval::constant(-1)),
+            Interval::top()
+        );
+
+        // Overflowing multiplication widens to Top.
+        assert_eq!(
+            Interval::constant(i64_max).mul(Interval::constant(2)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::constant(i64_min).mul(Interval::constant(-1)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::range(1_000_000_000_000, 1_000_000_000_000)
+                .mul(Interval::range(1_000_000_000_000, 1_000_000_000_000)),
+            Interval::top()
+        );
+
+        // Half-bounded intervals cannot guarantee wrap-free arithmetic.
+        assert_eq!(
+            Interval::non_negative().add(Interval::constant(1)),
+            Interval::top()
+        );
+        assert_eq!(
+            Interval::non_negative().sub(Interval::constant(1)),
+            Interval::top()
+        );
+        assert_eq!(Interval::non_negative().neg(), Interval::top());
+    }
+
+    #[test]
+    fn fwrapv_non_overflowing_intervals_remain_tight() {
+        let i64_min = i64::MIN as i128;
+        let i64_max = i64::MAX as i128;
+
+        assert_eq!(
+            Interval::range(1, 10).add(Interval::range(2, 3)),
+            Interval::range(3, 13)
+        );
+        assert_eq!(
+            Interval::range(0, i64_max - 1).add(Interval::constant(1)),
+            Interval::range(1, i64_max)
+        );
+        assert_eq!(
+            Interval::range(i64_min + 1, 0).sub(Interval::constant(1)),
+            Interval::range(i64_min, -1)
+        );
+        assert_eq!(Interval::range(-10, 5).neg(), Interval::range(-5, 10));
+        assert_eq!(
+            Interval::range(-i64_max, i64_max).neg(),
+            Interval::range(-i64_max, i64_max)
+        );
+        assert_eq!(
+            Interval::range(-3, 4).mul(Interval::range(-2, 5)),
+            Interval::range(-15, 20)
         );
     }
 }

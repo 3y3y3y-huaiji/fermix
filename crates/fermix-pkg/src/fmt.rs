@@ -127,7 +127,7 @@ impl AstFormatInfo {
                 | WherePredicate::Invariant { expr, .. } => {
                     self.where_expr_spans.push((expr.span.start, expr.span.end));
                 }
-                WherePredicate::TypeBound { .. } | WherePredicate::Expr { .. } => {}
+                WherePredicate::TypeBound { .. } => {}
             }
         }
     }

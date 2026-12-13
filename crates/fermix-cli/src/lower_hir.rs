@@ -2244,7 +2244,7 @@ impl<'a> HirCtx<'a> {
                     span,
                 }
             }
-            a::ExprKind::Block(blk) | a::ExprKind::Raw { body: blk, .. } => {
+            a::ExprKind::Block(blk) => {
                 if blk.stmts.is_empty() {
                     if let Some(tail) = &blk.tail {
                         self.lower_expr(tail, hint)
@@ -2264,6 +2264,26 @@ impl<'a> HirCtx<'a> {
                         .as_ref()
                         .map(|t| Box::new(self.lower_expr(t, hint)));
                     h::Expr::Block { stmts, tail, span }
+                }
+            }
+            a::ExprKind::Raw { caps, body } => {
+                let mut raw_stmts = Vec::new();
+                for s in &body.stmts {
+                    self.lower_stmt(s, &mut raw_stmts);
+                }
+                let tail = body
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(self.lower_expr(t, hint)));
+                let raw_stmt = h::Stmt::RawBlock {
+                    caps: caps.iter().map(|c| c.name.clone()).collect(),
+                    body: raw_stmts,
+                    span: span.clone(),
+                };
+                h::Expr::Block {
+                    stmts: vec![raw_stmt],
+                    tail,
+                    span,
                 }
             }
             a::ExprKind::If {
@@ -2508,8 +2528,7 @@ fn lower_where_predicate(source: &SourceFile, wp: &a::WherePredicate) -> Option<
         | a::WherePredicate::StaticRequires { expr, span }
         | a::WherePredicate::Ensures { expr, span }
         | a::WherePredicate::StaticEnsures { expr, span }
-        | a::WherePredicate::Invariant { expr, span }
-        | a::WherePredicate::Expr { expr, span } => (expr, *span),
+        | a::WherePredicate::Invariant { expr, span } => (expr, *span),
         a::WherePredicate::TypeBound { .. } => return None,
     };
     let predicate = lower_predicate(expr)?;

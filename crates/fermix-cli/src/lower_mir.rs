@@ -3669,9 +3669,7 @@ fn lower_fn(
     // `where static requires` is guaranteed statically proven by `E3007` and emits zero trap.
     for wp in &f.where_clause {
         let cond_and_span = match wp {
-            a::WherePredicate::Requires { expr, span } | a::WherePredicate::Expr { expr, span } => {
-                Some((expr, *span))
-            }
+            a::WherePredicate::Requires { expr, span } => Some((expr, *span)),
             a::WherePredicate::StaticRequires { .. }
             | a::WherePredicate::StaticEnsures { .. }
             | a::WherePredicate::Ensures { .. }
