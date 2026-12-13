@@ -1172,7 +1172,7 @@ fn e2e_frozen_struct_pub_fields_forbid_unsafe_roundtrip() {
     let generated = generate_rust_bindings(
         &spec,
         &RustBindgenConfig {
-            target: target.clone(),
+            target,
             emit_vwt_runtime: false,
             emit_layout_assertions: true,
             module_doc: None,
