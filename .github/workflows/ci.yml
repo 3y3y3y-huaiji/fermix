@@ -116,3 +116,4 @@ jobs:
           ./target/release/fermix test examples/drop_raii.fmx
           ./target/release/fermix test examples/subscript_yield.fmx
           ./target/release/fermix test bootstrap
+          python3 scripts/verify-bootstrap.py
