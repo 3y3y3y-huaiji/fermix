@@ -220,7 +220,9 @@ int main(void) {
         String::from_utf8_lossy(&link_out.stderr),
     );
 
-    let run_out = Command::new(&driver_bin).output().expect("run shared_driver");
+    let run_out = Command::new(&driver_bin)
+        .output()
+        .expect("run shared_driver");
     assert!(
         run_out.status.success(),
         "shared_driver failed ({})",

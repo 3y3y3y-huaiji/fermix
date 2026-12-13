@@ -232,9 +232,7 @@ pub fn lower_module_to_mir(
             struct_fields.insert(s.name.name.clone(), mir_fields.clone());
             let resilience = match s.layout {
                 a::LayoutModifier::Resilient => StructResilience::Resilient,
-                a::LayoutModifier::Frozen | a::LayoutModifier::Default => {
-                    StructResilience::Frozen
-                }
+                a::LayoutModifier::Frozen | a::LayoutModifier::Default => StructResilience::Frozen,
             };
             if resilience == StructResilience::Frozen {
                 let sdef = StructDef {
@@ -1442,8 +1440,7 @@ impl<'a> FnLowerer<'a> {
                         }
                     };
                     let param_hints = self.fn_param_types.get(&callee_name).cloned();
-                    let (margs, writebacks) =
-                        self.lower_call_args(args, param_hints.as_deref())?;
+                    let (margs, writebacks) = self.lower_call_args(args, param_hints.as_deref())?;
                     let target = self.call_target_for(callee_name);
                     self.cur_stmts.push(m::Statement::CallVoid {
                         target,
@@ -1602,9 +1599,7 @@ impl<'a> FnLowerer<'a> {
                         {
                             let arr_var = self.resolve_var_name(&segments[0].name);
                             let (is_slice, elem_ty) = match self.var_types.get(&arr_var) {
-                                Some(m::MirType::Array { elem, .. }) => {
-                                    (false, (**elem).clone())
-                                }
+                                Some(m::MirType::Array { elem, .. }) => (false, (**elem).clone()),
                                 Some(m::MirType::Slice(elem)) => (true, (**elem).clone()),
                                 _ => (false, phint.cloned().unwrap_or(m::MirType::I64)),
                             };
@@ -1688,9 +1683,7 @@ impl<'a> FnLowerer<'a> {
                 step_ty = step_ty
                     .as_ref()
                     .and_then(|ty| self.lookup_struct_field_type(ty, fname));
-                if idx + 1 < fields.len()
-                    && !matches!(step_ty, Some(m::MirType::FrozenStruct(_)))
-                {
+                if idx + 1 < fields.len() && !matches!(step_ty, Some(m::MirType::FrozenStruct(_))) {
                     all_frozen = false;
                     break;
                 }

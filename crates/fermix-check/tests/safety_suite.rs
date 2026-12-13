@@ -9305,7 +9305,9 @@ fn diagnostics_display_exact_primitive_integer_widths() {
         .find(|d| d.code == DiagnosticCode::E1006TypeMismatch)
         .expect("expected E1006TypeMismatch diagnostic");
     assert!(
-        e1006.message.contains("expected `u64`, found `u64 ! CodecErr`"),
+        e1006
+            .message
+            .contains("expected `u64`, found `u64 ! CodecErr`"),
         "diagnostic must display exact `u64` type instead of `i64`, got: {}",
         e1006.message
     );
