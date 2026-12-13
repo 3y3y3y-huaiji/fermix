@@ -275,6 +275,25 @@ void fermix_str_push_cstr(FermixStr *s, const char *suffix) {
     s->data[s->len] = '\0';
 }
 
+void fermix_str_push_i64(FermixStr *s, int64_t val) {
+    if (s == nullptr) {
+        fermix_trap("null FermixStr pointer");
+    }
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRId64, val);
+    if (n <= 0) {
+        return;
+    }
+    size_t count = (size_t)n;
+    if (count >= sizeof(buf)) {
+        count = sizeof(buf) - 1;
+    }
+    fermix_str_reserve(s, count);
+    memcpy(s->data + s->len, buf, count);
+    s->len += count;
+    s->data[s->len] = '\0';
+}
+
 bool fermix_str_eq(const FermixStr *a, const FermixStr *b) {
     size_t len_a = (a != nullptr) ? a->len : 0;
     size_t len_b = (b != nullptr) ? b->len : 0;
@@ -1338,7 +1357,7 @@ int64_t fmx_atomic_cas(int64_t h, int64_t expected, int64_t desired) {
 }
 
 void fmx_atomic_free(int64_t h) {
-    if (h == 0) {
+    if (h <= 0) {
         return;
     }
     FmxAtomicI64 *a = (FmxAtomicI64 *)(uintptr_t)h;
@@ -1423,7 +1442,7 @@ int64_t fmx_mutex_with_add(int64_t h, int64_t delta) {
 }
 
 void fmx_mutex_free(int64_t h) {
-    if (h == 0) {
+    if (h <= 0) {
         return;
     }
     FmxMutexI64 *m = (FmxMutexI64 *)(uintptr_t)h;
@@ -1603,7 +1622,7 @@ void fmx_chan_close(int64_t h) {
 }
 
 void fmx_chan_free(int64_t h) {
-    if (h == 0) {
+    if (h <= 0) {
         return;
     }
     FmxChannelI64 *ch = (FmxChannelI64 *)(uintptr_t)h;
@@ -1684,7 +1703,7 @@ int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
 }
 
 int64_t fmx_thread_join(int64_t tid) {
-    if (tid == 0) {
+    if (tid <= 0) {
         return -1;
     }
     FmxThreadHandle *th = (FmxThreadHandle *)(uintptr_t)tid;

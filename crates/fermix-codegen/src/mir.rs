@@ -369,6 +369,17 @@ pub enum Statement {
         index: Operand,
         value: Operand,
     },
+    /// Bounds-checked element store into a `(ptr, len)` slice (traps on out-of-bounds).
+    SliceSet {
+        dst_slice: String,
+        index: Operand,
+        value: Operand,
+    },
+    /// Scoped structured concurrency block (`parallel { ... }`, ADR-12).
+    /// All branches execute and join before exiting the block.
+    Parallel {
+        branches: Vec<Vec<Statement>>,
+    },
     /// Structured counted loop `for var in start..end { body }` preserving
     /// high-level iteration structure for SIMD auto-vectorization.
     ForRange {

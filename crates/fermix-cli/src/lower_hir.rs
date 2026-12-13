@@ -1520,11 +1520,16 @@ impl<'a> HirCtx<'a> {
                             ..
                         } = &iter.kind
                     {
-                        self.locals.insert(var_id.name.clone(), h::Type::I64);
+                        let bound_ty = match (self.peek_expr_type(s), self.peek_expr_type(e)) {
+                            (Some(t), _) if t.is_int() => t,
+                            (_, Some(t)) if t.is_int() => t,
+                            _ => h::Type::I64,
+                        };
+                        self.locals.insert(var_id.name.clone(), bound_ty.clone());
                         out.push(h::Stmt::ForRange {
                             var: var_id.name.clone(),
-                            start: self.lower_expr(s, Some(&h::Type::I64)),
-                            end: self.lower_expr(e, Some(&h::Type::I64)),
+                            start: self.lower_expr(s, Some(&bound_ty)),
+                            end: self.lower_expr(e, Some(&bound_ty)),
                             body: self.lower_block(body),
                             span: map_span(self.source, expr.span),
                         });
@@ -1534,6 +1539,34 @@ impl<'a> HirCtx<'a> {
                     out.push(h::Stmt::RawBlock {
                         caps: caps.iter().map(|c| c.name.clone()).collect(),
                         body: self.lower_block(body),
+                        span: map_span(self.source, expr.span),
+                    });
+                }
+                a::ExprKind::BuiltinCall { name, args, .. } if name.name == "parallel" => {
+                    let mut branches = Vec::with_capacity(args.len());
+                    for arg in args {
+                        match &arg.expr.kind {
+                            a::ExprKind::Block(block) => {
+                                branches.push(self.lower_block(block));
+                            }
+                            _ => {
+                                let mut branch_stmts = Vec::new();
+                                self.lower_stmt(
+                                    &a::Stmt::new(
+                                        a::StmtKind::Expr {
+                                            expr: arg.expr.clone(),
+                                            has_semi: true,
+                                        },
+                                        arg.span,
+                                    ),
+                                    &mut branch_stmts,
+                                );
+                                branches.push(branch_stmts);
+                            }
+                        }
+                    }
+                    out.push(h::Stmt::Parallel {
+                        branches,
                         span: map_span(self.source, expr.span),
                     });
                 }
@@ -1583,12 +1616,20 @@ impl<'a> HirCtx<'a> {
                 let p = lower_place(self.source, expr)?;
                 self.infer_place_type(&p)
             }
-            a::ExprKind::Field { receiver, .. } => {
+            a::ExprKind::Field { receiver, field } => {
                 if let a::ExprKind::Path { segments, .. } = &receiver.kind
                     && segments.len() == 1
                     && self.enum_names.contains(&segments[0].name)
                 {
                     return Some(h::Type::Enum(segments[0].name.clone()));
+                }
+                if field.name == "len"
+                    && matches!(
+                        self.peek_expr_type(receiver),
+                        Some(h::Type::Slice(_) | h::Type::Array { .. })
+                    )
+                {
+                    return Some(h::Type::Usize);
                 }
                 let p = lower_place(self.source, expr)?;
                 self.infer_place_type(&p)
@@ -1741,7 +1782,25 @@ impl<'a> HirCtx<'a> {
                     };
                 }
                 if let Some(p) = lower_place(self.source, expr) {
-                    h::Expr::Place(p)
+                    let place_expr = h::Expr::Place(p.clone());
+                    if let Some(h::Type::Slice(_)) = hint
+                        && p.fields.is_empty()
+                        && let Some(h::Type::Array { len, .. }) = self.locals.get(&p.root).cloned()
+                    {
+                        let count = len.min(64);
+                        let elems = (0..count)
+                            .map(|i| h::Expr::Index {
+                                target: Box::new(place_expr.clone()),
+                                index: Box::new(h::Expr::Lit {
+                                    lit: h::Literal::I64(i as i64),
+                                    span: span.clone(),
+                                }),
+                                span: span.clone(),
+                            })
+                            .collect();
+                        return h::Expr::ArrayLit { elems, span };
+                    }
+                    place_expr
                 } else {
                     h::Expr::Lit {
                         lit: h::Literal::Unit,
@@ -1758,6 +1817,17 @@ impl<'a> HirCtx<'a> {
                         enum_name: segments[0].name.clone(),
                         variant: field.name.clone(),
                         payload: Vec::new(),
+                        span,
+                    };
+                }
+                if field.name == "len"
+                    && matches!(
+                        self.peek_expr_type(receiver),
+                        Some(h::Type::Slice(_) | h::Type::Array { .. })
+                    )
+                {
+                    return h::Expr::SliceLen {
+                        target: Box::new(self.lower_expr(receiver, None)),
                         span,
                     };
                 }

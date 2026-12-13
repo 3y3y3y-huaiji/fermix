@@ -12,12 +12,16 @@ Implements four deterministic quality checks (Python 3 stdlib only, zero Rust re
   Check 4: ThreadSanitizer (TSan) concurrency verification
            (`-std=c23 -O1 -g -fwrapv -fsanitize=thread -pthread`) across
            `examples/concurrency_safe.fmx` and optional ADR-12 concurrency tests.
+  Check 5: Zero-`raw(FFI)` / zero-manual-`*_free` business-code assertion on
+           `examples/concurrency_safe.fmx` and Stage-1 negative safety diagnostic
+           gate (`E5001` non-`Send`, `E5002` missing `using(Spawn)`, `E1002` use-after-`sink`).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -731,6 +735,131 @@ def run_check4_tsan(
     return result
 
 
+
+
+def strip_fmx_comments(source: str) -> str:
+    """Strip `//` line comments and `/* ... */` block comments from Fermix source."""
+    no_block = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(line.split("//", 1)[0] for line in no_block.splitlines())
+
+
+def run_check5_safety_gates(
+    root: Path,
+    stage1: Path,
+    work: Path,
+) -> CheckResult:
+    result = CheckResult(
+        name="Check 5: Zero-raw(FFI) Business-Code & Negative Safety Diagnostic Gate"
+    )
+    print("\n=== Check 5: Zero-raw(FFI) Business-Code & Negative Safety Diagnostic Gate ===")
+
+    # 5a) Zero raw(FFI), zero manual fmx_*_free, zero extern "C" in examples/concurrency_safe.fmx
+    conc_path = root / "examples" / "concurrency_safe.fmx"
+    if not conc_path.is_file():
+        result.failed += 1
+        msg = f"Missing required concurrency example: {conc_path}"
+        print(f"[FAIL] {msg}", file=sys.stderr)
+        result.details.append(msg)
+    else:
+        stripped = strip_fmx_comments(conc_path.read_text(encoding="utf-8"))
+        forbidden_patterns: tuple[tuple[str, str], ...] = (
+            ("raw(FFI)", r"\braw\s*\(\s*FFI\s*\)"),
+            ("fmx_*_free", r"\bfmx_[A-Za-z0-9_]*_free\b"),
+            ('extern "C"', r'\bextern\s+"C"'),
+        )
+        violations: list[str] = []
+        for label, pat in forbidden_patterns:
+            if re.search(pat, stripped):
+                violations.append(label)
+        if violations:
+            result.failed += 1
+            msg = (
+                f"examples/concurrency_safe.fmx contains forbidden low-level construct(s): "
+                f"{', '.join(violations)}"
+            )
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+        else:
+            result.passed += 1
+            print(
+                "[PASS] Zero-raw(FFI) & zero-manual-free business-code assertion: "
+                "examples/concurrency_safe.fmx"
+            )
+
+    # 5b) Negative Safety Diagnostic Gate via Stage-1 `fermix1 check`
+    neg_dir = work / "neg_safety_fixtures"
+    neg_dir.mkdir(parents=True, exist_ok=True)
+    fixtures: tuple[tuple[str, str, str, str], ...] = (
+        (
+            "neg_non_send_e5001.fmx",
+            "E5001",
+            "non-Send cross-thread transfer (*i64 / SafeString)",
+            (
+                "module neg_non_send;\n"
+                "fn worker(arg: i64) { let x: i64 = arg; x; }\n"
+                "fn bad_send(p: *i64, s: SafeString) using (Spawn) {\n"
+                "    spawn_i64(worker as *void, p);\n"
+                "    fmx_chan_send(1, s);\n"
+                "}\n"
+            ),
+        ),
+        (
+            "neg_missing_spawn_e5002.fmx",
+            "E5002",
+            "missing using(Spawn) on spawn_i64",
+            (
+                "module neg_missing_spawn;\n"
+                "fn worker(arg: i64) { let x: i64 = arg; x; }\n"
+                "fn bad_no_spawn() {\n"
+                "    spawn_i64(worker as *void, 42);\n"
+                "}\n"
+            ),
+        ),
+        (
+            "neg_use_after_sink_e1002.fmx",
+            "E1002",
+            "use-after-sink move violation",
+            (
+                "module neg_use_after_sink;\n"
+                "fn consume(sink x: i64) -> i64 { return x; }\n"
+                "fn bad_use_after_sink() -> i64 {\n"
+                "    let v: i64 = 10;\n"
+                "    let a: i64 = consume(sink v);\n"
+                "    return a + v;\n"
+                "}\n"
+            ),
+        ),
+    )
+
+    for filename, expected_code, desc, code in fixtures:
+        fx_path = neg_dir / filename
+        fx_path.write_text(code, encoding="utf-8")
+        cmd = [str(stage1), "check", str(fx_path)]
+        proc = run_cmd(cmd, cwd=root)
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        if proc.returncode == 0:
+            result.failed += 1
+            msg = (
+                f"Negative safety fixture {filename} ({desc}) unexpectedly passed "
+                f"(expected exit != 0 and diagnostic {expected_code})"
+            )
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+        elif expected_code not in combined:
+            result.failed += 1
+            msg = (
+                f"Negative safety fixture {filename} ({desc}) exited {proc.returncode} "
+                f"but did not emit {expected_code}:\n{format_failure(cmd, proc)}"
+            )
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+        else:
+            result.passed += 1
+            print(f"[PASS] Negative safety gate ({expected_code}): {desc}")
+
+    return result
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
@@ -813,9 +942,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 exe_suffix=exe_suffix,
                 allow_no_sanitizers=args.allow_no_sanitizers,
             )
+            c5 = run_check5_safety_gates(
+                root=root,
+                stage1=stage1,
+                work=work,
+            )
 
         print("\n=== Quality Gate Summary ===")
-        all_results = (c1, c2, c3, c4)
+        all_results = (c1, c2, c3, c4, c5)
         total_failed = 0
         for res in all_results:
             if res.skipped:

@@ -60,6 +60,21 @@ fn emit_simple_stmt_inline(
     } else if op == TOK_MINUS_EQ {
         fmx_str_push_cstr(out, " -= ");
         p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if op == TOK_AMP_EQ {
+        fmx_str_push_cstr(out, " &= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if op == TOK_PIPE_EQ {
+        fmx_str_push_cstr(out, " |= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if op == TOK_CARET_EQ {
+        fmx_str_push_cstr(out, " ^= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if op == TOK_SHL_EQ {
+        fmx_str_push_cstr(out, " <<= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if op == TOK_SHR_EQ {
+        fmx_str_push_cstr(out, " >>= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
     }
     fmx_str_push_cstr(out, ";\n");
     if tok_kind(toks, p) == TOK_SEMI {

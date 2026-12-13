@@ -1,0 +1,139 @@
+module test_bitwise_pack_and_result;
+
+// Stage-1 test fixture for bitwise operators, compound bitwise assignments,
+// Fermix operator precedence, and Result (`?` / `catch`) branch-hinted checks.
+
+fn pack_header(ver: u64, flags: u64, plen: u64, csum: u64) -> u64 {
+    let v: u64 = ver & 0xFF;
+    let f: u64 = flags & 0xFF;
+    let l: u64 = plen & 0xFFFF_FFFF;
+    let c: u64 = csum & 0xFFFF;
+    return (v << 56) | (f << 48) | (l << 16) | c;
+}
+
+fn header_ver(hdr: u64) -> u64 {
+    return (hdr >> 56) & 0xFF;
+}
+
+fn header_flags(hdr: u64) -> u64 {
+    return (hdr >> 48) & 0xFF;
+}
+
+fn header_plen(hdr: u64) -> u64 {
+    return (hdr >> 16) & 0xFFFF_FFFF;
+}
+
+fn header_csum(hdr: u64) -> u64 {
+    return hdr & 0xFFFF;
+}
+
+fn compute_checksum(ver: u64, flags: u64, plen: u64) -> u64 {
+    var acc: u64 = 0x5A5A;
+    acc ^= (ver << 8) | flags;
+    acc ^= plen & 0xFFFF;
+    acc ^= (plen >> 16) & 0xFFFF;
+    acc &= 0xFFFF;
+    return acc;
+}
+
+fn decode_valid_plen(hdr: u64) -> u64 ! i32 {
+    let ver: u64 = header_ver(hdr);
+    if ver != 4 {
+        fail 10;
+    }
+    let flags: u64 = header_flags(hdr);
+    let plen: u64 = header_plen(hdr);
+    let expected: u64 = compute_checksum(ver, flags, plen);
+    if header_csum(hdr) != expected {
+        fail 20;
+    }
+    return plen;
+}
+
+fn decode_scaled_plen(hdr: u64) -> u64 ! i32 {
+    let plen: u64 = decode_valid_plen(hdr)?;
+    return plen + 64;
+}
+
+fn main() -> i32 {
+    // 1. 64-bit protocol header packing, unpacking, and checksum accumulation
+    let ver: u64 = 4;
+    let flags: u64 = 0xA5;
+    let plen: u64 = 0x0012_3456;
+    let csum: u64 = compute_checksum(ver, flags, plen);
+    let hdr: u64 = pack_header(ver, flags, plen, csum);
+
+    if header_ver(hdr) != 4 {
+        return 1;
+    }
+    if header_flags(hdr) != 0xA5 {
+        return 2;
+    }
+    if header_plen(hdr) != 0x0012_3456 {
+        return 3;
+    }
+    if header_csum(hdr) != csum {
+        return 4;
+    }
+
+    // 2. Compound bitwise assignments (`<<=`, `>>=`, `|=`, `&=`, `^=`)
+    var reg: u64 = 1;
+    reg <<= 4;
+    reg |= 0x05;
+    reg ^= 0x03;
+    reg &= 0x1F;
+    reg >>= 1;
+    // (((1 << 4) | 5) ^ 3) & 0x1F = ((16 | 5) ^ 3) & 31 = (21 ^ 3) = 22; 22 >> 1 = 11
+    if reg != 11 {
+        return 5;
+    }
+
+    // 3. Operator precedence (matching Stage-0 Fermix precedence)
+    let a: u64 = 13;
+    // (a & 7) + 1 = 5 + 1 = 6
+    if (a & 7) + 1 != 6 {
+        return 6;
+    }
+    // `+` binds tighter than `&`: a & 7 + 1 == 13 & 8 == 8
+    if a & 7 + 1 != 8 {
+        return 7;
+    }
+    // `+` binds tighter than `<<`: a + 1 << 2 == 14 << 2 == 56
+    if a + 1 << 2 != 56 {
+        return 8;
+    }
+    // `&` binds tighter than `==` (unlike C!): a & 7 == 5 -> (13 & 7) == 5 -> true
+    if !(a & 7 == 5) {
+        return 9;
+    }
+    // `&` > `^` > `|`: 0x01 | 0x06 & 0x03 ^ 0x04 == 1 | ((6 & 3) ^ 4) == 1 | (2 ^ 4) == 1 | 6 == 7
+    let prec_mix: u64 = 0x01 | 0x06 & 0x03 ^ 0x04;
+    if prec_mix != 7 {
+        return 10;
+    }
+    // Bitwise NOT `~`
+    let inv: u64 = (~0xF0) & 0xFF;
+    if inv != 0x0F {
+        return 11;
+    }
+
+    // 4. Result `?` and `catch` checks (with FMX_UNLIKELY branch hint)
+    let ok_scaled: u64 = decode_scaled_plen(hdr) catch e => (e as u64);
+    if ok_scaled != 0x0012_3456 + 64 {
+        return 12;
+    }
+
+    let bad_hdr: u64 = hdr ^ 1;
+    let err_csum: u64 = decode_scaled_plen(bad_hdr) catch e => (e as u64);
+    if err_csum != 20 {
+        return 13;
+    }
+
+    let bad_ver_hdr: u64 = pack_header(3, flags, plen, csum);
+    let err_ver: u64 = decode_scaled_plen(bad_ver_hdr) catch e => (e as u64);
+    if err_ver != 10 {
+        return 14;
+    }
+
+    return 0;
+}

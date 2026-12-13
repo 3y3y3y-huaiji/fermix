@@ -1476,7 +1476,7 @@ impl<'a> Checker<'a> {
                     loop_depth: ctx.loop_depth,
                 };
                 if let Some(ref pred) = pred_opt {
-                    then_ctx.env.assume_predicate(pred);
+                    assume_predicate_refined(&mut then_ctx.env, pred);
                 }
                 self.check_stmts(then_branch, &mut then_ctx);
 
@@ -1491,34 +1491,68 @@ impl<'a> Checker<'a> {
                 if let Some(ref pred) = pred_opt
                     && let Some(neg_pred) = negate_predicate(pred)
                 {
-                    else_ctx.env.assume_predicate(&neg_pred);
+                    assume_predicate_refined(&mut else_ctx.env, &neg_pred);
                 }
                 self.check_stmts(else_branch, &mut else_ctx);
 
                 // Merge branch states back into `ctx` for variables that existed before the `if`.
+                // If one branch unconditionally terminates (return/fail/break/continue), execution
+                // after the `if` can only arrive via the surviving branch, so propagate its
+                // narrowed environment directly instead of joining with the unreachable branch.
+                let then_terminates = block_always_terminates(then_branch);
+                let else_terminates = block_always_terminates(else_branch);
+
                 ctx.temp_counter = else_ctx.temp_counter;
-                ctx.env = then_ctx.env.join(&else_ctx.env);
+                match (then_terminates, else_terminates) {
+                    (true, false) => {
+                        ctx.env = else_ctx.env;
+                    }
+                    (false, true) => {
+                        ctx.env = then_ctx.env;
+                    }
+                    _ => {
+                        ctx.env = then_ctx.env.join(&else_ctx.env);
+                    }
+                }
 
                 let existing_keys: Vec<String> = ctx.vars.keys().cloned().collect();
                 for k in existing_keys {
                     if let (Some(t_info), Some(e_info)) =
                         (then_ctx.vars.get(&k), else_ctx.vars.get(&k))
                     {
-                        let merged_ownership = match (&t_info.ownership, &e_info.ownership) {
-                            (OwnershipState::Moved { moved_at }, _) => OwnershipState::Moved {
-                                moved_at: moved_at.clone(),
-                            },
-                            (_, OwnershipState::Moved { moved_at }) => OwnershipState::Moved {
-                                moved_at: moved_at.clone(),
-                            },
-                            (OwnershipState::Initialized, OwnershipState::Initialized) => {
-                                OwnershipState::Initialized
-                            }
-                        };
-                        let merged_buf = match (&t_info.buf_state, &e_info.buf_state) {
-                            (Some(a), Some(b)) => Some(a.join(b)),
-                            _ => t_info.buf_state.clone(),
-                        };
+                        let (merged_ownership, merged_buf) =
+                            match (then_terminates, else_terminates) {
+                                (true, false) => {
+                                    (e_info.ownership.clone(), e_info.buf_state.clone())
+                                }
+                                (false, true) => {
+                                    (t_info.ownership.clone(), t_info.buf_state.clone())
+                                }
+                                _ => {
+                                    let merged_ownership =
+                                        match (&t_info.ownership, &e_info.ownership) {
+                                            (OwnershipState::Moved { moved_at }, _) => {
+                                                OwnershipState::Moved {
+                                                    moved_at: moved_at.clone(),
+                                                }
+                                            }
+                                            (_, OwnershipState::Moved { moved_at }) => {
+                                                OwnershipState::Moved {
+                                                    moved_at: moved_at.clone(),
+                                                }
+                                            }
+                                            (
+                                                OwnershipState::Initialized,
+                                                OwnershipState::Initialized,
+                                            ) => OwnershipState::Initialized,
+                                        };
+                                    let merged_buf = match (&t_info.buf_state, &e_info.buf_state) {
+                                        (Some(a), Some(b)) => Some(a.join(b)),
+                                        _ => t_info.buf_state.clone(),
+                                    };
+                                    (merged_ownership, merged_buf)
+                                }
+                            };
                         let merged_unhandled = t_info
                             .unhandled_err
                             .clone()
@@ -2069,6 +2103,10 @@ impl<'a> Checker<'a> {
                 }
             }
 
+            Stmt::Parallel { branches, span } => {
+                self.check_parallel_branches(branches, span, ctx);
+            }
+
             Stmt::WhereCheck { clause } => {
                 let (verdict, detail) = ctx.env.eval_predicate(&clause.predicate);
                 let pred_str = clause.predicate.to_string();
@@ -2231,7 +2269,13 @@ impl<'a> Checker<'a> {
                             );
                             return ExprResult::new(lr.ty);
                         }
-                        ExprResult::new(lr.ty)
+                        let interval = match op {
+                            BinOp::BitAnd => lr.interval.bit_and(rr.interval),
+                            BinOp::BitOr => lr.interval.bit_or(rr.interval),
+                            BinOp::BitXor => lr.interval.bit_xor(rr.interval),
+                            _ => unreachable!(),
+                        };
+                        ExprResult::with_interval(lr.ty, interval)
                     }
                     BinOp::Shl | BinOp::Shr => {
                         if !lr.ty.is_int() || !rr.ty.is_int() {
@@ -2246,7 +2290,20 @@ impl<'a> Checker<'a> {
                             ));
                             return ExprResult::new(lr.ty);
                         }
-                        ExprResult::new(lr.ty)
+                        let interval = match op {
+                            BinOp::Shr => {
+                                let max_shift = match lr.ty {
+                                    Type::I32 => 32,
+                                    Type::I64 => 63,
+                                    Type::Usize => 32,
+                                    _ => 0,
+                                };
+                                lr.interval.shr_bounded(rr.interval, max_shift)
+                            }
+                            BinOp::Shl => Interval::top(),
+                            _ => unreachable!(),
+                        };
+                        ExprResult::with_interval(lr.ty, interval)
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         if !types_compatible(&lr.ty, &rr.ty) {
@@ -3308,7 +3365,7 @@ impl<'a> Checker<'a> {
                     .cloned()
             });
         let Some(callee) = callee_owned else {
-            if is_thread_spawn_callee(callee_name) || is_thread_transfer_callee(callee_name) {
+            if is_thread_spawn_callee(callee_name) || is_thread_transfer_primitive(callee_name) {
                 if is_thread_spawn_callee(callee_name) && !has_spawn_capability(&ctx.func.using) {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -3326,26 +3383,36 @@ impl<'a> Checker<'a> {
                         )),
                     );
                 }
-                for arg in args {
-                    let arg_res = self.check_expr(&arg.expr, ctx);
-                    if is_thread_transfer_callee(callee_name) && !self.is_type_send(&arg_res.ty) {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                DiagnosticCode::E5001NonSendThreadTransfer,
-                                arg.span.clone(),
-                                format!(
-                                    "cannot transfer non-`Send` type `{}` across thread boundary in `{callee_name}`",
-                                    arg_res.ty
-                                ),
-                                "ADR-12 MVS auto-`Send` permits only pure value types without raw pointer fields (`*T` / `*var T`) or bare references across threads.",
-                            )
-                            .with_suggestion(
-                                "remove raw pointer fields or pass an owned pure value type instead",
-                            ),
-                        );
+                let is_transfer = is_thread_transfer_primitive(callee_name);
+                for (idx, arg) in args.iter().enumerate() {
+                    let arg_res = match arg.mode {
+                        ArgMode::Let => self.check_expr(&arg.expr, ctx),
+                        ArgMode::Inout => {
+                            if let Some(place) = extract_place(&arg.expr) {
+                                let ty = self.check_place_inout(place, &arg.span, ctx);
+                                ExprResult::new(ty)
+                            } else {
+                                self.check_expr(&arg.expr, ctx)
+                            }
+                        }
+                        ArgMode::Sink => {
+                            if let Some(place) = extract_place(&arg.expr) {
+                                self.check_place_sink(place, &arg.span, ctx)
+                            } else {
+                                self.check_expr(&arg.expr, ctx)
+                            }
+                        }
+                    };
+                    if is_transfer
+                        && !is_spawn_fn_ptr_arg(callee_name, idx, args.len(), None, &arg_res.ty)
+                    {
+                        self.check_thread_transfer_arg(callee_name, arg, &arg_res.ty, false, ctx);
                     }
                 }
-                let ret = if callee_name == "fmx_thread_spawn_i64" {
+                let ret = if callee_name.starts_with("fmx_thread_spawn")
+                    || callee_name.starts_with("fmx_chan_send")
+                    || callee_name == "spawn_i64"
+                {
                     Type::I64
                 } else {
                     Type::Unit
@@ -3650,21 +3717,19 @@ impl<'a> Checker<'a> {
                 }
             };
 
-            if is_thread_transfer_callee(callee_name) && !self.is_type_send(&arg_res.ty) {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        DiagnosticCode::E5001NonSendThreadTransfer,
-                        arg.span.clone(),
-                        format!(
-                            "cannot transfer non-`Send` type `{}` across thread boundary in `{callee_name}`",
-                            arg_res.ty
-                        ),
-                        "ADR-12 MVS auto-`Send` permits only pure value types without raw pointer fields (`*T` / `*var T`) or bare references across threads.",
-                    )
-                    .with_suggestion(
-                        "remove raw pointer fields or pass an owned pure value type instead",
-                    ),
-                );
+            let param_is_sink = param_opt.is_some_and(|p| p.mode == ParamMode::Sink);
+            let is_thread_transfer =
+                is_thread_transfer_primitive(callee_name) || has_spawn_capability(&callee.using);
+            if is_thread_transfer
+                && !is_spawn_fn_ptr_arg(callee_name, idx, args.len(), param_opt, &arg_res.ty)
+            {
+                self.check_thread_transfer_arg(callee_name, arg, &arg_res.ty, param_is_sink, ctx);
+            } else if param_is_sink
+                && arg.mode != ArgMode::Sink
+                && !matches!(arg.expr, Expr::Sink { .. })
+                && let Some(place) = extract_place(&arg.expr)
+            {
+                self.mark_place_moved_after_transfer(place, &arg.span, ctx);
             }
 
             if let Some(param) = param_opt {
@@ -4169,6 +4234,11 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
             Stmt::RawBlock { body, .. } => {
                 collect_mutated_vars(body, out);
             }
+            Stmt::Parallel { branches, .. } => {
+                for branch in branches {
+                    collect_mutated_vars(branch, out);
+                }
+            }
             Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::WhereCheck { .. } => {}
         }
     }
@@ -4178,6 +4248,7 @@ fn stmts_contain_break(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Break { .. } => true,
         Stmt::RawBlock { body, .. } => stmts_contain_break(body),
+        Stmt::Parallel { .. } => false,
         Stmt::If {
             then_branch,
             else_branch,
@@ -4185,6 +4256,44 @@ fn stmts_contain_break(stmts: &[Stmt]) -> bool {
         } => stmts_contain_break(then_branch) || stmts_contain_break(else_branch),
         _ => false,
     })
+}
+
+fn block_always_terminates(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(stmt_always_terminates)
+}
+
+fn stmt_always_terminates(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            !else_branch.is_empty()
+                && block_always_terminates(then_branch)
+                && block_always_terminates(else_branch)
+        }
+        Stmt::RawBlock { body, .. } => block_always_terminates(body),
+        Stmt::Expr { expr, .. } => expr_always_terminates(expr),
+        Stmt::Let { .. }
+        | Stmt::Assign { .. }
+        | Stmt::IndexAssign { .. }
+        | Stmt::Yield { .. }
+        | Stmt::While { .. }
+        | Stmt::ForRange { .. }
+        | Stmt::Parallel { .. }
+        | Stmt::WhereCheck { .. } => false,
+    }
+}
+
+fn expr_always_terminates(expr: &Expr) -> bool {
+    match expr {
+        Expr::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| expr_always_terminates(&a.body))
+        }
+        _ => false,
+    }
 }
 
 fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
@@ -4283,6 +4392,14 @@ fn expr_to_predicate(expr: &Expr) -> Option<Predicate> {
             )),
             _ => None,
         },
+        Expr::Unary {
+            op: UnOp::Not,
+            operand,
+            ..
+        } => {
+            let inner = expr_to_predicate(operand)?;
+            negate_predicate(&inner)
+        }
         _ => None,
     }
 }
@@ -4302,6 +4419,59 @@ fn negate_predicate(pred: &Predicate) -> Option<Predicate> {
             Box::new(negate_predicate(a)?),
             Box::new(negate_predicate(b)?),
         )),
+    }
+}
+
+fn assume_predicate_refined(env: &mut AbstractEnv, pred: &Predicate) {
+    env.assume_predicate(pred);
+    refine_ne_boundaries(env, pred);
+}
+
+fn refine_ne_boundaries(env: &mut AbstractEnv, pred: &Predicate) {
+    match pred {
+        Predicate::And(a, b) => {
+            refine_ne_boundaries(env, a);
+            refine_ne_boundaries(env, b);
+        }
+        Predicate::Or(_, _) => {}
+        Predicate::Cmp {
+            op: CmpOp::Ne,
+            lhs,
+            rhs,
+        } => {
+            let refine_side =
+                |env: &mut AbstractEnv, var_term: &ContractTerm, val_term: &ContractTerm| {
+                    let key = match var_term {
+                        ContractTerm::Var(v) => v.clone(),
+                        ContractTerm::Len(v) => format!("{v}.len"),
+                        _ => return,
+                    };
+                    let Some(c) = env.eval_term(val_term).as_const() else {
+                        return;
+                    };
+                    let cur = env.get_interval(&key);
+                    if cur.min == Some(c) && cur.max.is_none_or(|hi| c < hi) {
+                        env.refine_interval(
+                            key,
+                            Interval {
+                                min: Some(c.saturating_add(1)),
+                                max: None,
+                            },
+                        );
+                    } else if cur.max == Some(c) && cur.min.is_none_or(|lo| lo < c) {
+                        env.refine_interval(
+                            key,
+                            Interval {
+                                min: None,
+                                max: Some(c.saturating_sub(1)),
+                            },
+                        );
+                    }
+                };
+            refine_side(env, lhs, rhs);
+            refine_side(env, rhs, lhs);
+        }
+        Predicate::Cmp { .. } => {}
     }
 }
 
@@ -4342,16 +4512,643 @@ fn has_spawn_capability(using: &[Capability]) -> bool {
 }
 
 fn is_thread_spawn_callee(name: &str) -> bool {
-    matches!(name, "spawn" | "fmx_thread_spawn_i64" | "parallel")
+    name == "spawn"
+        || name == "parallel"
+        || name == "scoped_spawn"
+        || name.starts_with("fmx_thread_spawn")
+        || name.starts_with("thread_spawn")
+        || name.starts_with("spawn_")
+        || name.starts_with("scoped_spawn_")
+        || name.starts_with("parallel_spawn")
 }
 
-fn is_thread_transfer_callee(name: &str) -> bool {
-    matches!(name, "spawn" | "channel_send" | "fmx_thread_spawn_i64")
+fn is_thread_transfer_primitive(name: &str) -> bool {
+    name == "spawn"
+        || name == "scoped_spawn"
+        || name.starts_with("fmx_thread_spawn")
+        || name.starts_with("thread_spawn")
+        || name.starts_with("spawn_")
+        || name.starts_with("scoped_spawn_")
+        || name.starts_with("fmx_chan_send")
+        || name.starts_with("chan_send")
+        || name.starts_with("channel_send")
+        || name.starts_with("parallel_spawn")
+}
+
+fn is_spawn_fn_ptr_arg(
+    callee_name: &str,
+    arg_idx: usize,
+    total_args: usize,
+    param_opt: Option<&crate::hir::Param>,
+    arg_ty: &Type,
+) -> bool {
+    if arg_idx != 0 || total_args < 2 || !is_thread_spawn_callee(callee_name) {
+        return false;
+    }
+    if let Some(param) = param_opt {
+        let pname = param.name.as_str();
+        if matches!(
+            pname,
+            "fn_ptr" | "func" | "entry" | "worker" | "callback" | "start_routine" | "f"
+        ) || pname.ends_with("_fn")
+            || pname.starts_with("fn_")
+        {
+            return true;
+        }
+    }
+    matches!(arg_ty, Type::RawPtr { mutable: false, .. })
+}
+
+fn is_non_send_guard_type(name: &str) -> bool {
+    name == "MutexGuard"
+        || name.starts_with("MutexGuard")
+        || name == "RwLockReadGuard"
+        || name.starts_with("RwLockReadGuard")
+        || name == "RwLockWriteGuard"
+        || name.starts_with("RwLockWriteGuard")
+}
+
+fn is_audited_sync_send_type(name: &str) -> bool {
+    if is_non_send_guard_type(name) {
+        return false;
+    }
+    matches!(name, "AtomicI64" | "MutexI64" | "ChannelI64" | "JoinHandle")
+        || name.starts_with("Atomic[")
+        || name.starts_with("Mutex[")
+        || name.starts_with("Channel[")
+        || name.starts_with("JoinHandle[")
+        || name.starts_with("Atomic<")
+        || name.starts_with("Mutex<")
+        || name.starts_with("Channel<")
+        || name.starts_with("JoinHandle<")
+}
+
+fn is_known_non_send_container(name: &str) -> bool {
+    matches!(
+        name,
+        "String"
+            | "SafeString"
+            | "VecI64"
+            | "FermixStr"
+            | "FermixVecI64"
+            | "FermixHashMapI64"
+            | "FermixArena"
+            | "FermixUninitBuf"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParallelAccessKind {
+    Read,
+    Write,
+    Inout,
+    Sink,
+}
+
+impl ParallelAccessKind {
+    fn is_exclusive(self) -> bool {
+        !matches!(self, ParallelAccessKind::Read)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            ParallelAccessKind::Read => "read",
+            ParallelAccessKind::Write => "write",
+            ParallelAccessKind::Inout => "`inout` borrow",
+            ParallelAccessKind::Sink => "`sink` move",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParallelAccess {
+    place: Place,
+    span: Span,
+    kind: ParallelAccessKind,
+}
+
+fn collect_parallel_accesses_stmts(
+    stmts: &[Stmt],
+    outer_vars: &BTreeSet<String>,
+    shadowed: &mut BTreeSet<String>,
+    out: &mut Vec<ParallelAccess>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+                shadowed.insert(name.clone());
+            }
+            Stmt::Assign { place, value, span } => {
+                collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+                if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                    out.push(ParallelAccess {
+                        place: place.clone(),
+                        span: span.clone(),
+                        kind: ParallelAccessKind::Write,
+                    });
+                }
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                span,
+            } => {
+                if let Some(root_place) = extract_root_place(target)
+                    && outer_vars.contains(&root_place.root)
+                    && !shadowed.contains(&root_place.root)
+                {
+                    out.push(ParallelAccess {
+                        place: root_place.clone(),
+                        span: span.clone(),
+                        kind: ParallelAccessKind::Write,
+                    });
+                }
+                collect_parallel_accesses_expr(index, outer_vars, shadowed, out);
+                collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+            }
+            Stmt::Expr { expr, .. } => {
+                collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                collect_parallel_accesses_expr(cond, outer_vars, shadowed, out);
+                let mut then_shadow = shadowed.clone();
+                collect_parallel_accesses_stmts(then_branch, outer_vars, &mut then_shadow, out);
+                let mut else_shadow = shadowed.clone();
+                collect_parallel_accesses_stmts(else_branch, outer_vars, &mut else_shadow, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_parallel_accesses_expr(cond, outer_vars, shadowed, out);
+                let mut body_shadow = shadowed.clone();
+                collect_parallel_accesses_stmts(body, outer_vars, &mut body_shadow, out);
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                collect_parallel_accesses_expr(start, outer_vars, shadowed, out);
+                collect_parallel_accesses_expr(end, outer_vars, shadowed, out);
+                let mut body_shadow = shadowed.clone();
+                body_shadow.insert(var.clone());
+                collect_parallel_accesses_stmts(body, outer_vars, &mut body_shadow, out);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(expr) = value {
+                    collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+                }
+            }
+            Stmt::Yield {
+                is_inout,
+                value,
+                span,
+            } => {
+                if *is_inout
+                    && let Some(place) = extract_place(value)
+                    && outer_vars.contains(&place.root)
+                    && !shadowed.contains(&place.root)
+                {
+                    out.push(ParallelAccess {
+                        place: place.clone(),
+                        span: span.clone(),
+                        kind: ParallelAccessKind::Inout,
+                    });
+                } else {
+                    collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+                }
+            }
+            Stmt::RawBlock { body, .. } => {
+                let mut inner_shadow = shadowed.clone();
+                collect_parallel_accesses_stmts(body, outer_vars, &mut inner_shadow, out);
+            }
+            Stmt::Parallel { branches, .. } => {
+                for branch in branches {
+                    let mut inner_shadow = shadowed.clone();
+                    collect_parallel_accesses_stmts(branch, outer_vars, &mut inner_shadow, out);
+                }
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::WhereCheck { .. } => {}
+        }
+    }
+}
+
+fn collect_parallel_accesses_expr(
+    expr: &Expr,
+    outer_vars: &BTreeSet<String>,
+    shadowed: &BTreeSet<String>,
+    out: &mut Vec<ParallelAccess>,
+) {
+    match expr {
+        Expr::Place(place) => {
+            if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                out.push(ParallelAccess {
+                    place: place.clone(),
+                    span: place.span.clone(),
+                    kind: ParallelAccessKind::Read,
+                });
+            }
+        }
+        Expr::Sink { place, span } => {
+            if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                out.push(ParallelAccess {
+                    place: place.clone(),
+                    span: span.clone(),
+                    kind: ParallelAccessKind::Sink,
+                });
+            }
+        }
+        Expr::BorrowInout { place, span } => {
+            if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                out.push(ParallelAccess {
+                    place: place.clone(),
+                    span: span.clone(),
+                    kind: ParallelAccessKind::Inout,
+                });
+            }
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                match arg.mode {
+                    ArgMode::Inout => {
+                        if let Some(place) = extract_place(&arg.expr) {
+                            if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                                out.push(ParallelAccess {
+                                    place: place.clone(),
+                                    span: arg.span.clone(),
+                                    kind: ParallelAccessKind::Inout,
+                                });
+                            }
+                        } else {
+                            collect_parallel_accesses_expr(&arg.expr, outer_vars, shadowed, out);
+                        }
+                    }
+                    ArgMode::Sink => {
+                        if let Some(place) = extract_place(&arg.expr) {
+                            if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                                out.push(ParallelAccess {
+                                    place: place.clone(),
+                                    span: arg.span.clone(),
+                                    kind: ParallelAccessKind::Sink,
+                                });
+                            }
+                        } else {
+                            collect_parallel_accesses_expr(&arg.expr, outer_vars, shadowed, out);
+                        }
+                    }
+                    ArgMode::Let => {
+                        collect_parallel_accesses_expr(&arg.expr, outer_vars, shadowed, out);
+                    }
+                }
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_parallel_accesses_expr(lhs, outer_vars, shadowed, out);
+            collect_parallel_accesses_expr(rhs, outer_vars, shadowed, out);
+        }
+        Expr::Unary { operand, .. } => {
+            collect_parallel_accesses_expr(operand, outer_vars, shadowed, out);
+        }
+        Expr::StructInit { fields, .. } => {
+            for (_, fexpr) in fields {
+                collect_parallel_accesses_expr(fexpr, outer_vars, shadowed, out);
+            }
+        }
+        Expr::Try { expr, .. } | Expr::OkVal { expr, .. } | Expr::ErrVal { expr, .. } => {
+            collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+        }
+        Expr::Catch {
+            expr,
+            err_binding,
+            fallback,
+            ..
+        } => {
+            collect_parallel_accesses_expr(expr, outer_vars, shadowed, out);
+            let mut fb_shadow = shadowed.clone();
+            fb_shadow.insert(err_binding.clone());
+            collect_parallel_accesses_expr(fallback, outer_vars, &fb_shadow, out);
+        }
+        Expr::BufWrite {
+            target,
+            index,
+            value,
+            span,
+        } => {
+            if outer_vars.contains(&target.root) && !shadowed.contains(&target.root) {
+                out.push(ParallelAccess {
+                    place: target.clone(),
+                    span: span.clone(),
+                    kind: ParallelAccessKind::Write,
+                });
+            }
+            collect_parallel_accesses_expr(index, outer_vars, shadowed, out);
+            collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+        }
+        Expr::BufFill {
+            target,
+            value,
+            span,
+        } => {
+            if outer_vars.contains(&target.root) && !shadowed.contains(&target.root) {
+                out.push(ParallelAccess {
+                    place: target.clone(),
+                    span: span.clone(),
+                    kind: ParallelAccessKind::Write,
+                });
+            }
+            collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+        }
+        Expr::BufFreeze { target, span } => {
+            if outer_vars.contains(&target.root) && !shadowed.contains(&target.root) {
+                out.push(ParallelAccess {
+                    place: target.clone(),
+                    span: span.clone(),
+                    kind: ParallelAccessKind::Sink,
+                });
+            }
+        }
+        Expr::BufRead {
+            target,
+            index,
+            span,
+        } => {
+            if outer_vars.contains(&target.root) && !shadowed.contains(&target.root) {
+                out.push(ParallelAccess {
+                    place: target.clone(),
+                    span: span.clone(),
+                    kind: ParallelAccessKind::Read,
+                });
+            }
+            collect_parallel_accesses_expr(index, outer_vars, shadowed, out);
+        }
+        Expr::ArrayLit { elems, .. } => {
+            for elem in elems {
+                collect_parallel_accesses_expr(elem, outer_vars, shadowed, out);
+            }
+        }
+        Expr::Index { target, index, .. } => {
+            collect_parallel_accesses_expr(target, outer_vars, shadowed, out);
+            collect_parallel_accesses_expr(index, outer_vars, shadowed, out);
+        }
+        Expr::SliceLen { target, .. } => {
+            collect_parallel_accesses_expr(target, outer_vars, shadowed, out);
+        }
+        Expr::EnumConstruct { payload, .. } => {
+            for p in payload {
+                collect_parallel_accesses_expr(p, outer_vars, shadowed, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_parallel_accesses_expr(scrutinee, outer_vars, shadowed, out);
+            for arm in arms {
+                let mut arm_shadow = shadowed.clone();
+                if let MatchPattern::Variant { bindings, .. } = &arm.pattern {
+                    for b in bindings {
+                        arm_shadow.insert(b.clone());
+                    }
+                }
+                collect_parallel_accesses_expr(&arm.body, outer_vars, &arm_shadow, out);
+            }
+        }
+        Expr::Lit { .. } | Expr::UninitBufNew { .. } => {}
+    }
 }
 
 impl<'a> Checker<'a> {
-    /// ADR-12 MVS auto-`Send`: pure value types and structs/enums without raw pointer
-    /// fields (`*T` / `*var T`) or bare references (directly or transitively) are `Send`.
+    fn check_thread_transfer_arg(
+        &mut self,
+        callee_name: &str,
+        arg: &crate::hir::Arg,
+        arg_ty: &Type,
+        param_is_sink: bool,
+        ctx: &mut FnContext<'a>,
+    ) {
+        if !self.is_type_send(arg_ty) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::E5001NonSendThreadTransfer,
+                    arg.span.clone(),
+                    format!(
+                        "cannot transfer non-`Send` type `{arg_ty}` across thread boundary in `{callee_name}`"
+                    ),
+                    "ADR-12 MVS auto-`Send` permits only pure value types and audited sync primitives (`Atomic*`, `Mutex*`, `Channel*`, `JoinHandle`) across threads; raw pointers, bare references, pointer-bearing containers, and scoped lock guards (`MutexGuard*`) are non-`Send`.",
+                )
+                .with_suggestion(
+                    "pass an owned `Send` value or an audited sync primitive (`AtomicI64`, `MutexI64`, `ChannelI64`) instead",
+                ),
+            );
+        }
+
+        let already_sunk = arg.mode == ArgMode::Sink || matches!(arg.expr, Expr::Sink { .. });
+        if !already_sunk
+            && (param_is_sink || (arg.mode == ArgMode::Let && !self.is_type_copy(arg_ty)))
+            && let Some(place) = extract_place(&arg.expr)
+        {
+            self.mark_place_moved_after_transfer(place, &arg.span, ctx);
+        }
+    }
+
+    fn mark_place_moved_after_transfer(
+        &mut self,
+        place: &Place,
+        span: &Span,
+        ctx: &mut FnContext<'a>,
+    ) {
+        if let Some(info) = ctx.vars.get_mut(&place.root) {
+            if info.is_inout_param {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::E1004InoutEscape,
+                        span.clone(),
+                        format!(
+                            "cannot move `inout` parameter `{}` across a thread boundary",
+                            place.root
+                        ),
+                        "`inout` parameters are borrowed from the caller and cannot be consumed/moved across threads.",
+                    )
+                    .with_suggestion(
+                        "pass a `sink` parameter or clone into an owned `Send` value first",
+                    ),
+                );
+            }
+            info.ownership = OwnershipState::Moved {
+                moved_at: span.clone(),
+            };
+            info.unhandled_err = None;
+        }
+    }
+
+    /// Checks a scoped `Stmt::Parallel { branches, span }` block:
+    /// - Requires `Capability::Spawn` (`E5002` if missing).
+    /// - Checks each branch independently against outer bindings.
+    /// - Forbids any two branches from conflictingly mutating (`Assign`, `IndexAssign`,
+    ///   `inout`, `sink`, `BufWrite`/`BufFill`/`BufFreeze`) or read/write racing on overlapping
+    ///   outer bindings (`E1003AliasingViolation`), while allowing concurrent `let` reads.
+    fn check_parallel_branches(
+        &mut self,
+        branches: &[Vec<Stmt>],
+        span: &Span,
+        ctx: &mut FnContext<'a>,
+    ) {
+        if !has_spawn_capability(&ctx.func.using) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::E5002MissingSpawnCapability,
+                    span.clone(),
+                    format!(
+                        "`parallel` block requires capability `using (Spawn)`, which is not available in `{}`",
+                        ctx.func.name
+                    ),
+                    "ADR-12 requires explicit `using (Spawn)` capability for scoped `parallel` execution (never implicitly granted, even to `main`).",
+                )
+                .with_suggestion(format!(
+                    "add `using (Spawn)` to the signature of `{}`",
+                    ctx.func.name
+                )),
+            );
+        }
+
+        let outer_vars: BTreeSet<String> = ctx.vars.keys().cloned().collect();
+        let mut branch_accesses: Vec<Vec<ParallelAccess>> = Vec::with_capacity(branches.len());
+        for branch in branches {
+            let mut shadowed = BTreeSet::new();
+            let mut accesses = Vec::new();
+            collect_parallel_accesses_stmts(branch, &outer_vars, &mut shadowed, &mut accesses);
+            branch_accesses.push(accesses);
+        }
+
+        // Pairwise cross-branch exclusivity check: concurrent reads are allowed;
+        // any overlapping write/inout/sink with another branch's read or write/inout/sink is E1003.
+        let mut reported_conflicts: BTreeSet<(usize, usize, String)> = BTreeSet::new();
+        for i in 0..branch_accesses.len() {
+            for j in (i + 1)..branch_accesses.len() {
+                for acc_i in &branch_accesses[i] {
+                    for acc_j in &branch_accesses[j] {
+                        if !acc_i.place.overlaps(&acc_j.place) {
+                            continue;
+                        }
+                        if !acc_i.kind.is_exclusive() && !acc_j.kind.is_exclusive() {
+                            continue;
+                        }
+                        let key = (i, j, acc_i.place.root.clone());
+                        if !reported_conflicts.insert(key) {
+                            continue;
+                        }
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                DiagnosticCode::E1003AliasingViolation,
+                                acc_j.span.clone(),
+                                format!(
+                                    "conflicting parallel {} of outer binding `{}` in `parallel` branch #{}",
+                                    acc_j.kind.as_str(),
+                                    acc_j.place.display_path(),
+                                    j + 1
+                                ),
+                                "ADR-12 Law of Exclusivity forbids mutating or moving an outer binding in one `parallel` branch while another branch reads or mutates an overlapping place.",
+                            )
+                            .with_related(
+                                acc_i.span.clone(),
+                                format!(
+                                    "conflicting {} of `{}` occurs here in `parallel` branch #{}",
+                                    acc_i.kind.as_str(),
+                                    acc_i.place.display_path(),
+                                    i + 1
+                                ),
+                            )
+                            .with_suggestion(
+                                "synchronize shared mutable state with `AtomicI64`/`MutexI64`, or mutate disjoint bindings/fields per branch",
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Check each branch independently against the pre-parallel environment.
+        let base_vars = ctx.vars.clone();
+        let base_env = ctx.env.clone();
+        let mut temp_counter = ctx.temp_counter;
+        let mut branch_ctxs: Vec<FnContext<'a>> = Vec::with_capacity(branches.len());
+
+        for branch in branches {
+            let mut bctx = FnContext {
+                func: ctx.func,
+                vars: base_vars.clone(),
+                env: base_env.clone(),
+                temp_counter,
+                loop_depth: 0,
+            };
+            self.check_stmts(branch, &mut bctx);
+            temp_counter = bctx.temp_counter;
+            branch_ctxs.push(bctx);
+        }
+
+        ctx.temp_counter = temp_counter;
+
+        // Merge ownership, buffer states, and intervals of outer variables after join.
+        let mutated_outer: BTreeSet<String> = branch_accesses
+            .iter()
+            .flat_map(|accs| accs.iter())
+            .filter(|a| a.kind.is_exclusive())
+            .map(|a| a.place.root.clone())
+            .collect();
+
+        let existing_keys: Vec<String> = ctx.vars.keys().cloned().collect();
+        for k in existing_keys {
+            let mut moved_at: Option<Span> = None;
+            let mut any_cleared_err = false;
+            let mut updated_buf: Option<BufState> = None;
+
+            for (b_idx, bctx) in branch_ctxs.iter().enumerate() {
+                if let Some(b_info) = bctx.vars.get(&k) {
+                    if let OwnershipState::Moved { moved_at: sp } = &b_info.ownership
+                        && moved_at.is_none()
+                    {
+                        moved_at = Some(sp.clone());
+                    }
+                    if b_info.unhandled_err.is_none() {
+                        any_cleared_err = true;
+                    }
+                    let branch_mutated_k = branch_accesses[b_idx]
+                        .iter()
+                        .any(|a| a.kind.is_exclusive() && a.place.root == k);
+                    if branch_mutated_k {
+                        updated_buf = b_info.buf_state.clone();
+                    }
+                }
+            }
+
+            if let Some(dst) = ctx.vars.get_mut(&k) {
+                if let Some(sp) = moved_at {
+                    dst.ownership = OwnershipState::Moved { moved_at: sp };
+                }
+                if any_cleared_err {
+                    dst.unhandled_err = None;
+                }
+                if let Some(buf) = updated_buf {
+                    dst.buf_state = Some(buf);
+                }
+                if mutated_outer.contains(&k) {
+                    ctx.env
+                        .set_interval(k.clone(), default_interval_for_type(&dst.ty));
+                }
+            }
+        }
+    }
+
+    /// ADR-12 MVS auto-`Send`: pure value types, audited sync primitives (`Atomic*`,
+    /// `Mutex*`, `Channel*`, `JoinHandle`), and structs/enums without raw pointer
+    /// fields (`*T` / `*var T`), bare references, pointer-bearing heap containers,
+    /// or scoped lock guards (`MutexGuard*`) are `Send`.
     fn is_type_send(&self, ty: &Type) -> bool {
         let mut visited = BTreeSet::new();
         self.is_type_send_inner(ty, &mut visited)
@@ -4377,6 +5174,15 @@ impl<'a> Checker<'a> {
                 self.is_type_send_inner(ok, visited) && self.is_type_send_inner(err, visited)
             }
             Type::Struct(name) => {
+                if is_non_send_guard_type(name) {
+                    return false;
+                }
+                if is_audited_sync_send_type(name) {
+                    return true;
+                }
+                if is_known_non_send_container(name) {
+                    return false;
+                }
                 let key = format!("struct:{name}");
                 if !visited.insert(key.clone()) {
                     return true;
@@ -4404,6 +5210,80 @@ impl<'a> Checker<'a> {
                     })
                 } else {
                     true
+                };
+                visited.remove(&key);
+                ok
+            }
+        }
+    }
+
+    /// Returns true if values of `ty` are trivially copyable (no ownership move required
+    /// when passed by `let` across a thread boundary).
+    fn is_type_copy(&self, ty: &Type) -> bool {
+        let mut visited = BTreeSet::new();
+        self.is_type_copy_inner(ty, &mut visited)
+    }
+
+    fn is_type_copy_inner(&self, ty: &Type, visited: &mut BTreeSet<String>) -> bool {
+        match ty {
+            Type::Unit
+            | Type::Bool
+            | Type::I32
+            | Type::I64
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Never
+            | Type::RawPtr { .. } => true,
+            Type::Str
+            | Type::Slice(_)
+            | Type::UninitBuf { .. }
+            | Type::Interface(_)
+            | Type::BorrowedRef { .. } => false,
+            Type::Array { elem, .. } => self.is_type_copy_inner(elem, visited),
+            Type::Fallible { ok, err } => {
+                self.is_type_copy_inner(ok, visited) && self.is_type_copy_inner(err, visited)
+            }
+            Type::Struct(name) => {
+                if is_audited_sync_send_type(name) {
+                    return true;
+                }
+                if is_non_send_guard_type(name)
+                    || is_known_non_send_container(name)
+                    || self.types_with_drop.contains(name)
+                {
+                    return false;
+                }
+                let key = format!("struct:{name}");
+                if !visited.insert(key.clone()) {
+                    return true;
+                }
+                let ok = if let Some(sdef) = self.structs.get(name.as_str()) {
+                    sdef.fields
+                        .iter()
+                        .all(|f| self.is_type_copy_inner(&f.ty, visited))
+                } else {
+                    false
+                };
+                visited.remove(&key);
+                ok
+            }
+            Type::Enum(name) => {
+                if self.types_with_drop.contains(name) {
+                    return false;
+                }
+                let key = format!("enum:{name}");
+                if !visited.insert(key.clone()) {
+                    return true;
+                }
+                let ok = if let Some(edef) = self.enums.get(name.as_str()) {
+                    edef.variants.iter().all(|v| {
+                        v.payload
+                            .iter()
+                            .all(|p| self.is_type_copy_inner(p, visited))
+                    })
+                } else {
+                    false
                 };
                 visited.remove(&key);
                 ok

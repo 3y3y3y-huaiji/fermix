@@ -484,9 +484,9 @@ fn emit_stmt(
                 fmx_str_push_handle(out, init_buf);
                 fmx_str_push_cstr(out, ");\n");
                 emit_indent(out, depth);
-                fmx_str_push_cstr(out, "if (__fmx_try_");
+                fmx_str_push_cstr(out, "if (FMX_UNLIKELY(__fmx_try_");
                 fmx_str_push_i64(out, name_pos);
-                fmx_str_push_cstr(out, ".is_err) {\n");
+                fmx_str_push_cstr(out, ".is_err)) {\n");
                 if cur_top >= 0 {
                     emit_return_cleanups(toks, src, out, fc_cleanups(fc), cur_top, depth + 1);
                 }
@@ -528,9 +528,9 @@ fn emit_stmt(
                 fmx_str_push_handle(out, init_buf);
                 fmx_str_push_cstr(out, ");\n");
                 emit_indent(out, depth + 1);
-                fmx_str_push_cstr(out, "if (__fmx_try_");
+                fmx_str_push_cstr(out, "if (FMX_UNLIKELY(__fmx_try_");
                 fmx_str_push_i64(out, name_pos);
-                fmx_str_push_cstr(out, ".is_err) {\n");
+                fmx_str_push_cstr(out, ".is_err)) {\n");
                 if err_var_pos >= 0 {
                     emit_indent(out, depth + 2);
                     fmx_str_push_cstr(out, "[[maybe_unused]] auto ");
@@ -1424,6 +1424,27 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args:
     fmx_str_push_cstr(out, "#include <stdio.h>\n");
     fmx_str_push_cstr(out, "#include <stdlib.h>\n");
     fmx_str_push_cstr(out, "#include <string.h>\n\n");
+    fmx_str_push_cstr(out, "#if defined(__has_builtin)\n");
+    fmx_str_push_cstr(out, "#if __has_builtin(__builtin_expect_with_probability)\n");
+    fmx_str_push_cstr(out, "#define FMX_LIKELY(x) __builtin_expect_with_probability(!!(x), 1, 0.9999)\n");
+    fmx_str_push_cstr(out, "#define FMX_UNLIKELY(x) __builtin_expect_with_probability(!!(x), 0, 0.9999)\n");
+    fmx_str_push_cstr(out, "#elif __has_builtin(__builtin_expect)\n");
+    fmx_str_push_cstr(out, "#define FMX_LIKELY(x) __builtin_expect(!!(x), 1)\n");
+    fmx_str_push_cstr(out, "#define FMX_UNLIKELY(x) __builtin_expect(!!(x), 0)\n");
+    fmx_str_push_cstr(out, "#else\n");
+    fmx_str_push_cstr(out, "#define FMX_LIKELY(x) (x)\n");
+    fmx_str_push_cstr(out, "#define FMX_UNLIKELY(x) (x)\n");
+    fmx_str_push_cstr(out, "#endif\n");
+    fmx_str_push_cstr(out, "#elif defined(__GNUC__) && (__GNUC__ >= 9)\n");
+    fmx_str_push_cstr(out, "#define FMX_LIKELY(x) __builtin_expect_with_probability(!!(x), 1, 0.9999)\n");
+    fmx_str_push_cstr(out, "#define FMX_UNLIKELY(x) __builtin_expect_with_probability(!!(x), 0, 0.9999)\n");
+    fmx_str_push_cstr(out, "#elif defined(__GNUC__)\n");
+    fmx_str_push_cstr(out, "#define FMX_LIKELY(x) __builtin_expect(!!(x), 1)\n");
+    fmx_str_push_cstr(out, "#define FMX_UNLIKELY(x) __builtin_expect(!!(x), 0)\n");
+    fmx_str_push_cstr(out, "#else\n");
+    fmx_str_push_cstr(out, "#define FMX_LIKELY(x) (x)\n");
+    fmx_str_push_cstr(out, "#define FMX_UNLIKELY(x) (x)\n");
+    fmx_str_push_cstr(out, "#endif\n\n");
     emit_idx_check_helper(out);
     if emit_os_args {
         fmx_str_push_cstr(out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");

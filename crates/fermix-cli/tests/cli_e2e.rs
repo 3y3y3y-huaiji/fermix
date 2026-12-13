@@ -1235,3 +1235,599 @@ fn main() -> i32 {
         "expected array bounds trap message on stderr, got:\n{oob_stderr}"
     );
 }
+
+#[test]
+fn cli_result_hot_cold_branch_hints_emitted_for_catch_try_and_fail() {
+    let pid = std::process::id();
+    let fmx_file = std::env::temp_dir().join(format!("fermix_cli_result_branch_opt_{pid}.fmx"));
+    std::fs::write(
+        &fmx_file,
+        r#"
+fn check_pos(x: i64) -> i64 ! i64 {
+    if x <= 0 {
+        fail 400;
+    }
+    return x * 2;
+}
+
+fn propagate(x: i64) -> i64 ! i64 {
+    let v: i64 = check_pos(x)?;
+    return v + 1;
+}
+
+fn main() -> i32 {
+    let a: i64 = propagate(10) catch e => -e;
+    let b: i64 = propagate(0) catch e => -e;
+    if a == 21 && b == -400 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write result branch opt file");
+
+    let emit = fermix_cmd()
+        .args(["build", fmx_file.to_str().unwrap(), "--emit-c"])
+        .output()
+        .expect("emit C for result branch opt");
+    assert!(
+        emit.status.success(),
+        "emit-c failed: {}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_src = String::from_utf8_lossy(&emit.stdout);
+    assert!(
+        c_src.contains("#define FMX_LIKELY(x)"),
+        "expected FMX_LIKELY macro definition in emitted C23"
+    );
+    assert!(
+        c_src.contains("#define FMX_UNLIKELY(x)"),
+        "expected FMX_UNLIKELY macro definition in emitted C23"
+    );
+    assert!(
+        c_src.contains("if (FMX_UNLIKELY("),
+        "expected FMX_UNLIKELY on fail guard branch in emitted C23:\n{c_src}"
+    );
+    let likely_tag_count = c_src.matches("if (FMX_LIKELY((").count();
+    assert!(
+        likely_tag_count >= 3,
+        "expected FMX_LIKELY directly on Result tag for `?` and both `catch` sites (got {likely_tag_count}):\n{c_src}"
+    );
+    assert!(
+        !c_src.contains(").tag == 0u);"),
+        "expected no detached bool temporary assignment for Result tag check:\n{c_src}"
+    );
+
+    let run = fermix_cmd()
+        .args(["run", "--release", fmx_file.to_str().unwrap()])
+        .output()
+        .expect("run result branch opt");
+    let _ = std::fs::remove_file(&fmx_file);
+    assert!(
+        run.status.success(),
+        "release run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn adr12_scoped_parallel_structured_concurrency_e2e() {
+    let pid = std::process::id();
+
+    // 1. Positive: `fn main() -> i32 using(Spawn)` with scoped `parallel { ... }`
+    // reading shared `let` and writing disjoint `var` bindings (both block-per-branch
+    // and statement-per-branch forms).
+    let ok_file = std::env::temp_dir().join(format!("fermix_cli_adr12_parallel_ok_{pid}.fmx"));
+    std::fs::write(
+        &ok_file,
+        r#"
+fn main() -> i32 using(Spawn) {
+    let base: i64 = 10;
+    var left: i64 = 0;
+    var right: i64 = 0;
+    parallel {
+        {
+            let t: i64 = base + 5;
+            left = t * 2;
+        }
+        {
+            let u: i64 = base * 3;
+            right = u + 1;
+        }
+    }
+    parallel {
+        left += 4;
+        right += 5;
+    }
+    if left == 34 && right == 36 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr12 parallel ok file");
+
+    let run_ok = fermix_cmd()
+        .args(["run", ok_file.to_str().unwrap()])
+        .output()
+        .expect("run adr12 parallel ok");
+    let _ = std::fs::remove_file(&ok_file);
+    assert!(
+        run_ok.status.success(),
+        "adr12 parallel ok run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run_ok.stdout),
+        String::from_utf8_lossy(&run_ok.stderr)
+    );
+
+    // 2. Negative 1: `parallel { ... }` without `using(Spawn)` fails check with E5002.
+    let no_cap_file =
+        std::env::temp_dir().join(format!("fermix_cli_adr12_parallel_nocap_{pid}.fmx"));
+    std::fs::write(
+        &no_cap_file,
+        r#"
+fn main() -> i32 {
+    var a: i64 = 0;
+    var b: i64 = 0;
+    parallel {
+        a = 1;
+        b = 2;
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("write adr12 parallel nocap file");
+
+    let check_nocap = fermix_cmd()
+        .args(["check", no_cap_file.to_str().unwrap()])
+        .output()
+        .expect("check adr12 parallel nocap");
+    let _ = std::fs::remove_file(&no_cap_file);
+    assert!(
+        !check_nocap.status.success(),
+        "expected parallel without using(Spawn) to fail check"
+    );
+    let nocap_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&check_nocap.stdout),
+        String::from_utf8_lossy(&check_nocap.stderr)
+    );
+    assert!(
+        nocap_out.contains("E5002"),
+        "expected E5002 missing Spawn capability diagnostic, got:\n{nocap_out}"
+    );
+
+    // 3. Negative 2: `parallel { ... }` with two branches mutating the same outer variable
+    // fails check with E1003.
+    let race_file = std::env::temp_dir().join(format!("fermix_cli_adr12_parallel_race_{pid}.fmx"));
+    std::fs::write(
+        &race_file,
+        r#"
+fn main() -> i32 using(Spawn) {
+    var shared: i64 = 0;
+    parallel {
+        {
+            shared = 1;
+        }
+        {
+            shared = 2;
+        }
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("write adr12 parallel race file");
+
+    let check_race = fermix_cmd()
+        .args(["check", race_file.to_str().unwrap()])
+        .output()
+        .expect("check adr12 parallel race");
+    let _ = std::fs::remove_file(&race_file);
+    assert!(
+        !check_race.status.success(),
+        "expected parallel data race to fail check"
+    );
+    let race_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&check_race.stdout),
+        String::from_utf8_lossy(&check_race.stderr)
+    );
+    assert!(
+        race_out.contains("E1003"),
+        "expected E1003 aliasing violation diagnostic for parallel write race, got:\n{race_out}"
+    );
+}
+
+#[test]
+fn adr12_slice_bounds_trap_and_static_elision_e2e() {
+    let pid = std::process::id();
+
+    // 1. Positive + static elision: `for i in 0..s.len { total += s[i]; }` elides the
+    // slice bounds check, while dynamic `read_slice(s, idx)` retains the runtime guard.
+    let ok_file = std::env::temp_dir().join(format!("fermix_cli_adr12_slice_ok_{pid}.fmx"));
+    std::fs::write(
+        &ok_file,
+        r#"
+fn sum_slice(s: [i64]) -> i64 {
+    var total: i64 = 0;
+    for i in 0..s.len {
+        total += s[i];
+    }
+    return total;
+}
+
+fn read_slice(s: [i64], idx: i64) -> i64 {
+    return s[idx];
+}
+
+fn main() -> i32 {
+    var arr: [i64; 4] = @zeroed();
+    arr[0] = 10;
+    arr[1] = 20;
+    arr[2] = 30;
+    arr[3] = 40;
+    let total: i64 = sum_slice(arr);
+    let elem: i64 = read_slice(arr, 2);
+    if total == 100 && elem == 30 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr12 slice ok file");
+
+    let emit = fermix_cmd()
+        .args(["build", ok_file.to_str().unwrap(), "--emit-c"])
+        .output()
+        .expect("emit C for slice bounds");
+    assert!(
+        emit.status.success(),
+        "emit-c for slice ok failed: {}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_src = String::from_utf8_lossy(&emit.stdout);
+    // `sum_slice` elides the bounds check; `read_slice` keeps exactly 1 slice bounds trap.
+    assert_eq!(
+        c_src
+            .matches("fermix_trap(\"slice index out of bounds\")")
+            .count(),
+        1,
+        "expected exactly 1 runtime slice bounds check (elided in sum_slice, retained in read_slice):\n{c_src}"
+    );
+
+    let run_ok = fermix_cmd()
+        .args(["run", ok_file.to_str().unwrap()])
+        .output()
+        .expect("run adr12 slice ok");
+    let _ = std::fs::remove_file(&ok_file);
+    assert!(
+        run_ok.status.success(),
+        "adr12 slice ok run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run_ok.stdout),
+        String::from_utf8_lossy(&run_ok.stderr)
+    );
+
+    // 2. Upper out-of-bounds slice index traps deterministically at runtime.
+    let oob_hi = std::env::temp_dir().join(format!("fermix_cli_adr12_slice_oob_hi_{pid}.fmx"));
+    std::fs::write(
+        &oob_hi,
+        r#"
+fn read_slice(s: [i64], idx: i64) -> i64 {
+    return s[idx];
+}
+
+fn main() -> i32 {
+    var arr: [i64; 4] = @zeroed();
+    arr[0] = 10;
+    let x: i64 = read_slice(arr, 4);
+    if x == 0 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr12 slice oob hi file");
+
+    let run_hi = fermix_cmd()
+        .args(["run", oob_hi.to_str().unwrap()])
+        .output()
+        .expect("run adr12 slice oob hi");
+    let _ = std::fs::remove_file(&oob_hi);
+    assert!(
+        !run_hi.status.success(),
+        "expected upper OOB slice index to trap, but exited cleanly"
+    );
+    let hi_stderr = String::from_utf8_lossy(&run_hi.stderr);
+    assert!(
+        hi_stderr.contains("FERMIX TRAP: slice index out of bounds"),
+        "expected slice bounds trap message on stderr, got:\n{hi_stderr}"
+    );
+
+    // 3. Negative out-of-bounds slice index traps deterministically at runtime.
+    let oob_neg = std::env::temp_dir().join(format!("fermix_cli_adr12_slice_oob_neg_{pid}.fmx"));
+    std::fs::write(
+        &oob_neg,
+        r#"
+fn read_slice(s: [i64], idx: i64) -> i64 {
+    return s[idx];
+}
+
+fn main() -> i32 {
+    var arr: [i64; 4] = @zeroed();
+    arr[0] = 10;
+    let x: i64 = read_slice(arr, -1);
+    if x == 0 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr12 slice oob neg file");
+
+    let run_neg = fermix_cmd()
+        .args(["run", oob_neg.to_str().unwrap()])
+        .output()
+        .expect("run adr12 slice oob neg");
+    let _ = std::fs::remove_file(&oob_neg);
+    assert!(
+        !run_neg.status.success(),
+        "expected negative OOB slice index to trap, but exited cleanly"
+    );
+    let neg_stderr = String::from_utf8_lossy(&run_neg.stderr);
+    assert!(
+        neg_stderr.contains("FERMIX TRAP: slice index out of bounds"),
+        "expected slice bounds trap message on stderr for negative idx, got:\n{neg_stderr}"
+    );
+}
+
+#[test]
+fn compound_assign_struct_fields_and_indexing_runtime() {
+    let pid = std::process::id();
+    let test_file = std::env::temp_dir().join(format!("fermix_cli_compound_assign_{pid}.fmx"));
+    std::fs::write(
+        &test_file,
+        r#"
+frozen struct FrozenBucket {
+    accepted: i64,
+    bins: [i64; 4],
+}
+
+resilient struct ResilientBucket {
+    accepted: i64,
+    inner: FrozenBucket,
+}
+
+frozen struct FrozenInner {
+    val: i64,
+}
+
+frozen struct FrozenOuter {
+    inner: FrozenInner,
+}
+
+fn apply_all_ops_frozen_inout(inout b: FrozenBucket) -> i64 {
+    b.accepted += 15;
+    if b.accepted != 25 { return 1; }
+    b.accepted -= 5;
+    if b.accepted != 20 { return 2; }
+    b.accepted *= 3;
+    if b.accepted != 60 { return 3; }
+    b.accepted /= 4;
+    if b.accepted != 15 { return 4; }
+    b.accepted %= 11;
+    if b.accepted != 4 { return 5; }
+    b.accepted |= 24;
+    if b.accepted != 28 { return 6; }
+    b.accepted &= 21;
+    if b.accepted != 20 { return 7; }
+    b.accepted ^= 15;
+    if b.accepted != 27 { return 8; }
+    b.accepted <<= 2;
+    if b.accepted != 108 { return 9; }
+    b.accepted >>= 1;
+    if b.accepted != 54 { return 10; }
+    return 0;
+}
+
+fn apply_all_ops_resilient_inout(inout r: ResilientBucket) -> i64 {
+    r.accepted += 15;
+    if r.accepted != 25 { return 11; }
+    r.accepted -= 5;
+    if r.accepted != 20 { return 12; }
+    r.accepted *= 3;
+    if r.accepted != 60 { return 13; }
+    r.accepted /= 4;
+    if r.accepted != 15 { return 14; }
+    r.accepted %= 11;
+    if r.accepted != 4 { return 15; }
+    r.accepted |= 24;
+    if r.accepted != 28 { return 16; }
+    r.accepted &= 21;
+    if r.accepted != 20 { return 17; }
+    r.accepted ^= 15;
+    if r.accepted != 27 { return 18; }
+    r.accepted <<= 2;
+    if r.accepted != 108 { return 19; }
+    r.accepted >>= 1;
+    if r.accepted != 54 { return 20; }
+
+    // Nested frozen field inside resilient inout struct.
+    r.inner.accepted += 7;
+    if r.inner.accepted != 17 { return 21; }
+    r.inner.accepted *= 2;
+    if r.inner.accepted != 34 { return 22; }
+    return 0;
+}
+
+fn apply_nested_frozen_inout(inout o: FrozenOuter) -> i64 {
+    o.inner.val += 15;
+    if o.inner.val != 25 { return 31; }
+    o.inner.val -= 5;
+    if o.inner.val != 20 { return 32; }
+    o.inner.val *= 3;
+    if o.inner.val != 60 { return 33; }
+    o.inner.val /= 4;
+    if o.inner.val != 15 { return 34; }
+    o.inner.val %= 11;
+    if o.inner.val != 4 { return 35; }
+    o.inner.val |= 24;
+    if o.inner.val != 28 { return 36; }
+    o.inner.val &= 21;
+    if o.inner.val != 20 { return 37; }
+    o.inner.val ^= 15;
+    if o.inner.val != 27 { return 38; }
+    o.inner.val <<= 2;
+    if o.inner.val != 108 { return 39; }
+    o.inner.val >>= 1;
+    if o.inner.val != 54 { return 40; }
+    return 0;
+}
+
+fn apply_slice_ops(inout s: [i64], idx: i64) -> i64 {
+    s[idx] += 15;
+    if s[idx] != 25 { return 51; }
+    s[idx] -= 5;
+    if s[idx] != 20 { return 52; }
+    s[idx] *= 3;
+    if s[idx] != 60 { return 53; }
+    s[idx] /= 4;
+    if s[idx] != 15 { return 54; }
+    s[idx] %= 11;
+    if s[idx] != 4 { return 55; }
+    s[idx] |= 24;
+    if s[idx] != 28 { return 56; }
+    s[idx] &= 21;
+    if s[idx] != 20 { return 57; }
+    s[idx] ^= 15;
+    if s[idx] != 27 { return 58; }
+    s[idx] <<= 2;
+    if s[idx] != 108 { return 59; }
+    s[idx] >>= 1;
+    if s[idx] != 54 { return 60; }
+    return 0;
+}
+
+fn next_idx(inout calls: i64) -> i64 {
+    calls += 1;
+    return 2;
+}
+
+fn main() -> i32 {
+    // 1. inout frozen struct: all 10 compound ops.
+    var fb: FrozenBucket = @zeroed();
+    fb.accepted = 10;
+    let rc1: i64 = apply_all_ops_frozen_inout(inout fb);
+    if rc1 != 0 || fb.accepted != 54 { return 1; }
+
+    // 2. Local var frozen struct: all 10 compound ops.
+    var lfb: FrozenBucket = @zeroed();
+    lfb.accepted = 10;
+    lfb.accepted += 15;
+    lfb.accepted -= 5;
+    lfb.accepted *= 3;
+    lfb.accepted /= 4;
+    lfb.accepted %= 11;
+    lfb.accepted |= 24;
+    lfb.accepted &= 21;
+    lfb.accepted ^= 15;
+    lfb.accepted <<= 2;
+    lfb.accepted >>= 1;
+    if lfb.accepted != 54 { return 2; }
+
+    // 3. Struct array field compound ops (`s.bins[i] op= ...`).
+    lfb.bins[0] = 10;
+    lfb.bins[0] += 15;
+    lfb.bins[0] -= 5;
+    lfb.bins[0] *= 3;
+    lfb.bins[0] /= 4;
+    lfb.bins[0] %= 11;
+    lfb.bins[0] |= 24;
+    lfb.bins[0] &= 21;
+    lfb.bins[0] ^= 15;
+    lfb.bins[0] <<= 2;
+    lfb.bins[0] >>= 1;
+    if lfb.bins[0] != 54 { return 3; }
+
+    // 4. inout resilient struct (direct field + nested frozen field).
+    var rb_inner: FrozenBucket = @zeroed();
+    rb_inner.accepted = 10;
+    var rb: ResilientBucket = ResilientBucket {
+        accepted: 10,
+        inner: rb_inner,
+    };
+    let rc2: i64 = apply_all_ops_resilient_inout(inout rb);
+    if rc2 != 0 || rb.accepted != 54 || rb.inner.accepted != 34 { return 4; }
+
+    // 5. Local var resilient struct compound ops.
+    rb.accepted += 6;
+    rb.inner.accepted += 6;
+    if rb.accepted != 60 || rb.inner.accepted != 40 { return 5; }
+
+    // 6. Nested frozen struct fields (local var & inout).
+    var fo: FrozenOuter = FrozenOuter {
+        inner: FrozenInner { val: 10 },
+    };
+    let rc3: i64 = apply_nested_frozen_inout(inout fo);
+    if rc3 != 0 || fo.inner.val != 54 { return 6; }
+    fo.inner.val += 6;
+    fo.inner.val -= 10;
+    if fo.inner.val != 50 { return 7; }
+
+    // 7. Fixed-size array element compound ops + single index evaluation.
+    var arr: [i64; 4] = @zeroed();
+    arr[0] = 10;
+    arr[1] = 20;
+    arr[2] = 30;
+    arr[3] = 40;
+    arr[0] += 15;
+    arr[0] -= 5;
+    arr[0] *= 3;
+    arr[0] /= 4;
+    arr[0] %= 11;
+    arr[0] |= 24;
+    arr[0] &= 21;
+    arr[0] ^= 15;
+    arr[0] <<= 2;
+    arr[0] >>= 1;
+    if arr[0] != 54 { return 8; }
+
+    var idx_calls: i64 = 0;
+    arr[next_idx(inout idx_calls)] += 12;
+    if idx_calls != 1 || arr[2] != 42 { return 9; }
+
+    // 8. Slice element compound ops.
+    var sarr: [i64; 4] = @zeroed();
+    sarr[0] = 5;
+    sarr[1] = 10;
+    sarr[2] = 15;
+    sarr[3] = 20;
+    var sl: [i64] = sarr;
+    let rc4: i64 = apply_slice_ops(inout sl, 1);
+    if rc4 != 0 || sarr[1] != 54 { return 10; }
+
+    return 0;
+}
+"#,
+    )
+    .expect("write compound_assign test file");
+
+    let run = fermix_cmd()
+        .args(["run", test_file.to_str().unwrap()])
+        .output()
+        .expect("run compound_assign test");
+    let _ = std::fs::remove_file(&test_file);
+    assert!(
+        run.status.success(),
+        "compound_assign runtime test failed (exit={:?}): stdout={} stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

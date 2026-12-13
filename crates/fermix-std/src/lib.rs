@@ -26,6 +26,12 @@ pub const FERMIX_STD_SOURCE: &str = include_str!("../runtime/fermix_std.c");
 /// Embedded Fermix `extern "C"` prelude declarations (`std/prelude.fmx`).
 pub const FERMIX_STD_PRELUDE: &str = include_str!("../std/prelude.fmx");
 
+/// Embedded safe RAII concurrency standard library (`std/sync.fmx`).
+pub const FERMIX_STD_SYNC: &str = include_str!("../std/sync.fmx");
+
+/// Embedded safe RAII collections standard library (`std/collections.fmx`).
+pub const FERMIX_STD_COLLECTIONS: &str = include_str!("../std/collections.fmx");
+
 /// Strict C23 compiler flags used to build `libfermix_std.a`.
 pub const C23_STRICT_FLAGS: &[&str] = &[
     "-std=c23",

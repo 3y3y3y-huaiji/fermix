@@ -1320,6 +1320,11 @@ impl Parser {
                 TokenKind::KwDefer => {
                     stmts.push(self.parse_defer_stmt());
                 }
+                TokenKind::Ident(name)
+                    if name == "parallel" && self.peek_kind(1) == Some(&TokenKind::LBrace) =>
+                {
+                    stmts.push(self.parse_parallel_stmt());
+                }
                 TokenKind::KwFn
                 | TokenKind::KwStruct
                 | TokenKind::KwFrozen
@@ -1444,6 +1449,99 @@ impl Parser {
         Stmt::new(
             StmtKind::Defer { body },
             Span::new(start, self.prev_span().end),
+        )
+    }
+
+    /// Parses a scoped `parallel { ... }` structured concurrency statement (ADR-12).
+    ///
+    /// Supports both block-per-branch (`parallel { { a = 1; } { b = 2; } }`) and
+    /// statement-per-branch (`parallel { a = 1; b = 2; }`), as well as mixed forms.
+    /// `parallel` is treated as a contextual statement keyword so identifiers named
+    /// `parallel` remain valid elsewhere.
+    fn parse_parallel_stmt(&mut self) -> Stmt {
+        let kw_tok = self.advance(); // contextual 'parallel'
+        let kw_span = kw_tok.span;
+        let body = self.parse_block();
+        let has_semi = self.eat(&TokenKind::Semi).is_some();
+        let end = self.prev_span().end;
+
+        let mut branch_args = Vec::new();
+        for stmt in body.stmts {
+            match stmt.kind {
+                StmtKind::Empty => {}
+                StmtKind::Expr {
+                    expr:
+                        Expr {
+                            kind: ExprKind::Block(branch_block),
+                            span: branch_span,
+                        },
+                    ..
+                } => {
+                    branch_args.push(CallArg {
+                        mode: ArgMode::Default,
+                        expr: Expr::new(ExprKind::Block(branch_block), branch_span),
+                        span: branch_span,
+                    });
+                }
+                _ => {
+                    let branch_span = stmt.span;
+                    let branch_block = Block {
+                        stmts: vec![stmt],
+                        tail: None,
+                        span: branch_span,
+                    };
+                    branch_args.push(CallArg {
+                        mode: ArgMode::Default,
+                        expr: Expr::new(ExprKind::Block(branch_block), branch_span),
+                        span: branch_span,
+                    });
+                }
+            }
+        }
+        if let Some(tail) = body.tail {
+            let tail = *tail;
+            let branch_span = tail.span;
+            let branch_expr = match tail.kind {
+                ExprKind::Block(branch_block) => {
+                    Expr::new(ExprKind::Block(branch_block), branch_span)
+                }
+                _ => {
+                    let branch_block = Block {
+                        stmts: vec![Stmt::new(
+                            StmtKind::Expr {
+                                expr: tail,
+                                has_semi: false,
+                            },
+                            branch_span,
+                        )],
+                        tail: None,
+                        span: branch_span,
+                    };
+                    Expr::new(ExprKind::Block(branch_block), branch_span)
+                }
+            };
+            branch_args.push(CallArg {
+                mode: ArgMode::Default,
+                expr: branch_expr,
+                span: branch_span,
+            });
+        }
+
+        let span = Span::new(kw_span.start, end);
+        let parallel_expr = Expr::new(
+            ExprKind::BuiltinCall {
+                name: Ident::new("parallel", kw_span),
+                type_args: Vec::new(),
+                args: branch_args,
+            },
+            span,
+        );
+        Stmt::new(
+            StmtKind::Expr {
+                expr: parallel_expr,
+                has_semi,
+            },
+            span,
         )
     }
 

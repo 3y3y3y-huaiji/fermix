@@ -5142,3 +5142,2084 @@ fn adr12_mvs_auto_send_enforcement() {
         err_report.diagnostics
     );
 }
+
+// ============================================================================
+// Bitwise Mask Interval Narrowing (`where static requires`)
+// ============================================================================
+
+#[test]
+fn static_requires_bitwise_mask_narrowing_positive() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let lit64 = |v: i64, line: usize| Expr::Lit {
+        lit: Literal::I64(v),
+        span: sp(line, 5),
+    };
+    let bin = |op: BinOp, lhs: Expr, rhs: Expr, line: usize| Expr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        span: sp(line, 5),
+    };
+
+    // pack_header(ver: i64) where static requires ver > 0 && ver <= 8
+    let pack_header = FnDef {
+        name: "pack_header".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(1, 16),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Gt,
+                    lhs: ContractTerm::Var("ver".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(2, 11),
+            },
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Le,
+                    lhs: ContractTerm::Var("ver".into()),
+                    rhs: ContractTerm::Int(8),
+                },
+                span: sp(3, 11),
+            },
+        ],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("ver", 4, 12)),
+            span: sp(4, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    // byte_sink(b: i64) where static requires b >= 0 && b <= 255
+    let byte_sink = FnDef {
+        name: "byte_sink".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "b".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(6, 14),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Ge,
+                    lhs: ContractTerm::Var("b".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(7, 11),
+            },
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Le,
+                    lhs: ContractTerm::Var("b".into()),
+                    rhs: ContractTerm::Int(255),
+                },
+                span: sp(8, 11),
+            },
+        ],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("b", 9, 12)),
+            span: sp(9, 5),
+        }]),
+        span: sp(6, 1),
+    };
+
+    // small_sink(v: i64) where static requires v >= 0 && v <= 3
+    let small_sink = FnDef {
+        name: "small_sink".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "v".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(11, 15),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Ge,
+                    lhs: ContractTerm::Var("v".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(12, 11),
+            },
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Le,
+                    lhs: ContractTerm::Var("v".into()),
+                    rhs: ContractTerm::Int(3),
+                },
+                span: sp(13, 11),
+            },
+        ],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("v", 14, 12)),
+            span: sp(14, 5),
+        }]),
+        span: sp(11, 1),
+    };
+
+    // shift_sink(s: i64) where static requires s >= 0 && s <= 31
+    let shift_sink = FnDef {
+        name: "shift_sink".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "s".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(16, 15),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Ge,
+                    lhs: ContractTerm::Var("s".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(17, 11),
+            },
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Le,
+                    lhs: ContractTerm::Var("s".into()),
+                    rhs: ContractTerm::Int(31),
+                },
+                span: sp(18, 11),
+            },
+        ],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("s", 19, 12)),
+            span: sp(19, 5),
+        }]),
+        span: sp(16, 1),
+    };
+
+    // Caller with unbounded `i: i64` and non-negative bounded `x: i64` (0 <= x <= 3).
+    // No `if` guards anywhere: every call must be proven statically.
+    let caller = FnDef {
+        name: "caller".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "i".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(21, 11),
+            },
+            Param {
+                name: "x".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(21, 20),
+            },
+        ],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Ge,
+                    lhs: ContractTerm::Var("x".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(22, 11),
+            },
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Le,
+                    lhs: ContractTerm::Var("x".into()),
+                    rhs: ContractTerm::Int(3),
+                },
+                span: sp(22, 22),
+            },
+        ],
+        body: Some(vec![
+            // let ver: i64 = (i & 7) + 1; -> [1, 8]
+            Stmt::Let {
+                name: "ver".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: bin(
+                    BinOp::Add,
+                    bin(BinOp::BitAnd, var("i", 24, 21), lit64(7, 24), 24),
+                    lit64(1, 24),
+                    24,
+                ),
+                span: sp(24, 5),
+            },
+            Stmt::Expr {
+                expr: Expr::Call {
+                    callee: "pack_header".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 25, 17),
+                        span: sp(25, 17),
+                    }],
+                    span: sp(25, 5),
+                },
+                span: sp(25, 5),
+            },
+            // Symmetric: let ver_sym: i64 = (7 & i) + 1; -> [1, 8]
+            Stmt::Let {
+                name: "ver_sym".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: bin(
+                    BinOp::Add,
+                    bin(BinOp::BitAnd, lit64(7, 26), var("i", 26, 29), 26),
+                    lit64(1, 26),
+                    26,
+                ),
+                span: sp(26, 5),
+            },
+            Stmt::Expr {
+                expr: Expr::Call {
+                    callee: "pack_header".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver_sym", 27, 17),
+                        span: sp(27, 17),
+                    }],
+                    span: sp(27, 5),
+                },
+                span: sp(27, 5),
+            },
+            // BitOr on non-negative masked value: (i & 7) | 1 -> [1, 7]
+            Stmt::Let {
+                name: "ver_or".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: bin(
+                    BinOp::BitOr,
+                    bin(BinOp::BitAnd, var("i", 28, 22), lit64(7, 28), 28),
+                    lit64(1, 28),
+                    28,
+                ),
+                span: sp(28, 5),
+            },
+            Stmt::Expr {
+                expr: Expr::Call {
+                    callee: "pack_header".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver_or", 29, 17),
+                        span: sp(29, 17),
+                    }],
+                    span: sp(29, 5),
+                },
+                span: sp(29, 5),
+            },
+            // i & 255 -> [0, 255]
+            Stmt::Let {
+                name: "byte_val".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: bin(BinOp::BitAnd, var("i", 30, 24), lit64(255, 30), 30),
+                span: sp(30, 5),
+            },
+            Stmt::Expr {
+                expr: Expr::Call {
+                    callee: "byte_sink".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("byte_val", 31, 15),
+                        span: sp(31, 15),
+                    }],
+                    span: sp(31, 5),
+                },
+                span: sp(31, 5),
+            },
+            // Tightening when x >= 0: x in [0, 3], x & 7 -> [0, min(3, 7)] = [0, 3]
+            Stmt::Let {
+                name: "tight".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: bin(BinOp::BitAnd, var("x", 32, 21), lit64(7, 32), 32),
+                span: sp(32, 5),
+            },
+            Stmt::Expr {
+                expr: Expr::Call {
+                    callee: "small_sink".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("tight", 33, 16),
+                        span: sp(33, 16),
+                    }],
+                    span: sp(33, 5),
+                },
+                span: sp(33, 5),
+            },
+            // Right shift on non-negative masked value: (i & 255) >> 3 -> [0, 31]
+            Stmt::Let {
+                name: "shifted".into(),
+                mutable: false,
+                ty: Some(Type::I64),
+                value: bin(BinOp::Shr, var("byte_val", 34, 23), lit64(3, 34), 34),
+                span: sp(34, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Call {
+                    callee: "shift_sink".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("shifted", 35, 23),
+                        span: sp(35, 23),
+                    }],
+                    span: sp(35, 12),
+                }),
+                span: sp(35, 5),
+            },
+        ]),
+        span: sp(21, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "bitwise_mask_positive".into(),
+            structs: vec![],
+            functions: vec![pack_header, byte_sink, small_sink, shift_sink, caller],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+
+    let mut meta = V02ModuleMeta::default();
+    for callee in ["pack_header", "byte_sink", "small_sink", "shift_sink"] {
+        meta.static_contract_clauses.insert((callee.into(), 0));
+        meta.static_contract_clauses.insert((callee.into(), 1));
+    }
+
+    let report = check_extended_module_v02(&ext, &meta);
+    assert!(
+        report.is_ok(),
+        "expected all bitwise-narrowed `where static requires` calls to pass without guards, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        !report.contracts.is_empty()
+            && report
+                .contracts
+                .iter()
+                .all(|c| c.verdict == ContractVerdict::StaticallyProven),
+        "expected every contract verdict to be StaticallyProven, got: {:?}",
+        report.contracts
+    );
+}
+
+#[test]
+fn static_requires_bitwise_mask_narrowing_negative_soundness() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let lit64 = |v: i64, line: usize| Expr::Lit {
+        lit: Literal::I64(v),
+        span: sp(line, 5),
+    };
+    let bin = |op: BinOp, lhs: Expr, rhs: Expr, line: usize| Expr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        span: sp(line, 5),
+    };
+
+    let pack_header = FnDef {
+        name: "pack_header".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(1, 16),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Gt,
+                lhs: ContractTerm::Var("ver".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(2, 11),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("ver", 3, 12)),
+            span: sp(3, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    // Case 1: (i & -1) + 1 — negative mask does not clear the sign bit -> MUST fail E3007.
+    // Case 2: i & -8 — negative mask -> MUST fail E3007.
+    // Case 3: i & 7 — non-negative [0, 7] can still be 0 -> MUST fail E3007 for `ver > 0`.
+    let cases = [
+        (
+            "neg_mask_minus_one_plus_one",
+            bin(
+                BinOp::Add,
+                bin(BinOp::BitAnd, var("i", 10, 15), lit64(-1, 10), 10),
+                lit64(1, 10),
+                10,
+            ),
+        ),
+        (
+            "neg_mask_minus_eight",
+            bin(BinOp::BitAnd, var("i", 10, 15), lit64(-8, 10), 10),
+        ),
+        (
+            "zero_possible_mask_seven",
+            bin(BinOp::BitAnd, var("i", 10, 15), lit64(7, 10), 10),
+        ),
+    ];
+
+    for (name, expr) in cases {
+        let caller = FnDef {
+            name: format!("bad_{name}"),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "i".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(9, 11),
+            }],
+            ret_ty: Type::I64,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "ver".into(),
+                    mutable: false,
+                    ty: Some(Type::I64),
+                    value: expr,
+                    span: sp(10, 5),
+                },
+                Stmt::Return {
+                    value: Some(Expr::Call {
+                        callee: "pack_header".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("ver", 11, 24),
+                            span: sp(11, 24),
+                        }],
+                        span: sp(11, 12),
+                    }),
+                    span: sp(11, 5),
+                },
+            ]),
+            span: sp(9, 1),
+        };
+
+        let ext = ExtendedModule {
+            module: Module {
+                name: format!("bitwise_mask_neg_{name}"),
+                structs: vec![],
+                functions: vec![pack_header.clone(), caller],
+            },
+            enums: vec![],
+            interfaces: vec![],
+            impls: vec![],
+        };
+
+        let mut meta = V02ModuleMeta::default();
+        meta.static_contract_clauses
+            .insert(("pack_header".into(), 0));
+
+        let report = check_extended_module_v02(&ext, &meta);
+        assert!(
+            report.has_error(DiagnosticCode::E3007StaticContractUnproven),
+            "case `{name}`: expected E3007StaticContractUnproven, got: {:?}",
+            report.diagnostics
+        );
+    }
+}
+
+// ============================================================================
+// PR #14: ADR-12 Concurrency Hardening (Send, Sync Primitives, Sink, Parallel)
+// ============================================================================
+
+#[test]
+fn adr12_non_send_heap_containers_rejected_across_chan_send_and_spawn_callees() {
+    let structs = vec![
+        StructDef {
+            name: "String".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "ptr".into(),
+                    ty: Type::RawPtr {
+                        mutable: true,
+                        inner: Box::new(Type::I32),
+                    },
+                    span: sp(1, 5),
+                },
+                FieldDef {
+                    name: "len".into(),
+                    ty: Type::I64,
+                    span: sp(2, 5),
+                },
+            ],
+            span: sp(1, 1),
+        },
+        StructDef {
+            name: "VecI64".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "data".into(),
+                    ty: Type::RawPtr {
+                        mutable: true,
+                        inner: Box::new(Type::I64),
+                    },
+                    span: sp(4, 5),
+                },
+                FieldDef {
+                    name: "len".into(),
+                    ty: Type::I64,
+                    span: sp(5, 5),
+                },
+            ],
+            span: sp(4, 1),
+        },
+        StructDef {
+            name: "ChannelI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "handle".into(),
+                ty: Type::I64,
+                span: sp(7, 5),
+            }],
+            span: sp(7, 1),
+        },
+    ];
+
+    let module = Module {
+        name: "adr12_non_send_containers".into(),
+        structs,
+        functions: vec![
+            FnDef {
+                name: "dispatch_task".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "payload".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("VecI64".into()),
+                    span: sp(10, 18),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: Some(vec![]),
+                span: sp(10, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "ch".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("ChannelI64".into()),
+                        span: sp(12, 9),
+                    },
+                    Param {
+                        name: "s".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("String".into()),
+                        span: sp(12, 25),
+                    },
+                    Param {
+                        name: "v".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("VecI64".into()),
+                        span: sp(12, 37),
+                    },
+                    Param {
+                        name: "v2".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("VecI64".into()),
+                        span: sp(12, 50),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: Some(vec![
+                    // 1. chan_send(ch, s) -> E5001 on String
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "chan_send".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("ch", 13, 15),
+                                    span: sp(13, 15),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("s", 13, 19),
+                                    span: sp(13, 19),
+                                },
+                            ],
+                            span: sp(13, 5),
+                        },
+                        span: sp(13, 5),
+                    },
+                    // 2. fmx_chan_send(ch, v) -> E5001 on VecI64
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "fmx_chan_send".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("ch", 14, 19),
+                                    span: sp(14, 19),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("v", 14, 23),
+                                    span: sp(14, 23),
+                                },
+                            ],
+                            span: sp(14, 5),
+                        },
+                        span: sp(14, 5),
+                    },
+                    // 3. Declared `using(Spawn)` callee dispatch_task(v2) -> E5001 on VecI64
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "dispatch_task".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Let,
+                                expr: var("v2", 15, 19),
+                                span: sp(15, 19),
+                            }],
+                            span: sp(15, 5),
+                        },
+                        span: sp(15, 5),
+                    },
+                ]),
+                span: sp(12, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        3,
+        "expected 3 E5001 errors (chan_send, fmx_chan_send, using(Spawn) callee), got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E5001NonSendThreadTransfer),
+        "expected all errors to be E5001, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn adr12_mutex_guard_is_non_send_across_threads() {
+    let module = Module {
+        name: "adr12_mutex_guard_non_send".into(),
+        structs: vec![
+            StructDef {
+                name: "MutexGuardI64".into(),
+                is_resilient: false,
+                fields: vec![FieldDef {
+                    name: "handle".into(),
+                    ty: Type::I64,
+                    span: sp(1, 5),
+                }],
+                span: sp(1, 1),
+            },
+            StructDef {
+                name: "MutexGuard[i64]".into(),
+                is_resilient: false,
+                fields: vec![FieldDef {
+                    name: "handle".into(),
+                    ty: Type::I64,
+                    span: sp(3, 5),
+                }],
+                span: sp(3, 1),
+            },
+        ],
+        functions: vec![FnDef {
+            name: "send_guards".into(),
+            abi: FnAbi::Fermix,
+            params: vec![
+                Param {
+                    name: "g1".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("MutexGuardI64".into()),
+                    span: sp(6, 16),
+                },
+                Param {
+                    name: "g2".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("MutexGuard[i64]".into()),
+                    span: sp(6, 36),
+                },
+            ],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "spawn".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("g1", 7, 11),
+                            span: sp(7, 11),
+                        }],
+                        span: sp(7, 5),
+                    },
+                    span: sp(7, 5),
+                },
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "chan_send".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("g2", 8, 15),
+                            span: sp(8, 15),
+                        }],
+                        span: sp(8, 5),
+                    },
+                    span: sp(8, 5),
+                },
+            ]),
+            span: sp(6, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        2,
+        "expected 2 E5001 errors for MutexGuardI64 and MutexGuard[i64], got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E5001NonSendThreadTransfer),
+        "expected all errors to be E5001, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn adr12_audited_sync_primitives_are_send_and_spawn_fn_ptr_is_excluded() {
+    let structs = vec![
+        StructDef {
+            name: "AtomicI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "raw".into(),
+                ty: Type::RawPtr {
+                    mutable: true,
+                    inner: Box::new(Type::I64),
+                },
+                span: sp(1, 5),
+            }],
+            span: sp(1, 1),
+        },
+        StructDef {
+            name: "MutexI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "raw".into(),
+                ty: Type::RawPtr {
+                    mutable: true,
+                    inner: Box::new(Type::I64),
+                },
+                span: sp(3, 5),
+            }],
+            span: sp(3, 1),
+        },
+        StructDef {
+            name: "ChannelI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "raw".into(),
+                ty: Type::RawPtr {
+                    mutable: true,
+                    inner: Box::new(Type::I64),
+                },
+                span: sp(5, 5),
+            }],
+            span: sp(5, 1),
+        },
+        StructDef {
+            name: "JoinHandle".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "handle".into(),
+                ty: Type::I64,
+                span: sp(7, 5),
+            }],
+            span: sp(7, 1),
+        },
+        StructDef {
+            name: "Mutex[i64]".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "raw".into(),
+                ty: Type::RawPtr {
+                    mutable: true,
+                    inner: Box::new(Type::I64),
+                },
+                span: sp(9, 5),
+            }],
+            span: sp(9, 1),
+        },
+    ];
+
+    let module = Module {
+        name: "adr12_sync_send_ok".into(),
+        structs,
+        functions: vec![
+            FnDef {
+                name: "spawn_atomic".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "fn_ptr".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::RawPtr {
+                            mutable: false,
+                            inner: Box::new(Type::I32),
+                        },
+                        span: sp(12, 17),
+                    },
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("AtomicI64".into()),
+                        span: sp(12, 32),
+                    },
+                ],
+                ret_ty: Type::Struct("JoinHandle".into()),
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: None,
+                span: sp(12, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "worker".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::RawPtr {
+                            mutable: false,
+                            inner: Box::new(Type::I32),
+                        },
+                        span: sp(14, 9),
+                    },
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("AtomicI64".into()),
+                        span: sp(14, 24),
+                    },
+                    Param {
+                        name: "m".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("MutexI64".into()),
+                        span: sp(14, 38),
+                    },
+                    Param {
+                        name: "ch".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("ChannelI64".into()),
+                        span: sp(14, 51),
+                    },
+                    Param {
+                        name: "gm".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("Mutex[i64]".into()),
+                        span: sp(14, 67),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: Some(vec![
+                    // Declared spawn_atomic(worker, a) twice (AtomicI64 is Send & Copy handle; fn_ptr excluded)
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "spawn_atomic".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("worker", 15, 18),
+                                    span: sp(15, 18),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("a", 15, 26),
+                                    span: sp(15, 26),
+                                },
+                            ],
+                            span: sp(15, 5),
+                        },
+                        span: sp(15, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "spawn_atomic".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("worker", 16, 18),
+                                    span: sp(16, 18),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("a", 16, 26),
+                                    span: sp(16, 26),
+                                },
+                            ],
+                            span: sp(16, 5),
+                        },
+                        span: sp(16, 5),
+                    },
+                    // Undeclared spawn_mutex(worker, m), spawn_chan(worker, ch), chan_send(ch, gm)
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "spawn_mutex".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("worker", 17, 17),
+                                    span: sp(17, 17),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("m", 17, 25),
+                                    span: sp(17, 25),
+                                },
+                            ],
+                            span: sp(17, 5),
+                        },
+                        span: sp(17, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "spawn_chan".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("worker", 18, 16),
+                                    span: sp(18, 16),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("ch", 18, 24),
+                                    span: sp(18, 24),
+                                },
+                            ],
+                            span: sp(18, 5),
+                        },
+                        span: sp(18, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "chan_send".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("ch", 19, 15),
+                                    span: sp(19, 15),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("gm", 19, 19),
+                                    span: sp(19, 19),
+                                },
+                            ],
+                            span: sp(19, 5),
+                        },
+                        span: sp(19, 5),
+                    },
+                ]),
+                span: sp(14, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "expected audited sync primitives to be Send and spawn fn_ptr excluded, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn adr12_use_after_sink_across_thread_transfer_rejected_with_e1002() {
+    let module = Module {
+        name: "adr12_uam_thread_transfer".into(),
+        structs: vec![],
+        functions: vec![
+            // 1. Explicit `sink` on undeclared `spawn` followed by reuse -> E1002
+            FnDef {
+                name: "bad_spawn_sink".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::I64,
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "x".into(),
+                        mutable: false,
+                        ty: Some(Type::I64),
+                        value: Expr::Lit {
+                            lit: Literal::I64(42),
+                            span: sp(2, 13),
+                        },
+                        span: sp(2, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "spawn".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Sink,
+                                expr: var("x", 3, 16),
+                                span: sp(3, 11),
+                            }],
+                            span: sp(3, 5),
+                        },
+                        span: sp(3, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(var("x", 4, 12)),
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(1, 1),
+            },
+            // 2. Non-Copy owned value (`str`) transferred to `chan_send` followed by reuse -> E1002
+            FnDef {
+                name: "bad_chan_send_non_copy".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Str,
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "msg".into(),
+                        mutable: false,
+                        ty: Some(Type::Str),
+                        value: lit_str("hello", 8),
+                        span: sp(8, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "chan_send".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Let,
+                                expr: var("msg", 9, 15),
+                                span: sp(9, 15),
+                            }],
+                            span: sp(9, 5),
+                        },
+                        span: sp(9, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(var("msg", 10, 12)),
+                        span: sp(10, 5),
+                    },
+                ]),
+                span: sp(7, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        2,
+        "expected 2 E1002 errors across spawn and chan_send, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E1002UseAfterMove),
+        "expected all errors to be E1002UseAfterMove, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn adr12_missing_spawn_capability_for_using_spawn_callee_and_parallel_stmt() {
+    let module = Module {
+        name: "adr12_missing_spawn_stmt".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "helper_spawn".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Spawn],
+                where_clauses: vec![],
+                body: Some(vec![]),
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    // 1. Calling a `using(Spawn)` function without `using(Spawn)` -> E5002
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "helper_spawn".into(),
+                            args: vec![],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                    // 2. Calling `scoped_spawn` without `using(Spawn)` -> E5002
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "scoped_spawn".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Let,
+                                expr: lit_i32(1, 5),
+                                span: sp(5, 18),
+                            }],
+                            span: sp(5, 5),
+                        },
+                        span: sp(5, 5),
+                    },
+                    // 3. `Stmt::Parallel` without `using(Spawn)` -> E5002
+                    Stmt::Parallel {
+                        branches: vec![
+                            vec![Stmt::Let {
+                                name: "a".into(),
+                                mutable: false,
+                                ty: Some(Type::I32),
+                                value: lit_i32(1, 7),
+                                span: sp(7, 9),
+                            }],
+                            vec![Stmt::Let {
+                                name: "b".into(),
+                                mutable: false,
+                                ty: Some(Type::I32),
+                                value: lit_i32(2, 8),
+                                span: sp(8, 9),
+                            }],
+                        ],
+                        span: sp(6, 5),
+                    },
+                ]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        3,
+        "expected 3 E5002 errors, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E5002MissingSpawnCapability),
+        "expected all errors to be E5002MissingSpawnCapability, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn adr12_parallel_stmt_data_race_rejected_and_concurrent_reads_allowed() {
+    // 1. Two branches mutating the same outer variable -> E1003AliasingViolation
+    let write_race = Module {
+        name: "adr12_parallel_write_race".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "race".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "x".into(),
+                    mutable: true,
+                    ty: Some(Type::I32),
+                    value: lit_i32(0, 2),
+                    span: sp(2, 5),
+                },
+                Stmt::Parallel {
+                    branches: vec![
+                        vec![Stmt::Assign {
+                            place: Place::var("x", sp(4, 9)),
+                            value: lit_i32(1, 4),
+                            span: sp(4, 9),
+                        }],
+                        vec![Stmt::Assign {
+                            place: Place::var("x", sp(5, 9)),
+                            value: lit_i32(2, 5),
+                            span: sp(5, 9),
+                        }],
+                    ],
+                    span: sp(3, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+    let race_report = check_module(&write_race);
+    assert!(!race_report.is_ok());
+    assert_eq!(race_report.error_count(), 1);
+    assert!(race_report.has_error(DiagnosticCode::E1003AliasingViolation));
+    assert!(!race_report.diagnostics[0].related.is_empty());
+
+    // 2. One branch mutating `x` and another branch reading `x` -> E1003AliasingViolation
+    let rw_race = Module {
+        name: "adr12_parallel_rw_race".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "rw_race".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "x".into(),
+                    mutable: true,
+                    ty: Some(Type::I32),
+                    value: lit_i32(10, 2),
+                    span: sp(2, 5),
+                },
+                Stmt::Parallel {
+                    branches: vec![
+                        vec![Stmt::Assign {
+                            place: Place::var("x", sp(4, 9)),
+                            value: lit_i32(20, 4),
+                            span: sp(4, 9),
+                        }],
+                        vec![Stmt::Let {
+                            name: "y".into(),
+                            mutable: false,
+                            ty: Some(Type::I32),
+                            value: var("x", 5, 17),
+                            span: sp(5, 9),
+                        }],
+                    ],
+                    span: sp(3, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+    let rw_report = check_module(&rw_race);
+    assert!(!rw_report.is_ok());
+    assert!(rw_report.has_error(DiagnosticCode::E1003AliasingViolation));
+
+    // 3. Two branches concurrently reading (`let`) the same outer variable AND mutating
+    //    disjoint outer variables -> accepted (0 errors).
+    let safe_parallel = Module {
+        name: "adr12_parallel_safe".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "safe_par".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "shared".into(),
+                    mutable: false,
+                    ty: Some(Type::I32),
+                    value: lit_i32(100, 2),
+                    span: sp(2, 5),
+                },
+                Stmt::Let {
+                    name: "out_a".into(),
+                    mutable: true,
+                    ty: Some(Type::I32),
+                    value: lit_i32(0, 3),
+                    span: sp(3, 5),
+                },
+                Stmt::Let {
+                    name: "out_b".into(),
+                    mutable: true,
+                    ty: Some(Type::I32),
+                    value: lit_i32(0, 4),
+                    span: sp(4, 5),
+                },
+                Stmt::Parallel {
+                    branches: vec![
+                        vec![Stmt::Assign {
+                            place: Place::var("out_a", sp(6, 9)),
+                            value: Expr::Binary {
+                                op: BinOp::Add,
+                                lhs: Box::new(var("shared", 6, 17)),
+                                rhs: Box::new(lit_i32(1, 6)),
+                                span: sp(6, 17),
+                            },
+                            span: sp(6, 9),
+                        }],
+                        vec![Stmt::Assign {
+                            place: Place::var("out_b", sp(7, 9)),
+                            value: Expr::Binary {
+                                op: BinOp::Add,
+                                lhs: Box::new(var("shared", 7, 17)),
+                                rhs: Box::new(lit_i32(2, 7)),
+                                span: sp(7, 17),
+                            },
+                            span: sp(7, 9),
+                        }],
+                    ],
+                    span: sp(5, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+    let safe_report = check_module(&safe_parallel);
+    assert!(
+        safe_report.is_ok(),
+        "expected concurrent reads + disjoint writes in Stmt::Parallel to pass, got: {:?}",
+        safe_report.diagnostics
+    );
+}
+
+#[test]
+fn static_requires_early_exit_guard_narrowing_positive() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let lit64 = |v: i64, line: usize| Expr::Lit {
+        lit: Literal::I64(v),
+        span: sp(line, 5),
+    };
+    let bin = |op: BinOp, lhs: Expr, rhs: Expr, line: usize| Expr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        span: sp(line, 5),
+    };
+    let fail_i64_i32 = |code: i32, line: usize| Stmt::Return {
+        value: Some(Expr::ErrVal {
+            ok_ty: Type::I64,
+            expr: Box::new(lit_i32(code, line)),
+            span: sp(line, 9),
+        }),
+        span: sp(line, 9),
+    };
+    let ok_i64_i32 = |val: Expr, line: usize| Stmt::Return {
+        value: Some(Expr::OkVal {
+            expr: Box::new(val),
+            err_ty: Type::I32,
+            span: sp(line, 5),
+        }),
+        span: sp(line, 5),
+    };
+
+    // require_pos(ver: i64) where static requires ver > 0
+    let require_pos = FnDef {
+        name: "require_pos".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(1, 16),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Gt,
+                lhs: ContractTerm::Var("ver".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(2, 11),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("ver", 3, 12)),
+            span: sp(3, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    // require_pos_pair(ver: i64, plen: i64) where static requires ver > 0 && plen > 0
+    let require_pos_pair = FnDef {
+        name: "require_pos_pair".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "ver".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(5, 21),
+            },
+            Param {
+                name: "plen".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(5, 31),
+            },
+        ],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Gt,
+                    lhs: ContractTerm::Var("ver".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(6, 11),
+            },
+            WhereClause {
+                predicate: Predicate::Cmp {
+                    op: CmpOp::Gt,
+                    lhs: ContractTerm::Var("plen".into()),
+                    rhs: ContractTerm::Int(0),
+                },
+                span: sp(7, 11),
+            },
+        ],
+        body: Some(vec![Stmt::Return {
+            value: Some(bin(BinOp::Add, var("ver", 8, 12), var("plen", 8, 18), 8)),
+            span: sp(8, 5),
+        }]),
+        span: sp(5, 1),
+    };
+
+    // require_pos_usize(n: usize) where static requires n > 0
+    let require_pos_usize = FnDef {
+        name: "require_pos_usize".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "n".into(),
+            mode: ParamMode::Let,
+            ty: Type::Usize,
+            span: sp(10, 22),
+        }],
+        ret_ty: Type::Usize,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Gt,
+                lhs: ContractTerm::Var("n".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(11, 11),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("n", 12, 12)),
+            span: sp(12, 5),
+        }]),
+        span: sp(10, 1),
+    };
+
+    // Positive 1: `if ver <= 0 { fail 102; }` followed by `require_pos(ver)`
+    let pos1_fail_guard = FnDef {
+        name: "pos1_fail_guard".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(15, 20),
+        }],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(BinOp::Le, var("ver", 16, 8), lit64(0, 16), 16),
+                then_branch: vec![fail_i64_i32(102, 17)],
+                else_branch: vec![],
+                span: sp(16, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 19, 17),
+                        span: sp(19, 17),
+                    }],
+                    span: sp(19, 5),
+                },
+                19,
+            ),
+        ]),
+        span: sp(15, 1),
+    };
+
+    // Positive 2: `if ver <= 0 { return -1; }` followed by `require_pos(ver)`
+    let pos2_return_guard = FnDef {
+        name: "pos2_return_guard".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(22, 22),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(BinOp::Le, var("ver", 23, 8), lit64(0, 23), 23),
+                then_branch: vec![Stmt::Return {
+                    value: Some(lit64(-1, 24)),
+                    span: sp(24, 9),
+                }],
+                else_branch: vec![],
+                span: sp(23, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 26, 24),
+                        span: sp(26, 24),
+                    }],
+                    span: sp(26, 12),
+                }),
+                span: sp(26, 5),
+            },
+        ]),
+        span: sp(22, 1),
+    };
+
+    // Positive 3: `if ver <= 0 || plen <= 0 { fail 102; }` (De Morgan's law on `||`)
+    let pos3_or_guard = FnDef {
+        name: "pos3_or_guard".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "ver".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(29, 18),
+            },
+            Param {
+                name: "plen".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(29, 28),
+            },
+        ],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(
+                    BinOp::Or,
+                    bin(BinOp::Le, var("ver", 30, 8), lit64(0, 30), 30),
+                    bin(BinOp::Le, var("plen", 30, 20), lit64(0, 30), 30),
+                    30,
+                ),
+                then_branch: vec![fail_i64_i32(102, 31)],
+                else_branch: vec![],
+                span: sp(30, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos_pair".into(),
+                    args: vec![
+                        Arg {
+                            mode: ArgMode::Let,
+                            expr: var("ver", 33, 22),
+                            span: sp(33, 22),
+                        },
+                        Arg {
+                            mode: ArgMode::Let,
+                            expr: var("plen", 33, 27),
+                            span: sp(33, 27),
+                        },
+                    ],
+                    span: sp(33, 5),
+                },
+                33,
+            ),
+        ]),
+        span: sp(29, 1),
+    };
+
+    // Positive 4: `if ver > 0 { let _ok = 1; } else { fail 102; }` (else terminates)
+    let pos4_else_fail_guard = FnDef {
+        name: "pos4_else_fail_guard".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(36, 25),
+        }],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(BinOp::Gt, var("ver", 37, 8), lit64(0, 37), 37),
+                then_branch: vec![Stmt::Let {
+                    name: "_ok".into(),
+                    mutable: false,
+                    ty: Some(Type::I64),
+                    value: lit64(1, 38),
+                    span: sp(38, 9),
+                }],
+                else_branch: vec![fail_i64_i32(102, 40)],
+                span: sp(37, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 42, 17),
+                        span: sp(42, 17),
+                    }],
+                    span: sp(42, 5),
+                },
+                42,
+            ),
+        ]),
+        span: sp(36, 1),
+    };
+
+    // Positive 5: `if !(ver > 0) { fail 102; }` (unary `!`) and `if n == 0 { return 0; }` on `usize`
+    let pos5_not_and_ne_guard = FnDef {
+        name: "pos5_not_and_ne_guard".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "ver".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(45, 26),
+            },
+            Param {
+                name: "n".into(),
+                mode: ParamMode::Let,
+                ty: Type::Usize,
+                span: sp(45, 36),
+            },
+        ],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: Expr::Unary {
+                    op: UnOp::Not,
+                    operand: Box::new(bin(BinOp::Gt, var("ver", 46, 10), lit64(0, 46), 46)),
+                    span: sp(46, 8),
+                },
+                then_branch: vec![fail_i64_i32(102, 47)],
+                else_branch: vec![],
+                span: sp(46, 5),
+            },
+            Stmt::If {
+                cond: bin(BinOp::Eq, var("n", 49, 8), lit_usize(0, 49), 49),
+                then_branch: vec![fail_i64_i32(103, 50)],
+                else_branch: vec![],
+                span: sp(49, 5),
+            },
+            Stmt::Let {
+                name: "_u".into(),
+                mutable: false,
+                ty: Some(Type::Usize),
+                value: Expr::Call {
+                    callee: "require_pos_usize".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("n", 52, 32),
+                        span: sp(52, 32),
+                    }],
+                    span: sp(52, 14),
+                },
+                span: sp(52, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 53, 17),
+                        span: sp(53, 17),
+                    }],
+                    span: sp(53, 5),
+                },
+                53,
+            ),
+        ]),
+        span: sp(45, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "early_exit_guard_positive".into(),
+            structs: vec![],
+            functions: vec![
+                require_pos,
+                require_pos_pair,
+                require_pos_usize,
+                pos1_fail_guard,
+                pos2_return_guard,
+                pos3_or_guard,
+                pos4_else_fail_guard,
+                pos5_not_and_ne_guard,
+            ],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+
+    let mut meta = V02ModuleMeta::default();
+    meta.static_contract_clauses
+        .insert(("require_pos".into(), 0));
+    meta.static_contract_clauses
+        .insert(("require_pos_pair".into(), 0));
+    meta.static_contract_clauses
+        .insert(("require_pos_pair".into(), 1));
+    meta.static_contract_clauses
+        .insert(("require_pos_usize".into(), 0));
+
+    let report = check_extended_module_v02(&ext, &meta);
+    assert!(
+        report.is_ok(),
+        "expected all early-exit guard narrowing cases to prove static requires, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn static_requires_early_exit_guard_narrowing_negative_soundness() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let lit64 = |v: i64, line: usize| Expr::Lit {
+        lit: Literal::I64(v),
+        span: sp(line, 5),
+    };
+    let bin = |op: BinOp, lhs: Expr, rhs: Expr, line: usize| Expr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        span: sp(line, 5),
+    };
+    let fail_i64_i32 = |code: i32, line: usize| Stmt::Return {
+        value: Some(Expr::ErrVal {
+            ok_ty: Type::I64,
+            expr: Box::new(lit_i32(code, line)),
+            span: sp(line, 9),
+        }),
+        span: sp(line, 9),
+    };
+    let ok_i64_i32 = |val: Expr, line: usize| Stmt::Return {
+        value: Some(Expr::OkVal {
+            expr: Box::new(val),
+            err_ty: Type::I32,
+            span: sp(line, 5),
+        }),
+        span: sp(line, 5),
+    };
+
+    let make_require_pos = || FnDef {
+        name: "require_pos".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(1, 16),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Gt,
+                lhs: ContractTerm::Var("ver".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(2, 11),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("ver", 3, 12)),
+            span: sp(3, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    let check_case = |name: &str, caller: FnDef| {
+        let ext = ExtendedModule {
+            module: Module {
+                name: name.into(),
+                structs: vec![],
+                functions: vec![make_require_pos(), caller],
+            },
+            enums: vec![],
+            interfaces: vec![],
+            impls: vec![],
+        };
+        let mut meta = V02ModuleMeta::default();
+        meta.static_contract_clauses
+            .insert(("require_pos".into(), 0));
+        check_extended_module_v02(&ext, &meta)
+    };
+
+    // Negative 1: `if ver <= 0 { let _x = 1; }` (then-branch does NOT terminate!) -> must emit E3007
+    let neg1_non_terminating = FnDef {
+        name: "neg1_non_terminating".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(10, 25),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(BinOp::Le, var("ver", 11, 8), lit64(0, 11), 11),
+                then_branch: vec![Stmt::Let {
+                    name: "_x".into(),
+                    mutable: false,
+                    ty: Some(Type::I64),
+                    value: lit64(1, 12),
+                    span: sp(12, 9),
+                }],
+                else_branch: vec![],
+                span: sp(11, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 14, 24),
+                        span: sp(14, 24),
+                    }],
+                    span: sp(14, 12),
+                }),
+                span: sp(14, 5),
+            },
+        ]),
+        span: sp(10, 1),
+    };
+    let r1 = check_case("early_exit_neg1", neg1_non_terminating);
+    assert!(
+        r1.has_error(DiagnosticCode::E3007StaticContractUnproven),
+        "non-terminating `if ver <= 0 {{ let _x = 1; }}` must still emit E3007, got: {:?}",
+        r1.diagnostics
+    );
+
+    // Negative 2: `if ver < 0 { fail 102; }` only proves `ver >= 0`, NOT `ver > 0` -> must emit E3007
+    let neg2_off_by_one = FnDef {
+        name: "neg2_off_by_one".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(20, 20),
+        }],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(BinOp::Lt, var("ver", 21, 8), lit64(0, 21), 21),
+                then_branch: vec![fail_i64_i32(102, 22)],
+                else_branch: vec![],
+                span: sp(21, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 24, 17),
+                        span: sp(24, 17),
+                    }],
+                    span: sp(24, 5),
+                },
+                24,
+            ),
+        ]),
+        span: sp(20, 1),
+    };
+    let r2 = check_case("early_exit_neg2", neg2_off_by_one);
+    assert!(
+        r2.has_error(DiagnosticCode::E3007StaticContractUnproven),
+        "`if ver < 0 {{ fail 102; }}` only proves ver >= 0, not ver > 0; must emit E3007, got: {:?}",
+        r2.diagnostics
+    );
+
+    // Negative 3: `if ver == 0 { fail 102; }` on signed `ver: i64` does NOT prove `ver > 0` -> E3007
+    let neg3_ne_signed = FnDef {
+        name: "neg3_ne_signed".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "ver".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(30, 19),
+        }],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(BinOp::Eq, var("ver", 31, 8), lit64(0, 31), 31),
+                then_branch: vec![fail_i64_i32(102, 32)],
+                else_branch: vec![],
+                span: sp(31, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 34, 17),
+                        span: sp(34, 17),
+                    }],
+                    span: sp(34, 5),
+                },
+                34,
+            ),
+        ]),
+        span: sp(30, 1),
+    };
+    let r3 = check_case("early_exit_neg3", neg3_ne_signed);
+    assert!(
+        r3.has_error(DiagnosticCode::E3007StaticContractUnproven),
+        "`if ver == 0 {{ fail 102; }}` on signed i64 must still emit E3007, got: {:?}",
+        r3.diagnostics
+    );
+
+    // Negative 4: `if ver <= 0 && plen <= 0 { fail 102; }` (negating `&&` gives `||`, cannot narrow `ver > 0`) -> E3007
+    let neg4_and_guard = FnDef {
+        name: "neg4_and_guard".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "ver".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(40, 19),
+            },
+            Param {
+                name: "plen".into(),
+                mode: ParamMode::Let,
+                ty: Type::I64,
+                span: sp(40, 29),
+            },
+        ],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::I64),
+            err: Box::new(Type::I32),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::If {
+                cond: bin(
+                    BinOp::And,
+                    bin(BinOp::Le, var("ver", 41, 8), lit64(0, 41), 41),
+                    bin(BinOp::Le, var("plen", 41, 20), lit64(0, 41), 41),
+                    41,
+                ),
+                then_branch: vec![fail_i64_i32(102, 42)],
+                else_branch: vec![],
+                span: sp(41, 5),
+            },
+            ok_i64_i32(
+                Expr::Call {
+                    callee: "require_pos".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("ver", 44, 17),
+                        span: sp(44, 17),
+                    }],
+                    span: sp(44, 5),
+                },
+                44,
+            ),
+        ]),
+        span: sp(40, 1),
+    };
+    let r4 = check_case("early_exit_neg4", neg4_and_guard);
+    assert!(
+        r4.has_error(DiagnosticCode::E3007StaticContractUnproven),
+        "`if ver <= 0 && plen <= 0 {{ fail 102; }}` cannot prove `ver > 0`; must emit E3007, got: {:?}",
+        r4.diagnostics
+    );
+}

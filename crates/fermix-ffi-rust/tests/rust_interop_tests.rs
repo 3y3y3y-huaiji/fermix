@@ -1118,3 +1118,286 @@ fn main() {{
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn e2e_frozen_struct_pub_fields_forbid_unsafe_roundtrip() {
+    let target = TargetAbi::host();
+    let tmp = make_temp_dir("fermix_ffi_rust_e2e_frozen_pub_fields");
+
+    // 1. Define a frozen struct whose AST/ABI fields default to `FieldDef::private`,
+    //    verifying that `bindgen-rust` still emits `pub` on every frozen struct field.
+    let frame_header_def = StructDef {
+        module: "net::frame".to_string(),
+        name: "FrameHeader".to_string(),
+        resilience: StructResilience::Frozen,
+        fields: vec![
+            FieldDef::private("version", AbiType::Primitive(PrimitiveType::I64)),
+            FieldDef::private("flags", AbiType::Primitive(PrimitiveType::U32)),
+            FieldDef::private("payload_len", AbiType::Primitive(PrimitiveType::U32)),
+        ],
+    };
+    let frame_header_layout =
+        compute_frozen_layout(&frame_header_def, &target).expect("frame header layout");
+    assert_eq!(frame_header_layout.size, 16);
+    assert_eq!(frame_header_layout.align, 8);
+
+    let update_fn = FermixFunction::new(
+        "net::frame",
+        "update_frame_header",
+        AbiVersion::V1_0,
+        vec![
+            FermixParam::inout_param("hdr", AbiType::FrozenStruct(frame_header_layout.clone())),
+            FermixParam::sink_param("extra_payload", AbiType::Primitive(PrimitiveType::U32)),
+        ],
+        AbiType::FrozenStruct(frame_header_layout.clone()),
+    );
+    let checksum_fn = FermixFunction::new(
+        "net::frame",
+        "checksum_frame_header",
+        AbiVersion::V1_0,
+        vec![FermixParam::let_param(
+            "hdr",
+            AbiType::FrozenStruct(frame_header_layout),
+        )],
+        AbiType::Primitive(PrimitiveType::I64),
+    );
+
+    let spec = FermixModuleSpec {
+        module: "net::frame".to_string(),
+        abi_version: AbiVersion::V1_0,
+        structs: vec![frame_header_def],
+        functions: vec![update_fn.clone(), checksum_fn.clone()],
+    };
+
+    let generated = generate_rust_bindings(
+        &spec,
+        &RustBindgenConfig {
+            target,
+            emit_vwt_runtime: false,
+            emit_layout_assertions: true,
+            module_doc: None,
+        },
+    )
+    .expect("generate rust bindings for FrameHeader");
+
+    // Verify frozen struct fields are `pub` with repr(C), derives, and layout assertions intact.
+    assert!(generated.source.contains("#[repr(C)]"));
+    assert!(
+        generated
+            .source
+            .contains("#[derive(Debug, Clone, Copy, PartialEq)]")
+    );
+    assert!(generated.source.contains("    pub version: i64,"));
+    assert!(generated.source.contains("    pub flags: u32,"));
+    assert!(generated.source.contains("    pub payload_len: u32,"));
+    assert!(
+        generated
+            .source
+            .contains("assert!(core::mem::size_of::<FrameHeader>() == 16);")
+    );
+    assert!(
+        generated
+            .source
+            .contains("assert!(core::mem::align_of::<FrameHeader>() == 8);")
+    );
+    assert!(
+        generated
+            .source
+            .contains("assert!(core::mem::offset_of!(FrameHeader, version) == 0);")
+    );
+    assert!(
+        generated
+            .source
+            .contains("assert!(core::mem::offset_of!(FrameHeader, flags) == 8);")
+    );
+    assert!(
+        generated
+            .source
+            .contains("assert!(core::mem::offset_of!(FrameHeader, payload_len) == 12);")
+    );
+
+    // Verify resilient struct opaque handles keep their internal storage fields private.
+    let resilient_spec = FermixModuleSpec {
+        module: "net::frame".to_string(),
+        abi_version: AbiVersion::V1_0,
+        structs: vec![StructDef {
+            module: "net::frame".to_string(),
+            name: "OpaqueSession".to_string(),
+            resilience: StructResilience::Resilient,
+            fields: vec![
+                FieldDef::private("secret", AbiType::Primitive(PrimitiveType::U64)),
+                FieldDef::public("session_id", AbiType::Primitive(PrimitiveType::U64)),
+            ],
+        }],
+        functions: vec![],
+    };
+    let resilient_gen = generate_rust_bindings(
+        &resilient_spec,
+        &RustBindgenConfig {
+            target,
+            emit_vwt_runtime: true,
+            emit_layout_assertions: true,
+            module_doc: None,
+        },
+    )
+    .expect("generate rust bindings for resilient struct");
+    assert!(resilient_gen.source.contains("pub struct OpaqueSession {"));
+    assert!(
+        resilient_gen
+            .source
+            .contains("    ptr: core::ptr::NonNull<core::ffi::c_void>,")
+    );
+    assert!(
+        resilient_gen
+            .source
+            .contains("    vwt: *const FermixValueWitnessTable,")
+    );
+    assert!(
+        resilient_gen
+            .source
+            .contains("    layout: std::alloc::Layout,")
+    );
+    assert!(!resilient_gen.source.contains("pub ptr:"));
+    assert!(!resilient_gen.source.contains("pub vwt:"));
+    assert!(!resilient_gen.source.contains("pub layout:"));
+
+    // 2. Compile a real C23 shared library operating on FrameHeader.
+    let c_src = format!(
+        r#"
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct FrameHeader {{
+    int64_t version;
+    uint32_t flags;
+    uint32_t payload_len;
+}} FrameHeader;
+
+_Static_assert(sizeof(FrameHeader) == 16, "FrameHeader size");
+_Static_assert(_Alignof(FrameHeader) == 8, "FrameHeader align");
+_Static_assert(offsetof(FrameHeader, version) == 0, "FrameHeader.version offset");
+_Static_assert(offsetof(FrameHeader, flags) == 8, "FrameHeader.flags offset");
+_Static_assert(offsetof(FrameHeader, payload_len) == 12, "FrameHeader.payload_len offset");
+
+FrameHeader {update_sym}(FrameHeader* hdr, uint32_t extra_payload) {{
+    hdr->version += 1;
+    hdr->flags |= 0x10u;
+    hdr->payload_len += extra_payload;
+    return *hdr;
+}}
+
+int64_t {checksum_sym}(const FrameHeader* hdr) {{
+    return hdr->version * 1000 + (int64_t)hdr->flags * 100 + (int64_t)hdr->payload_len;
+}}
+"#,
+        update_sym = update_fn.mangled_symbol(),
+        checksum_sym = checksum_fn.mangled_symbol(),
+    );
+
+    let c_path = tmp.join("frame_proto.c");
+    let so_path = tmp.join("libframe_proto.so");
+    fs::write(&c_path, c_src).expect("write frame_proto.c");
+
+    let gcc_out = cc_command()
+        .env("LD_LIBRARY_PATH", ld_library_path_with(&tmp))
+        .args([
+            "-std=c23", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-o",
+        ])
+        .arg(&so_path)
+        .arg(&c_path)
+        .output()
+        .expect("invoke C23 compiler");
+    assert!(
+        gcc_out.status.success(),
+        "C23 compiler failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&gcc_out.stdout),
+        String::from_utf8_lossy(&gcc_out.stderr)
+    );
+
+    // 3. Write generated bindings into `mod bindings;` and call from a `#![forbid(unsafe_code)]`
+    //    caller module constructing and mutating frozen struct fields directly.
+    fs::write(tmp.join("bindings.rs"), &generated.source).expect("write bindings.rs");
+
+    let caller_rs = r#"
+mod bindings;
+
+mod caller {
+    #![forbid(unsafe_code)]
+
+    use crate::bindings;
+
+    pub fn run() {
+        assert_eq!(core::mem::size_of::<bindings::FrameHeader>(), 16);
+        assert_eq!(core::mem::align_of::<bindings::FrameHeader>(), 8);
+        assert_eq!(core::mem::offset_of!(bindings::FrameHeader, version), 0);
+        assert_eq!(core::mem::offset_of!(bindings::FrameHeader, flags), 8);
+        assert_eq!(core::mem::offset_of!(bindings::FrameHeader, payload_len), 12);
+
+        let mut hdr = bindings::FrameHeader {
+            version: 2,
+            flags: 7,
+            payload_len: 128,
+        };
+        hdr.flags = 9;
+
+        let returned = bindings::update_frame_header(&mut hdr, 64);
+        assert_eq!(hdr, returned);
+
+        let checksum = bindings::checksum_frame_header(&hdr);
+        println!(
+            "version={} flags={} payload_len={} checksum={}",
+            hdr.version, hdr.flags, hdr.payload_len, checksum
+        );
+    }
+}
+
+fn main() {
+    caller::run();
+}
+"#;
+    let main_rs_path = tmp.join("main.rs");
+    let bin_path = tmp.join("frame_caller");
+    fs::write(&main_rs_path, caller_rs).expect("write main.rs");
+
+    let rustc_out = Command::new(rustc_bin())
+        .args([
+            "--edition",
+            "2024",
+            "-D",
+            "warnings",
+            "-L",
+            &format!("native={}", tmp.display()),
+            "-l",
+            "dylib=frame_proto",
+            "-C",
+            &format!("link-arg=-Wl,-rpath,{}", tmp.display()),
+            "-o",
+        ])
+        .arg(&bin_path)
+        .arg(&main_rs_path)
+        .output()
+        .expect("invoke rustc");
+    assert!(
+        rustc_out.status.success(),
+        "rustc failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&rustc_out.stdout),
+        String::from_utf8_lossy(&rustc_out.stderr)
+    );
+
+    // 4. Execute the Rust binary and verify exact round-trip field values.
+    let run_out = Command::new(&bin_path)
+        .env("LD_LIBRARY_PATH", ld_library_path_with(&tmp))
+        .output()
+        .expect("run frame_caller");
+    assert!(
+        run_out.status.success(),
+        "frame_caller failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&run_out.stdout).trim().to_string();
+    assert_eq!(stdout, "version=3 flags=25 payload_len=192 checksum=5692");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

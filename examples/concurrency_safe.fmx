@@ -1,135 +1,83 @@
 module concurrency_safe;
 
-// Demonstrates ADR-11 + ADR-12: zero-data-race multi-threaded Fermix using
-// `using(Spawn, FFI)` and scoped `raw(FFI)` blocks over C23 runtime handles:
-//   1. AtomicI64:  4 OS threads * 5,000 fetch_add = 20,000
-//   2. MutexI64:   4 OS threads * 2,000 locked adds = 8,000
+import "../crates/fermix-std/std/sync.fmx";
+import "../crates/fermix-std/std/collections.fmx";
+
+// Demonstrates ADR-11 + ADR-12: zero-data-race, zero raw FFI blocks multi-threaded
+// Fermix using safe RAII standard library modules (`std/sync.fmx`, `std/collections.fmx`):
+//   1. AtomicI64:  4 OS threads * 5,000 atomic_fetch_add = 20,000 (RAII JoinHandle + AtomicI64 Drop)
+//   2. MutexI64:   4 OS threads * 2,000 MutexGuardI64 RAII auto-unlock adds = 8,000
 //   3. ChannelI64: bounded MPMC channel (cap 16), producer -> consumer sum(1..=100) = 5,050
+//   4. SafeString: RAII owned UTF-8 formatting with zero manual deallocation calls
 
 const ATOMIC_ITERS: i64 = 5000;
 const MUTEX_ITERS: i64 = 2000;
 const CHAN_CAP: i64 = 16;
 const CHAN_COUNT: i64 = 100;
 
-extern "C" fn fmx_atomic_new(init: i64) -> i64;
-extern "C" fn fmx_atomic_load(h: i64) -> i64;
-extern "C" fn fmx_atomic_fetch_add(h: i64, delta: i64) -> i64;
-extern "C" fn fmx_atomic_free(h: i64);
-
-extern "C" fn fmx_mutex_new(init: i64) -> i64;
-extern "C" fn fmx_mutex_lock_get(h: i64) -> i64;
-extern "C" fn fmx_mutex_set_unlock(h: i64, val: i64);
-extern "C" fn fmx_mutex_with_add(h: i64, delta: i64) -> i64;
-extern "C" fn fmx_mutex_free(h: i64);
-
-extern "C" fn fmx_chan_new(capacity: i64) -> i64;
-extern "C" fn fmx_chan_send(h: i64, val: i64) -> i64;
-extern "C" fn fmx_chan_recv(h: i64) -> i64;
-extern "C" fn fmx_chan_close(h: i64);
-extern "C" fn fmx_chan_free(h: i64);
-
-extern "C" fn fmx_thread_spawn_i64(fn_ptr: *void, arg: i64) -> i64;
-extern "C" fn fmx_thread_join(tid: i64) -> i64;
-
-extern "C" fn fmx_str_new() -> i64;
-extern "C" fn fmx_str_push_cstr(h: i64, s: str);
-extern "C" fn fmx_str_push_i64(h: i64, val: i64);
-extern "C" fn fmx_str_as_cstr(h: i64) -> str;
-extern "C" fn fmx_str_free(h: i64);
-
-fn atomic_worker(handle: i64) using(FFI) {
+fn atomic_worker(let counter: AtomicI64) using(FFI) {
     for i in 0..ATOMIC_ITERS {
-        raw(FFI) {
-            fmx_atomic_fetch_add(handle, 1);
-        }
+        atomic_fetch_add(counter, 1);
     }
 }
 
-fn mutex_worker(handle: i64) using(FFI) {
+fn mutex_worker(let lock: MutexI64) using(FFI) {
     for i in 0..MUTEX_ITERS {
-        raw(FFI) {
-            fmx_mutex_with_add(handle, 1);
-        }
+        var guard: MutexGuardI64 = mutex_lock(lock);
+        guard.value += 1;
     }
 }
 
-fn chan_producer(chan_h: i64) using(FFI) {
+fn chan_producer(let ch: ChannelI64) using(FFI) {
     var v: i64 = 1;
     while v <= CHAN_COUNT {
-        raw(FFI) {
-            fmx_chan_send(chan_h, v);
-        }
+        chan_send(ch, v);
         v += 1;
     }
-    raw(FFI) {
-        fmx_chan_close(chan_h);
-    }
+    chan_close(ch);
 }
 
 fn run_atomic_demo() -> i64 using(Spawn, FFI) {
-    let counter: i64 = raw(FFI) { fmx_atomic_new(0) };
-    let t0: i64 = raw(FFI) { fmx_thread_spawn_i64(atomic_worker as *void, counter) };
-    let t1: i64 = raw(FFI) { fmx_thread_spawn_i64(atomic_worker as *void, counter) };
-    let t2: i64 = raw(FFI) { fmx_thread_spawn_i64(atomic_worker as *void, counter) };
-    let t3: i64 = raw(FFI) { fmx_thread_spawn_i64(atomic_worker as *void, counter) };
-
-    raw(FFI) {
-        fmx_thread_join(t0);
-        fmx_thread_join(t1);
-        fmx_thread_join(t2);
-        fmx_thread_join(t3);
+    let counter: AtomicI64 = atomic_new(0);
+    {
+        let t0: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
+        let t1: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
+        let t2: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
+        let t3: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
     }
-
-    let total: i64 = raw(FFI) { fmx_atomic_load(counter) };
-    raw(FFI) {
-        fmx_atomic_free(counter);
-    }
-    return total;
+    return atomic_load(counter);
 }
 
 fn run_mutex_demo() -> i64 using(Spawn, FFI) {
-    let guard: i64 = raw(FFI) { fmx_mutex_new(0) };
-    let t0: i64 = raw(FFI) { fmx_thread_spawn_i64(mutex_worker as *void, guard) };
-    let t1: i64 = raw(FFI) { fmx_thread_spawn_i64(mutex_worker as *void, guard) };
-    let t2: i64 = raw(FFI) { fmx_thread_spawn_i64(mutex_worker as *void, guard) };
-    let t3: i64 = raw(FFI) { fmx_thread_spawn_i64(mutex_worker as *void, guard) };
-
-    raw(FFI) {
-        fmx_thread_join(t0);
-        fmx_thread_join(t1);
-        fmx_thread_join(t2);
-        fmx_thread_join(t3);
+    let lock: MutexI64 = mutex_new(0);
+    {
+        let t0: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
+        let t1: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
+        let t2: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
+        let t3: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
     }
-
-    let total: i64 = raw(FFI) { fmx_mutex_lock_get(guard) };
-    raw(FFI) {
-        fmx_mutex_set_unlock(guard, total);
-        fmx_mutex_free(guard);
-    }
-    return total;
+    let guard: MutexGuardI64 = mutex_lock(lock);
+    return guard.value;
 }
 
 fn run_channel_demo() -> i64 using(Spawn, FFI) {
-    let ch: i64 = raw(FFI) { fmx_chan_new(CHAN_CAP) };
-    let producer: i64 = raw(FFI) { fmx_thread_spawn_i64(chan_producer as *void, ch) };
+    let ch: ChannelI64 = chan_new(CHAN_CAP);
+    var producer: JoinHandle = spawn_chan(chan_producer as *void, ch);
 
     var sum: i64 = 0;
     while true {
-        let item: i64 = raw(FFI) { fmx_chan_recv(ch) };
+        let item: i64 = chan_recv(ch);
         if item == 0 {
             break;
         }
         sum += item;
     }
 
-    raw(FFI) {
-        fmx_thread_join(producer);
-        fmx_chan_free(ch);
-    }
+    join_handle_join(inout producer);
     return sum;
 }
 
-fn main() -> i32 using(Spawn, FFI) {
+fn main() -> i32 using(Spawn) {
     let atomic_val: i64 = run_atomic_demo();
     let mutex_val: i64 = run_mutex_demo();
     let chan_sum: i64 = run_channel_demo();
@@ -138,18 +86,13 @@ fn main() -> i32 using(Spawn, FFI) {
         return 1;
     }
 
-    let msg: i64 = raw(FFI) { fmx_str_new() };
-    raw(FFI) {
-        fmx_str_push_cstr(msg, "concurrency_safe OK: atomic=");
-        fmx_str_push_i64(msg, atomic_val);
-        fmx_str_push_cstr(msg, " mutex=");
-        fmx_str_push_i64(msg, mutex_val);
-        fmx_str_push_cstr(msg, " chan_sum=");
-        fmx_str_push_i64(msg, chan_sum);
-    }
-    @print(fmx_str_as_cstr(msg));
-    raw(FFI) {
-        fmx_str_free(msg);
-    }
+    var msg: SafeString = string_new();
+    string_push_cstr(inout msg, "concurrency_safe OK: atomic=");
+    string_push_i64(inout msg, atomic_val);
+    string_push_cstr(inout msg, " mutex=");
+    string_push_i64(inout msg, mutex_val);
+    string_push_cstr(inout msg, " chan_sum=");
+    string_push_i64(inout msg, chan_sum);
+    @print(string_as_cstr(msg));
     return 0;
 }
