@@ -281,6 +281,9 @@ struct Checker<'a> {
     must_use_fns: &'a BTreeSet<String>,
     must_use_types: &'a BTreeSet<String>,
     static_contract_clauses: &'a BTreeSet<(String, usize)>,
+    trusted_std_fns: &'a BTreeSet<String>,
+    trusted_std_types: &'a BTreeSet<String>,
+    current_impl_target: Option<String>,
     functions: BTreeMap<String, &'a FnDef>,
     diagnostics: Vec<Diagnostic>,
     contracts: Vec<ContractRecord>,
@@ -328,6 +331,9 @@ impl<'a> Checker<'a> {
             must_use_fns: &meta.must_use_fns,
             must_use_types: &meta.must_use_types,
             static_contract_clauses: &meta.static_contract_clauses,
+            trusted_std_fns: &meta.trusted_std_fns,
+            trusted_std_types: &meta.trusted_std_types,
+            current_impl_target: None,
             functions,
             diagnostics: Vec::new(),
             contracts: Vec::new(),
@@ -365,6 +371,15 @@ impl<'a> Checker<'a> {
             self.check_interface(iface);
         }
         for imp in self.impls {
+            if imp.interface_name == "Drop"
+                && (self.structs.contains_key(&imp.target_type)
+                    || self.enums.contains_key(&imp.target_type))
+            {
+                self.types_with_drop.insert(imp.target_type.clone());
+            }
+        }
+        self.compute_transitive_drops();
+        for imp in self.impls {
             self.check_impl(imp);
         }
         self.compute_transitive_drops();
@@ -382,6 +397,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn type_has_drop(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Struct(n) | Type::Enum(n) => self.types_with_drop.contains(n),
+            Type::Array { elem, .. } => self.type_has_drop(elem),
+            Type::Fallible { ok, err } => self.type_has_drop(ok) || self.type_has_drop(err),
+            _ => false,
+        }
+    }
+
     fn compute_transitive_drops(&mut self) {
         let mut changed = true;
         while changed {
@@ -390,16 +414,37 @@ impl<'a> Checker<'a> {
                 if self.types_with_drop.contains(&s.name) {
                     continue;
                 }
-                let has_droppable_field = s.fields.iter().any(|f| match &f.ty {
-                    Type::Struct(n) | Type::Enum(n) => self.types_with_drop.contains(n),
-                    _ => false,
-                });
-                if has_droppable_field {
+                if s.fields.iter().any(|f| self.type_has_drop(&f.ty)) {
                     self.types_with_drop.insert(s.name.clone());
                     changed = true;
                 }
             }
+            let enum_names: Vec<String> = self.enums.keys().cloned().collect();
+            for ename in enum_names {
+                if self.types_with_drop.contains(&ename) {
+                    continue;
+                }
+                if let Some(edef) = self.enums.get(&ename)
+                    && edef
+                        .variants
+                        .iter()
+                        .any(|v| v.payload.iter().any(|p| self.type_has_drop(p)))
+                {
+                    self.types_with_drop.insert(ename);
+                    changed = true;
+                }
+            }
         }
+    }
+
+    fn is_trusted_std_context(&self, func: &FnDef) -> bool {
+        is_std_module_name(&self.module.name)
+            || self.trusted_std_fns.contains(&func.name)
+            || self
+                .current_impl_target
+                .as_deref()
+                .is_some_and(|t| self.trusted_std_types.contains(t))
+            || is_std_source_file(&func.span.file)
     }
 
     fn check_subscript(&mut self, sub: &'a SubscriptDef, synthetic: &'a FnDef) {
@@ -562,7 +607,9 @@ impl<'a> Checker<'a> {
                 ));
             } else {
                 self.types_with_drop.insert(imp.target_type.clone());
+                let prev_target = self.current_impl_target.replace(imp.target_type.clone());
                 self.check_function(drop_fn);
+                self.current_impl_target = prev_target;
             }
             return;
         }
@@ -710,9 +757,11 @@ impl<'a> Checker<'a> {
         if imp.interface_name == "Drop" {
             self.types_with_drop.insert(imp.target_type.clone());
         }
+        let prev_target = self.current_impl_target.replace(imp.target_type.clone());
         for method in &imp.methods {
             self.check_function(method);
         }
+        self.current_impl_target = prev_target;
     }
 
     fn check_struct(&mut self, s: &StructDef) {
@@ -799,6 +848,12 @@ impl<'a> Checker<'a> {
             Type::Fallible { ok, err } => {
                 self.validate_type_exists(ok, span);
                 self.validate_type_exists(err, span);
+            }
+            Type::FnPtr { params, ret_ty } => {
+                for (_, pty) in params {
+                    self.validate_type_exists(pty, span);
+                }
+                self.validate_type_exists(ret_ty, span);
             }
             _ => {}
         }
@@ -1039,6 +1094,7 @@ impl<'a> Checker<'a> {
                 }
 
                 let res = self.check_expr(value, ctx);
+                self.consume_if_move_only(value, &res.ty, span, ctx);
 
                 if !matches!(value, Expr::BorrowInout { .. }) && res.ty.contains_bare_ref() {
                     self.diagnostics.push(
@@ -1175,6 +1231,7 @@ impl<'a> Checker<'a> {
                 }
 
                 let val_res = self.check_expr(value, ctx);
+                self.consume_if_move_only(value, &val_res.ty, span, ctx);
 
                 let Some(root_info) = ctx.vars.get(&place.root).cloned() else {
                     self.diagnostics.push(
@@ -1315,6 +1372,7 @@ impl<'a> Checker<'a> {
                 let target_res = self.check_expr(target, ctx);
                 let idx_res = self.check_expr(index, ctx);
                 let val_res = self.check_expr(value, ctx);
+                self.consume_if_move_only(value, &val_res.ty, span, ctx);
 
                 if !idx_res.ty.is_int() {
                     self.diagnostics.push(Diagnostic::error(
@@ -1601,6 +1659,7 @@ impl<'a> Checker<'a> {
                         info.unhandled_err = None;
                     }
                     let res = self.check_expr(expr, ctx);
+                    self.consume_if_move_only(expr, &res.ty, span, ctx);
                     if res.ty.contains_bare_ref() {
                         self.diagnostics.push(Diagnostic::error(
                             DiagnosticCode::E1004InoutEscape,
@@ -2055,7 +2114,9 @@ impl<'a> Checker<'a> {
                         if let Some(canonical) = parse_raw_capability_name(raw_cap) {
                             let allowed = match canonical {
                                 Capability::Ffi => {
-                                    ctx.func.name == "main" || has_ffi_capability(&ctx.func.using)
+                                    ctx.func.name == "main"
+                                        || has_ffi_capability(&ctx.func.using)
+                                        || self.is_trusted_std_context(ctx.func)
                                 }
                                 Capability::Mem => has_mem_capability(&ctx.func.using),
                                 Capability::Asm => has_asm_capability(&ctx.func.using),
@@ -2196,6 +2257,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                     let val_res = self.check_expr(fexpr, ctx);
+                    self.consume_if_move_only(fexpr, &val_res.ty, fexpr.span(), ctx);
                     if let Some(fdef) = sdef.fields.iter().find(|f| &f.name == fname) {
                         if !expr_compatible_with_type(&fdef.ty, &val_res) {
                             self.diagnostics.push(Diagnostic::error(
@@ -2508,6 +2570,7 @@ impl<'a> Checker<'a> {
             } => {
                 self.validate_type_exists(err_ty, span);
                 let inner_res = self.check_expr(inner, ctx);
+                self.consume_if_move_only(inner, &inner_res.ty, span, ctx);
                 ExprResult::new(Type::Fallible {
                     ok: Box::new(inner_res.ty),
                     err: Box::new(err_ty.clone()),
@@ -2521,6 +2584,7 @@ impl<'a> Checker<'a> {
             } => {
                 self.validate_type_exists(ok_ty, span);
                 let inner_res = self.check_expr(inner, ctx);
+                self.consume_if_move_only(inner, &inner_res.ty, span, ctx);
                 ExprResult::new(Type::Fallible {
                     ok: Box::new(ok_ty.clone()),
                     err: Box::new(inner_res.ty),
@@ -2895,9 +2959,11 @@ impl<'a> Checker<'a> {
                     };
                 }
                 let first_res = self.check_expr(&elems[0], ctx);
+                self.consume_if_move_only(&elems[0], &first_res.ty, elems[0].span(), ctx);
                 let elem_ty = first_res.ty;
                 for elem in &elems[1..] {
                     let r = self.check_expr(elem, ctx);
+                    self.consume_if_move_only(elem, &r.ty, elem.span(), ctx);
                     if !types_compatible(&elem_ty, &r.ty) {
                         self.diagnostics.push(Diagnostic::error(
                             DiagnosticCode::E1006TypeMismatch,
@@ -3130,6 +3196,7 @@ impl<'a> Checker<'a> {
 
                 for (idx, pexpr) in payload.iter().enumerate() {
                     let pres = self.check_expr(pexpr, ctx);
+                    self.consume_if_move_only(pexpr, &pres.ty, pexpr.span(), ctx);
                     if let Some(expected_ty) = vdef.payload.get(idx)
                         && !expr_compatible_with_type(expected_ty, &pres)
                     {
@@ -3433,7 +3500,9 @@ impl<'a> Checker<'a> {
         let callee = &callee;
 
         // 1. Capability (`using`) check, including explicit `FFI` and `Spawn` requirements.
-        let caller_has_ffi = ctx.func.name == "main" || has_ffi_capability(&ctx.func.using);
+        let caller_has_ffi = ctx.func.name == "main"
+            || has_ffi_capability(&ctx.func.using)
+            || self.is_trusted_std_context(ctx.func);
         let caller_has_spawn = has_spawn_capability(&ctx.func.using);
         let mut ffi_checked = false;
         let mut spawn_checked = false;
@@ -3851,6 +3920,18 @@ impl<'a> Checker<'a> {
 
     fn check_place_read(&mut self, place: &Place, ctx: &mut FnContext<'a>) -> ExprResult {
         let Some(info) = ctx.vars.get(&place.root).cloned() else {
+            if place.fields.is_empty()
+                && let Some(fdef) = self.functions.get(&place.root)
+            {
+                return ExprResult::new(Type::FnPtr {
+                    params: fdef
+                        .params
+                        .iter()
+                        .map(|p| (p.mode, p.ty.clone()))
+                        .collect(),
+                    ret_ty: Box::new(fdef.ret_ty.clone()),
+                });
+            }
             self.diagnostics.push(Diagnostic::error(
                 DiagnosticCode::E1005UndefinedSymbol,
                 place.span.clone(),
@@ -3867,7 +3948,7 @@ impl<'a> Checker<'a> {
                     place.span.clone(),
                     format!("use of moved value `{}`", place.display_path()),
                     format!(
-                        "`{}` was consumed by `sink` and is no longer valid.",
+                        "`{}` was moved (consumed by `sink` or move-only transfer) and is no longer valid.",
                         place.root
                     ),
                 )
@@ -4100,6 +4181,23 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
                 inner: i2,
             },
         ) => m1 == m2 && types_compatible(i1, i2),
+        (
+            Type::FnPtr {
+                params: p1,
+                ret_ty: r1,
+            },
+            Type::FnPtr {
+                params: p2,
+                ret_ty: r2,
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|((m1, t1), (m2, t2))| m1 == m2 && types_compatible(t1, t2))
+                && types_compatible(r1, r2)
+        }
         _ => false,
     }
 }
@@ -4556,7 +4654,7 @@ fn is_spawn_fn_ptr_arg(
             return true;
         }
     }
-    matches!(arg_ty, Type::RawPtr { mutable: false, .. })
+    matches!(arg_ty, Type::RawPtr { mutable: false, .. } | Type::FnPtr { .. })
 }
 
 fn is_non_send_guard_type(name: &str) -> bool {
@@ -4949,7 +5047,10 @@ impl<'a> Checker<'a> {
         }
 
         let already_sunk = arg.mode == ArgMode::Sink || matches!(arg.expr, Expr::Sink { .. });
+        let is_shared_sync_borrow = arg.mode == ArgMode::Let
+            && matches!(arg_ty, Type::Struct(name) if is_audited_sync_send_type(name));
         if !already_sunk
+            && !is_shared_sync_borrow
             && (param_is_sink || (arg.mode == ArgMode::Let && !self.is_type_copy(arg_ty)))
             && let Some(place) = extract_place(&arg.expr)
         {
@@ -5166,7 +5267,8 @@ impl<'a> Checker<'a> {
             | Type::F64
             | Type::Str
             | Type::Never
-            | Type::Interface(_) => true,
+            | Type::Interface(_)
+            | Type::FnPtr { .. } => true,
             Type::Slice(inner)
             | Type::Array { elem: inner, .. }
             | Type::UninitBuf { elem: inner, .. } => self.is_type_send_inner(inner, visited),
@@ -5217,8 +5319,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Returns true if values of `ty` are trivially copyable (no ownership move required
-    /// when passed by `let` across a thread boundary).
+    /// Returns true if values of `ty` are trivially copyable.
+    /// Any struct or enum implementing `Drop` (directly or transitively) or containing
+    /// raw pointer fields (`*T` / `*var T`) is non-Copy (move-only).
     fn is_type_copy(&self, ty: &Type) -> bool {
         let mut visited = BTreeSet::new();
         self.is_type_copy_inner(ty, &mut visited)
@@ -5234,7 +5337,8 @@ impl<'a> Checker<'a> {
             | Type::F32
             | Type::F64
             | Type::Never
-            | Type::RawPtr { .. } => true,
+            | Type::RawPtr { .. }
+            | Type::FnPtr { .. } => true,
             Type::Str
             | Type::Slice(_)
             | Type::UninitBuf { .. }
@@ -5245,9 +5349,6 @@ impl<'a> Checker<'a> {
                 self.is_type_copy_inner(ok, visited) && self.is_type_copy_inner(err, visited)
             }
             Type::Struct(name) => {
-                if is_audited_sync_send_type(name) {
-                    return true;
-                }
                 if is_non_send_guard_type(name)
                     || is_known_non_send_container(name)
                     || self.types_with_drop.contains(name)
@@ -5259,9 +5360,10 @@ impl<'a> Checker<'a> {
                     return true;
                 }
                 let ok = if let Some(sdef) = self.structs.get(name.as_str()) {
-                    sdef.fields
-                        .iter()
-                        .all(|f| self.is_type_copy_inner(&f.ty, visited))
+                    sdef.fields.iter().all(|f| {
+                        !matches!(f.ty, Type::RawPtr { .. })
+                            && self.is_type_copy_inner(&f.ty, visited)
+                    })
                 } else {
                     false
                 };
@@ -5278,9 +5380,10 @@ impl<'a> Checker<'a> {
                 }
                 let ok = if let Some(edef) = self.enums.get(name.as_str()) {
                     edef.variants.iter().all(|v| {
-                        v.payload
-                            .iter()
-                            .all(|p| self.is_type_copy_inner(p, visited))
+                        v.payload.iter().all(|p| {
+                            !matches!(p, Type::RawPtr { .. })
+                                && self.is_type_copy_inner(p, visited)
+                        })
                     })
                 } else {
                     false
@@ -5290,6 +5393,174 @@ impl<'a> Checker<'a> {
             }
         }
     }
+
+    /// Returns true if `ty` forbids implicit shallow copies (must move on assignment,
+    /// return, or composite construction): any struct/enum implementing `Drop` (directly
+    /// or transitively), any struct/enum containing raw pointer fields (`*T` / `*var T`),
+    /// or any container holding such a type.
+    fn is_move_only_type(&self, ty: &Type) -> bool {
+        let mut visited = BTreeSet::new();
+        self.is_move_only_type_inner(ty, &mut visited)
+    }
+
+    fn is_move_only_type_inner(&self, ty: &Type, visited: &mut BTreeSet<String>) -> bool {
+        match ty {
+            Type::Unit
+            | Type::Bool
+            | Type::I32
+            | Type::I64
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Str
+            | Type::Never
+            | Type::Slice(_)
+            | Type::Interface(_)
+            | Type::BorrowedRef { .. }
+            | Type::RawPtr { .. }
+            | Type::FnPtr { .. } => false,
+            Type::UninitBuf { .. } => true,
+            Type::Array { elem, .. } => self.is_move_only_type_inner(elem, visited),
+            Type::Fallible { ok, err } => {
+                self.is_move_only_type_inner(ok, visited)
+                    || self.is_move_only_type_inner(err, visited)
+            }
+            Type::Struct(name) => {
+                if self.types_with_drop.contains(name)
+                    || is_non_send_guard_type(name)
+                    || is_known_non_send_container(name)
+                {
+                    return true;
+                }
+                let key = format!("struct:{name}");
+                if !visited.insert(key.clone()) {
+                    return false;
+                }
+                let move_only = if let Some(sdef) = self.structs.get(name.as_str()) {
+                    sdef.fields.iter().any(|f| {
+                        self.type_contains_raw_ptr(&f.ty, visited)
+                            || self.is_move_only_type_inner(&f.ty, visited)
+                    })
+                } else {
+                    false
+                };
+                visited.remove(&key);
+                move_only
+            }
+            Type::Enum(name) => {
+                if self.types_with_drop.contains(name) {
+                    return true;
+                }
+                let key = format!("enum:{name}");
+                if !visited.insert(key.clone()) {
+                    return false;
+                }
+                let move_only = if let Some(edef) = self.enums.get(name.as_str()) {
+                    edef.variants.iter().any(|v| {
+                        v.payload.iter().any(|p| {
+                            self.type_contains_raw_ptr(p, visited)
+                                || self.is_move_only_type_inner(p, visited)
+                        })
+                    })
+                } else {
+                    false
+                };
+                visited.remove(&key);
+                move_only
+            }
+        }
+    }
+
+    fn type_contains_raw_ptr(&self, ty: &Type, visited: &mut BTreeSet<String>) -> bool {
+        match ty {
+            Type::RawPtr { .. } => true,
+            Type::Array { elem, .. } | Type::Slice(elem) | Type::UninitBuf { elem, .. } => {
+                self.type_contains_raw_ptr(elem, visited)
+            }
+            Type::Fallible { ok, err } => {
+                self.type_contains_raw_ptr(ok, visited) || self.type_contains_raw_ptr(err, visited)
+            }
+            Type::Struct(name) => {
+                let key = format!("rawptr_struct:{name}");
+                if !visited.insert(key.clone()) {
+                    return false;
+                }
+                let has_ptr = if let Some(sdef) = self.structs.get(name.as_str()) {
+                    sdef.fields
+                        .iter()
+                        .any(|f| self.type_contains_raw_ptr(&f.ty, visited))
+                } else {
+                    false
+                };
+                visited.remove(&key);
+                has_ptr
+            }
+            Type::Enum(name) => {
+                let key = format!("rawptr_enum:{name}");
+                if !visited.insert(key.clone()) {
+                    return false;
+                }
+                let has_ptr = if let Some(edef) = self.enums.get(name.as_str()) {
+                    edef.variants.iter().any(|v| {
+                        v.payload
+                            .iter()
+                            .any(|p| self.type_contains_raw_ptr(p, visited))
+                    })
+                } else {
+                    false
+                };
+                visited.remove(&key);
+                has_ptr
+            }
+            _ => false,
+        }
+    }
+
+    /// Marks the source binding as moved when `expr` is a place of a move-only type.
+    fn consume_if_move_only(
+        &mut self,
+        expr: &Expr,
+        ty: &Type,
+        move_span: &Span,
+        ctx: &mut FnContext<'a>,
+    ) {
+        if !self.is_move_only_type(ty) {
+            return;
+        }
+        if let Expr::Place(place) = expr
+            && let Some(info) = ctx.vars.get_mut(&place.root)
+        {
+            if info.is_inout_param {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::E1004InoutEscape,
+                        move_span.clone(),
+                        format!(
+                            "cannot move out of `inout` parameter `{}` of move-only type `{ty}`",
+                            place.root
+                        ),
+                        "`inout` parameters are borrowed from the caller and cannot be moved out.",
+                    )
+                    .with_suggestion(
+                        "pass by `inout` or `let`, or change the parameter to `sink`",
+                    ),
+                );
+            }
+            info.ownership = OwnershipState::Moved {
+                moved_at: move_span.clone(),
+            };
+            info.unhandled_err = None;
+        }
+    }
+}
+
+fn is_std_module_name(name: &str) -> bool {
+    name == "std" || name.starts_with("std.")
+}
+
+fn is_std_source_file(file: &str) -> bool {
+    let norm = file.replace('\\', "/");
+    norm.ends_with(".fmx") && (norm.starts_with("std/") || norm.contains("/std/"))
 }
 
 fn parse_raw_capability_name(raw: &str) -> Option<Capability> {

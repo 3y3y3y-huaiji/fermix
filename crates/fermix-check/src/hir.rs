@@ -97,6 +97,12 @@ pub struct V02ModuleMeta {
     pub must_use_types: BTreeSet<String>,
     /// `(fn_name, clause_index)` pairs declared as `where static requires` / `static ensures`.
     pub static_contract_clauses: BTreeSet<(String, usize)>,
+    /// Functions originating from trusted `std.*` modules that may encapsulate `raw(FFI)`
+    /// and `extern "C"` calls without exposing `using(FFI)` in their public signatures.
+    pub trusted_std_fns: BTreeSet<String>,
+    /// Types originating from trusted `std.*` modules whose `impl Drop` methods may
+    /// encapsulate `raw(FFI)` and `extern "C"` cleanup without exposing `using(FFI)`.
+    pub trusted_std_types: BTreeSet<String>,
 }
 
 /// Extended module container combining the core [`Module`] with enums, interfaces, and impls
@@ -226,6 +232,11 @@ pub enum Type {
         mutable: bool,
         inner: Box<Type>,
     },
+    /// Strongly typed function pointer `fn(mode T, ...) -> R`.
+    FnPtr {
+        params: Vec<(ParamMode, Type)>,
+        ret_ty: Box<Type>,
+    },
 }
 
 impl Type {
@@ -252,6 +263,7 @@ impl Type {
                 | Type::F64
                 | Type::Never
                 | Type::RawPtr { .. }
+                | Type::FnPtr { .. }
         )
     }
 
@@ -263,6 +275,9 @@ impl Type {
             Type::Array { elem, .. } => elem.contains_bare_ref(),
             Type::UninitBuf { elem, .. } => elem.contains_bare_ref(),
             Type::Fallible { ok, err } => ok.contains_bare_ref() || err.contains_bare_ref(),
+            Type::FnPtr { params, ret_ty } => {
+                params.iter().any(|(_, t)| t.contains_bare_ref()) || ret_ty.contains_bare_ref()
+            }
             _ => false,
         }
     }
@@ -302,6 +317,16 @@ impl fmt::Display for Type {
                 } else {
                     write!(f, "*{inner}")
                 }
+            }
+            Type::FnPtr { params, ret_ty } => {
+                write!(f, "fn(")?;
+                for (i, (mode, ty)) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} {ty}", mode.as_str())?;
+                }
+                write!(f, ") -> {ret_ty}")
             }
         }
     }

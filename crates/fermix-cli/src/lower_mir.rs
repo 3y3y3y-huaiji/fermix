@@ -490,9 +490,11 @@ fn lower_mir_type(ty: &a::TypeExpr, catalog: &TypeCatalog) -> Result<m::MirType,
                 Ok(m::MirType::Ptr)
             }
         }
+        a::TypeKind::Fn { .. } => Ok(m::MirType::Ptr),
         a::TypeKind::Path(path) => {
             let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
             match last {
+                "unit" | "void" => Ok(m::MirType::Unit),
                 "bool" => Ok(m::MirType::Bool),
                 "i8" => Ok(m::MirType::I8),
                 "u8" => Ok(m::MirType::U8),
@@ -1993,6 +1995,17 @@ impl<'a> FnLowerer<'a> {
                 {
                     return Ok((m::Operand::Const(cval.clone()), cty.clone()));
                 }
+                if !self.var_types.contains_key(&name)
+                    && (self.fn_sigs.contains_key(raw_name)
+                        || self.extern_c_fns.contains(raw_name))
+                {
+                    let dst = self.fresh_tmp(m::MirType::Ptr);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::FnAddr(raw_name.clone()),
+                    });
+                    return Ok((m::Operand::Local(dst), m::MirType::Ptr));
+                }
                 let ty = self
                     .var_types
                     .get(&name)
@@ -2658,6 +2671,91 @@ impl<'a> FnLowerer<'a> {
                 });
                 self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
                 Ok((m::Operand::Local(out_tmp), inner_ok))
+            }
+            a::ExprKind::ArrayLit(elems) => {
+                let (elem_hint, expected_len) = match hint {
+                    Some(m::MirType::Array { elem, len }) => (Some(elem.as_ref()), Some(*len)),
+                    Some(m::MirType::Slice(elem)) => (Some(elem.as_ref()), None),
+                    _ => (None, None),
+                };
+                if let Some(exp) = expected_len
+                    && elems.len() != exp
+                {
+                    return Err(LowerError {
+                        message: format!(
+                            "array literal length mismatch: expected `{exp}` elements, found `{}`",
+                            elems.len()
+                        ),
+                    });
+                }
+                let mut ops = Vec::with_capacity(elems.len());
+                let mut inferred_elem = elem_hint.cloned();
+                for e in elems {
+                    let (op, ety) = self.lower_expr(e, inferred_elem.as_ref())?;
+                    if inferred_elem.is_none() {
+                        inferred_elem = Some(ety);
+                    }
+                    ops.push(op);
+                }
+                let elem_ty = inferred_elem.unwrap_or(m::MirType::I64);
+                let arr_ty = m::MirType::Array {
+                    elem: Box::new(elem_ty),
+                    len: elems.len(),
+                };
+                let dst = self.fresh_tmp(arr_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::ArrayLit(ops),
+                });
+                Ok((m::Operand::Local(dst), arr_ty))
+            }
+            a::ExprKind::ArrayRepeat { value, count } => {
+                let n = match &count.kind {
+                    a::ExprKind::Literal(a::Literal::Int(raw)) => {
+                        parse_int_lit(raw).and_then(|v| usize::try_from(v).ok())
+                    }
+                    a::ExprKind::Path { segments, .. } if segments.len() == 1 => self
+                        .catalog
+                        .int_consts
+                        .get(&segments[0].name)
+                        .copied()
+                        .and_then(|v| usize::try_from(v).ok()),
+                    _ => None,
+                }
+                .ok_or_else(|| LowerError {
+                    message:
+                        "array repeat count must be a non-negative compile-time integer constant"
+                            .to_string(),
+                })?;
+                let (elem_hint, expected_len) = match hint {
+                    Some(m::MirType::Array { elem, len }) => (Some(elem.as_ref()), Some(*len)),
+                    Some(m::MirType::Slice(elem)) => (Some(elem.as_ref()), None),
+                    _ => (None, None),
+                };
+                if let Some(exp) = expected_len
+                    && n != exp
+                {
+                    return Err(LowerError {
+                        message: format!(
+                            "array repeat length mismatch: expected `{exp}` elements, found `{n}`"
+                        ),
+                    });
+                }
+                let (val_op, val_ty) = self.lower_expr(value, elem_hint)?;
+                let elem_ty = elem_hint.cloned().unwrap_or(val_ty);
+                let arr_ty = m::MirType::Array {
+                    elem: Box::new(elem_ty),
+                    len: n,
+                };
+                let dst = self.fresh_tmp(arr_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::ArrayRepeat {
+                        value: val_op,
+                        len: n,
+                    },
+                });
+                Ok((m::Operand::Local(dst), arr_ty))
             }
             a::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty = lower_mir_type(ty, self.catalog)?;

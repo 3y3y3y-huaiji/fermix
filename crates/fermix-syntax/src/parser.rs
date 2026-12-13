@@ -323,9 +323,12 @@ impl Parser {
         let _ = self.expect(&TokenKind::KwImport, "E0106");
 
         let mut path = Vec::new();
+        let mut file_path = None;
         let mut items = None;
 
-        if let Some(first) = self.expect_ident("import path") {
+        if matches!(self.current_kind(), TokenKind::StringLit(_)) {
+            file_path = self.expect_string("import file path");
+        } else if let Some(first) = self.expect_ident("import path") {
             path.push(first);
             while self.eat(&TokenKind::Dot).is_some() {
                 if self.eat(&TokenKind::LBrace).is_some() {
@@ -367,6 +370,7 @@ impl Parser {
 
         ImportDecl {
             path,
+            file_path,
             items,
             span: Span::new(start, self.prev_span().end),
         }

@@ -892,9 +892,36 @@ fn lower_type_with_consts(
                 int_consts,
             )),
         },
+        a::TypeKind::Fn {
+            params, ret_type, ..
+        } => {
+            let h_params = params
+                .iter()
+                .map(|fp| {
+                    let mode = match fp.mode {
+                        a::ParamMode::Let | a::ParamMode::Comptime => h::ParamMode::Let,
+                        a::ParamMode::Inout => h::ParamMode::Inout,
+                        a::ParamMode::Sink => h::ParamMode::Sink,
+                    };
+                    (
+                        mode,
+                        lower_type_with_consts(&fp.ty, enum_names, interface_names, int_consts),
+                    )
+                })
+                .collect();
+            let h_ret = ret_type
+                .as_deref()
+                .map(|t| lower_type_with_consts(t, enum_names, interface_names, int_consts))
+                .unwrap_or(h::Type::Unit);
+            h::Type::FnPtr {
+                params: h_params,
+                ret_ty: Box::new(h_ret),
+            }
+        }
         a::TypeKind::Path(path) => {
             let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
             match last {
+                "unit" | "void" => h::Type::Unit,
                 "bool" => h::Type::Bool,
                 "i8" | "i16" | "i32" | "u8" | "u16" | "u32" => h::Type::I32,
                 "i64" | "u64" | "isize" => h::Type::I64,
@@ -1233,18 +1260,33 @@ impl<'a> HirCtx<'a> {
             self.lower_stmt(stmt, &mut out);
         }
         if let Some(tail) = &blk.tail {
-            let is_stmt_tail = match &tail.kind {
-                a::ExprKind::Yield { .. }
-                | a::ExprKind::While { .. }
-                | a::ExprKind::For { .. }
-                | a::ExprKind::Return { .. }
-                | a::ExprKind::Break { .. }
-                | a::ExprKind::Continue
-                | a::ExprKind::Fail { .. } => true,
-                a::ExprKind::If { then_branch, .. } => then_branch.tail.is_none(),
-                a::ExprKind::Raw { body, .. } => body.tail.is_none(),
-                _ => false,
-            };
+            fn is_stmt_like_expr(expr: &a::Expr) -> bool {
+                match &expr.kind {
+                    a::ExprKind::Yield { .. }
+                    | a::ExprKind::While { .. }
+                    | a::ExprKind::For { .. }
+                    | a::ExprKind::Return { .. }
+                    | a::ExprKind::Break { .. }
+                    | a::ExprKind::Continue
+                    | a::ExprKind::Fail { .. }
+                    | a::ExprKind::Assign { .. } => true,
+                    a::ExprKind::If {
+                        then_branch,
+                        else_branch,
+                        ..
+                    } => {
+                        let then_stmt = then_branch.tail.as_deref().is_none_or(is_stmt_like_expr);
+                        let else_stmt = else_branch.as_deref().is_none_or(is_stmt_like_expr);
+                        then_stmt && else_stmt
+                    }
+                    a::ExprKind::Block(b) => b.tail.as_deref().is_none_or(is_stmt_like_expr),
+                    a::ExprKind::Raw { body, .. } => {
+                        body.tail.as_deref().is_none_or(is_stmt_like_expr)
+                    }
+                    _ => false,
+                }
+            }
+            let is_stmt_tail = is_stmt_like_expr(tail);
             if is_stmt_tail {
                 let wrapped = a::Stmt::new(
                     a::StmtKind::Expr {
@@ -1278,14 +1320,33 @@ impl<'a> HirCtx<'a> {
                 if let Some(t) = &inferred {
                     self.locals.insert(name.clone(), t.clone());
                 }
-                if let a::ExprKind::Raw { caps, body } = &value.kind {
+                let lowered_val = if let a::ExprKind::Raw { caps, body } = &value.kind {
+                    let mut raw_stmts = Vec::new();
+                    for s in &body.stmts {
+                        self.lower_stmt(s, &mut raw_stmts);
+                    }
+                    let tail_expr = if let Some(tail) = &body.tail {
+                        let e = self.lower_expr(tail, hty.as_ref());
+                        raw_stmts.push(h::Stmt::Expr {
+                            expr: e.clone(),
+                            span: map_span(self.source, tail.span),
+                        });
+                        e
+                    } else {
+                        h::Expr::Lit {
+                            lit: h::Literal::Unit,
+                            span: map_span(self.source, value.span),
+                        }
+                    };
                     out.push(h::Stmt::RawBlock {
                         caps: caps.iter().map(|c| c.name.clone()).collect(),
-                        body: self.lower_block(body),
+                        body: raw_stmts,
                         span: map_span(self.source, value.span),
                     });
-                }
-                let lowered_val = self.lower_expr(value, hty.as_ref());
+                    tail_expr
+                } else {
+                    self.lower_expr(value, hty.as_ref())
+                };
                 out.push(h::Stmt::Let {
                     name,
                     mutable: false,
@@ -1300,14 +1361,33 @@ impl<'a> HirCtx<'a> {
                 if let Some(t) = &inferred {
                     self.locals.insert(name.name.clone(), t.clone());
                 }
-                if let a::ExprKind::Raw { caps, body } = &value.kind {
+                let lowered_val = if let a::ExprKind::Raw { caps, body } = &value.kind {
+                    let mut raw_stmts = Vec::new();
+                    for s in &body.stmts {
+                        self.lower_stmt(s, &mut raw_stmts);
+                    }
+                    let tail_expr = if let Some(tail) = &body.tail {
+                        let e = self.lower_expr(tail, hty.as_ref());
+                        raw_stmts.push(h::Stmt::Expr {
+                            expr: e.clone(),
+                            span: map_span(self.source, tail.span),
+                        });
+                        e
+                    } else {
+                        h::Expr::Lit {
+                            lit: h::Literal::Unit,
+                            span: map_span(self.source, value.span),
+                        }
+                    };
                     out.push(h::Stmt::RawBlock {
                         caps: caps.iter().map(|c| c.name.clone()).collect(),
-                        body: self.lower_block(body),
+                        body: raw_stmts,
                         span: map_span(self.source, value.span),
                     });
-                }
-                let lowered_val = self.lower_expr(value, hty.as_ref());
+                    tail_expr
+                } else {
+                    self.lower_expr(value, hty.as_ref())
+                };
                 out.push(h::Stmt::Let {
                     name: name.name.clone(),
                     mutable: true,
@@ -1686,6 +1766,24 @@ impl<'a> HirCtx<'a> {
                 h::Type::Array { elem, .. } | h::Type::Slice(elem) => Some(*elem),
                 _ => None,
             },
+            a::ExprKind::ArrayLit(elems) => {
+                let elem_ty = elems
+                    .first()
+                    .and_then(|e| self.peek_expr_type(e))
+                    .unwrap_or(h::Type::I64);
+                Some(h::Type::Array {
+                    elem: Box::new(elem_ty),
+                    len: elems.len(),
+                })
+            }
+            a::ExprKind::ArrayRepeat { value, count } => {
+                let elem_ty = self.peek_expr_type(value).unwrap_or(h::Type::I64);
+                let len = eval_const_usize_with_consts(count, &self.int_consts).unwrap_or(0);
+                Some(h::Type::Array {
+                    elem: Box::new(elem_ty),
+                    len,
+                })
+            }
             a::ExprKind::Cast { ty, .. } => Some(self.lower_ty(ty)),
             a::ExprKind::Unary { expr: inner, .. } => self.peek_expr_type(inner),
             a::ExprKind::Binary { lhs, rhs, .. } => self
@@ -2142,8 +2240,42 @@ impl<'a> HirCtx<'a> {
                     }
                 }
             }
+            a::ExprKind::ArrayLit(elems) => {
+                let elem_hint = match hint {
+                    Some(h::Type::Array { elem, .. } | h::Type::Slice(elem)) => Some(elem.as_ref()),
+                    _ => None,
+                };
+                let lowered_elems = elems
+                    .iter()
+                    .map(|e| self.lower_expr(e, elem_hint))
+                    .collect();
+                h::Expr::ArrayLit {
+                    elems: lowered_elems,
+                    span,
+                }
+            }
+            a::ExprKind::ArrayRepeat { value, count } => {
+                let elem_hint = match hint {
+                    Some(h::Type::Array { elem, .. } | h::Type::Slice(elem)) => Some(elem.as_ref()),
+                    _ => None,
+                };
+                let n = eval_const_usize_with_consts(count, &self.int_consts).unwrap_or(0);
+                let lowered_val = self.lower_expr(value, elem_hint);
+                h::Expr::ArrayLit {
+                    elems: vec![lowered_val; n],
+                    span,
+                }
+            }
             a::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty = self.lower_ty(ty);
+                if matches!(target_ty, h::Type::RawPtr { .. })
+                    && matches!(self.peek_expr_type(inner), Some(h::Type::FnPtr { .. }))
+                {
+                    return h::Expr::Lit {
+                        lit: h::Literal::Str(String::new()),
+                        span,
+                    };
+                }
                 return self.lower_expr(inner, Some(&target_ty));
             }
             _ => h::Expr::Lit {

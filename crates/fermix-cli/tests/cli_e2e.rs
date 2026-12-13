@@ -1831,3 +1831,302 @@ fn main() -> i32 {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn array_literals_and_repeat_initializers_e2e() {
+    let tmp = std::env::temp_dir().join(format!(
+        "fermix_cli_array_lits_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp,
+        r#"
+module array_lits_test;
+
+frozen struct Holder {
+    pub vals: [i64; 3],
+    pub flags: [bool; 4],
+}
+
+fn main() -> i32 {
+    let k: [i64; 4] = [10, 20, 30, 40,];
+    var w: [i64; 64] = [0; 64];
+    let sevens: [i64; 16] = [7; 16];
+    let bytes: [u8; 4] = [1, 2, 3, 4];
+    let small: [i32; 3] = [9; 3];
+    let flags: [bool; 4] = [true, false, true, false];
+    let zeros_b: [bool; 4] = [false; 4];
+
+    w[63] = 99;
+    let h: Holder = Holder {
+        vals: [100, 200, 300],
+        flags: [true; 4],
+    };
+
+    var sum_sevens: i64 = 0;
+    for i in 0..16 {
+        sum_sevens += sevens[i];
+    }
+
+    @print("k_sum", k[0] + k[1] + k[2] + k[3]);
+    @print("w0", w[0]);
+    @print("w63", w[63]);
+    @print("sevens", sum_sevens);
+    @print("bytes3", bytes[3] as i64);
+    @print("small2", small[2] as i64);
+    @print("h_vals1", h.vals[1]);
+    if flags[0] && !flags[1] && !zeros_b[2] && h.flags[3] {
+        @print("bools_ok", 1);
+    } else {
+        @print("bools_ok", 0);
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("write array_lits temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let expected = "\
+k_sum=100
+w0=0
+w63=99
+sevens=112
+bytes3=4
+small2=9
+h_vals1=200
+bools_ok=1
+";
+    assert_eq!(stdout, expected, "unexpected stdout:\n{stdout}");
+}
+
+#[test]
+fn array_length_mismatch_compile_error() {
+    let tmp_lit = std::env::temp_dir().join(format!(
+        "fermix_cli_arr_len_lit_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp_lit,
+        r#"
+fn main() -> i32 {
+    let a: [i64; 3] = [1, 2];
+    return a[0] as i32;
+}
+"#,
+    )
+    .expect("write arr len lit file");
+
+    let chk_lit = fermix_cmd()
+        .args(["check", tmp_lit.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp_lit);
+    assert!(
+        !chk_lit.status.success(),
+        "expected compile error for [i64; 3] = [1, 2], but check succeeded"
+    );
+
+    let tmp_rep = std::env::temp_dir().join(format!(
+        "fermix_cli_arr_len_rep_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp_rep,
+        r#"
+fn main() -> i32 {
+    let a: [i64; 3] = [0; 4];
+    return a[0] as i32;
+}
+"#,
+    )
+    .expect("write arr len rep file");
+
+    let chk_rep = fermix_cmd()
+        .args(["check", tmp_rep.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp_rep);
+    assert!(
+        !chk_rep.status.success(),
+        "expected compile error for [i64; 3] = [0; 4], but check succeeded"
+    );
+}
+
+#[test]
+fn string_path_import_resolution_and_dedup_e2e() {
+    let root = std::env::temp_dir().join(format!(
+        "fermix_cli_str_import_{}",
+        std::process::id()
+    ));
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).expect("create temp dirs");
+
+    let base_fmx = sub.join("base.fmx");
+    let mid_fmx = sub.join("mid.fmx");
+    let main_fmx = root.join("main.fmx");
+
+    std::fs::write(
+        &base_fmx,
+        r#"
+module demo.base;
+
+pub fn base_val() -> i64 {
+    return 40;
+}
+"#,
+    )
+    .expect("write base.fmx");
+
+    std::fs::write(
+        &mid_fmx,
+        r#"
+module demo.mid;
+
+import "./base.fmx";
+
+pub fn add_two() -> i64 {
+    return base_val() + 2;
+}
+"#,
+    )
+    .expect("write mid.fmx");
+
+    // Imports both mid.fmx and base.fmx directly to verify deduplication.
+    std::fs::write(
+        &main_fmx,
+        r#"
+module demo.main;
+
+import "./sub/mid.fmx";
+import "./sub/base.fmx";
+
+fn main() -> i32 {
+    let v: i64 = add_two() + base_val();
+    @print("total", v);
+    return 0;
+}
+"#,
+    )
+    .expect("write main.fmx");
+
+    let chk = fermix_cmd()
+        .args(["check", main_fmx.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", main_fmx.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(stdout, "total=82\n", "unexpected stdout:\n{stdout}");
+}
+
+#[test]
+fn typed_fn_pointer_param_lowering_e2e() {
+    let tmp = std::env::temp_dir().join(format!(
+        "fermix_cli_fn_ptr_param_{}.fmx",
+        std::process::id()
+    ));
+    std::fs::write(
+        &tmp,
+        r#"
+module fn_ptr_param_test;
+
+frozen struct Payload {
+    pub id: i64,
+}
+
+fn worker_a(let p: Payload) -> unit {
+    @print("a", p.id);
+    return;
+}
+
+fn worker_b(let p: Payload) -> unit {
+    @print("b", p.id);
+    return;
+}
+
+fn ptrs_differ(p1: *void, p2: *void) -> i64 {
+    if p1 != p2 {
+        return 1;
+    }
+    return 0;
+}
+
+fn accept_workers(w1: fn(let Payload) -> unit, w2: fn(let Payload) -> unit) -> i64 {
+    let r1: *void = w1 as *void;
+    let r2: *void = w2 as *void;
+    return ptrs_differ(r1, r2);
+}
+
+fn main() -> i32 {
+    let ok: i64 = accept_workers(worker_a, worker_b);
+    @print("fn_ptr_ok", ok);
+    return 0;
+}
+"#,
+    )
+    .expect("write fn_ptr_param temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(stdout, "fn_ptr_ok=1\n", "unexpected stdout:\n{stdout}");
+}

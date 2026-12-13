@@ -3,8 +3,9 @@ module concurrency_safe;
 import "../crates/fermix-std/std/sync.fmx";
 import "../crates/fermix-std/std/collections.fmx";
 
-// Demonstrates ADR-11 + ADR-12: zero-data-race, zero raw FFI blocks multi-threaded
-// Fermix using safe RAII standard library modules (`std/sync.fmx`, `std/collections.fmx`):
+// Demonstrates ADR-11 + ADR-12: zero-data-race, zero raw FFI blocks, no FFI capability
+// leakage, and strongly typed worker function pointers using safe RAII standard library modules
+// (`std/sync.fmx`, `std/collections.fmx`):
 //   1. AtomicI64:  4 OS threads * 5,000 atomic_fetch_add = 20,000 (RAII JoinHandle + AtomicI64 Drop)
 //   2. MutexI64:   4 OS threads * 2,000 MutexGuardI64 RAII auto-unlock adds = 8,000
 //   3. ChannelI64: bounded MPMC channel (cap 16), producer -> consumer sum(1..=100) = 5,050
@@ -15,20 +16,20 @@ const MUTEX_ITERS: i64 = 2000;
 const CHAN_CAP: i64 = 16;
 const CHAN_COUNT: i64 = 100;
 
-fn atomic_worker(let counter: AtomicI64) using(FFI) {
+fn atomic_worker(let counter: AtomicI64) {
     for i in 0..ATOMIC_ITERS {
         atomic_fetch_add(counter, 1);
     }
 }
 
-fn mutex_worker(let lock: MutexI64) using(FFI) {
+fn mutex_worker(let lock: MutexI64) {
     for i in 0..MUTEX_ITERS {
         var guard: MutexGuardI64 = mutex_lock(lock);
         guard.value += 1;
     }
 }
 
-fn chan_producer(let ch: ChannelI64) using(FFI) {
+fn chan_producer(let ch: ChannelI64) {
     var v: i64 = 1;
     while v <= CHAN_COUNT {
         chan_send(ch, v);
@@ -37,32 +38,32 @@ fn chan_producer(let ch: ChannelI64) using(FFI) {
     chan_close(ch);
 }
 
-fn run_atomic_demo() -> i64 using(Spawn, FFI) {
+fn run_atomic_demo() -> i64 using(Spawn) {
     let counter: AtomicI64 = atomic_new(0);
     {
-        let t0: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
-        let t1: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
-        let t2: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
-        let t3: JoinHandle = spawn_atomic(atomic_worker as *void, counter);
+        let t0: JoinHandle = spawn_atomic(atomic_worker, counter);
+        let t1: JoinHandle = spawn_atomic(atomic_worker, counter);
+        let t2: JoinHandle = spawn_atomic(atomic_worker, counter);
+        let t3: JoinHandle = spawn_atomic(atomic_worker, counter);
     }
     return atomic_load(counter);
 }
 
-fn run_mutex_demo() -> i64 using(Spawn, FFI) {
+fn run_mutex_demo() -> i64 using(Spawn) {
     let lock: MutexI64 = mutex_new(0);
     {
-        let t0: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
-        let t1: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
-        let t2: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
-        let t3: JoinHandle = spawn_mutex(mutex_worker as *void, lock);
+        let t0: JoinHandle = spawn_mutex(mutex_worker, lock);
+        let t1: JoinHandle = spawn_mutex(mutex_worker, lock);
+        let t2: JoinHandle = spawn_mutex(mutex_worker, lock);
+        let t3: JoinHandle = spawn_mutex(mutex_worker, lock);
     }
     let guard: MutexGuardI64 = mutex_lock(lock);
     return guard.value;
 }
 
-fn run_channel_demo() -> i64 using(Spawn, FFI) {
+fn run_channel_demo() -> i64 using(Spawn) {
     let ch: ChannelI64 = chan_new(CHAN_CAP);
-    var producer: JoinHandle = spawn_chan(chan_producer as *void, ch);
+    var producer: JoinHandle = spawn_chan(chan_producer, ch);
 
     var sum: i64 = 0;
     while true {

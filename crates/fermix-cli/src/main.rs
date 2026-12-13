@@ -2,6 +2,7 @@
 
 mod lower_hir;
 mod lower_mir;
+mod module_loader;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -124,10 +125,30 @@ fn resolve_cli_input(raw: &str) -> Result<ResolvedInput, String> {
     })
 }
 
+fn populate_trusted_std_meta(
+    v02_meta: &mut fermix_check::V02ModuleMeta,
+    item_origins: &std::collections::HashMap<String, String>,
+) {
+    for (item_name, mod_name) in item_origins {
+        if mod_name == "std" || mod_name.starts_with("std.") {
+            v02_meta.trusted_std_fns.insert(item_name.clone());
+            v02_meta.trusted_std_types.insert(item_name.clone());
+        }
+    }
+}
+
 fn load_and_resolve_module(
     entry_path: &Path,
     json_mode: bool,
-) -> Result<(fermix_syntax::SourceFile, String, a::ModuleFile), ExitCode> {
+) -> Result<
+    (
+        fermix_syntax::SourceFile,
+        String,
+        a::ModuleFile,
+        std::collections::HashMap<String, String>,
+    ),
+    ExitCode,
+> {
     let path_str = entry_path.to_string_lossy().to_string();
     let source = match fs::read_to_string(entry_path) {
         Ok(s) => s,
@@ -148,15 +169,28 @@ fn load_and_resolve_module(
     }
 
     if parsed.module.imports.is_empty() {
-        return Ok((parsed.source, source, parsed.module));
+        return Ok((parsed.source, source, parsed.module, std::collections::HashMap::new()));
+    }
+
+    if module_loader::has_string_imports(&parsed.module) {
+        return match module_loader::load_program(entry_path) {
+            Ok(loaded) => Ok((parsed.source, source, loaded.unified_module, loaded.item_origins)),
+            Err(e) => {
+                eprintln!("error: module resolution failed: {e}");
+                Err(ExitCode::FAILURE)
+            }
+        };
     }
 
     match resolve_entry(entry_path) {
-        Ok(program) => Ok((parsed.source, source, program.unified_module)),
-        Err(e) => {
-            eprintln!("error: module resolution failed: {e}");
-            Err(ExitCode::FAILURE)
-        }
+        Ok(program) => Ok((parsed.source, source, program.unified_module, std::collections::HashMap::new())),
+        Err(pkg_err) => match module_loader::load_program(entry_path) {
+            Ok(loaded) => Ok((parsed.source, source, loaded.unified_module, loaded.item_origins)),
+            Err(_) => {
+                eprintln!("error: module resolution failed: {pkg_err}");
+                Err(ExitCode::FAILURE)
+            }
+        },
     }
 }
 
@@ -191,7 +225,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
         }
     };
 
-    let (source_file, source, mut module_ast) =
+    let (source_file, source, mut module_ast, item_origins) =
         match load_and_resolve_module(&resolved.entry_path, json_mode) {
             Ok(v) => v,
             Err(code) => return code,
@@ -213,8 +247,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
         module_ast = mono;
     }
 
-    let (ext_mod, v02_meta) =
+    let (ext_mod, mut v02_meta) =
         lower_hir::lower_module_to_extended_hir_v02(&source_file, &module_ast);
+    populate_trusted_std_meta(&mut v02_meta, &item_origins);
     let report = check_extended_module_v02(&ext_mod, &v02_meta);
     if json_mode {
         println!("{}", report.render_json());
@@ -360,7 +395,7 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
     }
 
     let path = resolved.entry_path.to_string_lossy().to_string();
-    let (source_file, source, mut module_ast) =
+    let (source_file, source, mut module_ast, item_origins) =
         match load_and_resolve_module(&resolved.entry_path, false) {
             Ok(v) => v,
             Err(code) => return code,
@@ -392,8 +427,9 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let (ext_mod, v02_meta) =
+    let (ext_mod, mut v02_meta) =
         lower_hir::lower_module_to_extended_hir_v02(&source_file, &module_ast);
+    populate_trusted_std_meta(&mut v02_meta, &item_origins);
     let report = check_extended_module_v02(&ext_mod, &v02_meta);
     if !report.is_ok() {
         eprint!("{}", report.render_human(Some(&source)));
@@ -879,7 +915,7 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
     };
 
     let entry_path = Path::new(fermix_path);
-    let (_, _, module_ast) = match load_and_resolve_module(entry_path, false) {
+    let (_, _, module_ast, _) = match load_and_resolve_module(entry_path, false) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -1003,7 +1039,7 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
     };
 
     let entry_path = Path::new(fermix_path);
-    let (_, _, module_ast) = match load_and_resolve_module(entry_path, false) {
+    let (_, _, module_ast, item_origins) = match load_and_resolve_module(entry_path, false) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -1027,6 +1063,13 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
             );
             if !is_export_c && !is_pub_or_export {
                 continue;
+            }
+            if !is_export_c {
+                if let Some(origin_mod) = item_origins.get(&f.name.name) {
+                    if origin_mod != &extracted.module_name {
+                        continue;
+                    }
+                }
             }
             if f.name.name == "main" || f.name.name.starts_with("test_") {
                 continue;

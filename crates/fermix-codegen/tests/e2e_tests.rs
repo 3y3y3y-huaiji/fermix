@@ -3580,3 +3580,282 @@ fn e2e_stage1_str_const_and_loop_break_continue() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn array_lit_repeat_and_fn_addr_c23_e2e() {
+    let dir = fresh_temp_dir("array_lit_repeat_fn_addr");
+
+    let mut module = MirModule::new("arr_fn_demo", AbiVersion::V1_0);
+
+    // Two distinct local functions whose addresses we take via Rvalue::FnAddr.
+    module.functions.push(MirFunction {
+        name: "worker_a".to_string(),
+        linkage: Linkage::Internal,
+        export_c: false,
+        params: vec![],
+        ret_ty: MirType::Unit,
+        locals: vec![],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![],
+            terminator: Terminator::Return(None),
+        }],
+    });
+    module.functions.push(MirFunction {
+        name: "worker_b".to_string(),
+        linkage: Linkage::Internal,
+        export_c: false,
+        params: vec![],
+        ret_ty: MirType::Unit,
+        locals: vec![],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![],
+            terminator: Terminator::Return(None),
+        }],
+    });
+
+    // Callee accepting two function pointers as MirType::Ptr and checking they differ.
+    module.functions.push(MirFunction {
+        name: "ptrs_differ".to_string(),
+        linkage: Linkage::Internal,
+        export_c: false,
+        params: vec![
+            MirParam {
+                name: "cb1".to_string(),
+                ty: MirType::Ptr,
+                is_inout: false,
+            },
+            MirParam {
+                name: "cb2".to_string(),
+                ty: MirType::Ptr,
+                is_inout: false,
+            },
+        ],
+        ret_ty: MirType::I64,
+        locals: vec![MirLocal {
+            name: "ok".to_string(),
+            ty: MirType::Bool,
+            uninit: false,
+            heap_aligned: false,
+        }],
+        blocks: vec![
+            BasicBlock {
+                label: "entry".to_string(),
+                statements: vec![Statement::Assign {
+                    dst: "ok".to_string(),
+                    rvalue: Rvalue::Binary {
+                        op: BinOp::Ne,
+                        lhs: Operand::Local("cb1".to_string()),
+                        rhs: Operand::Local("cb2".to_string()),
+                    },
+                }],
+                terminator: Terminator::Branch {
+                    cond: Operand::Local("ok".to_string()),
+                    then_bb: "diff".to_string(),
+                    else_bb: "same".to_string(),
+                },
+            },
+            BasicBlock {
+                label: "diff".to_string(),
+                statements: vec![],
+                terminator: Terminator::Return(Some(Operand::Const(ConstValue::I64(1)))),
+            },
+            BasicBlock {
+                label: "same".to_string(),
+                statements: vec![],
+                terminator: Terminator::Return(Some(Operand::Const(ConstValue::I64(0)))),
+            },
+        ],
+    });
+
+    module.functions.push(MirFunction {
+        name: "main".to_string(),
+        linkage: Linkage::EntryMain,
+        export_c: false,
+        params: vec![],
+        ret_ty: MirType::I32,
+        locals: vec![
+            MirLocal {
+                name: "k".to_string(),
+                ty: MirType::Array {
+                    elem: Box::new(MirType::I64),
+                    len: 4,
+                },
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "z".to_string(),
+                ty: MirType::Array {
+                    elem: Box::new(MirType::I64),
+                    len: 8,
+                },
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "r".to_string(),
+                ty: MirType::Array {
+                    elem: Box::new(MirType::I64),
+                    len: 6,
+                },
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "k2".to_string(),
+                ty: MirType::I64,
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "z5".to_string(),
+                ty: MirType::I64,
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "r4".to_string(),
+                ty: MirType::I64,
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "fn_a".to_string(),
+                ty: MirType::Ptr,
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "fn_b".to_string(),
+                ty: MirType::Ptr,
+                uninit: false,
+                heap_aligned: false,
+            },
+            MirLocal {
+                name: "cb_ok".to_string(),
+                ty: MirType::I64,
+                uninit: false,
+                heap_aligned: false,
+            },
+        ],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![
+                Statement::Assign {
+                    dst: "k".to_string(),
+                    rvalue: Rvalue::ArrayLit(vec![
+                        Operand::Const(ConstValue::I64(10)),
+                        Operand::Const(ConstValue::I64(20)),
+                        Operand::Const(ConstValue::I64(30)),
+                        Operand::Const(ConstValue::I64(40)),
+                    ]),
+                },
+                Statement::Assign {
+                    dst: "z".to_string(),
+                    rvalue: Rvalue::ArrayRepeat {
+                        value: Operand::Const(ConstValue::I64(0)),
+                        len: 8,
+                    },
+                },
+                Statement::Assign {
+                    dst: "r".to_string(),
+                    rvalue: Rvalue::ArrayRepeat {
+                        value: Operand::Const(ConstValue::I64(7)),
+                        len: 6,
+                    },
+                },
+                Statement::Assign {
+                    dst: "k2".to_string(),
+                    rvalue: Rvalue::ArrayGet {
+                        array: Operand::Local("k".to_string()),
+                        index: Operand::Const(ConstValue::I64(2)),
+                    },
+                },
+                Statement::Assign {
+                    dst: "z5".to_string(),
+                    rvalue: Rvalue::ArrayGet {
+                        array: Operand::Local("z".to_string()),
+                        index: Operand::Const(ConstValue::I64(5)),
+                    },
+                },
+                Statement::Assign {
+                    dst: "r4".to_string(),
+                    rvalue: Rvalue::ArrayGet {
+                        array: Operand::Local("r".to_string()),
+                        index: Operand::Const(ConstValue::I64(4)),
+                    },
+                },
+                Statement::Assign {
+                    dst: "fn_a".to_string(),
+                    rvalue: Rvalue::FnAddr("worker_a".to_string()),
+                },
+                Statement::Assign {
+                    dst: "fn_b".to_string(),
+                    rvalue: Rvalue::FnAddr("worker_b".to_string()),
+                },
+                Statement::Assign {
+                    dst: "cb_ok".to_string(),
+                    rvalue: Rvalue::Call {
+                        target: CallTarget::Local("ptrs_differ".to_string()),
+                        args: vec![
+                            Operand::Local("fn_a".to_string()),
+                            Operand::Local("fn_b".to_string()),
+                        ],
+                    },
+                },
+                Statement::PrintLine {
+                    label: "k2".to_string(),
+                    value: Operand::Local("k2".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "z5".to_string(),
+                    value: Operand::Local("z5".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "r4".to_string(),
+                    value: Operand::Local("r4".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "cb_ok".to_string(),
+                    value: Operand::Local("cb_ok".to_string()),
+                    ty: MirType::I64,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Const(ConstValue::I32(0)))),
+        }],
+    });
+
+    let backend = C23Backend::new();
+    let unit = backend
+        .emit_module(&module, &CodegenOptions::default())
+        .expect("emit C23 for arr_fn_demo");
+
+    let exe_path = dir.join("arr_fn_demo");
+    let artifact = backend
+        .compile_artifact(&unit, &CompileOptions::executable(&exe_path))
+        .expect("compile arr_fn_demo with -Werror");
+
+    let output = Command::new(&artifact.path)
+        .output()
+        .expect("run arr_fn_demo");
+    assert!(
+        output.status.success(),
+        "arr_fn_demo failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "k2=30
+z5=0
+r4=7
+cb_ok=1
+"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

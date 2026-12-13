@@ -1288,10 +1288,15 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     }
                 } else {
                     let decl = mir_var_decl(&local.ty, &c_name)?;
-                    if local.uninit {
-                        writeln!(self.out, "    {decl};").unwrap();
+                    let attr = if local.name.starts_with('_') {
+                        "[[maybe_unused]] "
                     } else {
-                        writeln!(self.out, "    {decl} = {{0}};").unwrap();
+                        ""
+                    };
+                    if local.uninit {
+                        writeln!(self.out, "    {attr}{decl};").unwrap();
+                    } else {
+                        writeln!(self.out, "    {attr}{decl} = {{0}};").unwrap();
                     }
                 }
             }
@@ -1464,12 +1469,21 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 };
                 match rvalue {
                     Rvalue::Use(op) => {
-                        writeln!(
-                            self.out,
-                            "{pad}{dst_lval} = {};",
-                            emit_operand(op, inout_params)
-                        )
-                        .unwrap();
+                        if matches!(var_types.get(dst), Some(MirType::Array { .. })) {
+                            writeln!(
+                                self.out,
+                                "{pad}memcpy({dst_lval}, {}, sizeof({dst_lval}));",
+                                emit_operand(op, inout_params)
+                            )
+                            .unwrap();
+                        } else {
+                            writeln!(
+                                self.out,
+                                "{pad}{dst_lval} = {};",
+                                emit_operand(op, inout_params)
+                            )
+                            .unwrap();
+                        }
                     }
                     Rvalue::Binary { op, lhs, rhs } => {
                         writeln!(
@@ -1644,18 +1658,36 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         fields,
                     } => {
                         let c_struct = format!("fermix_frozen_{}", sanitize_c_ident(struct_name));
-                        let inits = fields
-                            .iter()
-                            .map(|(f, op)| {
-                                format!(
+                        let mut scalar_inits = Vec::new();
+                        let mut array_copies = Vec::new();
+                        for (f, op) in fields {
+                            if let Operand::Local(src_name) = op
+                                && matches!(var_types.get(src_name), Some(MirType::Array { .. }))
+                            {
+                                array_copies.push((f, op));
+                            } else {
+                                scalar_inits.push(format!(
                                     ".{} = {}",
                                     sanitize_c_ident(f),
                                     emit_operand(op, inout_params)
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
+                                ));
+                            }
+                        }
+                        let inits = if scalar_inits.is_empty() {
+                            "0".to_string()
+                        } else {
+                            scalar_inits.join(", ")
+                        };
                         writeln!(self.out, "{pad}{dst_lval} = ({c_struct}){{ {inits} }};").unwrap();
+                        for (f, op) in array_copies {
+                            let fc = sanitize_c_ident(f);
+                            writeln!(
+                                self.out,
+                                "{pad}memcpy(({dst_lval}).{fc}, {}, sizeof(({dst_lval}).{fc}));",
+                                emit_operand(op, inout_params)
+                            )
+                            .unwrap();
+                        }
                     }
                     Rvalue::FrozenFieldGet { target, field } => {
                         let field_c = sanitize_c_ident(field);
@@ -2007,6 +2039,70 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         )
                         .unwrap();
                     }
+                    Rvalue::ArrayLit(elems) => {
+                        if !elems.is_empty() {
+                            let elem_c = match var_types.get(dst) {
+                                Some(MirType::Array { elem, .. }) => mir_type_to_c(elem)?,
+                                _ => "int64_t".to_string(),
+                            };
+                            let init_vals = elems
+                                .iter()
+                                .map(|e| emit_operand(e, inout_params))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            writeln!(
+                                self.out,
+                                "{pad}{{ const {elem_c} _fermix_arr_init[{}] = {{ {init_vals} }}; memcpy({dst_lval}, _fermix_arr_init, sizeof({dst_lval})); }}",
+                                elems.len()
+                            )
+                            .unwrap();
+                        }
+                    }
+                    Rvalue::ArrayRepeat { value, len } => {
+                        if *len > 0 {
+                            let is_zero = matches!(
+                                value,
+                                Operand::Const(
+                                    ConstValue::Bool(false)
+                                        | ConstValue::I8(0)
+                                        | ConstValue::U8(0)
+                                        | ConstValue::I16(0)
+                                        | ConstValue::U16(0)
+                                        | ConstValue::I32(0)
+                                        | ConstValue::U32(0)
+                                        | ConstValue::I64(0)
+                                        | ConstValue::U64(0)
+                                        | ConstValue::Usize(0)
+                                )
+                            );
+                            if is_zero {
+                                writeln!(
+                                    self.out,
+                                    "{pad}memset({dst_lval}, 0, sizeof({dst_lval}));"
+                                )
+                                .unwrap();
+                            } else {
+                                let elem_c = match var_types.get(dst) {
+                                    Some(MirType::Array { elem, .. }) => mir_type_to_c(elem)?,
+                                    _ => "int64_t".to_string(),
+                                };
+                                let val_c = emit_operand(value, inout_params);
+                                writeln!(
+                                    self.out,
+                                    "{pad}{{ const {elem_c} _fermix_rep_val = {val_c}; for (size_t _fermix_rep_i = 0; _fermix_rep_i < (size_t){len}u; _fermix_rep_i++) {{ ({dst_lval})[_fermix_rep_i] = _fermix_rep_val; }} }}"
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                    Rvalue::FnAddr(fn_name) => {
+                        let sym = self
+                            .local_fn_symbols
+                            .get(fn_name)
+                            .cloned()
+                            .unwrap_or_else(|| sanitize_c_ident(fn_name));
+                        writeln!(self.out, "{pad}{dst_lval} = (void *)(uintptr_t){sym};").unwrap();
+                    }
                     Rvalue::Call { target, args } => {
                         let callee = self.resolve_call_target(target)?;
                         let args_c = self.emit_call_args(target, args, inout_params)?;
@@ -2022,7 +2118,25 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 let dst_c = sanitize_c_ident(dst_struct);
                 let field_c = sanitize_c_ident(field);
                 let val_expr = emit_operand(value, inout_params);
-                if inout_params.contains(dst_struct.as_str()) {
+                let is_arr = matches!(
+                    value,
+                    Operand::Local(src_name) if matches!(var_types.get(src_name), Some(MirType::Array { .. }))
+                );
+                if is_arr {
+                    if inout_params.contains(dst_struct.as_str()) {
+                        writeln!(
+                            self.out,
+                            "{pad}memcpy({dst_c}->{field_c}, {val_expr}, sizeof({dst_c}->{field_c}));"
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(
+                            self.out,
+                            "{pad}memcpy({dst_c}.{field_c}, {val_expr}, sizeof({dst_c}.{field_c}));"
+                        )
+                        .unwrap();
+                    }
+                } else if inout_params.contains(dst_struct.as_str()) {
                     writeln!(self.out, "{pad}{dst_c}->{field_c} = {val_expr};").unwrap();
                 } else {
                     writeln!(self.out, "{pad}{dst_c}.{field_c} = {val_expr};").unwrap();
@@ -3116,7 +3230,16 @@ fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, u
             count_operand_mentions(target, counts);
             count_operand_mentions(index, counts);
         }
-        Rvalue::ResilientAllocDefault { .. }
+        Rvalue::ArrayLit(elems) => {
+            for op in elems {
+                count_operand_mentions(op, counts);
+            }
+        }
+        Rvalue::ArrayRepeat { value, .. } => {
+            count_operand_mentions(value, counts);
+        }
+        Rvalue::FnAddr(_)
+        | Rvalue::ResilientAllocDefault { .. }
         | Rvalue::ResilientRuntimeSize { .. }
         | Rvalue::ResilientRuntimeAlign { .. } => {}
         Rvalue::EnumConstruct { payload, .. } => {
