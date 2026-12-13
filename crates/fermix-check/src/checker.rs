@@ -3484,12 +3484,10 @@ impl<'a> Checker<'a> {
                     );
                 }
 
-                let res_ty = unified_ty.unwrap_or_else(|| {
-                    if arms.is_empty() {
-                        Type::Unit
-                    } else {
-                        Type::Never
-                    }
+                let res_ty = unified_ty.unwrap_or(if arms.is_empty() {
+                    Type::Unit
+                } else {
+                    Type::Never
                 });
                 ExprResult::new(res_ty)
             }
