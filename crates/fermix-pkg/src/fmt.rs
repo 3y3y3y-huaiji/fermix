@@ -492,15 +492,11 @@ impl<'a> Formatter<'a> {
 
         // Anonymous struct literal `.{ ... }` needs a leading space unless attached to
         // a path/generic (`Foo.{`, `Foo.[T].{`) or immediately after an opening delimiter (`(.{`, `[.{`).
-        if matches!(c, TokenKind::Dot)
-            && next.is_some_and(|n| matches!(n.kind, TokenKind::LBrace))
+        if matches!(c, TokenKind::Dot) && next.is_some_and(|n| matches!(n.kind, TokenKind::LBrace))
         {
             return !matches!(
                 prev,
-                TokenKind::Ident(_)
-                    | TokenKind::RBracket
-                    | TokenKind::LParen
-                    | TokenKind::LBracket
+                TokenKind::Ident(_) | TokenKind::RBracket | TokenKind::LParen | TokenKind::LBracket
             );
         }
 

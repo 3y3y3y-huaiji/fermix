@@ -1277,7 +1277,6 @@ fn cf_catch_interaction() -> i64 {
     assert!(matches!(rc_val.kind, ExprKind::Catch { .. }));
 }
 
-
 #[test]
 fn parse_p05_ll2_struct_literals_and_unified_attributes() {
     let src = r#"
@@ -1333,8 +1332,7 @@ fn make_origin() -> Point {
     let ItemKind::Fn(boot_fn) = &res.module.items[1].kind else {
         panic!("expected fn boot_entry");
     };
-    let StmtKind::Expr { expr: if_expr, .. } = &boot_fn.body.as_ref().unwrap().stmts[0].kind
-    else {
+    let StmtKind::Expr { expr: if_expr, .. } = &boot_fn.body.as_ref().unwrap().stmts[0].kind else {
         panic!("expected if expr");
     };
     let ExprKind::If {
@@ -1356,7 +1354,10 @@ fn make_origin() -> Point {
     ));
 
     // Check anonymous `.{ x: 3, y: 4 }` in `let p: Point = .{ ... };`
-    let StmtKind::Let { value: anon_let, .. } = &then_branch.stmts[0].kind else {
+    let StmtKind::Let {
+        value: anon_let, ..
+    } = &then_branch.stmts[0].kind
+    else {
         panic!("expected let p");
     };
     assert!(matches!(
@@ -1368,9 +1369,7 @@ fn make_origin() -> Point {
     let ItemKind::Fn(orig_fn) = &res.module.items[2].kind else {
         panic!("expected fn make_origin");
     };
-    let StmtKind::Expr {
-        expr: ret_expr, ..
-    } = &orig_fn.body.as_ref().unwrap().stmts[0].kind
+    let StmtKind::Expr { expr: ret_expr, .. } = &orig_fn.body.as_ref().unwrap().stmts[0].kind
     else {
         panic!("expected return stmt");
     };

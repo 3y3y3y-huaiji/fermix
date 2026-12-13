@@ -6,8 +6,7 @@ use crate::diag::{CheckReport, ContractRecord, ContractVerdict, Diagnostic, Diag
 use crate::hir::{
     ArgMode, BinOp, Capability, CmpOp, ContractTerm, EnumDef, Expr, ExtendedModule, FnAbi, FnDef,
     ImplDef, InterfaceDef, Literal, MatchPattern, MemIntrinsicKind, Module, ParamMode, Place,
-    Predicate, Stmt,
-    StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
+    Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
 };
 use crate::interval::{AbstractEnv, Interval, substitute_predicate};
 use crate::span::Span;
@@ -4086,9 +4085,7 @@ impl<'a> Checker<'a> {
                     }
                     MemIntrinsicKind::PtrToInt { ptr } => {
                         let ptr_res = self.check_expr(ptr, ctx);
-                        if ptr_res.ty != Type::Never
-                            && !matches!(ptr_res.ty, Type::RawPtr { .. })
-                        {
+                        if ptr_res.ty != Type::Never && !matches!(ptr_res.ty, Type::RawPtr { .. }) {
                             self.diagnostics.push(Diagnostic::error(
                                 DiagnosticCode::E1006TypeMismatch,
                                 span.clone(),
@@ -4099,7 +4096,10 @@ impl<'a> Checker<'a> {
                                 "Pass a raw pointer value to `@ptr_to_int`.",
                             ));
                         }
-                        ExprResult::with_interval(Type::Usize, default_interval_for_type(&Type::Usize))
+                        ExprResult::with_interval(
+                            Type::Usize,
+                            default_interval_for_type(&Type::Usize),
+                        )
                     }
                     MemIntrinsicKind::VolatileRead { val_ty, ptr } => {
                         self.validate_type_exists(val_ty, span);

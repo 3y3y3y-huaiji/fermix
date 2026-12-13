@@ -624,7 +624,6 @@ raw(Mem){return p;}
     assert!(formatted.contains("raw(Mem) {"), "got:\n{formatted}");
 }
 
-
 #[test]
 fn formatter_p05_struct_literals_and_unified_attributes() {
     let messy = r#"

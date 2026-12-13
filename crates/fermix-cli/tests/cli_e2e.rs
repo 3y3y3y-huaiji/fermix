@@ -3212,7 +3212,6 @@ fn main() -> i32 {
     );
 }
 
-
 fn fresh_tmp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "fermix_{tag}_{}_{}",
@@ -3376,10 +3375,7 @@ fn main() -> i32 using(Mem) {
     if !cfg!(windows) {
         cc_cmd.args(["-fsanitize=address,undefined"]);
     }
-    cc_cmd
-        .arg(&c_out)
-        .arg("-o")
-        .arg(&bin_out);
+    cc_cmd.arg(&c_out).arg("-o").arg(&bin_out);
     let cc_res = cc_cmd.output().expect("invoke C compiler");
     assert!(
         cc_res.status.success(),
@@ -3435,17 +3431,21 @@ fn main() -> i32 { return 0; }
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        text.contains("E1006")
-            && text.contains("@int_to_ptr")
-            && text.contains("@ptr_to_int"),
+        text.contains("E1006") && text.contains("@int_to_ptr") && text.contains("@ptr_to_int"),
         "expected E1006 with @int_to_ptr/@ptr_to_int hints, got:\n{text}"
     );
 
     // 2. All 6 intrinsics called outside raw(Mem) must fail with E2007
     let cases = [
         ("ptr_of", "let x: u32 = 1; let p: *u32 = @ptr_of(x);"),
-        ("ptr_mut", "var x: u32 = 1; let p: *var u32 = @ptr_mut(inout x);"),
-        ("int_to_ptr", "let a: usize = 0; let p: *u32 = @int_to_ptr.[*u32](a);"),
+        (
+            "ptr_mut",
+            "var x: u32 = 1; let p: *var u32 = @ptr_mut(inout x);",
+        ),
+        (
+            "int_to_ptr",
+            "let a: usize = 0; let p: *u32 = @int_to_ptr.[*u32](a);",
+        ),
         ("ptr_to_int", "let a: usize = @ptr_to_int(p);"),
         ("volatile_read", "let v: u32 = @volatile_read.[u32](p);"),
         ("volatile_write", "@volatile_write.[u32](mp, 1);"),

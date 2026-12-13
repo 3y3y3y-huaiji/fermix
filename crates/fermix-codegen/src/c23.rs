@@ -3633,8 +3633,7 @@ fn count_stmt_mentions<'a>(stmt: &'a Statement, counts: &mut HashMap<&'a str, us
                 count_operand_mentions(arg, counts);
             }
         }
-        Statement::PtrStore { ptr, value }
-        | Statement::VolatileWrite { ptr, value, .. } => {
+        Statement::PtrStore { ptr, value } | Statement::VolatileWrite { ptr, value, .. } => {
             count_operand_mentions(ptr, counts);
             count_operand_mentions(value, counts);
         }

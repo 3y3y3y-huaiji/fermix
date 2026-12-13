@@ -1763,7 +1763,9 @@ impl<'a> HirCtx<'a> {
                 })
             }
             a::ExprKind::Cast { ty, .. } => Some(self.lower_ty(ty)),
-            a::ExprKind::Raw { body, .. } => body.tail.as_deref().and_then(|t| self.peek_expr_type(t)),
+            a::ExprKind::Raw { body, .. } => {
+                body.tail.as_deref().and_then(|t| self.peek_expr_type(t))
+            }
             a::ExprKind::BuiltinCall {
                 name,
                 type_args,

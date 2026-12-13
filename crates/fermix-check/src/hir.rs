@@ -885,22 +885,13 @@ pub enum MemIntrinsicKind {
     /// `@ptr_of(x)` -> `*T`
     PtrOf { expr: Box<Expr> },
     /// `@ptr_mut(inout x)` -> `*var T`
-    PtrMut {
-        expr: Box<Expr>,
-        is_inout: bool,
-    },
+    PtrMut { expr: Box<Expr>, is_inout: bool },
     /// `@int_to_ptr.[*T | *var T | T](addr)` -> `*T` or `*var T`
-    IntToPtr {
-        target_ty: Type,
-        addr: Box<Expr>,
-    },
+    IntToPtr { target_ty: Type, addr: Box<Expr> },
     /// `@ptr_to_int(ptr)` -> `usize`
     PtrToInt { ptr: Box<Expr> },
     /// `@volatile_read.[T](ptr)` -> `T`
-    VolatileRead {
-        val_ty: Type,
-        ptr: Box<Expr>,
-    },
+    VolatileRead { val_ty: Type, ptr: Box<Expr> },
     /// `@volatile_write.[T](ptr, value)` -> `unit`
     VolatileWrite {
         val_ty: Type,
