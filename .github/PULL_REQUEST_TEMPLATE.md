@@ -1,6 +1,6 @@
 <!-- PR Title: use English Conventional Commits, e.g. feat(check): add deterministic Drop analysis -->
 
-<details>
+<details open>
 <summary>简体中文</summary>
 
 <!-- 用简体中文简述改了什么、为什么改、涉及哪些 SPEC/ADR 或编译器子系统，方便维护者快速审阅拍板 -->
