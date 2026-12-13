@@ -13,8 +13,8 @@ module lowering;
 //      with concrete types (`i64`, `i32`, `bool`, `str`)
 // ============================================================================
 
-import src.runtime;
-import src.lexer;
+import "../src/runtime.fmx";
+import "../src/lexer.fmx";
 
 // ---- Lowering constants ----
 const CLEANUP_DEFER: i64 = 1;

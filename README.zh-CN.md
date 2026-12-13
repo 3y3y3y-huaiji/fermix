@@ -25,37 +25,56 @@
 - `crates/fermix-std` — 精简标准库与跨平台 C23 静态运行时（`Vec`、`Str`、`HashMap`、代际 `Arena` + `compact()`、`UninitBuf`）。
 - `crates/fermix-pkg` — `fermix.toml` 清单解析、多文件 `import` 拓扑解析、幂等格式化器 `fmt` 与 JSON-RPC LSP。
 - `crates/fermix-cli` — 统一 `fermix` 命令行（`check`、`build`、`run`、`test`、`fmt`、`import-c`、`export-h`、`bindgen-rust`、`lsp`）。
-- `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举原型。
-- `examples/` — 可检查/可运行的 `.fmx` 示例（涵盖 `Drop`、`subscript`/`yield`、`static requires`、定义点泛型约束、枚举匹配、错误处理、接口分发、弹性 ABI 与 C FFI）。
+- `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举编译器（`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,src/,tests/}`）与可审计纯文本 ISO C23 引导种子（`bootstrap/seed/fermix1.c`）。
+- `examples/` — 可检查/可运行的 `.fmx` 示例（涵盖 `Drop`、`subscript`/`yield`、`static requires`、定义点泛型约束、枚举匹配、错误处理、接口分发、弹性 ABI 与 C FFI），以及跨版本弹性 ABI 热升级演示（`examples/resilient_abi_upgrade/`）。
+- `editors/vscode-fermix/` — 轻量级 VS Code `.fmx` 语法高亮扩展。
+- `install.sh` — 零 Rust POSIX 安装脚本，直接从 ISO C23 种子构建并安装 `fermix1`。
 
 ## 自举与零 Rust 引导
 
-依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`crates/`）现已进入仅维护冻结状态，所有新编译器演进均在 `bootstrap/stage1/` 下使用纯 Fermix 推进。无需安装 Rust（仅需支持 C23 的编译器与 Python 3），即可一键验证完整自举固定点链路：
+依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`crates/`）现已进入仅维护冻结状态，所有新编译器演进均在 `bootstrap/stage1/` 下使用纯 Fermix 推进。无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路：
 
 ```bash
-# 一键零 Rust 引导与逐字节固定点校验
+# 零 Rust 一键远程安装
+curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+
+# 或从本地仓库直接安装
+sh install.sh --from-local
+
+# 一键零 Rust 引导与逐字节固定点校验（需 Python 3）
 python3 scripts/verify-bootstrap.py --from-seed
 ```
 
-### Stage-1 命令行用法（`emit` / `check` / `build`）
+### Stage-1 命令行用法（`fermix1 build|run|test|check|export-h|bindgen-rust|cache`）
 
 ```bash
-# 从纯文本 C23 种子构建 Stage-1 编译器二进制
-gcc -std=c23 -O2 -Wall -Wextra -Werror \
-  -Icrates/fermix-std/runtime \
-  bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix1
+# 使用 ADR-08 内容寻址构建缓存进行编译、运行、测试与检查
+fermix1 build examples/enum_match.fmx -o /tmp/enum_match
+fermix1 run examples/enum_match.fmx
+fermix1 test bootstrap/stage1/tests/test_stdlib_core.fmx
+fermix1 check bootstrap/stage1/fermix1.fmx
 
-# emit：将 Fermix 源码发射为 ISO C23
-./fermix1 bootstrap/stage1/checker.fmx /tmp/checker.c
+# 导出 C23 头文件与调用侧零 unsafe Rust 绑定
+fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
+fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
 
-# build：将生成的 C23 与 Fermix C23 运行时链接为原生可执行文件
-gcc -std=c23 -O2 -Wall -Wextra -Werror \
-  -Icrates/fermix-std/runtime \
-  /tmp/checker.c crates/fermix-std/runtime/fermix_std.c -o /tmp/checker
-
-# check：运行自举 Stage-1 语义检查器校验 .fmx 源码
-/tmp/checker bootstrap/stage1/fermix1.fmx /tmp/fermix1.diag.txt
+# 发射 ISO C23 源码（可执行文件或库模式）并管理 ADR-08 构建缓存
+fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export.c
+fermix1 cache status   # 同样支持：cache gc | cache clean
+fermix1 version
 ```
+
+### 跨版本弹性 ABI 热升级演示（零 `unsafe` Rust 调用方）
+
+端到端验证跨版本 `resilient` 动态库（`.so`）热升级——在不重新编译调用方的前提下，将新版 Fermix 动态库直接热替换到调用侧零 `unsafe` 的 Rust 二进制下方：
+
+```bash
+python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py
+```
+
+### 编辑器支持（VS Code）
+
+仓库在 `editors/vscode-fermix/` 下提供轻量级 `.fmx` 语法高亮扩展。将其复制或软链接至 `~/.vscode/extensions/`（或在 VS Code 扩展开发宿主中打开）即可获得 `.fmx` 语法高亮支持。
 
 完整冻结规则、种子刷新流程与 Stage-1 架构概览见 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）。
 
@@ -68,7 +87,7 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTFLAGS="-D warnings" cargo test --workspace
-python scripts/verify-governance.py
+python3 scripts/verify-governance.py
 
 # 构建 release 版 fermix CLI
 cargo build --release --bin fermix

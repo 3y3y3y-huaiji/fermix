@@ -1,0 +1,262 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Fermix",
+  "scopeName": "source.fermix",
+  "fileTypes": [
+    "fmx"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#pointer-operators"
+    },
+    {
+      "include": "#function-declaration"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#capabilities"
+    },
+    {
+      "include": "#primitives"
+    },
+    {
+      "include": "#booleans"
+    },
+    {
+      "include": "#function-call"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.fermix",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.fermix",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#comments"
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.fermix",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.fermix",
+              "match": "\\\\(?:[nrt0\\\\\"']|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\})"
+            },
+            {
+              "name": "invalid.illegal.unrecognized-string-escape.fermix",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.fermix",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.fermix",
+              "match": "\\\\(?:[nrt0\\\\\"']|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\})"
+            }
+          ]
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "entity.other.attribute-name.builtin.fermix",
+          "match": "@(?:zeroed|must_use|export|align|packed|comptime)\\b"
+        },
+        {
+          "name": "entity.other.attribute-name.fermix",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.fermix",
+          "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*\\b"
+        },
+        {
+          "name": "constant.numeric.binary.fermix",
+          "match": "\\b0[bB][01][01_]*\\b"
+        },
+        {
+          "name": "constant.numeric.octal.fermix",
+          "match": "\\b0[oO][0-7][0-7_]*\\b"
+        },
+        {
+          "name": "constant.numeric.float.fermix",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.exponent.fermix",
+          "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.fermix",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "pointer-operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.pointer.fermix",
+          "match": "\\*var\\b"
+        }
+      ]
+    },
+    "function-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.fermix"
+            },
+            "2": {
+              "name": "entity.name.function.fermix"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.fermix",
+          "match": "\\b(?:if|else|while|for|in|loop|match|return|break|continue|defer|fail|catch|yield|where|requires|using)\\b"
+        },
+        {
+          "name": "keyword.declaration.fermix",
+          "match": "\\b(?:module|import|fn|struct|enum|interface|impl|let|var|const|type|subscript)\\b"
+        },
+        {
+          "name": "storage.modifier.fermix",
+          "match": "\\b(?:pub|resilient|extern|static|raw|inout|sink)\\b"
+        },
+        {
+          "name": "keyword.operator.cast.fermix",
+          "match": "\\bas\\b"
+        }
+      ]
+    },
+    "capabilities": {
+      "patterns": [
+        {
+          "name": "support.type.capability.fermix",
+          "match": "\\b(?:Mem|Asm|FFI)\\b"
+        }
+      ]
+    },
+    "primitives": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.fermix",
+          "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|str|void)\\b"
+        }
+      ]
+    },
+    "booleans": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.fermix",
+          "match": "\\b(?:true|false)\\b"
+        }
+      ]
+    },
+    "function-call": {
+      "patterns": [
+        {
+          "name": "entity.name.function.call.fermix",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "entity.name.type.fermix",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.fermix",
+          "match": "=>|->"
+        },
+        {
+          "name": "keyword.operator.range.fermix",
+          "match": "\\.\\.=|\\.\\."
+        },
+        {
+          "name": "keyword.operator.comparison.fermix",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.logical.fermix",
+          "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.shift.fermix",
+          "match": "<<|>>"
+        },
+        {
+          "name": "keyword.operator.assignment.fermix",
+          "match": "\\+=|-=|\\*=|/=|%=|="
+        },
+        {
+          "name": "keyword.operator.error-handling.fermix",
+          "match": "[?!]"
+        },
+        {
+          "name": "keyword.operator.arithmetic.fermix",
+          "match": "[+\\-*/%<>]"
+        },
+        {
+          "name": "keyword.operator.bitwise.fermix",
+          "match": "[&|^~]"
+        }
+      ]
+    }
+  }
+}

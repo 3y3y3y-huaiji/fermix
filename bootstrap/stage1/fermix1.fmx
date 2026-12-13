@@ -4,12 +4,17 @@ module fermix1;
 // Fermix Stage-1 Self-Hosting Compiler (Pure Fermix -> ISO C23)
 //
 // Unified CLI Subcommands:
-//   fermix1 <in.fmx> <out.c>                      (legacy/bootstrap emit)
-//   fermix1 emit <in.fmx> <out.c>                 (explicit C23 emit)
-//   fermix1 emit --lib <in.fmx> <out_prefix>      (emit <prefix>.h + <prefix>.c)
-//   fermix1 check <in.fmx> [diag_out.txt]         (semantic checker)
-//   fermix1 build <in.fmx> -o <out_bin> [--std]   (emit C23 + compile via gcc)
-//   fermix1 version                               (print/exit 0)
+//   fermix1 <in.fmx> <out.c>                               (legacy/bootstrap emit)
+//   fermix1 emit <in.fmx> <out.c>                          (explicit C23 emit)
+//   fermix1 emit --lib <in.fmx> <out_prefix>               (emit <prefix>.h + <prefix>.c)
+//   fermix1 check <in.fmx> [diag_out.txt]                  (semantic checker)
+//   fermix1 build <in.fmx> -o <out_bin> [--std] [--no-cache] (ADR-08 cached C23 build)
+//   fermix1 run <in.fmx> [--std] [--no-cache]              (build & execute)
+//   fermix1 test <in.fmx> [--std]                          (discover & run test_*())
+//   fermix1 export-h <in.fmx> [-o <out.h>]                 (emit C23 public ABI header)
+//   fermix1 bindgen-rust <in.fmx> [-o <out.rs>]            (emit Rust FFI bindings)
+//   fermix1 cache <status|gc|clean>                        (manage ADR-08 build cache)
+//   fermix1 version                                        (print/exit 0)
 //
 // Self-hosting fixed-point chain:
 //   Seed (`bootstrap/seed/fermix1.c`) compiles `fermix1.fmx` -> `s1.c` -> `s1`
@@ -20,6 +25,7 @@ module fermix1;
 
 import src.runtime;
 import src.lexer;
+import src.cache;
 import src.cli;
 
 fn main() -> i32 {
@@ -36,6 +42,21 @@ fn main() -> i32 {
     }
     if cstr_eq(cmd, "build") {
         return run_build_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "run") {
+        return run_run_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "test") {
+        return run_test_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "export-h") {
+        return run_export_h_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "bindgen-rust") {
+        return run_bindgen_rust_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "cache") {
+        return run_cache_cmd(arg_count);
     }
     if cstr_eq(cmd, "emit") {
         if arg_count >= 5 && cstr_eq(fermix_os_argv(2), "--lib") {

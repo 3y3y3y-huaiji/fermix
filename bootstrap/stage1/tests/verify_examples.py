@@ -13,8 +13,8 @@ Verifies:
        - bootstrap/stage1/stdlib_core.fmx
        - bootstrap/stage1/tests/test_stdlib_core.fmx
        - bootstrap/stage1/tests/stage1_e2e_suite.fmx
-       - bootstrap/stage1/types_emit.fmx (linked with fermix_std.c)
-       - bootstrap/stage1/lowering.fmx (linked with fermix_std.c)
+       - bootstrap/stage1/tests/types_emit.fmx (linked with fermix_std.c)
+       - bootstrap/stage1/tests/lowering.fmx (linked with fermix_std.c)
        - examples/scoped_unsafe.fmx
        - examples/self_host_primitives.fmx (linked with fermix_std.c)
   e) `stage1 build` builds native binaries directly via Stage-1 `build` and executes
@@ -36,9 +36,9 @@ from typing import Sequence
 
 CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/fermix1.fmx",
-    "bootstrap/stage1/types_emit.fmx",
-    "bootstrap/stage1/checker.fmx",
-    "bootstrap/stage1/lowering.fmx",
+    "bootstrap/stage1/tests/types_emit.fmx",
+    "bootstrap/stage1/tests/checker.fmx",
+    "bootstrap/stage1/tests/lowering.fmx",
     "bootstrap/stage1/stdlib_core.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
@@ -61,8 +61,8 @@ EMIT_TARGETS: tuple[tuple[str, bool], ...] = (
     ("bootstrap/stage1/stdlib_core.fmx", False),
     ("bootstrap/stage1/tests/test_stdlib_core.fmx", False),
     ("bootstrap/stage1/tests/stage1_e2e_suite.fmx", False),
-    ("bootstrap/stage1/types_emit.fmx", True),
-    ("bootstrap/stage1/lowering.fmx", True),
+    ("bootstrap/stage1/tests/types_emit.fmx", True),
+    ("bootstrap/stage1/tests/lowering.fmx", True),
     ("examples/scoped_unsafe.fmx", False),
     ("examples/self_host_primitives.fmx", True),
 )

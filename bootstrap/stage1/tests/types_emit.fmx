@@ -7,8 +7,8 @@ module types_emit;
 // token constants, runtime FFI declarations, and zero-warning ISO C23 output.
 // ============================================================================
 
-import src.runtime;
-import src.lexer;
+import "../src/runtime.fmx";
+import "../src/lexer.fmx";
 
 // ---- Type & emission helpers ----
 fn emit_c_type(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) {
