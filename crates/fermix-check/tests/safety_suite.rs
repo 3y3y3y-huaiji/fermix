@@ -4189,3 +4189,165 @@ fn v02_definition_site_generic_bounds_checked_before_monomorphization() {
         report.diagnostics
     );
 }
+
+#[test]
+fn stage1_break_continue_loop_depth_and_str_ffi() {
+    // Valid: break/continue inside while and for, plus str passed to extern "C" fn(str) & (*const u8)
+    let ok_module = Module {
+        name: "stage1_ok".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "strlen".into(),
+                params: vec![Param {
+                    name: "s".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Str,
+                    span: sp(1, 1),
+                }],
+                ret_ty: Type::I64,
+                using: vec![],
+                where_clauses: vec![],
+                abi: FnAbi::ExternC,
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "puts_raw".into(),
+                params: vec![Param {
+                    name: "s".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::BorrowedRef {
+                        mutable: false,
+                        inner: Box::new(Type::I32),
+                    },
+                    span: sp(2, 1),
+                }],
+                ret_ty: Type::I32,
+                using: vec![],
+                where_clauses: vec![],
+                abi: FnAbi::ExternC,
+                body: None,
+                span: sp(2, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                params: vec![],
+                ret_ty: Type::I32,
+                using: vec![Capability::Ffi],
+                where_clauses: vec![],
+                abi: FnAbi::Fermix,
+                body: Some(vec![
+                    Stmt::While {
+                        cond: Expr::Lit {
+                            lit: Literal::Bool(true),
+                            span: sp(4, 11),
+                        },
+                        body: vec![Stmt::If {
+                            cond: Expr::Lit {
+                                lit: Literal::Bool(false),
+                                span: sp(5, 12),
+                            },
+                            then_branch: vec![Stmt::Continue { span: sp(6, 13) }],
+                            else_branch: vec![Stmt::Break { span: sp(8, 13) }],
+                            span: sp(5, 9),
+                        }],
+                        span: sp(4, 5),
+                    },
+                    Stmt::ForRange {
+                        var: "i".into(),
+                        start: Expr::Lit {
+                            lit: Literal::I64(0),
+                            span: sp(10, 14),
+                        },
+                        end: Expr::Lit {
+                            lit: Literal::I64(5),
+                            span: sp(10, 17),
+                        },
+                        body: vec![Stmt::Continue { span: sp(11, 9) }],
+                        span: sp(10, 5),
+                    },
+                    Stmt::Let {
+                        name: "n".into(),
+                        mutable: false,
+                        ty: Some(Type::I64),
+                        value: Expr::Call {
+                            callee: "strlen".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Let,
+                                expr: Expr::Lit {
+                                    lit: Literal::Str("fermix-stage1".into()),
+                                    span: sp(13, 20),
+                                },
+                                span: sp(13, 20),
+                            }],
+                            span: sp(13, 13),
+                        },
+                        span: sp(13, 5),
+                    },
+                    Stmt::Let {
+                        name: "rc".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::Call {
+                            callee: "puts_raw".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Let,
+                                expr: Expr::Lit {
+                                    lit: Literal::Str("hello".into()),
+                                    span: sp(14, 22),
+                                },
+                                span: sp(14, 22),
+                            }],
+                            span: sp(14, 13),
+                        },
+                        span: sp(14, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Lit {
+                            lit: Literal::I32(0),
+                            span: sp(15, 12),
+                        }),
+                        span: sp(15, 5),
+                    },
+                ]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+    let ok_report = check_module(&ok_module);
+    assert!(
+        ok_report.is_ok(),
+        "expected valid loop control & str FFI to pass, got: {:?}",
+        ok_report.diagnostics
+    );
+
+    // Invalid: break and continue outside any loop must emit E1010InvalidLoopControl
+    let bad_module = Module {
+        name: "stage1_bad".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "bad".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![
+                Stmt::Break { span: sp(2, 5) },
+                Stmt::Continue { span: sp(3, 5) },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+    let bad_report = check_module(&bad_module);
+    assert_eq!(bad_report.diagnostics.len(), 2);
+    assert!(
+        bad_report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E1010InvalidLoopControl),
+        "expected E1010InvalidLoopControl, got: {:?}",
+        bad_report.diagnostics
+    );
+}

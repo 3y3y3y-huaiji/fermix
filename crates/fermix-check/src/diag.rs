@@ -44,6 +44,8 @@ pub enum DiagnosticCode {
     E1008ImmutableMutation,
     /// Invalid `yield` placement or projection mode mismatch with enclosing `subscript`.
     E1009InvalidYield,
+    /// `break` or `continue` used outside of an enclosing `while` or `for` loop.
+    E1010InvalidLoopControl,
     /// Missing required capability (`using alloc`, `using io`, etc.).
     E2001MissingCapability,
     /// Unhandled fallible value (`! Err`) discarded without propagation or handling.
@@ -86,6 +88,7 @@ impl DiagnosticCode {
             DiagnosticCode::E1007CallSignatureMismatch => "E1007",
             DiagnosticCode::E1008ImmutableMutation => "E1008",
             DiagnosticCode::E1009InvalidYield => "E1009",
+            DiagnosticCode::E1010InvalidLoopControl => "E1010",
             DiagnosticCode::E2001MissingCapability => "E2001",
             DiagnosticCode::E2002UnhandledError => "E2002",
             DiagnosticCode::E2003InvalidErrorPropagation => "E2003",

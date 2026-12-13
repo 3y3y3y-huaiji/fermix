@@ -1021,6 +1021,7 @@ fn infer_operand_type_from_slots(
             ConstValue::Usize(_) => MirType::Usize,
             ConstValue::F32(_) => MirType::F32,
             ConstValue::F64(_) => MirType::F64,
+            ConstValue::Str(_) => MirType::Str,
         }),
     }
 }
@@ -1082,8 +1083,8 @@ fn const_to_i64(c: &ConstValue) -> Result<i64, X86Error> {
         ConstValue::I64(v) => Ok(*v),
         ConstValue::U64(v) => Ok(i64::from_ne_bytes(v.to_ne_bytes())),
         ConstValue::Usize(v) => Ok(i64::from_ne_bytes((*v as u64).to_ne_bytes())),
-        ConstValue::F32(_) | ConstValue::F64(_) => Err(X86Error::Codegen(
-            "floating-point constants are not yet supported in integer register lowering"
+        ConstValue::F32(_) | ConstValue::F64(_) | ConstValue::Str(_) => Err(X86Error::Codegen(
+            "floating-point and string constants are not yet supported in integer register lowering"
                 .to_string(),
         )),
     }

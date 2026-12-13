@@ -21,6 +21,8 @@ struct HirCtx<'a> {
     impl_methods: HashMap<(String, String), (Vec<h::Type>, h::Type)>,
     fn_params: HashMap<String, Vec<h::Type>>,
     fn_ret_types: HashMap<String, h::Type>,
+    consts: HashMap<String, (h::Type, h::Literal)>,
+    int_consts: HashMap<String, i128>,
     locals: HashMap<String, h::Type>,
     cur_ok_ty: h::Type,
     cur_err_ty: Option<h::Type>,
@@ -386,6 +388,20 @@ pub fn lower_module_to_extended_hir_v02(
         }
     }
 
+    let mut consts: HashMap<String, (h::Type, h::Literal)> = HashMap::new();
+    let mut int_consts: HashMap<String, i128> = HashMap::new();
+    for item in &file.items {
+        if let a::ItemKind::Const(c) = &item.kind {
+            let cty = lower_type_with_consts(&c.ty, &enum_names, &interface_names, &int_consts);
+            if let Some((lit, int_val)) = eval_hir_const(&c.value, &cty, &consts, &int_consts) {
+                consts.insert(c.name.name.clone(), (cty, lit));
+                if let Some(iv) = int_val {
+                    int_consts.insert(c.name.name.clone(), iv);
+                }
+            }
+        }
+    }
+
     let mut struct_fields: HashMap<String, HashMap<String, h::Type>> = HashMap::new();
     let mut enum_variants: HashMap<String, HashMap<String, Vec<h::Type>>> = HashMap::new();
     let mut unit_variant_owners: HashMap<String, String> = HashMap::new();
@@ -640,6 +656,8 @@ pub fn lower_module_to_extended_hir_v02(
         impl_methods,
         fn_params,
         fn_ret_types,
+        consts,
+        int_consts,
         locals: HashMap::new(),
         cur_ok_ty: h::Type::Unit,
         cur_err_ty: None,
@@ -833,18 +851,41 @@ fn lower_type(
     enum_names: &HashSet<String>,
     interface_names: &HashSet<String>,
 ) -> h::Type {
+    let empty = HashMap::new();
+    lower_type_with_consts(ty, enum_names, interface_names, &empty)
+}
+
+fn lower_type_with_consts(
+    ty: &a::TypeExpr,
+    enum_names: &HashSet<String>,
+    interface_names: &HashSet<String>,
+    int_consts: &HashMap<String, i128>,
+) -> h::Type {
     match &ty.kind {
         a::TypeKind::Unit => h::Type::Unit,
-        a::TypeKind::Slice { elem } => {
-            h::Type::Slice(Box::new(lower_type(elem, enum_names, interface_names)))
-        }
+        a::TypeKind::Slice { elem } => h::Type::Slice(Box::new(lower_type_with_consts(
+            elem,
+            enum_names,
+            interface_names,
+            int_consts,
+        ))),
         a::TypeKind::Array { elem, len } => h::Type::Array {
-            elem: Box::new(lower_type(elem, enum_names, interface_names)),
-            len: eval_const_usize(len).unwrap_or(0),
+            elem: Box::new(lower_type_with_consts(
+                elem,
+                enum_names,
+                interface_names,
+                int_consts,
+            )),
+            len: eval_const_usize_with_consts(len, int_consts).unwrap_or(0),
         },
         a::TypeKind::RawPtr { is_mut, target } => h::Type::BorrowedRef {
             mutable: *is_mut,
-            inner: Box::new(lower_type(target, enum_names, interface_names)),
+            inner: Box::new(lower_type_with_consts(
+                target,
+                enum_names,
+                interface_names,
+                int_consts,
+            )),
         },
         a::TypeKind::Path(path) => {
             let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
@@ -861,7 +902,12 @@ fn lower_type(
                         .args
                         .first()
                         .and_then(|arg| match arg {
-                            a::TypeArg::Type(t) => Some(lower_type(t, enum_names, interface_names)),
+                            a::TypeArg::Type(t) => Some(lower_type_with_consts(
+                                t,
+                                enum_names,
+                                interface_names,
+                                int_consts,
+                            )),
                             _ => None,
                         })
                         .unwrap_or(h::Type::I32);
@@ -872,12 +918,17 @@ fn lower_type(
                         .args
                         .first()
                         .and_then(|arg| match arg {
-                            a::TypeArg::Type(t) => Some(lower_type(t, enum_names, interface_names)),
+                            a::TypeArg::Type(t) => Some(lower_type_with_consts(
+                                t,
+                                enum_names,
+                                interface_names,
+                                int_consts,
+                            )),
                             _ => None,
                         })
                         .unwrap_or(h::Type::I32);
                     let len = path.args.get(1).and_then(|arg| match arg {
-                        a::TypeArg::ConstExpr(e) => eval_const_usize(e),
+                        a::TypeArg::ConstExpr(e) => eval_const_usize_with_consts(e, int_consts),
                         _ => None,
                     });
                     h::Type::UninitBuf {
@@ -900,11 +951,136 @@ fn lower_type(
     }
 }
 
-fn eval_const_usize(expr: &a::Expr) -> Option<usize> {
-    if let a::ExprKind::Literal(a::Literal::Int(raw)) = &expr.kind {
-        parse_int_lit(raw).and_then(|v| usize::try_from(v).ok())
-    } else {
-        None
+fn eval_const_usize_with_consts(
+    expr: &a::Expr,
+    int_consts: &HashMap<String, i128>,
+) -> Option<usize> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Int(raw)) => {
+            parse_int_lit(raw).and_then(|v| usize::try_from(v).ok())
+        }
+        a::ExprKind::Path { segments, .. } if segments.len() == 1 => int_consts
+            .get(&segments[0].name)
+            .and_then(|&v| usize::try_from(v).ok()),
+        _ => None,
+    }
+}
+
+fn eval_hir_const(
+    expr: &a::Expr,
+    ty: &h::Type,
+    consts: &HashMap<String, (h::Type, h::Literal)>,
+    int_consts: &HashMap<String, i128>,
+) -> Option<(h::Literal, Option<i128>)> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Bool(b)) => Some((h::Literal::Bool(*b), None)),
+        a::ExprKind::Literal(a::Literal::String(s)) => Some((h::Literal::Str(s.clone()), None)),
+        a::ExprKind::Literal(a::Literal::Char(c)) => {
+            let v = *c as i128;
+            Some((int_to_hir_lit(v, ty), Some(v)))
+        }
+        a::ExprKind::Literal(a::Literal::Int(raw)) => {
+            let v = parse_int_lit(raw)?;
+            Some((int_to_hir_lit(v, ty), Some(v)))
+        }
+        a::ExprKind::Literal(a::Literal::Float(raw)) => {
+            let clean = raw.replace('_', "");
+            match ty {
+                h::Type::F32 => Some((h::Literal::f32(clean.parse::<f32>().ok()?), None)),
+                _ => Some((h::Literal::f64(clean.parse::<f64>().ok()?), None)),
+            }
+        }
+        a::ExprKind::Unary {
+            op: a::UnaryOp::Neg,
+            expr: inner,
+        } => match &inner.kind {
+            a::ExprKind::Literal(a::Literal::Int(raw)) => {
+                let v = -parse_int_lit(raw)?;
+                Some((int_to_hir_lit(v, ty), Some(v)))
+            }
+            a::ExprKind::Literal(a::Literal::Float(raw)) => {
+                let clean = raw.replace('_', "");
+                match ty {
+                    h::Type::F32 => Some((h::Literal::f32(-clean.parse::<f32>().ok()?), None)),
+                    _ => Some((h::Literal::f64(-clean.parse::<f64>().ok()?), None)),
+                }
+            }
+            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                let v = -(*int_consts.get(&segments[0].name)?);
+                Some((int_to_hir_lit(v, ty), Some(v)))
+            }
+            _ => None,
+        },
+        a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+            let (_, lit) = consts.get(&segments[0].name)?;
+            let iv = int_consts.get(&segments[0].name).copied();
+            Some((lit.clone(), iv))
+        }
+        _ => None,
+    }
+}
+
+fn zeroed_hir_expr(ty: &h::Type, span: &HSpan) -> h::Expr {
+    match ty {
+        h::Type::Struct(sname) => h::Expr::StructInit {
+            struct_name: sname.clone(),
+            fields: Vec::new(),
+            span: span.clone(),
+        },
+        h::Type::Array { elem, len } => {
+            let zero_elem = zeroed_hir_expr(elem, span);
+            h::Expr::ArrayLit {
+                elems: vec![zero_elem; *len],
+                span: span.clone(),
+            }
+        }
+        h::Type::Bool => h::Expr::Lit {
+            lit: h::Literal::Bool(false),
+            span: span.clone(),
+        },
+        h::Type::I32 => h::Expr::Lit {
+            lit: h::Literal::I32(0),
+            span: span.clone(),
+        },
+        h::Type::I64 => h::Expr::Lit {
+            lit: h::Literal::I64(0),
+            span: span.clone(),
+        },
+        h::Type::Usize => h::Expr::Lit {
+            lit: h::Literal::Usize(0),
+            span: span.clone(),
+        },
+        h::Type::F32 => h::Expr::Lit {
+            lit: h::Literal::f32(0.0),
+            span: span.clone(),
+        },
+        h::Type::F64 => h::Expr::Lit {
+            lit: h::Literal::f64(0.0),
+            span: span.clone(),
+        },
+        h::Type::Str => h::Expr::Lit {
+            lit: h::Literal::Str(String::new()),
+            span: span.clone(),
+        },
+        _ => h::Expr::Lit {
+            lit: h::Literal::Unit,
+            span: span.clone(),
+        },
+    }
+}
+
+fn int_to_hir_lit(v: i128, ty: &h::Type) -> h::Literal {
+    match ty {
+        h::Type::I64 => h::Literal::I64(v as i64),
+        h::Type::Usize => h::Literal::Usize(v as usize),
+        h::Type::I32 => h::Literal::I32(v as i32),
+        _ => {
+            if let Ok(v32) = i32::try_from(v) {
+                h::Literal::I32(v32)
+            } else {
+                h::Literal::I64(v as i64)
+            }
+        }
     }
 }
 
@@ -933,7 +1109,7 @@ pub fn parse_int_lit(raw: &str) -> Option<i128> {
 
 impl<'a> HirCtx<'a> {
     fn lower_ty(&self, ty: &a::TypeExpr) -> h::Type {
-        lower_type(ty, &self.enum_names, &self.interface_names)
+        lower_type_with_consts(ty, &self.enum_names, &self.interface_names, &self.int_consts)
     }
 
     fn lower_fn(&mut self, f: &a::FnDecl, abi: h::FnAbi) -> h::FnDef {
@@ -1049,6 +1225,8 @@ impl<'a> HirCtx<'a> {
                 | a::ExprKind::While { .. }
                 | a::ExprKind::For { .. }
                 | a::ExprKind::Return { .. }
+                | a::ExprKind::Break { .. }
+                | a::ExprKind::Continue
                 | a::ExprKind::Fail { .. } => true,
                 a::ExprKind::If { then_branch, .. } => then_branch.tail.is_none(),
                 _ => false,
@@ -1115,6 +1293,16 @@ impl<'a> HirCtx<'a> {
                     let hval = value.as_ref().map(|e| self.lower_return_value(e));
                     out.push(h::Stmt::Return {
                         value: hval,
+                        span: map_span(self.source, expr.span),
+                    });
+                }
+                a::ExprKind::Break { .. } => {
+                    out.push(h::Stmt::Break {
+                        span: map_span(self.source, expr.span),
+                    });
+                }
+                a::ExprKind::Continue => {
+                    out.push(h::Stmt::Continue {
                         span: map_span(self.source, expr.span),
                     });
                 }
@@ -1308,6 +1496,12 @@ impl<'a> HirCtx<'a> {
                 if segments.len() == 2 && self.enum_names.contains(&segments[0].name) {
                     return Some(h::Type::Enum(segments[0].name.clone()));
                 }
+                if segments.len() == 1
+                    && !self.locals.contains_key(&segments[0].name)
+                    && let Some((cty, _)) = self.consts.get(&segments[0].name)
+                {
+                    return Some(cty.clone());
+                }
                 let p = lower_place(self.source, expr)?;
                 self.infer_place_type(&p)
             }
@@ -1444,6 +1638,15 @@ impl<'a> HirCtx<'a> {
                         enum_name: segments[0].name.clone(),
                         variant: segments[1].name.clone(),
                         payload: Vec::new(),
+                        span,
+                    };
+                }
+                if segments.len() == 1
+                    && !self.locals.contains_key(&segments[0].name)
+                    && let Some((_, lit)) = self.consts.get(&segments[0].name)
+                {
+                    return h::Expr::Lit {
+                        lit: lit.clone(),
                         span,
                     };
                 }
@@ -1732,12 +1935,8 @@ impl<'a> HirCtx<'a> {
                 span,
             },
             a::ExprKind::BuiltinCall { name, .. } if name.name == "zeroed" => {
-                if let Some(h::Type::Struct(sname)) = hint {
-                    h::Expr::StructInit {
-                        struct_name: sname.clone(),
-                        fields: Vec::new(),
-                        span,
-                    }
+                if let Some(ty) = hint {
+                    zeroed_hir_expr(ty, &span)
                 } else {
                     h::Expr::Lit {
                         lit: h::Literal::Unit,

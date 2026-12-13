@@ -1117,6 +1117,9 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
             writeln!(self.out, "extern {ret_c} {sym}({params_c});").unwrap();
         }
         for ext_c in &self.module.extern_fns {
+            if is_c_stdlib_header_fn(&ext_c.name) {
+                continue;
+            }
             let sym = sanitize_c_ident(&ext_c.name);
             let ret_c = mir_type_to_c(&ext_c.ret_ty)?;
             let params_c = if ext_c.params.is_empty() {
@@ -1960,6 +1963,12 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 )
                 .unwrap();
             }
+            Statement::Break => {
+                writeln!(self.out, "{pad}break;").unwrap();
+            }
+            Statement::Continue => {
+                writeln!(self.out, "{pad}continue;").unwrap();
+            }
             Statement::PrintLine { label, value, ty } => {
                 let expr = emit_operand(value, inout_params);
                 let label_esc = escape_c_str(label);
@@ -1997,6 +2006,11 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     MirType::F32 | MirType::F64 => writeln!(
                         self.out,
                         "{pad}printf(\"{label_esc}=%.6f\\n\", (double)({expr}));"
+                    )
+                    .unwrap(),
+                    MirType::Str => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%s\\n\", ({expr}));"
                     )
                     .unwrap(),
                     _ => {
@@ -2185,6 +2199,7 @@ fn infer_operand_type(op: &Operand, var_types: &HashMap<String, MirType>) -> Opt
             ConstValue::Usize(_) => MirType::Usize,
             ConstValue::F32(_) => MirType::F32,
             ConstValue::F64(_) => MirType::F64,
+            ConstValue::Str(_) => MirType::Str,
         }),
     }
 }
@@ -2208,7 +2223,9 @@ fn is_vectorizable_loop_body(body: &[Statement]) -> bool {
         | Statement::FrozenFieldIndexSet { .. }
         | Statement::ArraySet { .. } => true,
         Statement::ForRange { body: inner, .. } => is_vectorizable_loop_body(inner),
-        Statement::CallVoid { .. }
+        Statement::Break
+        | Statement::Continue
+        | Statement::CallVoid { .. }
         | Statement::DynCallVoid { .. }
         | Statement::PrintLine { .. }
         | Statement::WhereTrap { .. }
@@ -2351,6 +2368,7 @@ fn mir_type_to_c(ty: &MirType) -> Result<String, C23Error> {
         MirType::F32 => "float".to_string(),
         MirType::F64 => "double".to_string(),
         MirType::Ptr | MirType::ResilientHandle(_) => "void *".to_string(),
+        MirType::Str => "const char *".to_string(),
         MirType::Slice(elem) => slice_c_name(elem),
         MirType::Result { ok, err } => result_c_name(ok, err),
         MirType::FrozenStruct(name) => format!("fermix_frozen_{}", sanitize_c_ident(name)),
@@ -2475,7 +2493,49 @@ fn emit_const(c: &ConstValue) -> String {
         ConstValue::Usize(v) => format!("((size_t){v}u)"),
         ConstValue::F32(v) => format!("{v:.6}f"),
         ConstValue::F64(v) => format!("{v:.6}"),
+        ConstValue::Str(s) => format!("\"{}\"", escape_c_str(s)),
     }
+}
+
+/// Standard C library functions already declared by `<stdio.h>`, `<stdlib.h>`,
+/// and `<string.h>` in the C23 preamble; skipping duplicate `extern` prototypes
+/// avoids signature conflicts (e.g., `size_t strlen` vs `int64_t strlen`).
+fn is_c_stdlib_header_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "strlen"
+            | "strcmp"
+            | "strncmp"
+            | "strcpy"
+            | "strncpy"
+            | "strcat"
+            | "strchr"
+            | "strstr"
+            | "memcpy"
+            | "memmove"
+            | "memset"
+            | "memcmp"
+            | "puts"
+            | "putchar"
+            | "printf"
+            | "fprintf"
+            | "sprintf"
+            | "snprintf"
+            | "fopen"
+            | "fclose"
+            | "fread"
+            | "fwrite"
+            | "fflush"
+            | "malloc"
+            | "calloc"
+            | "realloc"
+            | "free"
+            | "exit"
+            | "abort"
+            | "atoi"
+            | "atol"
+            | "strtol"
+    )
 }
 
 fn binop_to_c(op: BinOp) -> &'static str {

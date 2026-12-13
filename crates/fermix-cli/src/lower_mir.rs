@@ -29,6 +29,8 @@ struct TypeCatalog {
     enum_names: HashSet<String>,
     interface_names: HashSet<String>,
     resilient_names: HashSet<String>,
+    consts: HashMap<String, (m::MirType, m::ConstValue)>,
+    int_consts: HashMap<String, i128>,
 }
 
 pub fn lower_module_to_mir(
@@ -53,6 +55,8 @@ pub fn lower_module_to_mir(
         enum_names: HashSet::new(),
         interface_names: HashSet::new(),
         resilient_names: HashSet::new(),
+        consts: HashMap::new(),
+        int_consts: HashMap::new(),
     };
     for item in &file.items {
         match &item.kind {
@@ -66,6 +70,20 @@ pub fn lower_module_to_mir(
                 catalog.resilient_names.insert(s.name.name.clone());
             }
             _ => {}
+        }
+    }
+
+    // Collect top-level `const` declarations so array lengths and expressions can resolve them.
+    for item in &file.items {
+        if let a::ItemKind::Const(c) = &item.kind {
+            if let Ok(cty) = lower_mir_type(&c.ty, &catalog)
+                && let Some((cval, iv)) = eval_mir_const(&c.value, &cty, &catalog)
+            {
+                catalog.consts.insert(c.name.name.clone(), (cty, cval));
+                if let Some(v) = iv {
+                    catalog.int_consts.insert(c.name.name.clone(), v);
+                }
+            }
         }
     }
 
@@ -427,17 +445,36 @@ fn lower_mir_type(ty: &a::TypeExpr, catalog: &TypeCatalog) -> Result<m::MirType,
             Ok(m::MirType::Slice(Box::new(lower_mir_type(elem, catalog)?)))
         }
         a::TypeKind::Array { elem, len } => {
-            let n = if let a::ExprKind::Literal(a::Literal::Int(raw)) = &len.kind {
-                parse_int_lit(raw).unwrap_or(0) as usize
-            } else {
-                0
+            let n = match &len.kind {
+                a::ExprKind::Literal(a::Literal::Int(raw)) => {
+                    parse_int_lit(raw).unwrap_or(0) as usize
+                }
+                a::ExprKind::Path { segments, .. } if segments.len() == 1 => catalog
+                    .int_consts
+                    .get(&segments[0].name)
+                    .copied()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .unwrap_or(0),
+                _ => 0,
             };
             Ok(m::MirType::Array {
                 elem: Box::new(lower_mir_type(elem, catalog)?),
                 len: n,
             })
         }
-        a::TypeKind::RawPtr { .. } => Ok(m::MirType::Ptr),
+        a::TypeKind::RawPtr { is_mut, target } => {
+            if !*is_mut
+                && let a::TypeKind::Path(tp) = &target.kind
+                && matches!(
+                    tp.segments.last().map(|s| s.name.as_str()),
+                    Some("u8" | "i8")
+                )
+            {
+                Ok(m::MirType::Str)
+            } else {
+                Ok(m::MirType::Ptr)
+            }
+        }
         a::TypeKind::Path(path) => {
             let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
             match last {
@@ -454,6 +491,7 @@ fn lower_mir_type(ty: &a::TypeExpr, catalog: &TypeCatalog) -> Result<m::MirType,
                 "usize" => Ok(m::MirType::Usize),
                 "f32" => Ok(m::MirType::F32),
                 "f64" => Ok(m::MirType::F64),
+                "str" | "Str" => Ok(m::MirType::Str),
                 other => {
                     if catalog.enum_names.contains(other) {
                         Ok(m::MirType::Enum(other.to_string()))
@@ -493,6 +531,7 @@ struct FnLowerer<'a> {
     next_bb: usize,
     ret_ty: m::MirType,
     drop_schedule: Vec<(String, String)>,
+    loop_stack: Vec<(String, String)>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -535,6 +574,7 @@ impl<'a> FnLowerer<'a> {
             next_bb: 0,
             ret_ty,
             drop_schedule,
+            loop_stack: Vec::new(),
         }
     }
 
@@ -612,7 +652,8 @@ impl<'a> FnLowerer<'a> {
             | m::MirType::F64
             | m::MirType::Isize
             | m::MirType::Usize
-            | m::MirType::Ptr => 8,
+            | m::MirType::Ptr
+            | m::MirType::Str => 8,
             m::MirType::I32 | m::MirType::U32 | m::MirType::F32 => 4,
             _ => 8,
         }
@@ -725,6 +766,8 @@ impl<'a> FnLowerer<'a> {
                         | a::ExprKind::Assign { .. }
                         | a::ExprKind::If { .. }
                         | a::ExprKind::Yield { .. }
+                        | a::ExprKind::Break { .. }
+                        | a::ExprKind::Continue
                 )
             {
                 let wrapped = a::Stmt::new(
@@ -790,6 +833,22 @@ impl<'a> FnLowerer<'a> {
                         self.finish_block(m::Terminator::Return(None), dead);
                     }
                 },
+                a::ExprKind::Break { .. } => {
+                    let (break_bb, _) =
+                        self.loop_stack.last().cloned().ok_or_else(|| LowerError {
+                            message: "`break` outside of a loop".to_string(),
+                        })?;
+                    let dead = self.fresh_bb("after_break");
+                    self.finish_block(m::Terminator::Goto(break_bb), dead);
+                }
+                a::ExprKind::Continue => {
+                    let (_, continue_bb) =
+                        self.loop_stack.last().cloned().ok_or_else(|| LowerError {
+                            message: "`continue` outside of a loop".to_string(),
+                        })?;
+                    let dead = self.fresh_bb("after_continue");
+                    self.finish_block(m::Terminator::Goto(continue_bb), dead);
+                }
                 a::ExprKind::Yield { value, .. } => {
                     self.emit_return_expr(value)?;
                 }
@@ -847,23 +906,77 @@ impl<'a> FnLowerer<'a> {
                         && let a::ExprKind::Range {
                             start: Some(s),
                             end: Some(e),
-                            ..
+                            inclusive,
                         } = &iter.kind
                     {
                         let (s_op, _) = self.lower_expr(s, Some(&m::MirType::I64))?;
                         let (e_op, _) = self.lower_expr(e, Some(&m::MirType::I64))?;
-                        self.var_types.insert(var_id.name.clone(), m::MirType::I64);
-                        let saved_stmts = std::mem::take(&mut self.cur_stmts);
-                        for bs in &body.stmts {
-                            self.lower_stmt(bs)?;
+                        if !*inclusive && !block_has_control_flow(body) {
+                            self.var_types.insert(var_id.name.clone(), m::MirType::I64);
+                            let saved_stmts = std::mem::take(&mut self.cur_stmts);
+                            for bs in &body.stmts {
+                                self.lower_stmt(bs)?;
+                            }
+                            let loop_stmts = std::mem::replace(&mut self.cur_stmts, saved_stmts);
+                            self.cur_stmts.push(m::Statement::ForRange {
+                                var: var_id.name.clone(),
+                                start: s_op,
+                                end: e_op,
+                                body: loop_stmts,
+                            });
+                        } else {
+                            let idx_var = self.declare_local(&var_id.name, m::MirType::I64);
+                            let end_tmp = self.fresh_tmp(m::MirType::I64);
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: idx_var.clone(),
+                                rvalue: m::Rvalue::Use(s_op),
+                            });
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: end_tmp.clone(),
+                                rvalue: m::Rvalue::Use(e_op),
+                            });
+
+                            let head_bb = self.fresh_bb("for_head");
+                            let body_bb = self.fresh_bb("for_body");
+                            let step_bb = self.fresh_bb("for_step");
+                            let exit_bb = self.fresh_bb("for_exit");
+
+                            self.finish_block(m::Terminator::Goto(head_bb.clone()), head_bb.clone());
+                            let cond_tmp = self.fresh_tmp(m::MirType::Bool);
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: cond_tmp.clone(),
+                                rvalue: m::Rvalue::Binary {
+                                    op: if *inclusive {
+                                        m::BinOp::Le
+                                    } else {
+                                        m::BinOp::Lt
+                                    },
+                                    lhs: m::Operand::Local(idx_var.clone()),
+                                    rhs: m::Operand::Local(end_tmp),
+                                },
+                            });
+                            self.finish_block(
+                                m::Terminator::Branch {
+                                    cond: m::Operand::Local(cond_tmp),
+                                    then_bb: body_bb.clone(),
+                                    else_bb: exit_bb.clone(),
+                                },
+                                body_bb,
+                            );
+                            self.loop_stack.push((exit_bb.clone(), step_bb.clone()));
+                            self.lower_block(body)?;
+                            self.loop_stack.pop();
+                            self.finish_block(m::Terminator::Goto(step_bb.clone()), step_bb);
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: idx_var.clone(),
+                                rvalue: m::Rvalue::Binary {
+                                    op: m::BinOp::Add,
+                                    lhs: m::Operand::Local(idx_var),
+                                    rhs: m::Operand::Const(m::ConstValue::I64(1)),
+                                },
+                            });
+                            self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
                         }
-                        let loop_stmts = std::mem::replace(&mut self.cur_stmts, saved_stmts);
-                        self.cur_stmts.push(m::Statement::ForRange {
-                            var: var_id.name.clone(),
-                            start: s_op,
-                            end: e_op,
-                            body: loop_stmts,
-                        });
                     }
                 }
                 a::ExprKind::While { cond, body } => {
@@ -881,7 +994,9 @@ impl<'a> FnLowerer<'a> {
                         },
                         body_bb,
                     );
+                    self.loop_stack.push((exit_bb.clone(), head_bb.clone()));
                     self.lower_block(body)?;
+                    self.loop_stack.pop();
                     self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
                 }
                 a::ExprKind::BuiltinCall { name, args, .. } if name.name == "print" => {
@@ -1106,6 +1221,53 @@ impl<'a> FnLowerer<'a> {
                         value: final_val,
                     });
                     Ok(())
+                } else if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                {
+                    let arr_var = self.resolve_var_name(&segments[0].name);
+                    let elem_ty = match self.var_types.get(&arr_var) {
+                        Some(m::MirType::Array { elem, .. }) => Some((**elem).clone()),
+                        _ => None,
+                    };
+                    let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+                    let (rhs_op, rhs_ty) = self.lower_expr(value, elem_ty.as_ref())?;
+                    let final_val = if op == a::AssignOp::Assign {
+                        rhs_op
+                    } else {
+                        let ety = elem_ty.unwrap_or(rhs_ty);
+                        let cur_tmp = self.fresh_tmp(ety.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: cur_tmp.clone(),
+                            rvalue: m::Rvalue::ArrayGet {
+                                array: m::Operand::Local(arr_var.clone()),
+                                index: idx_op.clone(),
+                            },
+                        });
+                        let mop = match op {
+                            a::AssignOp::AddAssign => m::BinOp::Add,
+                            a::AssignOp::SubAssign => m::BinOp::Sub,
+                            a::AssignOp::MulAssign => m::BinOp::Mul,
+                            a::AssignOp::DivAssign => m::BinOp::Div,
+                            a::AssignOp::RemAssign => m::BinOp::Rem,
+                            _ => m::BinOp::Add,
+                        };
+                        let res_tmp = self.fresh_tmp(ety);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: res_tmp.clone(),
+                            rvalue: m::Rvalue::Binary {
+                                op: mop,
+                                lhs: m::Operand::Local(cur_tmp),
+                                rhs: rhs_op,
+                            },
+                        });
+                        m::Operand::Local(res_tmp)
+                    };
+                    self.cur_stmts.push(m::Statement::ArraySet {
+                        dst_array: arr_var,
+                        index: idx_op,
+                        value: final_val,
+                    });
+                    Ok(())
                 } else {
                     Err(LowerError {
                         message: "unsupported indexed assignment target in M1 MIR".to_string(),
@@ -1220,9 +1382,16 @@ impl<'a> FnLowerer<'a> {
                         Ok((m::Operand::Const(m::ConstValue::F64(f)), m::MirType::F64))
                     }
                 }
-                _ => Err(LowerError {
-                    message: format!("unsupported literal `{lit:?}` in M1 MIR"),
-                }),
+                a::Literal::String(s) => Ok((
+                    m::Operand::Const(m::ConstValue::Str(s.clone())),
+                    m::MirType::Str,
+                )),
+                a::Literal::Char(c) => {
+                    let v = *c as i128;
+                    let ty = hint.cloned().unwrap_or(m::MirType::I32);
+                    let cv = int_to_mir_const(v, &ty);
+                    Ok((m::Operand::Const(cv), ty))
+                }
             },
             a::ExprKind::Path { segments, .. } if segments.len() == 2 => {
                 let enum_name = &segments[0].name;
@@ -1248,7 +1417,13 @@ impl<'a> FnLowerer<'a> {
                 })
             }
             a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
-                let name = self.resolve_var_name(&segments[0].name);
+                let raw_name = &segments[0].name;
+                let name = self.resolve_var_name(raw_name);
+                if !self.var_types.contains_key(&name)
+                    && let Some((cty, cval)) = self.catalog.consts.get(raw_name)
+                {
+                    return Ok((m::Operand::Const(cval.clone()), cty.clone()));
+                }
                 let ty = self
                     .var_types
                     .get(&name)
@@ -2154,5 +2329,122 @@ fn expr_references_var(expr: &a::Expr, name: &str) -> bool {
             .is_some_and(|e| expr_references_var(e, name)),
         a::ExprKind::Yield { value, .. } => expr_references_var(value, name),
         a::ExprKind::Fail { error } => expr_references_var(error, name),
+    }
+}
+
+
+fn int_to_mir_const(v: i128, ty: &m::MirType) -> m::ConstValue {
+    match ty {
+        m::MirType::I8 => m::ConstValue::I8(v as i8),
+        m::MirType::U8 => m::ConstValue::U8(v as u8),
+        m::MirType::I16 => m::ConstValue::I16(v as i16),
+        m::MirType::U16 => m::ConstValue::U16(v as u16),
+        m::MirType::I32 => m::ConstValue::I32(v as i32),
+        m::MirType::U32 => m::ConstValue::U32(v as u32),
+        m::MirType::U64 => m::ConstValue::U64(v as u64),
+        m::MirType::Usize => m::ConstValue::Usize(v as usize),
+        _ => m::ConstValue::I64(v as i64),
+    }
+}
+
+fn eval_mir_const(
+    expr: &a::Expr,
+    ty: &m::MirType,
+    catalog: &TypeCatalog,
+) -> Option<(m::ConstValue, Option<i128>)> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Bool(b)) => Some((m::ConstValue::Bool(*b), None)),
+        a::ExprKind::Literal(a::Literal::String(s)) => {
+            Some((m::ConstValue::Str(s.clone()), None))
+        }
+        a::ExprKind::Literal(a::Literal::Char(c)) => {
+            let v = *c as i128;
+            Some((int_to_mir_const(v, ty), Some(v)))
+        }
+        a::ExprKind::Literal(a::Literal::Int(raw)) => {
+            let v = parse_int_lit(raw)?;
+            Some((int_to_mir_const(v, ty), Some(v)))
+        }
+        a::ExprKind::Literal(a::Literal::Float(raw)) => {
+            let f: f64 = raw.replace('_', "").parse().ok()?;
+            if matches!(ty, m::MirType::F32) {
+                Some((m::ConstValue::F32(f as f32), None))
+            } else {
+                Some((m::ConstValue::F64(f), None))
+            }
+        }
+        a::ExprKind::Unary {
+            op: a::UnaryOp::Neg,
+            expr: inner,
+        } => match &inner.kind {
+            a::ExprKind::Literal(a::Literal::Int(raw)) => {
+                let v = -parse_int_lit(raw)?;
+                Some((int_to_mir_const(v, ty), Some(v)))
+            }
+            a::ExprKind::Literal(a::Literal::Float(raw)) => {
+                let f: f64 = -raw.replace('_', "").parse::<f64>().ok()?;
+                if matches!(ty, m::MirType::F32) {
+                    Some((m::ConstValue::F32(f as f32), None))
+                } else {
+                    Some((m::ConstValue::F64(f), None))
+                }
+            }
+            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                let v = -(*catalog.int_consts.get(&segments[0].name)?);
+                Some((int_to_mir_const(v, ty), Some(v)))
+            }
+            _ => None,
+        },
+        a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+            let (_, cval) = catalog.consts.get(&segments[0].name)?;
+            let iv = catalog.int_consts.get(&segments[0].name).copied();
+            Some((cval.clone(), iv))
+        }
+        _ => None,
+    }
+}
+
+fn block_has_control_flow(blk: &a::Block) -> bool {
+    for stmt in &blk.stmts {
+        if stmt_has_control_flow(stmt) {
+            return true;
+        }
+    }
+    blk.tail.as_deref().is_some_and(expr_has_control_flow)
+}
+
+fn stmt_has_control_flow(stmt: &a::Stmt) -> bool {
+    match &stmt.kind {
+        a::StmtKind::Let { value, .. } | a::StmtKind::Var { value, .. } => {
+            expr_has_control_flow(value)
+        }
+        a::StmtKind::Expr { expr, .. } => expr_has_control_flow(expr),
+        _ => false,
+    }
+}
+
+fn expr_has_control_flow(expr: &a::Expr) -> bool {
+    match &expr.kind {
+        a::ExprKind::If { .. }
+        | a::ExprKind::While { .. }
+        | a::ExprKind::For { .. }
+        | a::ExprKind::Match { .. }
+        | a::ExprKind::Break { .. }
+        | a::ExprKind::Continue
+        | a::ExprKind::Return { .. }
+        | a::ExprKind::Fail { .. }
+        | a::ExprKind::Try { .. }
+        | a::ExprKind::Catch { .. } => true,
+        a::ExprKind::Block(b) => block_has_control_flow(b),
+        a::ExprKind::Assign { target, value, .. } => {
+            expr_has_control_flow(target) || expr_has_control_flow(value)
+        }
+        a::ExprKind::Binary { lhs, rhs, .. } => {
+            expr_has_control_flow(lhs) || expr_has_control_flow(rhs)
+        }
+        a::ExprKind::Unary { expr: inner, .. } | a::ExprKind::Cast { expr: inner, .. } => {
+            expr_has_control_flow(inner)
+        }
+        _ => false,
     }
 }

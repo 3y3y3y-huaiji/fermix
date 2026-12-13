@@ -3476,3 +3476,109 @@ fn e2e_c23_builtin_test_harness_runner() {
         "[PASS] test_add_exact\n[PASS] test_mul_exact\n[FAIL] test_expected_fail\ntest result: 2/3 passed, 1 failed\n"
     );
 }
+
+#[test]
+fn e2e_stage1_str_const_and_loop_break_continue() {
+    let dir = fresh_temp_dir("stage1_str_loop");
+    let mut module = MirModule::new("app::stage1_demo", AbiVersion::V1_0);
+
+    module.extern_fns.push(MirExternFn {
+        name: "strlen".to_string(),
+        params: vec![MirParam::new("s", MirType::Str)],
+        ret_ty: MirType::I64,
+    });
+
+    module.functions.push(MirFunction {
+        name: "main".to_string(),
+        linkage: Linkage::EntryMain,
+        export_c: false,
+        params: vec![],
+        ret_ty: MirType::I32,
+        locals: vec![
+            MirLocal::new("len", MirType::I64),
+            MirLocal::new("hits", MirType::I64),
+        ],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![
+                Statement::Assign {
+                    dst: "len".to_string(),
+                    rvalue: Rvalue::Call {
+                        target: CallTarget::ExternC("strlen".to_string()),
+                        args: vec![Operand::Const(ConstValue::Str(
+                            "fermix-stage1".to_string(),
+                        ))],
+                    },
+                },
+                Statement::ForRange {
+                    var: "i".to_string(),
+                    start: Operand::Const(ConstValue::I64(0)),
+                    end: Operand::Const(ConstValue::I64(5)),
+                    body: vec![
+                        Statement::Assign {
+                            dst: "hits".to_string(),
+                            rvalue: Rvalue::Binary {
+                                op: BinOp::Add,
+                                lhs: Operand::Local("hits".to_string()),
+                                rhs: Operand::Const(ConstValue::I64(1)),
+                            },
+                        },
+                        Statement::Break,
+                    ],
+                },
+                Statement::PrintLine {
+                    label: "strlen".to_string(),
+                    value: Operand::Local("len".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "hits".to_string(),
+                    value: Operand::Local("hits".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "tag".to_string(),
+                    value: Operand::Const(ConstValue::Str("fermix-stage1".to_string())),
+                    ty: MirType::Str,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Const(ConstValue::I32(0)))),
+        }],
+    });
+
+    let backend = C23Backend::new();
+    let unit = backend
+        .emit_module(&module, &CodegenOptions::default())
+        .expect("emit C23 for stage1_demo");
+
+    assert!(
+        unit.source_code.contains("break;"),
+        "expected `break;` in C23 output:\n{}",
+        unit.source_code
+    );
+    assert!(
+        unit.source_code.contains("\"fermix-stage1\""),
+        "expected string literal in C23 output:\n{}",
+        unit.source_code
+    );
+
+    let exe_path = dir.join("stage1_demo");
+    let artifact = backend
+        .compile_artifact(&unit, &CompileOptions::executable(&exe_path))
+        .expect("compile stage1_demo");
+
+    let output = Command::new(&artifact.path)
+        .output()
+        .expect("run stage1_demo");
+    assert!(
+        output.status.success(),
+        "stage1_demo failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "strlen=13\nhits=1\ntag=fermix-stage1\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

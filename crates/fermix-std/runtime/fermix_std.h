@@ -174,6 +174,48 @@ void fermix_io_println_f64(double value);
 uint64_t fermix_os_time_ns(void);
 FermixStr fermix_os_env_get(const char *name, bool *out_found);
 
+/* =========================================================================
+ * CLI Args & Subprocess Execution (Stage-1 Self-Hosting)
+ * ========================================================================= */
+
+void fermix_os_init_args(int argc, char **argv);
+int64_t fermix_os_argc(void);
+const char *fermix_os_argv(int64_t idx);
+int32_t fermix_os_exec(const char *cmd);
+
+/* =========================================================================
+ * Integer-Handle Byte-String Pool & Handle File I/O
+ * ========================================================================= */
+
+int64_t fmx_str_new(void);
+int64_t fmx_str_from_cstr(const char *s);
+int64_t fmx_str_len(int64_t h);
+int64_t fmx_str_byte_at(int64_t h, int64_t idx);
+void fmx_str_push_byte(int64_t h, int64_t byte_val);
+void fmx_str_push_cstr(int64_t h, const char *s);
+void fmx_str_push_i64(int64_t h, int64_t val);
+void fmx_str_push_handle(int64_t dst_h, int64_t src_h);
+int64_t fmx_str_eq_cstr(int64_t h, const char *s);
+int64_t fmx_str_eq(int64_t a, int64_t b);
+int64_t fmx_str_slice(int64_t h, int64_t start, int64_t end);
+const char *fmx_str_as_cstr(int64_t h);
+void fmx_str_free(int64_t h);
+
+int64_t fmx_file_read(const char *path);
+int64_t fmx_file_write(const char *path, int64_t str_h);
+
+/* =========================================================================
+ * Recursive AST Node Arena (4-Word Integer-Handle Node Pool)
+ * ========================================================================= */
+
+int64_t fmx_ast_new(void);
+int64_t fmx_ast_push(int64_t arena_h, int64_t tag, int64_t a, int64_t b, int64_t c);
+int64_t fmx_ast_tag(int64_t arena_h, int64_t node_id);
+int64_t fmx_ast_a(int64_t arena_h, int64_t node_id);
+int64_t fmx_ast_b(int64_t arena_h, int64_t node_id);
+int64_t fmx_ast_c(int64_t arena_h, int64_t node_id);
+void fmx_ast_free(int64_t arena_h);
+
 #ifdef __cplusplus
 }
 #endif

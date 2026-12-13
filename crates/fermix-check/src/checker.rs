@@ -454,6 +454,7 @@ impl<'a> Checker<'a> {
             vars,
             env,
             temp_counter: 0,
+            loop_depth: 0,
         };
         self.check_stmts(body, &mut fn_ctx);
 
@@ -967,6 +968,7 @@ impl<'a> Checker<'a> {
             vars,
             env,
             temp_counter: 0,
+            loop_depth: 0,
         };
         self.active_subscript = None;
         self.current_decl_order.clear();
@@ -1470,6 +1472,7 @@ impl<'a> Checker<'a> {
                     vars: base_vars.clone(),
                     env: base_env.clone(),
                     temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth,
                 };
                 if let Some(ref pred) = pred_opt {
                     then_ctx.env.assume_predicate(pred);
@@ -1482,6 +1485,7 @@ impl<'a> Checker<'a> {
                     vars: base_vars,
                     env: base_env,
                     temp_counter: then_ctx.temp_counter,
+                    loop_depth: ctx.loop_depth,
                 };
                 if let Some(ref pred) = pred_opt
                     && let Some(neg_pred) = negate_predicate(pred)
@@ -1620,6 +1624,7 @@ impl<'a> Checker<'a> {
                     vars: ctx.vars.clone(),
                     env: body_env,
                     temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth + 1,
                 };
                 self.check_stmts(body, &mut body_ctx);
                 ctx.temp_counter = body_ctx.temp_counter;
@@ -1694,7 +1699,8 @@ impl<'a> Checker<'a> {
                             .set_interval(var_name.clone(), default_interval_for_type(&info.ty));
                     }
                 }
-                if let Some(ref pred) = pred_opt
+                if !stmts_contain_break(body)
+                    && let Some(ref pred) = pred_opt
                     && let Some(neg_pred) = negate_predicate(pred)
                 {
                     ctx.env.assume_predicate(&neg_pred);
@@ -1809,6 +1815,7 @@ impl<'a> Checker<'a> {
                     vars: body_vars,
                     env: body_env,
                     temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth + 1,
                 };
                 self.check_stmts(body, &mut body_ctx);
                 ctx.temp_counter = body_ctx.temp_counter;
@@ -1962,6 +1969,34 @@ impl<'a> Checker<'a> {
                         ),
                         "Yielded expression type must match the `subscript` projection type.",
                     ));
+                }
+            }
+
+            Stmt::Break { span } => {
+                if ctx.loop_depth == 0 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E1010InvalidLoopControl,
+                            span.clone(),
+                            "`break` outside of a loop",
+                            "`break` may only appear inside a `while` or `for` loop body.",
+                        )
+                        .with_suggestion("move `break` inside a loop or use `return` to exit the function"),
+                    );
+                }
+            }
+
+            Stmt::Continue { span } => {
+                if ctx.loop_depth == 0 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E1010InvalidLoopControl,
+                            span.clone(),
+                            "`continue` outside of a loop",
+                            "`continue` may only appear inside a `while` or `for` loop body.",
+                        )
+                        .with_suggestion("move `continue` inside a `while` or `for` loop body"),
+                    );
                 }
             }
 
@@ -2982,6 +3017,7 @@ impl<'a> Checker<'a> {
                         vars: ctx.vars.clone(),
                         env: ctx.env.clone(),
                         temp_counter: ctx.temp_counter,
+                        loop_depth: ctx.loop_depth,
                     };
 
                     match &arm.pattern {
@@ -3743,6 +3779,7 @@ struct FnContext<'a> {
     vars: BTreeMap<String, VarInfo>,
     env: AbstractEnv,
     temp_counter: usize,
+    loop_depth: usize,
 }
 
 fn types_compatible(expected: &Type, actual: &Type) -> bool {
@@ -3764,6 +3801,13 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
         (Type::Fallible { ok: o1, err: e1 }, Type::Fallible { ok: o2, err: e2 }) => {
             types_compatible(o1, o2) && types_compatible(e1, e2)
         }
+        (
+            Type::BorrowedRef {
+                mutable: false,
+                inner,
+            },
+            Type::Str,
+        ) if inner.is_int() || **inner == Type::Unit => true,
         _ => false,
     }
 }
@@ -3895,9 +3939,28 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
             Stmt::Yield { value, .. } => {
                 collect_mutated_vars_expr(value, out);
             }
-            Stmt::WhereCheck { .. } => {}
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::WhereCheck { .. } => {}
         }
     }
+}
+
+fn stmts_contain_break(stmts: &[Stmt]) -> bool {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Break { .. } => return true,
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                if stmts_contain_break(then_branch) || stmts_contain_break(else_branch) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
