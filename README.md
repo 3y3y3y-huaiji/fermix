@@ -9,6 +9,7 @@
 
 - **Language Specification**: [SPEC.md](SPEC.md)
 - **Architecture Decisions (ADR)**: [docs/DECISIONS.en.md](docs/DECISIONS.en.md) ([简体中文](docs/DECISIONS.md))
+- **Stage-0 Freeze & Zero-Rust Self-Hosting**: [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md))
 - **Contributor & Agent Guides**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## Workspace Layout (11 Zero-External-Dependency Crates)
@@ -26,6 +27,37 @@
 - `crates/fermix-cli` — Unified `fermix` CLI (`check`, `build`, `run`, `test`, `fmt`, `import-c`, `export-h`, `bindgen-rust`, `lsp`).
 - `bootstrap/` — Stage-1 self-hosting prototype (lexer, parser, bytecode compiler, and stack VM written in pure Fermix).
 - `examples/` — Runnable `.fmx` examples (`enum_match`, `error_handling`, `interface_dispatch`, `drop_raii`, `subscript_yield`, `static_contracts`, `generic_bounds`, `resilient_export`, `c_ffi_math`).
+
+## Self-Hosting & Zero-Rust Bootstrap
+
+Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`crates/`) is frozen in maintenance-only mode and all new compiler work proceeds in pure Fermix under `bootstrap/stage1/`. You can verify the entire self-hosting fixed-point chain with **zero Rust installed** (only a C23 compiler and Python 3):
+
+```bash
+# One-command zero-Rust bootstrap & fixed-point verification
+python3 scripts/verify-bootstrap.py --from-seed
+```
+
+### Stage-1 CLI Usage (`emit` / `check` / `build`)
+
+```bash
+# Bootstrap the Stage-1 compiler binary from the plain-text C23 seed
+gcc -std=c23 -O2 -Wall -Wextra -Werror \
+  -Icrates/fermix-std/runtime \
+  bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix1
+
+# emit: compile a Fermix source file to ISO C23
+./fermix1 bootstrap/stage1/checker.fmx /tmp/checker.c
+
+# build: link emitted C23 with the Fermix C23 runtime into a native binary
+gcc -std=c23 -O2 -Wall -Wextra -Werror \
+  -Icrates/fermix-std/runtime \
+  /tmp/checker.c crates/fermix-std/runtime/fermix_std.c -o /tmp/checker
+
+# check: run the self-hosted Stage-1 semantic checker on a .fmx file
+/tmp/checker bootstrap/stage1/fermix1.fmx /tmp/fermix1.diag.txt
+```
+
+See [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md)) for the formal freeze policy, seed refresh steps, and Stage-1 architecture summary.
 
 ## Quick Start
 

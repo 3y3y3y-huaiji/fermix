@@ -22,10 +22,18 @@ REQUIRED_FILES: tuple[str, ...] = (
     "CONTRIBUTING.en.md",
     "docs/DECISIONS.md",
     "docs/DECISIONS.en.md",
+    "docs/STAGE0_FREEZE.md",
+    "docs/STAGE0_FREEZE.zh-CN.md",
     ".gitattributes",
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/workflows/ci.yml",
     ".github/workflows/pr-governance.yml",
+)
+
+STAGE0_FREEZE_NON_EMPTY_FILES: tuple[str, ...] = (
+    "bootstrap/seed/fermix1.c",
+    "docs/STAGE0_FREEZE.md",
+    "docs/STAGE0_FREEZE.zh-CN.md",
 )
 
 FORBIDDEN_HARDCODED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -51,6 +59,18 @@ def check_required_and_forbidden_files() -> list[str]:
             errors.append(f"Missing required governance file: {rel}")
     if (ROOT / "TODO.md").exists():
         errors.append("Root TODO.md is forbidden by Fermix repository governance (use GitHub Issues/Discussions).")
+    return errors
+
+
+def check_stage0_freeze_artifacts() -> list[str]:
+    errors: list[str] = []
+    for rel in STAGE0_FREEZE_NON_EMPTY_FILES:
+        path = ROOT / rel
+        if not path.is_file():
+            errors.append(f"Missing required Stage-0 freeze artifact: {rel}")
+            continue
+        if path.stat().st_size == 0 or not path.read_text(encoding="utf-8").strip():
+            errors.append(f"Stage-0 freeze artifact must be non-empty: {rel}")
     return errors
 
 
@@ -152,6 +172,7 @@ def check_pr_metadata() -> list[str]:
 def main() -> int:
     all_errors: list[str] = []
     all_errors.extend(check_required_and_forbidden_files())
+    all_errors.extend(check_stage0_freeze_artifacts())
     all_errors.extend(check_zero_external_deps())
     all_errors.extend(check_crates_hygiene())
     all_errors.extend(check_actions_sha_pinning())
@@ -165,7 +186,10 @@ def main() -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print("Governance check PASSED: dual licenses, bilingual docs, ADR-05 zero-dep, no hardcoded paths, SHA-pinned Actions, SPEC diagnostic sync.")
+    print(
+        "Governance check PASSED: dual licenses, bilingual docs, Stage-0 freeze & C23 seed, "
+        "ADR-05 zero-dep, no hardcoded paths, SHA-pinned Actions, SPEC diagnostic sync."
+    )
     return 0
 
 

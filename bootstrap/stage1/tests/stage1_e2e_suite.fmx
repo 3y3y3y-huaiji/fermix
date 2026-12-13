@@ -1,0 +1,123 @@
+module stage1_e2e_suite;
+
+// Unified Stage-1 end-to-end feature test fixture.
+// Exercises consts, frozen structs, enums, inout mutation, match,
+// capability-scoped unsafe(FFI), static contracts, loops, and defer.
+
+const BASE_OFFSET: i64 = 10;
+const LOOP_LIMIT: i64 = 8;
+
+frozen struct Point {
+    x: i64,
+    y: i64,
+}
+
+enum Status {
+    Ok,
+    Err,
+}
+
+fn point_manhattan(p: Point) -> i64 {
+    return p.x + p.y;
+}
+
+fn add_in_place(inout acc: i64, delta: i64) {
+    acc += delta;
+}
+
+fn status_score(s: Status) -> i64 {
+    var score: i64 = 0;
+    match s {
+        Status::Ok => {
+            score = 100;
+        },
+        Status::Err => {
+            score = -1;
+        },
+    }
+    return score;
+}
+
+fn ffi_scoped_add(x: i64) -> i64 using (FFI) {
+    var out: i64 = x;
+    unsafe(FFI) {
+        out += BASE_OFFSET;
+    }
+    return out;
+}
+
+fn static_contract_boost(x: i64) -> i64 where static requires(10 > 0) {
+    return x + BASE_OFFSET;
+}
+
+fn loop_accumulate() -> i64 {
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < LOOP_LIMIT {
+        if i == 2 {
+            i += 1;
+            continue;
+        }
+        if i == 6 {
+            break;
+        }
+        total += i;
+        i += 1;
+    }
+    for k in 0..6 {
+        if k == 1 {
+            continue;
+        }
+        if k == 5 {
+            break;
+        }
+        total += k;
+    }
+    return total;
+}
+
+fn defer_check() -> i64 {
+    var acc: i64 = 1;
+    defer {
+        acc += 10;
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    let pt: Point = Point { x: 12, y: 30 };
+    if point_manhattan(pt) != 42 {
+        return 1;
+    }
+
+    var acc: i64 = 5;
+    add_in_place(inout acc, 7);
+    add_in_place(inout acc, BASE_OFFSET);
+    if acc != 22 {
+        return 2;
+    }
+
+    let ok_s: Status = Status::Ok;
+    let err_s: Status = Status::Err;
+    if status_score(ok_s) != 100 || status_score(err_s) != -1 {
+        return 3;
+    }
+
+    if ffi_scoped_add(32) != 42 {
+        return 4;
+    }
+
+    if static_contract_boost(15) != 25 {
+        return 5;
+    }
+
+    if loop_accumulate() != 22 {
+        return 6;
+    }
+
+    if defer_check() != 1 {
+        return 7;
+    }
+
+    return 0;
+}

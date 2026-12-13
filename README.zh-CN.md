@@ -9,6 +9,7 @@
 
 - **语言规范**：[SPEC.md](SPEC.md)
 - **架构决策记录（ADR）**：[docs/DECISIONS.md](docs/DECISIONS.md)（[English](docs/DECISIONS.en.md)）
+- **Stage-0 冻结与零 Rust 自举**：[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）
 - **贡献、Agent 协作与安全政策**：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## 仓库架构（11 个零外部依赖 Rust Crate）
@@ -26,6 +27,37 @@
 - `crates/fermix-cli` — 统一 `fermix` 命令行（`check`、`build`、`run`、`test`、`fmt`、`import-c`、`export-h`、`bindgen-rust`、`lsp`）。
 - `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举原型。
 - `examples/` — 可检查/可运行的 `.fmx` 示例（涵盖 `Drop`、`subscript`/`yield`、`static requires`、定义点泛型约束、枚举匹配、错误处理、接口分发、弹性 ABI 与 C FFI）。
+
+## 自举与零 Rust 引导
+
+依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`crates/`）现已进入仅维护冻结状态，所有新编译器演进均在 `bootstrap/stage1/` 下使用纯 Fermix 推进。无需安装 Rust（仅需支持 C23 的编译器与 Python 3），即可一键验证完整自举固定点链路：
+
+```bash
+# 一键零 Rust 引导与逐字节固定点校验
+python3 scripts/verify-bootstrap.py --from-seed
+```
+
+### Stage-1 命令行用法（`emit` / `check` / `build`）
+
+```bash
+# 从纯文本 C23 种子构建 Stage-1 编译器二进制
+gcc -std=c23 -O2 -Wall -Wextra -Werror \
+  -Icrates/fermix-std/runtime \
+  bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix1
+
+# emit：将 Fermix 源码发射为 ISO C23
+./fermix1 bootstrap/stage1/checker.fmx /tmp/checker.c
+
+# build：将生成的 C23 与 Fermix C23 运行时链接为原生可执行文件
+gcc -std=c23 -O2 -Wall -Wextra -Werror \
+  -Icrates/fermix-std/runtime \
+  /tmp/checker.c crates/fermix-std/runtime/fermix_std.c -o /tmp/checker
+
+# check：运行自举 Stage-1 语义检查器校验 .fmx 源码
+/tmp/checker bootstrap/stage1/fermix1.fmx /tmp/fermix1.diag.txt
+```
+
+完整冻结规则、种子刷新流程与 Stage-1 架构概览见 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）。
 
 ## 快速开始
 
