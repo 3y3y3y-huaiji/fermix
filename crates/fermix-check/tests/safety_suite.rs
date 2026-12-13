@@ -7223,3 +7223,965 @@ fn static_requires_early_exit_guard_narrowing_negative_soundness() {
         r4.diagnostics
     );
 }
+
+#[test]
+fn move_only_drop_and_raw_ptr_structs_forbid_implicit_shallow_copy_with_e1002() {
+    use fermix_check::{ExtendedModule, ImplDef, V02ModuleMeta, check_extended_module_v02};
+
+    let structs = vec![
+        StructDef {
+            name: "SafeString".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "data".into(),
+                    ty: Type::RawPtr {
+                        mutable: true,
+                        inner: Box::new(Type::I32),
+                    },
+                    span: sp(2, 5),
+                },
+                FieldDef {
+                    name: "len".into(),
+                    ty: Type::Usize,
+                    span: sp(3, 5),
+                },
+            ],
+            span: sp(1, 1),
+        },
+        StructDef {
+            name: "VecI64".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "data".into(),
+                    ty: Type::RawPtr {
+                        mutable: true,
+                        inner: Box::new(Type::I64),
+                    },
+                    span: sp(6, 5),
+                },
+                FieldDef {
+                    name: "len".into(),
+                    ty: Type::Usize,
+                    span: sp(7, 5),
+                },
+            ],
+            span: sp(5, 1),
+        },
+        StructDef {
+            name: "MutexI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "handle".into(),
+                ty: Type::I64,
+                span: sp(10, 5),
+            }],
+            span: sp(9, 1),
+        },
+        StructDef {
+            name: "CustomResource".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "fd".into(),
+                ty: Type::I64,
+                span: sp(13, 5),
+            }],
+            span: sp(12, 1),
+        },
+        StructDef {
+            name: "TransitiveDropOwner".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "inner".into(),
+                ty: Type::Struct("CustomResource".into()),
+                span: sp(16, 5),
+            }],
+            span: sp(15, 1),
+        },
+        // Raw-pointer-owning struct WITHOUT an explicit Drop impl is STILL non-Copy (move-only).
+        StructDef {
+            name: "RawBufOwner".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "ptr".into(),
+                ty: Type::RawPtr {
+                    mutable: true,
+                    inner: Box::new(Type::I64),
+                },
+                span: sp(19, 5),
+            }],
+            span: sp(18, 1),
+        },
+    ];
+
+    let mk_drop = |ty_name: &str, line: usize| ImplDef {
+        interface_name: "Drop".into(),
+        target_type: ty_name.into(),
+        methods: vec![FnDef {
+            name: "drop".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Sink,
+                ty: Type::Struct(ty_name.into()),
+                span: sp(line, 13),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![]),
+            span: sp(line, 5),
+        }],
+        span: sp(line, 1),
+    };
+
+    let impls = vec![
+        mk_drop("SafeString", 22),
+        mk_drop("VecI64", 24),
+        mk_drop("MutexI64", 26),
+        mk_drop("CustomResource", 28),
+    ];
+
+    let helper_fns = vec![
+        FnDef {
+            name: "string_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("SafeString".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(30, 1),
+        },
+        FnDef {
+            name: "string_len".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "s".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("SafeString".into()),
+                span: sp(31, 15),
+            }],
+            ret_ty: Type::Usize,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(31, 1),
+        },
+        FnDef {
+            name: "vec_i64_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("VecI64".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(32, 1),
+        },
+        FnDef {
+            name: "vec_i64_len".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "v".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("VecI64".into()),
+                span: sp(33, 16),
+            }],
+            ret_ty: Type::Usize,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(33, 1),
+        },
+        FnDef {
+            name: "mutex_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("MutexI64".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(34, 1),
+        },
+        FnDef {
+            name: "mutex_use".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "m".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("MutexI64".into()),
+                span: sp(35, 14),
+            }],
+            ret_ty: Type::I64,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(35, 1),
+        },
+        FnDef {
+            name: "res_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("CustomResource".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(36, 1),
+        },
+        FnDef {
+            name: "res_use".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "r".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("CustomResource".into()),
+                span: sp(37, 12),
+            }],
+            ret_ty: Type::I64,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(37, 1),
+        },
+        FnDef {
+            name: "outer_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("TransitiveDropOwner".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(38, 1),
+        },
+        FnDef {
+            name: "outer_use".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "o".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("TransitiveDropOwner".into()),
+                span: sp(39, 14),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(39, 1),
+        },
+        FnDef {
+            name: "raw_owner_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("RawBufOwner".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(40, 1),
+        },
+        FnDef {
+            name: "raw_owner_use".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "r".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("RawBufOwner".into()),
+                span: sp(41, 18),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(41, 1),
+        },
+    ];
+
+    let run_uam_case =
+        |case_name: &str, ctor: &str, user: &str, ty_name: &str, via_reassign: bool| {
+            let mut body = vec![Stmt::Let {
+                name: "s1".into(),
+                mutable: false,
+                ty: Some(Type::Struct(ty_name.into())),
+                value: Expr::Call {
+                    callee: ctor.into(),
+                    args: vec![],
+                    span: sp(50, 14),
+                },
+                span: sp(50, 5),
+            }];
+            if via_reassign {
+                body.push(Stmt::Let {
+                    name: "s2".into(),
+                    mutable: true,
+                    ty: Some(Type::Struct(ty_name.into())),
+                    value: Expr::Call {
+                        callee: ctor.into(),
+                        args: vec![],
+                        span: sp(51, 14),
+                    },
+                    span: sp(51, 5),
+                });
+                body.push(Stmt::Assign {
+                    place: Place::var("s2", sp(52, 5)),
+                    value: var("s1", 52, 10),
+                    span: sp(52, 5),
+                });
+            } else {
+                body.push(Stmt::Let {
+                    name: "s2".into(),
+                    mutable: false,
+                    ty: Some(Type::Struct(ty_name.into())),
+                    value: var("s1", 51, 14),
+                    span: sp(51, 5),
+                });
+            }
+            body.push(Stmt::Expr {
+                expr: Expr::Call {
+                    callee: user.into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("s1", 53, 14),
+                        span: sp(53, 14),
+                    }],
+                    span: sp(53, 5),
+                },
+                span: sp(53, 5),
+            });
+
+            let mut fns = helper_fns.clone();
+            fns.push(FnDef {
+                name: case_name.into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(body),
+                span: sp(49, 1),
+            });
+            let ext = ExtendedModule {
+                module: Module {
+                    name: case_name.into(),
+                    structs: structs.clone(),
+                    functions: fns,
+                },
+                enums: vec![],
+                interfaces: vec![],
+                impls: impls.clone(),
+            };
+            check_extended_module_v02(&ext, &V02ModuleMeta::default())
+        };
+
+    for (name, ctor, user, ty_name, reassign) in [
+        (
+            "uam_safe_string",
+            "string_new",
+            "string_len",
+            "SafeString",
+            false,
+        ),
+        ("uam_vec_i64", "vec_i64_new", "vec_i64_len", "VecI64", false),
+        ("uam_mutex_i64", "mutex_new", "mutex_use", "MutexI64", false),
+        (
+            "uam_custom_drop",
+            "res_new",
+            "res_use",
+            "CustomResource",
+            false,
+        ),
+        (
+            "uam_custom_drop_reassign",
+            "res_new",
+            "res_use",
+            "CustomResource",
+            true,
+        ),
+        (
+            "uam_transitive_drop",
+            "outer_new",
+            "outer_use",
+            "TransitiveDropOwner",
+            false,
+        ),
+        (
+            "uam_raw_ptr_struct",
+            "raw_owner_new",
+            "raw_owner_use",
+            "RawBufOwner",
+            false,
+        ),
+    ] {
+        let rep = run_uam_case(name, ctor, user, ty_name, reassign);
+        assert!(
+            rep.has_error(DiagnosticCode::E1002UseAfterMove),
+            "case `{name}` must emit E1002UseAfterMove after shallow copy/move of `{ty_name}`, got: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    // Positive test: valid move transfers Drop responsibility from s1 to s2,
+    // and `let` borrows do NOT move s2.
+    let mut fns = helper_fns;
+    fns.push(FnDef {
+        name: "valid_move_and_borrow".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Usize,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "s1".into(),
+                mutable: false,
+                ty: Some(Type::Struct("SafeString".into())),
+                value: Expr::Call {
+                    callee: "string_new".into(),
+                    args: vec![],
+                    span: sp(60, 14),
+                },
+                span: sp(60, 5),
+            },
+            Stmt::Let {
+                name: "s2".into(),
+                mutable: false,
+                ty: Some(Type::Struct("SafeString".into())),
+                value: var("s1", 61, 14),
+                span: sp(61, 5),
+            },
+            Stmt::Let {
+                name: "n1".into(),
+                mutable: false,
+                ty: Some(Type::Usize),
+                value: Expr::Call {
+                    callee: "string_len".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("s2", 62, 25),
+                        span: sp(62, 25),
+                    }],
+                    span: sp(62, 14),
+                },
+                span: sp(62, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::Call {
+                    callee: "string_len".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("s2", 63, 23),
+                        span: sp(63, 23),
+                    }],
+                    span: sp(63, 12),
+                }),
+                span: sp(63, 5),
+            },
+        ]),
+        span: sp(59, 1),
+    });
+    let ok_ext = ExtendedModule {
+        module: Module {
+            name: "valid_move_and_borrow".into(),
+            structs,
+            functions: fns,
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls,
+    };
+    let ok_rep = check_extended_module_v02(&ok_ext, &V02ModuleMeta::default());
+    assert!(
+        ok_rep.is_ok(),
+        "valid move followed by repeated `let` borrows must pass, got: {:?}",
+        ok_rep.diagnostics
+    );
+    assert_eq!(
+        ok_rep.drop_schedule.get("valid_move_and_borrow"),
+        Some(&vec![("s2".to_string(), "SafeString".to_string())]),
+        "only `s2` (not moved `s1`) should be scheduled for Drop"
+    );
+}
+
+#[test]
+fn typed_spawn_fn_ptr_accepts_matching_worker_and_rejects_mismatched_worker() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let structs = vec![
+        StructDef {
+            name: "AtomicI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "handle".into(),
+                ty: Type::I64,
+                span: sp(2, 5),
+            }],
+            span: sp(1, 1),
+        },
+        StructDef {
+            name: "MutexI64".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "handle".into(),
+                ty: Type::I64,
+                span: sp(5, 5),
+            }],
+            span: sp(4, 1),
+        },
+        StructDef {
+            name: "JoinHandle".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "tid".into(),
+                ty: Type::I64,
+                span: sp(8, 5),
+            }],
+            span: sp(7, 1),
+        },
+    ];
+
+    let spawn_atomic_decl = FnDef {
+        name: "spawn_atomic".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "worker".into(),
+                mode: ParamMode::Let,
+                ty: Type::FnPtr {
+                    params: vec![(ParamMode::Let, Type::Struct("AtomicI64".into()))],
+                    ret_ty: Box::new(Type::Unit),
+                },
+                span: sp(10, 17),
+            },
+            Param {
+                name: "a".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("AtomicI64".into()),
+                span: sp(10, 54),
+            },
+        ],
+        ret_ty: Type::Struct("JoinHandle".into()),
+        using: vec![Capability::Spawn],
+        where_clauses: vec![],
+        body: None,
+        span: sp(10, 1),
+    };
+
+    let atomic_worker = FnDef {
+        name: "atomic_worker".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "a".into(),
+            mode: ParamMode::Let,
+            ty: Type::Struct("AtomicI64".into()),
+            span: sp(12, 18),
+        }],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![]),
+        span: sp(12, 1),
+    };
+
+    let mutex_worker = FnDef {
+        name: "mutex_worker".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "m".into(),
+            mode: ParamMode::Let,
+            ty: Type::Struct("MutexI64".into()),
+            span: sp(14, 17),
+        }],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![]),
+        span: sp(14, 1),
+    };
+
+    let bad_mode_worker = FnDef {
+        name: "bad_mode_worker".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "a".into(),
+            mode: ParamMode::Inout,
+            ty: Type::Struct("AtomicI64".into()),
+            span: sp(16, 20),
+        }],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![]),
+        span: sp(16, 1),
+    };
+
+    let bad_ret_worker = FnDef {
+        name: "bad_ret_worker".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "a".into(),
+            mode: ParamMode::Let,
+            ty: Type::Struct("AtomicI64".into()),
+            span: sp(18, 19),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Lit {
+                lit: Literal::I64(0),
+                span: sp(19, 5),
+            }),
+            span: sp(19, 5),
+        }]),
+        span: sp(18, 1),
+    };
+
+    let run_spawn_case = |worker_name: &str| {
+        let caller = FnDef {
+            name: "caller".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "counter".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("AtomicI64".into()),
+                span: sp(25, 11),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![Stmt::Let {
+                name: "h".into(),
+                mutable: false,
+                ty: Some(Type::Struct("JoinHandle".into())),
+                value: Expr::Call {
+                    callee: "spawn_atomic".into(),
+                    args: vec![
+                        Arg {
+                            mode: ArgMode::Let,
+                            expr: var(worker_name, 26, 26),
+                            span: sp(26, 26),
+                        },
+                        Arg {
+                            mode: ArgMode::Let,
+                            expr: var("counter", 26, 42),
+                            span: sp(26, 42),
+                        },
+                    ],
+                    span: sp(26, 13),
+                },
+                span: sp(26, 5),
+            }]),
+            span: sp(25, 1),
+        };
+        let ext = ExtendedModule {
+            module: Module {
+                name: "typed_spawn_test".into(),
+                structs: structs.clone(),
+                functions: vec![
+                    spawn_atomic_decl.clone(),
+                    atomic_worker.clone(),
+                    mutex_worker.clone(),
+                    bad_mode_worker.clone(),
+                    bad_ret_worker.clone(),
+                    caller,
+                ],
+            },
+            enums: vec![],
+            interfaces: vec![],
+            impls: vec![],
+        };
+        check_extended_module_v02(&ext, &V02ModuleMeta::default())
+    };
+
+    let ok_rep = run_spawn_case("atomic_worker");
+    assert!(
+        ok_rep.is_ok(),
+        "matching `atomic_worker` passed to `spawn_atomic` must succeed, got: {:?}",
+        ok_rep.diagnostics
+    );
+
+    for bad_worker in ["mutex_worker", "bad_mode_worker", "bad_ret_worker"] {
+        let bad_rep = run_spawn_case(bad_worker);
+        assert!(
+            bad_rep.has_error(DiagnosticCode::E1006TypeMismatch),
+            "passing mismatched `{bad_worker}` to `spawn_atomic` must emit E1006TypeMismatch, got: {:?}",
+            bad_rep.diagnostics
+        );
+    }
+}
+
+#[test]
+fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
+    use fermix_check::{ExtendedModule, ImplDef, V02ModuleMeta, check_extended_module_v02};
+
+    let extern_new = FnDef {
+        name: "fmx_atomic_new".into(),
+        abi: FnAbi::ExternC,
+        params: vec![Param {
+            name: "init".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(1, 30),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: None,
+        span: sp(1, 1),
+    };
+    let extern_free = FnDef {
+        name: "fmx_atomic_free".into(),
+        abi: FnAbi::ExternC,
+        params: vec![Param {
+            name: "h".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(2, 31),
+        }],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: None,
+        span: sp(2, 1),
+    };
+    let atomic_struct = StructDef {
+        name: "AtomicI64".into(),
+        is_resilient: false,
+        fields: vec![FieldDef {
+            name: "handle".into(),
+            ty: Type::I64,
+            span: sp(4, 5),
+        }],
+        span: sp(3, 1),
+    };
+    let atomic_drop = ImplDef {
+        interface_name: "Drop".into(),
+        target_type: "AtomicI64".into(),
+        methods: vec![FnDef {
+            name: "drop".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Sink,
+                ty: Type::Struct("AtomicI64".into()),
+                span: sp(7, 13),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![], // NO using(FFI) exposed on stdlib Drop!
+            where_clauses: vec![],
+            body: Some(vec![Stmt::RawBlock {
+                caps: vec!["FFI".into()],
+                body: vec![Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "fmx_atomic_free".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: Expr::Place(Place::field("self", "handle", sp(9, 29))),
+                            span: sp(9, 29),
+                        }],
+                        span: sp(9, 13),
+                    },
+                    span: sp(9, 13),
+                }],
+                span: sp(8, 9),
+            }]),
+            span: sp(7, 5),
+        }],
+        span: sp(6, 1),
+    };
+    let std_atomic_new = FnDef {
+        name: "atomic_new".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "init".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(12, 19),
+        }],
+        ret_ty: Type::Struct("AtomicI64".into()),
+        using: vec![], // NO using(FFI) exposed on safe stdlib API!
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::RawBlock {
+                caps: vec!["FFI".into()],
+                body: vec![Stmt::Let {
+                    name: "h".into(),
+                    mutable: false,
+                    ty: Some(Type::I64),
+                    value: Expr::Call {
+                        callee: "fmx_atomic_new".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("init", 14, 34),
+                            span: sp(14, 34),
+                        }],
+                        span: sp(14, 19),
+                    },
+                    span: sp(14, 9),
+                }],
+                span: sp(13, 5),
+            },
+            Stmt::Return {
+                value: Some(Expr::StructInit {
+                    struct_name: "AtomicI64".into(),
+                    fields: vec![(
+                        "handle".into(),
+                        Expr::Lit {
+                            lit: Literal::I64(1),
+                            span: sp(16, 5),
+                        },
+                    )],
+                    span: sp(16, 12),
+                }),
+                span: sp(16, 5),
+            },
+        ]),
+        span: sp(12, 1),
+    };
+
+    // (a) Inside `module std.sync;`, encapsulating `raw(FFI)` and `extern "C"` without `using(FFI)` passes.
+    let std_ext = ExtendedModule {
+        module: Module {
+            name: "std.sync".into(),
+            structs: vec![atomic_struct.clone()],
+            functions: vec![
+                extern_new.clone(),
+                extern_free.clone(),
+                std_atomic_new.clone(),
+            ],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![atomic_drop.clone()],
+    };
+    let std_rep = check_extended_module_v02(&std_ext, &V02ModuleMeta::default());
+    assert!(
+        std_rep.is_ok(),
+        "`std.sync` functions and Drop impls must encapsulate raw(FFI) without using(FFI), got: {:?}",
+        std_rep.diagnostics
+    );
+
+    // (b) User code calling safe stdlib API (`atomic_new`) needs NO `using(FFI)` when `std_atomic_new`
+    // is marked trusted in `V02ModuleMeta` (merged module scenario).
+    let safe_user_caller = FnDef {
+        name: "user_worker".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Struct("AtomicI64".into()),
+        using: vec![], // NO using(FFI)!
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Call {
+                callee: "atomic_new".into(),
+                args: vec![Arg {
+                    mode: ArgMode::Let,
+                    expr: Expr::Lit {
+                        lit: Literal::I64(0),
+                        span: sp(21, 5),
+                    },
+                    span: sp(21, 23),
+                }],
+                span: sp(21, 12),
+            }),
+            span: sp(21, 5),
+        }]),
+        span: sp(20, 1),
+    };
+    let mut meta = V02ModuleMeta::default();
+    meta.trusted_std_fns.insert("atomic_new".into());
+    meta.trusted_std_types.insert("AtomicI64".into());
+    let merged_ext = ExtendedModule {
+        module: Module {
+            name: "user_app".into(),
+            structs: vec![atomic_struct.clone()],
+            functions: vec![
+                extern_new.clone(),
+                extern_free.clone(),
+                std_atomic_new,
+                safe_user_caller,
+            ],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![atomic_drop],
+    };
+    let merged_rep = check_extended_module_v02(&merged_ext, &meta);
+    assert!(
+        merged_rep.is_ok(),
+        "user code calling safe stdlib API must pass without using(FFI), got: {:?}",
+        merged_rep.diagnostics
+    );
+
+    // (c) User code outside `std.*` writing `raw(FFI)` without `using(FFI)` is STILL rejected (E2007).
+    let bad_user_raw = FnDef {
+        name: "bad_raw_ffi".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::RawBlock {
+            caps: vec!["FFI".into()],
+            body: vec![],
+            span: sp(31, 5),
+        }]),
+        span: sp(30, 1),
+    };
+    let bad_raw_ext = ExtendedModule {
+        module: Module {
+            name: "user_app".into(),
+            structs: vec![],
+            functions: vec![bad_user_raw],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let bad_raw_rep = check_extended_module_v02(&bad_raw_ext, &V02ModuleMeta::default());
+    assert!(
+        bad_raw_rep.has_error(DiagnosticCode::E2007MissingRawCapability),
+        "user code with `raw(FFI)` without `using(FFI)` must emit E2007, got: {:?}",
+        bad_raw_rep.diagnostics
+    );
+
+    // (d) User code outside `std.*` calling `extern "C"` directly without `using(FFI)` is STILL rejected (E2004).
+    let bad_user_extern = FnDef {
+        name: "bad_extern_call".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Call {
+                callee: "fmx_atomic_new".into(),
+                args: vec![Arg {
+                    mode: ArgMode::Let,
+                    expr: Expr::Lit {
+                        lit: Literal::I64(0),
+                        span: sp(36, 5),
+                    },
+                    span: sp(36, 27),
+                }],
+                span: sp(36, 12),
+            }),
+            span: sp(36, 5),
+        }]),
+        span: sp(35, 1),
+    };
+    let bad_ext_call = ExtendedModule {
+        module: Module {
+            name: "user_app".into(),
+            structs: vec![],
+            functions: vec![extern_new, bad_user_extern],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let bad_ext_rep = check_extended_module_v02(&bad_ext_call, &V02ModuleMeta::default());
+    assert!(
+        bad_ext_rep.has_error(DiagnosticCode::E2004MissingFfiCapability),
+        "user code calling `extern \"C\"` directly without `using(FFI)` must emit E2004, got: {:?}",
+        bad_ext_rep.diagnostics
+    );
+}

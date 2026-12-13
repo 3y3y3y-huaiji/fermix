@@ -339,6 +339,15 @@ pub enum Rvalue {
     },
     /// Dereferences a typed mutable pointer (`*ptr`).
     DerefPtr(Operand),
+    /// Initializes a fixed-size array from an explicit list of element operands `[e0, e1, ...]`.
+    ArrayLit(Vec<Operand>),
+    /// Initializes a fixed-size array by repeating a single value `[val; N]`.
+    ArrayRepeat {
+        value: Operand,
+        len: usize,
+    },
+    /// Takes the address of a Fermix or `extern "C"` function as an erased `void *`.
+    FnAddr(String),
     /// Calls a function returning a non-unit value.
     Call {
         target: CallTarget,

@@ -43,10 +43,11 @@ pub struct ModuleDecl {
     pub span: Span,
 }
 
-/// Import declaration: `import a.b;` or `import a.b.{X, Y as Z};`.
+/// Import declaration: `import a.b;`, `import a.b.{X, Y as Z};`, or `import "rel/path.fmx";`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportDecl {
     pub path: Vec<Ident>,
+    pub file_path: Option<StringLit>,
     pub items: Option<Vec<ImportItem>>,
     pub span: Span,
 }

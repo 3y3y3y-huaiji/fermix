@@ -1224,11 +1224,28 @@ fn safe_raii_std_modules_embed_and_encapsulate_ffi() {
     assert!(FERMIX_STD_SOURCE.contains("fermix_str_push_i64"));
     assert!(FERMIX_STD_PRELUDE.contains("fermix_str_push_i64"));
 
-    // std/sync.fmx: encapsulated extern "C" and full RAII concurrency surface
+    // std/sync.fmx: encapsulated extern "C", zero using(FFI) leakage, typed spawn_* workers
     assert!(
         !FERMIX_STD_SYNC.contains("pub extern \"C\""),
         "std/sync.fmx must keep extern \"C\" declarations private"
     );
+    assert!(
+        !FERMIX_STD_SYNC.contains("using(FFI)")
+            && !FERMIX_STD_SYNC.contains("using (FFI)")
+            && !FERMIX_STD_SYNC.contains("Spawn, FFI"),
+        "std/sync.fmx public APIs must not leak using(FFI)"
+    );
+    for typed_spawn in [
+        "pub fn spawn_atomic(worker: fn(let AtomicI64) -> unit, let a: AtomicI64) -> JoinHandle using(Spawn)",
+        "pub fn spawn_mutex(worker: fn(let MutexI64) -> unit, let m: MutexI64) -> JoinHandle using(Spawn)",
+        "pub fn spawn_chan(worker: fn(let ChannelI64) -> unit, let ch: ChannelI64) -> JoinHandle using(Spawn)",
+        "pub fn spawn_i64(worker: fn(i64) -> unit, arg: i64) -> JoinHandle using(Spawn)",
+    ] {
+        assert!(
+            FERMIX_STD_SYNC.contains(typed_spawn),
+            "std/sync.fmx missing strongly typed spawn signature `{typed_spawn}`"
+        );
+    }
     for expected in [
         "pub struct AtomicI64",
         "impl Drop for AtomicI64",
@@ -1267,10 +1284,15 @@ fn safe_raii_std_modules_embed_and_encapsulate_ffi() {
         );
     }
 
-    // std/collections.fmx: encapsulated extern "C", direct pointer fields (non-Send), RAII Drop
+    // std/collections.fmx: encapsulated extern "C", zero using(FFI) leakage, direct pointer fields (non-Send), RAII Drop
     assert!(
         !FERMIX_STD_COLLECTIONS.contains("pub extern \"C\""),
         "std/collections.fmx must keep extern \"C\" declarations private"
+    );
+    assert!(
+        !FERMIX_STD_COLLECTIONS.contains("using(FFI)")
+            && !FERMIX_STD_COLLECTIONS.contains("using (FFI)"),
+        "std/collections.fmx public APIs must not leak using(FFI)"
     );
     for expected in [
         "pub struct SafeString",
@@ -1336,4 +1358,128 @@ fn concurrency_safe_example_has_zero_raw_ffi_and_zero_manual_free() {
     );
     assert!(src.contains("JoinHandle"), "must exercise JoinHandle RAII");
     assert!(src.contains("SafeString"), "must exercise SafeString RAII");
+    assert!(
+        !src.contains("using(FFI)") && !src.contains("using (FFI)") && !src.contains("Spawn, FFI"),
+        "business code in examples/concurrency_safe.fmx must have zero using(FFI) leakage"
+    );
+    assert!(
+        !src.contains("as *void"),
+        "business code in examples/concurrency_safe.fmx must have zero `as *void` type erasure"
+    );
+}
+
+#[test]
+fn asan_ownership_lifecycle_safe_string_vec_mutex_zero_leaks_and_double_frees() {
+    let out_dir = fresh_temp_dir("asan_lifecycle");
+    let header_path = out_dir.join("fermix_std.h");
+    let runtime_c = out_dir.join("fermix_std.c");
+    let driver_c = out_dir.join("asan_driver.c");
+    let driver_bin = out_dir.join("asan_driver");
+
+    fs::write(&header_path, FERMIX_STD_HEADER).expect("write fermix_std.h");
+    fs::write(&runtime_c, FERMIX_STD_SOURCE).expect("write fermix_std.c");
+
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+
+/* Exercises single-owner move semantics + deterministic Drop lifecycle for
+ * SafeString (FermixStr), VecI64 (FermixVecI64), and MutexI64 (fmx_mutex_*).
+ * Compiled with -fsanitize=address,undefined + leak detection: any double-free,
+ * use-after-free, or memory leak fails immediately. */
+int main(void) {
+    /* 1. SafeString lifecycle: create -> mutate -> move ownership -> single drop */
+    FermixStr s1 = fermix_str_new();
+    fermix_str_push_cstr(&s1, "fermix-move-only:");
+    fermix_str_push_i64(&s1, 42);
+    /* Move ownership from s1 to s2 (s1 is invalidated, never dropped) */
+    FermixStr s2 = s1;
+    s1 = (FermixStr){ .data = nullptr, .len = 0, .cap = 0 };
+    fermix_str_push_cstr(&s2, "-ok");
+    assert(strcmp(fermix_str_as_cstr(&s2), "fermix-move-only:42-ok") == 0);
+    fermix_str_free(&s2);
+
+    /* 2. VecI64 lifecycle: create -> push -> move ownership -> mutate -> single drop */
+    FermixVecI64 v1 = fermix_vec_i64_new();
+    for (int64_t i = 0; i < 64; ++i) {
+        fermix_vec_i64_push(&v1, i * 10);
+    }
+    FermixVecI64 v2 = v1;
+    v1 = (FermixVecI64){ .data = nullptr, .len = 0, .cap = 0 };
+    assert(fermix_vec_i64_len(&v2) == 64);
+    assert(fermix_vec_i64_get(&v2, 63) == 630);
+    fermix_vec_i64_set(&v2, 0, 999);
+    assert(fermix_vec_i64_get(&v2, 0) == 999);
+    fermix_vec_i64_free(&v2);
+
+    /* 3. MutexI64 lifecycle: create -> lock/update/unlock -> move handle -> single drop */
+    int64_t m1 = fmx_mutex_new(10);
+    assert(m1 > 0);
+    int64_t cur = fmx_mutex_lock_get(m1);
+    assert(cur == 10);
+    fmx_mutex_set_unlock(m1, cur + 5);
+    int64_t m2 = m1;
+    m1 = 0;
+    assert(fmx_mutex_with_add(m2, 27) == 42);
+    fmx_mutex_free(m2);
+
+    return 0;
+}
+"#;
+    fs::write(&driver_c, driver_src).expect("write asan_driver.c");
+
+    let compiler = find_c23_compiler();
+    let mut cc = Command::new(&compiler);
+    configure_compiler_env(&mut cc, &compiler);
+    cc.args(C23_STRICT_FLAGS)
+        .arg("-fsanitize=address,undefined")
+        .arg("-fno-omit-frame-pointer")
+        .arg("-I")
+        .arg(&out_dir)
+        .arg(&runtime_c)
+        .arg(&driver_c);
+    #[cfg(unix)]
+    cc.arg("-pthread");
+    cc.arg("-o").arg(&driver_bin);
+
+    let compile_out = cc
+        .output()
+        .expect("compile ASan ownership lifecycle driver");
+    assert!(
+        compile_out.status.success(),
+        "ASan lifecycle C23 compilation failed:
+stdout:
+{}
+stderr:
+{}",
+        String::from_utf8_lossy(&compile_out.stdout),
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+    assert!(
+        compile_out.stderr.is_empty(),
+        "ASan lifecycle expected zero compiler warnings, got:
+{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let run_out = Command::new(&driver_bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+        .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+        .output()
+        .expect("run ASan ownership lifecycle driver");
+    let _ = fs::remove_dir_all(&out_dir);
+    assert!(
+        run_out.status.success(),
+        "ASan ownership lifecycle driver failed ({}):
+stdout:
+{}
+stderr:
+{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
 }

@@ -4,8 +4,9 @@ module std.collections;
 //
 // `SafeString` and `VecI64` own raw buffer pointers directly (`*var i8` / `*var i64`)
 // with deterministic `impl Drop` deallocation. Holding raw pointers directly makes
-// both types automatically non-`Send` (ADR-12) and eliminates integer handle leaks
-// or double-frees.
+// both types automatically non-`Send` (ADR-12) and move-only (non-Copy), eliminating
+// double-frees and use-after-free. All `raw(FFI)` blocks are encapsulated inside this
+// trusted `std.*` module with no FFI capability leakage on public APIs.
 
 frozen struct FermixStr {
     data: *var i8,
@@ -34,7 +35,7 @@ extern "C" fn fermix_vec_i64_set(inout v: FermixVecI64, index: usize, value: i64
 extern "C" fn fermix_vec_i64_free(inout v: FermixVecI64);
 
 // =========================================================================
-// SafeString (RAII Owned UTF-8 String, Non-Send)
+// SafeString (RAII Owned UTF-8 String, Non-Send, Move-Only)
 // =========================================================================
 
 pub struct SafeString {
@@ -44,7 +45,7 @@ pub struct SafeString {
 }
 
 impl Drop for SafeString {
-    fn drop(sink self: SafeString) using(FFI) {
+    fn drop(sink self: SafeString) {
         var tmp: FermixStr = FermixStr {
             data: self.data,
             len: self.len,
@@ -56,7 +57,7 @@ impl Drop for SafeString {
     }
 }
 
-pub fn string_new() -> SafeString using(FFI) {
+pub fn string_new() -> SafeString {
     let raw_s: FermixStr = raw(FFI) { fermix_str_new() };
     return SafeString {
         data: raw_s.data,
@@ -65,7 +66,7 @@ pub fn string_new() -> SafeString using(FFI) {
     };
 }
 
-pub fn string_from_cstr(s: str) -> SafeString using(FFI) {
+pub fn string_from_cstr(s: str) -> SafeString {
     let raw_s: FermixStr = raw(FFI) { fermix_str_from_cstr(s) };
     return SafeString {
         data: raw_s.data,
@@ -74,7 +75,7 @@ pub fn string_from_cstr(s: str) -> SafeString using(FFI) {
     };
 }
 
-pub fn string_push_cstr(inout s: SafeString, suffix: str) using(FFI) {
+pub fn string_push_cstr(inout s: SafeString, suffix: str) {
     var tmp: FermixStr = FermixStr {
         data: s.data,
         len: s.len,
@@ -88,7 +89,7 @@ pub fn string_push_cstr(inout s: SafeString, suffix: str) using(FFI) {
     s.cap = tmp.cap;
 }
 
-pub fn string_push_i64(inout s: SafeString, val: i64) using(FFI) {
+pub fn string_push_i64(inout s: SafeString, val: i64) {
     var tmp: FermixStr = FermixStr {
         data: s.data,
         len: s.len,
@@ -106,7 +107,7 @@ pub fn string_len(let s: SafeString) -> usize {
     return s.len;
 }
 
-pub fn string_as_cstr(let s: SafeString) -> str using(FFI) {
+pub fn string_as_cstr(let s: SafeString) -> str {
     var tmp: FermixStr = FermixStr {
         data: s.data,
         len: s.len,
@@ -117,7 +118,7 @@ pub fn string_as_cstr(let s: SafeString) -> str using(FFI) {
 }
 
 // =========================================================================
-// VecI64 (RAII Bounds-Checked Dynamic Vector, Non-Send)
+// VecI64 (RAII Bounds-Checked Dynamic Vector, Non-Send, Move-Only)
 // =========================================================================
 
 pub struct VecI64 {
@@ -127,7 +128,7 @@ pub struct VecI64 {
 }
 
 impl Drop for VecI64 {
-    fn drop(sink self: VecI64) using(FFI) {
+    fn drop(sink self: VecI64) {
         var tmp: FermixVecI64 = FermixVecI64 {
             data: self.data,
             len: self.len,
@@ -139,7 +140,7 @@ impl Drop for VecI64 {
     }
 }
 
-pub fn vec_i64_new() -> VecI64 using(FFI) {
+pub fn vec_i64_new() -> VecI64 {
     let raw_v: FermixVecI64 = raw(FFI) { fermix_vec_i64_new() };
     return VecI64 {
         data: raw_v.data,
@@ -148,7 +149,7 @@ pub fn vec_i64_new() -> VecI64 using(FFI) {
     };
 }
 
-pub fn vec_i64_push(inout v: VecI64, value: i64) using(FFI) {
+pub fn vec_i64_push(inout v: VecI64, value: i64) {
     var tmp: FermixVecI64 = FermixVecI64 {
         data: v.data,
         len: v.len,
@@ -162,7 +163,7 @@ pub fn vec_i64_push(inout v: VecI64, value: i64) using(FFI) {
     v.cap = tmp.cap;
 }
 
-pub fn vec_i64_pop(inout v: VecI64) -> i64 using(FFI) {
+pub fn vec_i64_pop(inout v: VecI64) -> i64 {
     var tmp: FermixVecI64 = FermixVecI64 {
         data: v.data,
         len: v.len,
@@ -175,7 +176,7 @@ pub fn vec_i64_pop(inout v: VecI64) -> i64 using(FFI) {
     return val;
 }
 
-pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 using(FFI) {
+pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 {
     var tmp: FermixVecI64 = FermixVecI64 {
         data: v.data,
         len: v.len,
@@ -185,7 +186,7 @@ pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 using(FFI) {
     return val;
 }
 
-pub fn vec_i64_set(inout v: VecI64, index: usize, value: i64) using(FFI) {
+pub fn vec_i64_set(inout v: VecI64, index: usize, value: i64) {
     var tmp: FermixVecI64 = FermixVecI64 {
         data: v.data,
         len: v.len,

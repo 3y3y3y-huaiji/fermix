@@ -836,3 +836,102 @@ fn worker() -> i64 using(Spawn) {
         assert!(matches!(args[1].expr.kind, ExprKind::Block(_)));
     }
 }
+
+#[test]
+fn parse_array_literals_and_repeat_initializers() {
+    let src = r#"
+fn init_arrays() -> i64 {
+    let k: [i64; 4] = [10, 20, 30, 40];
+    let trailing: [i32; 2] = [1, 2,];
+    let empty: [u8; 0] = [];
+    var w: [i64; 64] = [0; 64];
+    let sevens: [i64; 16] = [7; 16];
+    return k[0] + w[0] + sevens[0];
+}
+"#;
+    let res = parse_named("arrays.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    let ItemKind::Fn(f) = &res.module.items[0].kind else {
+        panic!("expected fn item");
+    };
+    let body = f.body.as_ref().expect("fn body");
+    assert_eq!(body.stmts.len(), 6);
+
+    match &body.stmts[0].kind {
+        StmtKind::Let { value, .. } => match &value.kind {
+            ExprKind::ArrayLit(elems) => assert_eq!(elems.len(), 4),
+            other => panic!("expected ArrayLit(4), got {other:?}"),
+        },
+        other => panic!("expected let, got {other:?}"),
+    }
+    match &body.stmts[1].kind {
+        StmtKind::Let { value, .. } => match &value.kind {
+            ExprKind::ArrayLit(elems) => assert_eq!(elems.len(), 2),
+            other => panic!("expected ArrayLit(2) with trailing comma, got {other:?}"),
+        },
+        other => panic!("expected let, got {other:?}"),
+    }
+    match &body.stmts[2].kind {
+        StmtKind::Let { value, .. } => match &value.kind {
+            ExprKind::ArrayLit(elems) => assert!(elems.is_empty()),
+            other => panic!("expected empty ArrayLit, got {other:?}"),
+        },
+        other => panic!("expected let, got {other:?}"),
+    }
+    match &body.stmts[3].kind {
+        StmtKind::Var { value, .. } => match &value.kind {
+            ExprKind::ArrayRepeat { .. } => {}
+            other => panic!("expected ArrayRepeat, got {other:?}"),
+        },
+        other => panic!("expected var, got {other:?}"),
+    }
+    match &body.stmts[4].kind {
+        StmtKind::Let { value, .. } => match &value.kind {
+            ExprKind::ArrayRepeat { .. } => {}
+            other => panic!("expected ArrayRepeat, got {other:?}"),
+        },
+        other => panic!("expected let, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_string_path_imports_alongside_dotted_imports() {
+    let src = r#"
+module demo.imports;
+
+import "../crates/fermix-std/std/sync.fmx";
+import "../crates/fermix-std/std/collections.fmx";
+import std.io;
+
+fn main() -> i32 {
+    return 0;
+}
+"#;
+    let res = parse_named("imports_test.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.imports.len(), 3);
+    assert_eq!(
+        res.module.imports[0]
+            .file_path
+            .as_ref()
+            .map(|s| s.value.as_str()),
+        Some("../crates/fermix-std/std/sync.fmx")
+    );
+    assert_eq!(
+        res.module.imports[1]
+            .file_path
+            .as_ref()
+            .map(|s| s.value.as_str()),
+        Some("../crates/fermix-std/std/collections.fmx")
+    );
+    assert!(res.module.imports[2].file_path.is_none());
+    assert_eq!(res.module.imports[2].path.len(), 2);
+}
