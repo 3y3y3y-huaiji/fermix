@@ -1137,6 +1137,72 @@ fn int_to_hir_lit(v: i128, ty: &h::Type) -> h::Literal {
     }
 }
 
+fn int_lit_fits_type(v: i128, ty: &h::Type) -> bool {
+    match ty {
+        h::Type::I8 => (i8::MIN as i128..=i8::MAX as i128).contains(&v),
+        h::Type::I16 => (i16::MIN as i128..=i16::MAX as i128).contains(&v),
+        h::Type::I32 => (i32::MIN as i128..=i32::MAX as i128).contains(&v),
+        h::Type::I64 | h::Type::Isize => (i64::MIN as i128..=i64::MAX as i128).contains(&v),
+        h::Type::U8 => (0..=u8::MAX as i128).contains(&v),
+        h::Type::U16 => (0..=u16::MAX as i128).contains(&v),
+        h::Type::U32 => (0..=u32::MAX as i128).contains(&v),
+        h::Type::U64 | h::Type::Usize => (0..=u64::MAX as i128).contains(&v),
+        _ => false,
+    }
+}
+
+fn lower_int_lit_with_hint(v: i128, hint: Option<&h::Type>, span: HSpan) -> h::Expr {
+    if let Some(ty) = hint
+        && ty.is_int()
+    {
+        if int_lit_fits_type(v, ty) {
+            return match ty {
+                h::Type::I64 => h::Expr::Lit {
+                    lit: h::Literal::I64(v as i64),
+                    span,
+                },
+                h::Type::Usize => h::Expr::Lit {
+                    lit: h::Literal::Usize(v as usize),
+                    span,
+                },
+                h::Type::I32 => h::Expr::Lit {
+                    lit: h::Literal::I32(v as i32),
+                    span,
+                },
+                _ => h::Expr::Cast {
+                    expr: Box::new(h::Expr::Lit {
+                        lit: h::Literal::I64(v as i64),
+                        span: span.clone(),
+                    }),
+                    ty: ty.clone(),
+                    span,
+                },
+            };
+        }
+        // Out-of-range integer literal: keep a wider/mismatched type so fermix-check emits E1006.
+        if matches!(ty, h::Type::I64) {
+            return h::Expr::Cast {
+                expr: Box::new(h::Expr::Lit {
+                    lit: h::Literal::I64(v as i64),
+                    span: span.clone(),
+                }),
+                ty: h::Type::U64,
+                span,
+            };
+        }
+        return h::Expr::Lit {
+            lit: h::Literal::I64(v as i64),
+            span,
+        };
+    }
+    let hlit = if let Ok(v32) = i32::try_from(v) {
+        h::Literal::I32(v32)
+    } else {
+        h::Literal::I64(v as i64)
+    };
+    h::Expr::Lit { lit: hlit, span }
+}
+
 pub fn parse_int_lit(raw: &str) -> Option<i128> {
     let clean: String = raw.chars().filter(|&c| c != '_').collect();
     let (radix, digits) = if let Some(rest) = clean
@@ -1861,44 +1927,13 @@ impl<'a> HirCtx<'a> {
         let span = map_span(self.source, expr.span);
         let lowered = match &expr.kind {
             a::ExprKind::Literal(lit) => {
-                if let a::Literal::Int(s) = lit
-                    && let Some(
-                        ty @ (h::Type::I8
-                        | h::Type::I16
-                        | h::Type::Isize
-                        | h::Type::U8
-                        | h::Type::U16
-                        | h::Type::U32
-                        | h::Type::U64),
-                    ) = hint
-                {
+                if let a::Literal::Int(s) = lit {
                     let v = parse_int_lit(s).unwrap_or(0);
-                    return h::Expr::Cast {
-                        expr: Box::new(h::Expr::Lit {
-                            lit: h::Literal::I64(v as i64),
-                            span: span.clone(),
-                        }),
-                        ty: ty.clone(),
-                        span,
-                    };
+                    return lower_int_lit_with_hint(v, hint, span);
                 }
                 let hlit = match lit {
                     a::Literal::Bool(b) => h::Literal::Bool(*b),
-                    a::Literal::Int(s) => {
-                        let v = parse_int_lit(s).unwrap_or(0);
-                        match hint {
-                            Some(h::Type::I64) => h::Literal::I64(v as i64),
-                            Some(h::Type::Usize) => h::Literal::Usize(v as usize),
-                            Some(h::Type::I32) => h::Literal::I32(v as i32),
-                            _ => {
-                                if let Ok(v32) = i32::try_from(v) {
-                                    h::Literal::I32(v32)
-                                } else {
-                                    h::Literal::I64(v as i64)
-                                }
-                            }
-                        }
-                    }
+                    a::Literal::Int(_) => unreachable!(),
                     a::Literal::String(s) => h::Literal::Str(s.clone()),
                     a::Literal::Char(c) => h::Literal::I32(*c as i32),
                     a::Literal::Float(raw) => {
@@ -2022,6 +2057,12 @@ impl<'a> HirCtx<'a> {
                 }
             }
             a::ExprKind::Unary { op, expr: inner } => {
+                if matches!(op, a::UnaryOp::Neg)
+                    && let a::ExprKind::Literal(a::Literal::Int(s)) = &inner.kind
+                {
+                    let v = -parse_int_lit(s).unwrap_or(0);
+                    return lower_int_lit_with_hint(v, hint, span);
+                }
                 let hop = match op {
                     a::UnaryOp::Neg => h::UnOp::Neg,
                     a::UnaryOp::Not | a::UnaryOp::BitNot => h::UnOp::Not,

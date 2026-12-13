@@ -1,0 +1,81 @@
+module test_narrow_int_layout;
+
+pub struct UartFrame {
+    pub magic: u8,
+    pub flags: u8,
+    pub payload: [u8; 4],
+    pub crc: u16,
+}
+
+pub struct SensorSample {
+    pub id: u8,
+    pub status: i8,
+    pub temp_c: i16,
+    pub ticks: u32,
+    pub bias: i32,
+    pub samples: [i16; 4],
+    pub adc: [u16; 4],
+}
+
+export "C" fn uart_checksum(f: UartFrame) -> u16 {
+    let sum: i64 = (f.magic as i64)
+        + (f.flags as i64)
+        + (f.payload[0] as i64)
+        + (f.payload[1] as i64)
+        + (f.payload[2] as i64)
+        + (f.payload[3] as i64);
+    return (sum & 0xFFFF) as u16;
+}
+
+export "C" fn narrow_roundtrip(a: i8, b: i16, c: i32, d: u8, e: u16, f: u32) -> i64 {
+    return (a as i64) + (b as i64) + (c as i64) + (d as i64) + (e as i64) + (f as i64);
+}
+
+fn take_u8(x: u8) -> u16 {
+    return (x as u16) + 1;
+}
+
+fn main() -> i32 {
+    let magic: u8 = 0xAA;
+    let flags: u8 = 0x05;
+    let lo_i8: i8 = -128;
+    let hi_i8: i8 = 127;
+    let temp: i16 = -40;
+    let max_u16: u16 = 65535;
+    let wide: i64 = 0x1234;
+    var narrow_u8: u8 = wide as u8;
+    narrow_u8 = (wide + 1) as u8;
+
+    let frame: UartFrame = UartFrame.{
+        magic: magic,
+        flags: flags,
+        payload: [1, 2, 3, 4],
+        crc: 0,
+    };
+    let crc: u16 = uart_checksum(frame);
+    if crc != 185 {
+        return 1;
+    }
+
+    let sample: SensorSample = SensorSample.{
+        id: narrow_u8,
+        status: lo_i8,
+        temp_c: temp,
+        ticks: 100000,
+        bias: -50000,
+        samples: [-40, -10, 0, 85],
+        adc: [100, 200, 300, 400],
+    };
+    let rt: i64 = narrow_roundtrip(hi_i8, sample.temp_c, sample.bias, sample.id, max_u16, sample.ticks);
+    let expected: i64 = 127 - 40 - 50000 + 53 + 65535 + 100000;
+    if rt != expected {
+        return 2;
+    }
+    if take_u8(magic) != 171 {
+        return 3;
+    }
+    if (sample.samples[0] as i64) + (sample.adc[3] as i64) != 360 {
+        return 4;
+    }
+    return 0;
+}

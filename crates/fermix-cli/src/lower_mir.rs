@@ -997,6 +997,8 @@ impl<'a> FnLowerer<'a> {
             | m::MirType::Usize
             | m::MirType::Ptr
             | m::MirType::Str => 8,
+            m::MirType::I8 | m::MirType::U8 | m::MirType::Bool => 1,
+            m::MirType::I16 | m::MirType::U16 => 2,
             m::MirType::I32 | m::MirType::U32 | m::MirType::F32 => 4,
             _ => 8,
         }
@@ -2516,6 +2518,19 @@ impl<'a> FnLowerer<'a> {
                 Ok((m::Operand::Local(name), ty))
             }
             a::ExprKind::Unary { op, expr: inner } => {
+                if matches!(op, a::UnaryOp::Neg)
+                    && let a::ExprKind::Literal(a::Literal::Int(s)) = &inner.kind
+                {
+                    let v = -parse_int_lit(s).unwrap_or(0);
+                    let ty = hint.cloned().unwrap_or_else(|| {
+                        if i32::try_from(v).is_ok() {
+                            m::MirType::I32
+                        } else {
+                            m::MirType::I64
+                        }
+                    });
+                    return Ok((m::Operand::Const(int_to_mir_const(v, &ty)), ty));
+                }
                 let (inner_op, inner_ty) = self.lower_expr(inner, hint)?;
                 let mop = match op {
                     a::UnaryOp::Neg => m::UnaryOp::Neg,
