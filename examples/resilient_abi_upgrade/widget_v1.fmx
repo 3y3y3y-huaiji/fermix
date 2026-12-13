@@ -61,7 +61,7 @@ export "C" fn widget_add_score(inout w: Widget, delta: i64) -> i64 {
 }
 
 export "C" fn widget_destroy_in_place(inout w: Widget) using (FFI) {
-    let owned: Widget = w;
+    let owned: Widget = sink w;
     w = Widget.{
         id: 0,
         score: 0,
