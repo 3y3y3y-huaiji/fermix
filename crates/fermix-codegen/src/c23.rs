@@ -750,13 +750,13 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
         }
 
         // Emit any remaining items (e.g. external/unknown dependency references).
-        for idx in 0..self.module.enums.len() {
-            if !emitted_enums[idx] {
+        for (idx, emitted) in emitted_enums.iter().enumerate() {
+            if !emitted {
                 self.emit_single_enum(idx)?;
             }
         }
-        for idx in 0..self.module.frozen_structs.len() {
-            if !emitted_frozen[idx] {
+        for (idx, emitted) in emitted_frozen.iter().enumerate() {
+            if !emitted {
                 self.emit_single_frozen_struct(idx)?;
             }
         }
