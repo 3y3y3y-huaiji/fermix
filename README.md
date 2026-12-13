@@ -8,6 +8,7 @@
 **Fermix** (named after *Fermions* and the Pauli exclusion principle — mirroring its core Mutable Value Semantics guarantee that no two exclusive `inout` references may overlap) is a clean-slate systems programming language designed for both humans and AI: zero-UB defaults, `'a`-free local Mutable Value Semantics (`let` / `inout` / `sink`), deterministic automatic `Drop` + `defer` + `@must_use`, non-escaping `subscript`/`yield` borrowed projections, definition-site generic checking, explicit capabilities (`using`), register-carried errors (`! E`), dual-track `where` contracts (`requires` vs `static requires`), fuel-bounded `comptime` metaprogramming, dual-track `frozen` / `resilient` stable ABI, and bidirectional C23 & Rust FFI.
 
 - **Language Specification**: [SPEC.md](SPEC.md)
+- **Roadmap & Public TODO**: [Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **Architecture Decisions (ADR)**: [docs/DECISIONS.en.md](docs/DECISIONS.en.md) ([简体中文](docs/DECISIONS.md))
 - **Stage-0 Freeze & Zero-Rust Self-Hosting**: [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md))
 - **Contributor & Agent Guides**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)

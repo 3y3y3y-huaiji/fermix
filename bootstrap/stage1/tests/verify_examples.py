@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
-"""Standalone Stage-1 self-hosted verification harness (zero Rust required).
+"""Unified zero-Rust Stage-1 self-hosted verification harness.
 
 Usage:
     python3 bootstrap/stage1/tests/verify_examples.py --stage1 <path_to_fermix1_bin> [--cc gcc|clang]
 
-Verifies:
+Verifies (single pass, no duplicate compilation across runners):
   a) `stage1 version` exits 0.
-  b) `stage1 check` exits 0 on all clean Stage-1 modules, examples, and the E2E suite.
-  c) `stage1 check bootstrap/stage1/tests/test_checker.fmx <diag_file>` exits non-zero
-     and emits all 6 required diagnostic codes: E1010, E2006, E2007, E2004, E1008, E1002.
+  b) `stage1 check` exits 0 on Stage-1 sources, contract tests, and official examples.
+  c) Negative semantic checks:
+       - `stage1 check bootstrap/stage1/tests/test_checker.fmx <diag_file>` exits non-zero
+         and emits all 6 required diagnostic codes: E1010, E2006, E2007, E2004, E1008, E1002.
+       - `stage1 check examples/safety_fail.fmx` exits non-zero.
   d) `stage1 emit` + `cc -std=c23 -O2 -Wall -Wextra -Werror` compiles and executes (exit 0):
-       - bootstrap/stage1/stdlib_core.fmx
-       - bootstrap/stage1/tests/test_stdlib_core.fmx
-       - bootstrap/stage1/tests/stage1_e2e_suite.fmx
-       - bootstrap/stage1/tests/types_emit.fmx (linked with fermix_std.c)
-       - bootstrap/stage1/tests/lowering.fmx (linked with fermix_std.c)
-       - examples/scoped_unsafe.fmx
-       - examples/self_host_primitives.fmx (linked with fermix_std.c)
-  e) `stage1 build` builds native binaries directly via Stage-1 `build` and executes
-     them with exit 0 and verified stdout (`examples/scoped_unsafe.fmx`,
-     `bootstrap/stage1/tests/test_stack_array_struct.fmx`, and
-     `bootstrap/stage1/tests/test_stdlib_core.fmx`).
+       - All 12 executable official examples under `examples/`
+       - Stage-1 contract tests (`stdlib_core.fmx`, `test_stdlib_core.fmx`,
+         `stage1_e2e_suite.fmx`, `test_bitwise_pack_and_result.fmx`,
+         `test_exhaustive_match_and_catch.fmx`)
+       - Multi-file diamond import (`bootstrap/stage1/tests/multi_file/main_app.fmx`)
+  e) Library export mode:
+       - `stage1 emit --lib examples/resilient_export.fmx <tmp>/resilient` produces
+         non-empty `.h` + `.c` and compiles cleanly with `-c`.
+  f) `stage1 build` builds native binaries directly via Stage-1 `build` and verifies
+     stdout (`examples/scoped_unsafe.fmx`, `bootstrap/stage1/tests/test_stack_array_struct.fmx`,
+     and `bootstrap/stage1/tests/test_stdlib_core.fmx`).
 """
 
 from __future__ import annotations
@@ -31,21 +33,29 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+
+
+@dataclass(frozen=True)
+class EmitTarget:
+    rel_path: str
+    link_std: bool = False
+    link_math: bool = False
+
 
 CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/fermix1.fmx",
-    "bootstrap/stage1/tests/types_emit.fmx",
-    "bootstrap/stage1/tests/checker.fmx",
-    "bootstrap/stage1/tests/lowering.fmx",
     "bootstrap/stage1/stdlib_core.fmx",
-    "examples/hello.fmx",
-    "examples/scoped_unsafe.fmx",
-    "examples/self_host_primitives.fmx",
     "bootstrap/stage1/tests/stage1_e2e_suite.fmx",
     "bootstrap/stage1/tests/test_stack_array_struct.fmx",
     "bootstrap/stage1/tests/test_stdlib_core.fmx",
+    "bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx",
+    "bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx",
+    "examples/hello.fmx",
+    "examples/scoped_unsafe.fmx",
+    "examples/self_host_primitives.fmx",
 )
 
 EXPECTED_DIAG_CODES: tuple[str, ...] = (
@@ -57,14 +67,39 @@ EXPECTED_DIAG_CODES: tuple[str, ...] = (
     "E1002",
 )
 
-EMIT_TARGETS: tuple[tuple[str, bool], ...] = (
-    ("bootstrap/stage1/stdlib_core.fmx", False),
-    ("bootstrap/stage1/tests/test_stdlib_core.fmx", False),
-    ("bootstrap/stage1/tests/stage1_e2e_suite.fmx", False),
-    ("bootstrap/stage1/tests/types_emit.fmx", True),
-    ("bootstrap/stage1/tests/lowering.fmx", True),
-    ("examples/scoped_unsafe.fmx", False),
-    ("examples/self_host_primitives.fmx", True),
+EMIT_TARGETS: tuple[EmitTarget, ...] = (
+    # Official runnable examples
+    EmitTarget("examples/hello.fmx"),
+    EmitTarget("examples/scoped_unsafe.fmx"),
+    EmitTarget("examples/self_host_primitives.fmx", link_std=True),
+    EmitTarget("examples/restrict_loop.fmx"),
+    EmitTarget("examples/static_contracts.fmx"),
+    EmitTarget("examples/c_ffi_math.fmx", link_math=True),
+    EmitTarget("examples/subscript_yield.fmx"),
+    EmitTarget("examples/enum_match.fmx"),
+    EmitTarget("examples/error_handling.fmx"),
+    EmitTarget("examples/drop_raii.fmx"),
+    EmitTarget("examples/generic_bounds.fmx"),
+    EmitTarget("examples/interface_dispatch.fmx"),
+    # Stage-1 contract tests & multi-file import
+    EmitTarget("bootstrap/stage1/stdlib_core.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_stdlib_core.fmx"),
+    EmitTarget("bootstrap/stage1/tests/stage1_e2e_suite.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
+    EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
+)
+
+LIBRARY_EXAMPLE_REL: str = "examples/resilient_export.fmx"
+NEGATIVE_CHECKER_REL: str = "bootstrap/stage1/tests/test_checker.fmx"
+NEGATIVE_SAFETY_REL: str = "examples/safety_fail.fmx"
+
+C23_FLAGS: tuple[str, ...] = (
+    "-std=c23",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
 )
 
 
@@ -96,15 +131,14 @@ def run_cmd(
 ) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         list(cmd),
+        check=False,
         cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
     )
     if expect_success and proc.returncode != 0:
-        details = [
-            f"Command failed with exit code {proc.returncode}: {' '.join(cmd)}",
-        ]
+        details = [f"Command failed with exit code {proc.returncode}: {' '.join(cmd)}"]
         if proc.stdout.strip():
             details.append(f"stdout:\n{proc.stdout.strip()}")
         if proc.stderr.strip():
@@ -127,13 +161,13 @@ def verify_clean_checks(stage1: Path, root: Path, env: dict[str, str]) -> None:
         print(f"[PASS] stage1 check {rel_path}")
 
 
-def verify_negative_checker(
+def verify_negative_checks(
     stage1: Path,
     root: Path,
     work: Path,
     env: dict[str, str],
 ) -> None:
-    neg_fixture = root / "bootstrap" / "stage1" / "tests" / "test_checker.fmx"
+    neg_fixture = root / NEGATIVE_CHECKER_REL
     if not neg_fixture.is_file():
         raise RuntimeError(f"Missing negative checker fixture: {neg_fixture}")
     diag_file = work / "test_checker_diag.txt"
@@ -145,7 +179,7 @@ def verify_negative_checker(
     )
     if proc.returncode == 0:
         raise RuntimeError(
-            "Stage-1 checker unexpectedly exited 0 on negative fixture test_checker.fmx"
+            f"Stage-1 checker unexpectedly exited 0 on negative fixture {NEGATIVE_CHECKER_REL}"
         )
     if not diag_file.is_file():
         raise RuntimeError(f"Stage-1 checker did not create diagnostic file: {diag_file}")
@@ -156,9 +190,24 @@ def verify_negative_checker(
             f"Stage-1 checker diagnostics missing codes {missing}.\nOutput:\n{diag_text}"
         )
     print(
-        "[PASS] stage1 check test_checker.fmx "
+        f"[PASS] stage1 check {NEGATIVE_CHECKER_REL} "
         f"(exit {proc.returncode}, all {len(EXPECTED_DIAG_CODES)} codes present)"
     )
+
+    safety_src = root / NEGATIVE_SAFETY_REL
+    if not safety_src.is_file():
+        raise RuntimeError(f"Missing negative safety example: {safety_src}")
+    s_proc = run_cmd(
+        [str(stage1), "check", str(safety_src)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if s_proc.returncode == 0:
+        raise RuntimeError(
+            f"stage1 check unexpectedly exited 0 on negative safety fixture: {NEGATIVE_SAFETY_REL}"
+        )
+    print(f"[PASS] negative safety check (exit {s_proc.returncode}): {NEGATIVE_SAFETY_REL}")
 
 
 def verify_emit_compile_run(
@@ -174,11 +223,11 @@ def verify_emit_compile_run(
     if not std_c.is_file():
         raise RuntimeError(f"Missing Fermix runtime C source: {std_c}")
 
-    for idx, (rel_path, link_std) in enumerate(EMIT_TARGETS):
-        src = root / rel_path
+    for idx, spec in enumerate(EMIT_TARGETS):
+        src = root / spec.rel_path
         if not src.is_file():
             raise RuntimeError(f"Missing emit target: {src}")
-        stem = f"{idx}_{src.stem}"
+        stem = f"t{idx:02d}_{src.stem}"
         out_c = work / f"{stem}.c"
         out_bin = work / f"{stem}{exe_suffix}"
 
@@ -188,26 +237,65 @@ def verify_emit_compile_run(
             env=env,
             expect_success=True,
         )
-        if not out_c.is_file():
-            raise RuntimeError(f"stage1 emit did not produce C output: {out_c}")
+        if not out_c.is_file() or out_c.stat().st_size == 0:
+            raise RuntimeError(f"stage1 emit did not produce non-empty C output: {out_c}")
 
-        cc_cmd: list[str] = [
-            cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(out_c),
-        ]
-        if link_std:
+        cc_cmd: list[str] = [cc, *C23_FLAGS, str(out_c)]
+        if spec.link_std:
             cc_cmd.extend([str(std_c), f"-I{std_dir}"])
         cc_cmd.extend(["-o", str(out_bin)])
+        if spec.link_math:
+            cc_cmd.append("-lm")
 
         run_cmd(cc_cmd, cwd=root, env=env, expect_success=True)
         run_cmd([str(out_bin)], cwd=root, env=env, expect_success=True)
-        tag = " + fermix_std.c" if link_std else ""
-        print(f"[PASS] stage1 emit + cc -std=c23{tag} + run: {rel_path}")
+
+        extras: list[str] = []
+        if spec.link_std:
+            extras.append("fermix_std.c")
+        if spec.link_math:
+            extras.append("-lm")
+        tag = f" (+ {', '.join(extras)})" if extras else ""
+        print(f"[PASS] stage1 emit + cc -std=c23{tag} + run: {spec.rel_path}")
+
+
+def verify_library_export(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+) -> None:
+    src = root / LIBRARY_EXAMPLE_REL
+    if not src.is_file():
+        raise RuntimeError(f"Missing library export example: {src}")
+
+    out_prefix = work / "resilient"
+    out_h = work / "resilient.h"
+    out_c = work / "resilient.c"
+    out_obj = work / "resilient.o"
+
+    run_cmd(
+        [str(stage1), "emit", "--lib", str(src), str(out_prefix)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    if not out_h.is_file() or out_h.stat().st_size == 0:
+        raise RuntimeError(f"stage1 emit --lib did not produce non-empty header: {out_h}")
+    if not out_c.is_file() or out_c.stat().st_size == 0:
+        raise RuntimeError(f"stage1 emit --lib did not produce non-empty C source: {out_c}")
+
+    run_cmd(
+        [cc, *C23_FLAGS, "-c", str(out_c), "-o", str(out_obj)],
+        cwd=work,
+        env=env,
+        expect_success=True,
+    )
+    if not out_obj.is_file() or out_obj.stat().st_size == 0:
+        raise RuntimeError(f"C compiler did not produce object file: {out_obj}")
+
+    print(f"[PASS] library export (--lib + -c): {LIBRARY_EXAMPLE_REL}")
 
 
 def verify_stage1_build(
@@ -217,80 +305,57 @@ def verify_stage1_build(
     env: dict[str, str],
     exe_suffix: str,
 ) -> None:
-    src = root / "examples" / "scoped_unsafe.fmx"
-    if not src.is_file():
-        raise RuntimeError(f"Missing build target: {src}")
-    out_bin = work / f"scoped_unsafe_built{exe_suffix}"
+    build_checks: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+        ("examples/scoped_unsafe.fmx", "scoped_unsafe_built", ()),
+        (
+            "bootstrap/stage1/tests/test_stack_array_struct.fmx",
+            "test_stack_array_struct_built",
+            (
+                "stack_bst_count = 9",
+                "stack_bst_min = 20",
+                "stack_bst_max = 80",
+                "stack_bst_sum = 450",
+            ),
+        ),
+        (
+            "bootstrap/stage1/tests/test_stdlib_core.fmx",
+            "test_stdlib_core_built",
+            (
+                "strview_hash = 3214735720",
+                "ringbuf_wrap_mut = 7777",
+                "intvec_sum = 140",
+                "intmap_probe_val = 4444",
+            ),
+        ),
+    )
 
-    run_cmd(
-        [str(stage1), "build", str(src), "-o", str(out_bin)],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    if not out_bin.is_file():
-        raise RuntimeError(f"stage1 build did not produce binary: {out_bin}")
-    run_cmd([str(out_bin)], cwd=root, env=env, expect_success=True)
-    print("[PASS] stage1 build + run: examples/scoped_unsafe.fmx")
-
-    bst_src = root / "bootstrap" / "stage1" / "tests" / "test_stack_array_struct.fmx"
-    if not bst_src.is_file():
-        raise RuntimeError(f"Missing build target: {bst_src}")
-    bst_bin = work / f"test_stack_array_struct_built{exe_suffix}"
-    run_cmd(
-        [str(stage1), "build", str(bst_src), "-o", str(bst_bin)],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    if not bst_bin.is_file():
-        raise RuntimeError(f"stage1 build did not produce binary: {bst_bin}")
-    bst_proc = run_cmd([str(bst_bin)], cwd=root, env=env, expect_success=True)
-    expected_lines = (
-        "stack_bst_count = 9",
-        "stack_bst_min = 20",
-        "stack_bst_max = 80",
-        "stack_bst_sum = 450",
-    )
-    for expected_line in expected_lines:
-        if expected_line not in bst_proc.stdout:
-            raise RuntimeError(
-                f"Unexpected output from test_stack_array_struct: {bst_proc.stdout!r} "
-                f"(missing {expected_line!r})"
-            )
-    print("[PASS] stage1 build + run + output: bootstrap/stage1/tests/test_stack_array_struct.fmx")
-
-    stdlib_src = root / "bootstrap" / "stage1" / "tests" / "test_stdlib_core.fmx"
-    if not stdlib_src.is_file():
-        raise RuntimeError(f"Missing build target: {stdlib_src}")
-    stdlib_bin = work / f"test_stdlib_core_built{exe_suffix}"
-    run_cmd(
-        [str(stage1), "build", str(stdlib_src), "-o", str(stdlib_bin)],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    if not stdlib_bin.is_file():
-        raise RuntimeError(f"stage1 build did not produce binary: {stdlib_bin}")
-    stdlib_proc = run_cmd([str(stdlib_bin)], cwd=root, env=env, expect_success=True)
-    stdlib_expected_lines = (
-        "strview_hash = 3214735720",
-        "ringbuf_wrap_mut = 7777",
-        "intvec_sum = 140",
-        "intmap_probe_val = 4444",
-    )
-    for expected_line in stdlib_expected_lines:
-        if expected_line not in stdlib_proc.stdout:
-            raise RuntimeError(
-                f"Unexpected output from test_stdlib_core: {stdlib_proc.stdout!r} "
-                f"(missing {expected_line!r})"
-            )
-    print("[PASS] stage1 build + run + output: bootstrap/stage1/tests/test_stdlib_core.fmx")
+    for rel_path, bin_stem, expected_lines in build_checks:
+        src = root / rel_path
+        if not src.is_file():
+            raise RuntimeError(f"Missing build target: {src}")
+        out_bin = work / f"{bin_stem}{exe_suffix}"
+        run_cmd(
+            [str(stage1), "build", str(src), "-o", str(out_bin)],
+            cwd=root,
+            env=env,
+            expect_success=True,
+        )
+        if not out_bin.is_file():
+            raise RuntimeError(f"stage1 build did not produce binary: {out_bin}")
+        proc = run_cmd([str(out_bin)], cwd=root, env=env, expect_success=True)
+        for expected_line in expected_lines:
+            if expected_line not in proc.stdout:
+                raise RuntimeError(
+                    f"Unexpected output from {rel_path}: {proc.stdout!r} "
+                    f"(missing {expected_line!r})"
+                )
+        label = "build + run + output" if expected_lines else "build + run"
+        print(f"[PASS] stage1 {label}: {rel_path}")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run the Stage-1 self-hosted Fermix verification suite (zero Rust)."
+        description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
     )
     parser.add_argument(
         "--stage1",
@@ -324,13 +389,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             work = Path(tmp)
             verify_version(stage1, root, env)
             verify_clean_checks(stage1, root, env)
-            verify_negative_checker(stage1, root, work, env)
+            verify_negative_checks(stage1, root, work, env)
             verify_emit_compile_run(stage1, cc, root, work, env, exe_suffix)
+            verify_library_export(stage1, cc, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
-        print("STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
+        print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
         return 0
-    except Exception as exc:
+    except (OSError, RuntimeError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 

@@ -10,6 +10,7 @@ Thanks for helping build Fermix. This repository follows an independent single-m
 - **SPEC as SSOT**: Any change to language syntax, diagnostic codes, or ABI guarantees must update [SPEC.md](SPEC.md) and unit tests in the same pull request.
 - **ADR before architectural shifts**: Major semantic, pipeline, or backend decisions must be recorded in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DECISIONS.en.md](docs/DECISIONS.en.md) first.
 - **Wheel-driven compiler stress testing**: Validate the compiler by building real-world pure-Fermix infrastructure (crypto primitives, codecs, protocol parsers, resilient ABI gateways) under dual C23 (ASan+UBSan) and `#![forbid(unsafe_code)]` Rust hosts. Never silently work around compiler bugs discovered along the way—capture a minimal reproducer and fix or track them directly.
+- **Contract-scoped test organization**: Organize tests by module, function, or language contract boundary rather than creating files or appending tail regression cases per patch, PR, or ADR. When changing behavior without expanding the public API or language surface, update or consolidate existing capability tests in place. Name test files and cases for the contract behavior they verify—never for patch/ADR/Issue narratives—keep cross-module scenario tests concise, and wire every test suite into CI (no orphan scripts).
 - **Toolchain-neutral & zero external dependencies**: Keep `crates/*` free of external Cargo dependencies and never hardcode host compiler paths.
 
 ## Typical Workflow

@@ -120,3 +120,12 @@ jobs:
           python3 scripts/verify-bootstrap.py --from-seed
           python3 scripts/verify-quality.py
           python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py
+
+      - name: Run real-world wheel stress tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python3 examples/fmx_sha256/verify_sha256.py
+          python3 examples/fmx_lz4/verify_lz4.py
+          python3 examples/fmx_resp/verify_resp.py
+          python3 examples/fmx_http1/verify_http1.py
+          python3 examples/fmx_varint_ring/verify_varint_ring.py
