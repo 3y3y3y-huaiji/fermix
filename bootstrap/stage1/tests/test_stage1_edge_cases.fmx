@@ -1,0 +1,66 @@
+module test_stage1_edge_cases;
+
+// Stage-1 edge-case test fixture (ADR-11 syntax):
+//   1. Exhaustive `match` over an `enum` inside a non-void function with no
+//      trailing fallback `return` statement (verifies `-Werror=return-type` safety).
+//   2. Fallible function `-> i64 ! i32` handled via `catch e => -(e as i64)`.
+
+enum Mode {
+    Fast,
+    Balanced,
+    Safe,
+}
+
+fn mode_weight(m: Mode) -> i64 {
+    match m {
+        Mode.Fast => {
+            return 10;
+        },
+        Mode.Balanced => {
+            return 25;
+        },
+        Mode.Safe => {
+            return 50;
+        },
+    }
+}
+
+fn checked_divide(lhs: i64, rhs: i64) -> i64 ! i32 {
+    if rhs == 0 {
+        fail 7;
+    }
+    if lhs < 0 {
+        fail 13;
+    }
+    return lhs / rhs;
+}
+
+fn main() -> i32 {
+    let m_fast: Mode = Mode.Fast;
+    let m_balanced: Mode = Mode.Balanced;
+    let m_safe: Mode = Mode.Safe;
+
+    let w_fast: i64 = mode_weight(m_fast);
+    let w_balanced: i64 = mode_weight(m_balanced);
+    let w_safe: i64 = mode_weight(m_safe);
+    if w_fast != 10 || w_balanced != 25 || w_safe != 50 {
+        return 1;
+    }
+
+    let ok_val: i64 = checked_divide(84, 2) catch e => -(e as i64);
+    if ok_val != 42 {
+        return 2;
+    }
+
+    let div_zero: i64 = checked_divide(84, 0) catch e => -(e as i64);
+    if div_zero != -7 {
+        return 3;
+    }
+
+    let neg_lhs: i64 = checked_divide(-10, 2) catch e => -(e as i64);
+    if neg_lhs != -13 {
+        return 4;
+    }
+
+    return 0;
+}

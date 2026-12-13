@@ -1,0 +1,42 @@
+{
+  "name": "fermix",
+  "displayName": "Fermix Language Support",
+  "description": "Minimal zero-dependency syntax highlighting and language configuration for the Fermix (.fmx) programming language.",
+  "version": "0.1.0",
+  "publisher": "fermix-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "fermix",
+    "fmx",
+    "systems",
+    "syntax"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "fermix",
+        "aliases": [
+          "Fermix",
+          "fermix"
+        ],
+        "extensions": [
+          ".fmx"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "fermix",
+        "scopeName": "source.fermix",
+        "path": "./syntaxes/fermix.tmLanguage.json"
+      }
+    ]
+  }
+}

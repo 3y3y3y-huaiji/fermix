@@ -16,8 +16,8 @@ module checker;
 //   - E1002: duplicate `inout` aliasing of the same variable in a single call
 // ============================================================================
 
-import src.runtime;
-import src.lexer;
+import "../src/runtime.fmx";
+import "../src/lexer.fmx";
 
 // ---- Diagnostic helpers ----
 fn line_of_offset(src: i64, byte_off: i64) -> i64 using (FFI) {

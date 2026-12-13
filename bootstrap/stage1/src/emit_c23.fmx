@@ -223,7 +223,7 @@ fn emit_match_stmt(
         }
     }
 
-    if is_return && !has_default {
+    if !has_default {
         emit_indent(out, sw_depth + 1);
         fmx_str_push_cstr(out, "default: abort();\n");
     }

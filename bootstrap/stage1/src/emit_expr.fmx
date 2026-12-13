@@ -769,19 +769,40 @@ fn emit_unary_ctx(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, lo
     return emit_primary_ctx(toks, src, out, pos, ctx, fc, locals_head, cur_top);
 }
 
+fn emit_cast_ctx(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, locals_head: i64, cur_top: i64) -> i64 using (FFI) {
+    var lhs_buf: i64 = fmx_str_new();
+    var p: i64 = emit_unary_ctx(toks, src, lhs_buf, pos, ctx, fc, locals_head, cur_top);
+    while tok_is_kw(toks, src, p, "as") {
+        let ty_buf: i64 = fmx_str_new();
+        p = emit_c_type_subst(toks, src, ty_buf, p + 1, fc);
+        let wrapped: i64 = fmx_str_new();
+        fmx_str_push_cstr(wrapped, "((");
+        fmx_str_push_handle(wrapped, ty_buf);
+        fmx_str_push_cstr(wrapped, ")(");
+        fmx_str_push_handle(wrapped, lhs_buf);
+        fmx_str_push_cstr(wrapped, "))");
+        fmx_str_free(ty_buf);
+        fmx_str_free(lhs_buf);
+        lhs_buf = wrapped;
+    }
+    fmx_str_push_handle(out, lhs_buf);
+    fmx_str_free(lhs_buf);
+    return p;
+}
+
 fn emit_mul_ctx(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, locals_head: i64, cur_top: i64) -> i64 using (FFI) {
-    var p: i64 = emit_unary_ctx(toks, src, out, pos, ctx, fc, locals_head, cur_top);
+    var p: i64 = emit_cast_ctx(toks, src, out, pos, ctx, fc, locals_head, cur_top);
     while true {
         let k: i64 = tok_kind(toks, p);
         if k == TOK_STAR {
             fmx_str_push_cstr(out, " * ");
-            p = emit_unary_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+            p = emit_cast_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
         } else if k == TOK_SLASH {
             fmx_str_push_cstr(out, " / ");
-            p = emit_unary_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+            p = emit_cast_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
         } else if k == TOK_PERCENT {
             fmx_str_push_cstr(out, " % ");
-            p = emit_unary_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+            p = emit_cast_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
         } else {
             break;
         }

@@ -8,16 +8,16 @@ Modes:
     3. System C23 compiler compiles `stage2.c` + `libfermix_std.a` -> `stage2`
     4. Stage-2 (`stage2`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`
     5. Assert SHA-256(`stage2.c`) == SHA-256(`stage3.c`) (byte-for-byte fixed point).
-    6. Compile and execute all Stage-1 feature modules (`types_emit.fmx`, `lowering.fmx`,
-       `checker.fmx`) using `stage2`.
+    6. Compile and execute all Stage-1 feature modules (`bootstrap/stage1/tests/types_emit.fmx`,
+       `bootstrap/stage1/tests/lowering.fmx`, `bootstrap/stage1/tests/checker.fmx`) using `stage2`.
 
   --from-seed:
     1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` directly with the C23 compiler
        (zero Rust required) -> `stage1_seed`.
     2. `stage1_seed` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`.
     3. Assert SHA-256(`bootstrap/seed/fermix1.c`) == SHA-256(`stage2.c`).
-    4. Compile and execute all Stage-1 feature modules (`types_emit.fmx`, `lowering.fmx`,
-       `checker.fmx`) using `stage1_seed`.
+    4. Compile and execute all Stage-1 feature modules (`bootstrap/stage1/tests/types_emit.fmx`,
+       `bootstrap/stage1/tests/lowering.fmx`, `bootstrap/stage1/tests/checker.fmx`) using `stage1_seed`.
 """
 
 from __future__ import annotations
@@ -58,13 +58,14 @@ def find_fermix_bin(root: Path) -> Path:
 
 def verify_stage1_modules(root: Path, compiler: Path, cc: str, exe: str, work: Path) -> None:
     stage1_dir = root / "bootstrap" / "stage1"
+    stage1_tests_dir = stage1_dir / "tests"
     std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
     std_inc = root / "crates" / "fermix-std" / "runtime"
     modules = ["types_emit", "lowering", "checker"]
     bins: dict[str, Path] = {}
 
     for mod in modules:
-        src = stage1_dir / f"{mod}.fmx"
+        src = stage1_tests_dir / f"{mod}.fmx"
         out_c = work / f"{mod}.c"
         out_bin = work / f"{mod}{exe}"
         subprocess.run([str(compiler), str(src), str(out_c)], cwd=root, check=True)
@@ -90,9 +91,14 @@ def verify_stage1_modules(root: Path, compiler: Path, cc: str, exe: str, work: P
     subprocess.run([str(bins["types_emit"])], cwd=root, check=True)
     subprocess.run([str(bins["lowering"])], cwd=root, check=True)
 
-    for clean_src in ["fermix1.fmx", "types_emit.fmx", "lowering.fmx", "checker.fmx"]:
-        diag = work / f"diag_{clean_src}.txt"
-        subprocess.run([str(bins["checker"]), str(stage1_dir / clean_src), str(diag)], cwd=root, check=True)
+    for clean_src in [
+        stage1_dir / "fermix1.fmx",
+        stage1_tests_dir / "types_emit.fmx",
+        stage1_tests_dir / "lowering.fmx",
+        stage1_tests_dir / "checker.fmx",
+    ]:
+        diag = work / f"diag_{clean_src.name}.txt"
+        subprocess.run([str(bins["checker"]), str(clean_src), str(diag)], cwd=root, check=True)
 
     neg_fixture = stage1_dir / "tests" / "test_checker.fmx"
     neg_diag = work / "diag_test_checker.txt"

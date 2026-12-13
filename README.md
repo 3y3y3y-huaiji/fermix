@@ -25,37 +25,56 @@
 - `crates/fermix-std` — Minimal standard library (`Vec`, `Str`, `HashMap`, generational `Arena` + `compact()`, `UninitBuf`, `IO`/`OS`) with cross-platform C23 static runtime builder.
 - `crates/fermix-pkg` — `fermix.toml` manifest parser, multi-file `import` resolver, idempotent `fmt`, and JSON-RPC LSP core.
 - `crates/fermix-cli` — Unified `fermix` CLI (`check`, `build`, `run`, `test`, `fmt`, `import-c`, `export-h`, `bindgen-rust`, `lsp`).
-- `bootstrap/` — Stage-1 self-hosting prototype (lexer, parser, bytecode compiler, and stack VM written in pure Fermix).
-- `examples/` — Runnable `.fmx` examples (`enum_match`, `error_handling`, `interface_dispatch`, `drop_raii`, `subscript_yield`, `static_contracts`, `generic_bounds`, `resilient_export`, `c_ffi_math`).
+- `bootstrap/` — Self-hosting Stage-1 compiler (`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,src/,tests/}`) and auditable plain-text ISO C23 seed (`bootstrap/seed/fermix1.c`).
+- `examples/` — Runnable `.fmx` examples (`enum_match`, `error_handling`, `interface_dispatch`, `drop_raii`, `subscript_yield`, `static_contracts`, `generic_bounds`, `resilient_export`, `c_ffi_math`) plus the cross-version resilient ABI hot-upgrade showcase (`examples/resilient_abi_upgrade/`).
+- `editors/vscode-fermix/` — Minimal VS Code `.fmx` syntax highlighting extension.
+- `install.sh` — Zero-Rust POSIX installer building `fermix1` directly from the ISO C23 seed.
 
 ## Self-Hosting & Zero-Rust Bootstrap
 
-Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`crates/`) is frozen in maintenance-only mode and all new compiler work proceeds in pure Fermix under `bootstrap/stage1/`. You can verify the entire self-hosting fixed-point chain with **zero Rust installed** (only a C23 compiler and Python 3):
+Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`crates/`) is frozen in maintenance-only mode and all new compiler work proceeds in pure Fermix under `bootstrap/stage1/`. You can install `fermix1` or verify the entire self-hosting fixed-point chain with **zero Rust installed** (only a C23 compiler):
 
 ```bash
-# One-command zero-Rust bootstrap & fixed-point verification
+# Zero-Rust one-line install (remote)
+curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+
+# Or install directly from a local checkout
+sh install.sh --from-local
+
+# One-command zero-Rust bootstrap & fixed-point verification (requires Python 3)
 python3 scripts/verify-bootstrap.py --from-seed
 ```
 
-### Stage-1 CLI Usage (`emit` / `check` / `build`)
+### Stage-1 CLI Usage (`fermix1 build|run|test|check|export-h|bindgen-rust|cache`)
 
 ```bash
-# Bootstrap the Stage-1 compiler binary from the plain-text C23 seed
-gcc -std=c23 -O2 -Wall -Wextra -Werror \
-  -Icrates/fermix-std/runtime \
-  bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix1
+# Build and run with the ADR-08 content-addressed build cache
+fermix1 build examples/enum_match.fmx -o /tmp/enum_match
+fermix1 run examples/enum_match.fmx
+fermix1 test bootstrap/stage1/tests/test_stdlib_core.fmx
+fermix1 check bootstrap/stage1/fermix1.fmx
 
-# emit: compile a Fermix source file to ISO C23
-./fermix1 bootstrap/stage1/checker.fmx /tmp/checker.c
+# Export C23 headers and zero-unsafe Rust bindings
+fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
+fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
 
-# build: link emitted C23 with the Fermix C23 runtime into a native binary
-gcc -std=c23 -O2 -Wall -Wextra -Werror \
-  -Icrates/fermix-std/runtime \
-  /tmp/checker.c crates/fermix-std/runtime/fermix_std.c -o /tmp/checker
-
-# check: run the self-hosted Stage-1 semantic checker on a .fmx file
-/tmp/checker bootstrap/stage1/fermix1.fmx /tmp/fermix1.diag.txt
+# Emit raw ISO C23 (executable or library) and manage the ADR-08 build cache
+fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export.c
+fermix1 cache status   # also: cache gc | cache clean
+fermix1 version
 ```
+
+### Resilient ABI Hot-Upgrade Showcase (Zero-`unsafe` Rust Caller)
+
+Verify cross-version `resilient` `.so` hot-upgrading — swapping an updated Fermix shared library underneath an unchanged, zero-`unsafe` Rust caller binary without recompiling the caller:
+
+```bash
+python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py
+```
+
+### Editor Support (VS Code)
+
+A minimal `.fmx` syntax highlighting extension is available in `editors/vscode-fermix/`. Copy or symlink it into `~/.vscode/extensions/` (or open it in VS Code Extension Development Host) for immediate `.fmx` syntax highlighting.
 
 See [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md)) for the formal freeze policy, seed refresh steps, and Stage-1 architecture summary.
 

@@ -119,3 +119,4 @@ jobs:
           python3 scripts/verify-bootstrap.py
           python3 scripts/verify-bootstrap.py --from-seed
           python3 scripts/verify-quality.py
+          python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py

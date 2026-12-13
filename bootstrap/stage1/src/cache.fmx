@@ -1,0 +1,231 @@
+module cache;
+
+import runtime;
+import lexer;
+
+// ============================================================================
+// ADR-08 Content-Addressed Build Cache (Pure Fermix, Zero Extra C Symbols)
+// ============================================================================
+
+const CACHE_MOD32: i64 = 4294967296;
+
+fn cache_hex_digit(n: i64) -> i64 {
+    if n < 10 {
+        return 48 + n;
+    }
+    return 87 + n;
+}
+
+fn cache_push_hex32(out: i64, val: i64) using (FFI) {
+    var v: i64 = val % CACHE_MOD32;
+    if v < 0 {
+        v = v + CACHE_MOD32;
+    }
+    var div: i64 = 268435456;
+    var i: i64 = 0;
+    while i < 8 {
+        let nib: i64 = (v / div) % 16;
+        fmx_str_push_byte(out, cache_hex_digit(nib));
+        div = div / 16;
+        i += 1;
+    }
+}
+
+// Compute a deterministic 256-bit (64 lowercase hex char) content hash over
+// emitted C23 source + CC compiler path + build flags using pure 64-bit
+// overflow-free modular arithmetic (8 x 32-bit cross-mixed lanes).
+fn cache_hash_content(c_src: i64, cc: str, flags: str) -> i64 using (FFI) {
+    let meta: i64 = fmx_str_new();
+    fmx_str_push_cstr(meta, "fermix-stage1-v1\n");
+    fmx_str_push_cstr(meta, cc);
+    fmx_str_push_byte(meta, 10);
+    fmx_str_push_cstr(meta, flags);
+    fmx_str_push_byte(meta, 10);
+
+    // SHA-256 initial hash constants (decimal, all < 2^32)
+    var h0: i64 = 1779033703;
+    var h1: i64 = 3144134277;
+    var h2: i64 = 1013904242;
+    var h3: i64 = 2773480762;
+    var h4: i64 = 1359893119;
+    var h5: i64 = 2600822924;
+    var h6: i64 = 528734635;
+    var h7: i64 = 1541459225;
+
+    let meta_len: i64 = fmx_str_len(meta);
+    let body_len: i64 = fmx_str_len(c_src);
+    var total_len: i64 = meta_len + body_len;
+
+    var pass: i64 = 0;
+    while pass < 2 {
+        var buf: i64 = meta;
+        var blen: i64 = meta_len;
+        if pass == 1 {
+            buf = c_src;
+            blen = body_len;
+        }
+        var idx: i64 = 0;
+        while idx < blen {
+            let b: i64 = fmx_str_byte_at(buf, idx);
+            h0 = ((h0 + b + 1) * 16777619 + h7) % CACHE_MOD32;
+            h1 = ((h1 + b + 3) * 33554467 + h0) % CACHE_MOD32;
+            h2 = ((h2 + b + 5) * 67108879 + h1) % CACHE_MOD32;
+            h3 = ((h3 + b + 7) * 134217757 + h2) % CACHE_MOD32;
+            h4 = ((h4 + b + 11) * 268435459 + h3) % CACHE_MOD32;
+            h5 = ((h5 + b + 13) * 536870923 + h4) % CACHE_MOD32;
+            h6 = ((h6 + b + 17) * 1073741827 + h5) % CACHE_MOD32;
+            h7 = ((h7 + b + 19) * 1000000007 + h6) % CACHE_MOD32;
+            idx += 1;
+        }
+        pass += 1;
+    }
+
+    // Mix total length and run 8 full-state avalanche rounds
+    let len_lo: i64 = total_len % CACHE_MOD32;
+    let len_hi: i64 = (total_len / CACHE_MOD32) % CACHE_MOD32;
+    h0 = (h0 + len_lo) % CACHE_MOD32;
+    h1 = (h1 + len_hi) % CACHE_MOD32;
+
+    var r: i64 = 0;
+    while r < 8 {
+        let s0: i64 = ((h0 % 65536) * 65536 + (h0 / 65536)) % CACHE_MOD32;
+        let s4: i64 = ((h4 % 65536) * 65536 + (h4 / 65536)) % CACHE_MOD32;
+        h0 = ((h0 + s4 + r + 1) * 16777619 + h7) % CACHE_MOD32;
+        h1 = ((h1 + s0 + r + 2) * 33554467 + h0) % CACHE_MOD32;
+        h2 = ((h2 + h0 + r + 3) * 67108879 + h1) % CACHE_MOD32;
+        h3 = ((h3 + h1 + r + 4) * 134217757 + h2) % CACHE_MOD32;
+        h4 = ((h4 + h2 + r + 5) * 268435459 + h3) % CACHE_MOD32;
+        h5 = ((h5 + h3 + r + 6) * 536870923 + h4) % CACHE_MOD32;
+        h6 = ((h6 + h4 + r + 7) * 1073741827 + h5) % CACHE_MOD32;
+        h7 = ((h7 + h5 + r + 8) * 1000000007 + h6) % CACHE_MOD32;
+        r += 1;
+    }
+
+    fmx_str_free(meta);
+
+    let hex: i64 = fmx_str_new();
+    cache_push_hex32(hex, h0);
+    cache_push_hex32(hex, h1);
+    cache_push_hex32(hex, h2);
+    cache_push_hex32(hex, h3);
+    cache_push_hex32(hex, h4);
+    cache_push_hex32(hex, h5);
+    cache_push_hex32(hex, h6);
+    cache_push_hex32(hex, h7);
+    return hex;
+}
+
+// Resolve cache directory:
+//   1. $FERMIX_CACHE_DIR (if non-empty)
+//   2. $HOME/.cache/fermix/stage1 (if $HOME is non-empty)
+//   3. /tmp/fermix_stage1_cache
+fn cache_resolve_dir() -> i64 using (FFI) {
+    let env_dir: str = fermix_os_getenv("FERMIX_CACHE_DIR");
+    if !cstr_eq(env_dir, "") {
+        return fmx_str_from_cstr(env_dir);
+    }
+    let home_dir: str = fermix_os_getenv("HOME");
+    let out: i64 = fmx_str_new();
+    if !cstr_eq(home_dir, "") {
+        fmx_str_push_cstr(out, home_dir);
+        fmx_str_push_cstr(out, "/.cache/fermix/stage1");
+        return out;
+    }
+    fmx_str_push_cstr(out, "/tmp/fermix_stage1_cache");
+    return out;
+}
+
+fn cache_entry_bin_path(cache_dir: i64, hex_h: i64) -> i64 using (FFI) {
+    let p: i64 = fmx_str_new();
+    fmx_str_push_handle(p, cache_dir);
+    fmx_str_push_cstr(p, "/");
+    fmx_str_push_handle(p, hex_h);
+    fmx_str_push_cstr(p, ".bin");
+    return p;
+}
+
+fn cache_entry_exists(bin_path: i64) -> bool using (FFI) {
+    let cmd: i64 = fmx_str_new();
+    fmx_str_push_cstr(cmd, "test -f '");
+    fmx_str_push_handle(cmd, bin_path);
+    fmx_str_push_cstr(cmd, "'");
+    let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+    fmx_str_free(cmd);
+    return rc == 0;
+}
+
+fn cache_copy_hit(cache_bin: i64, out_bin: str) -> i32 using (FFI) {
+    let cmd: i64 = fmx_str_new();
+    fmx_str_push_cstr(cmd, "cp '");
+    fmx_str_push_handle(cmd, cache_bin);
+    fmx_str_push_cstr(cmd, "' '");
+    fmx_str_push_cstr(cmd, out_bin);
+    fmx_str_push_cstr(cmd, "' && chmod +x '");
+    fmx_str_push_cstr(cmd, out_bin);
+    fmx_str_push_cstr(cmd, "'");
+    let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+    fmx_str_free(cmd);
+    return rc;
+}
+
+fn cache_store_entry(cache_dir: i64, cache_bin: i64, out_bin: str) -> i32 using (FFI) {
+    let cmd: i64 = fmx_str_new();
+    fmx_str_push_cstr(cmd, "mkdir -p '");
+    fmx_str_push_handle(cmd, cache_dir);
+    fmx_str_push_cstr(cmd, "' && cp '");
+    fmx_str_push_cstr(cmd, out_bin);
+    fmx_str_push_cstr(cmd, "' '");
+    fmx_str_push_handle(cmd, cache_bin);
+    fmx_str_push_cstr(cmd, "' && chmod +x '");
+    fmx_str_push_handle(cmd, cache_bin);
+    fmx_str_push_cstr(cmd, "'");
+    let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+    fmx_str_free(cmd);
+    return rc;
+}
+
+// `fermix1 cache <status|gc|clean>`
+fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
+    var sub: str = "status";
+    if argc >= 3 {
+        sub = fermix_os_argv(2);
+    }
+
+    let cache_dir: i64 = cache_resolve_dir();
+
+    if cstr_eq(sub, "status") {
+        let cmd: i64 = fmx_str_new();
+        fmx_str_push_cstr(cmd, "d='");
+        fmx_str_push_handle(cmd, cache_dir);
+        fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix1 cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix1 cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
+        let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+        fmx_str_free(cmd);
+        fmx_str_free(cache_dir);
+        return rc;
+    }
+
+    if cstr_eq(sub, "gc") {
+        let cmd: i64 = fmx_str_new();
+        fmx_str_push_cstr(cmd, "d='");
+        fmx_str_push_handle(cmd, cache_dir);
+        fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix1 cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix1 cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
+        let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+        fmx_str_free(cmd);
+        fmx_str_free(cache_dir);
+        return rc;
+    }
+
+    if cstr_eq(sub, "clean") {
+        let cmd: i64 = fmx_str_new();
+        fmx_str_push_cstr(cmd, "d='");
+        fmx_str_push_handle(cmd, cache_dir);
+        fmx_str_push_cstr(cmd, "'; rm -rf \"$d\" && printf 'fermix1 cache clean: cleared %s\\n' \"$d\"");
+        let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+        fmx_str_free(cmd);
+        fmx_str_free(cache_dir);
+        return rc;
+    }
+
+    fmx_str_free(cache_dir);
+    return 2;
+}

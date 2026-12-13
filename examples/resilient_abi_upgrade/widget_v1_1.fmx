@@ -1,0 +1,86 @@
+module widget_v1_1;
+
+// Fermix Resilient ABI v1.1 Library — Drop-in ABI-Evolved Upgrade
+// Compiled with Stage-1: `fermix1 emit --lib widget_v1_1.fmx <out_prefix>`
+//
+// Layout v1.1: 4 x i64 = 32 bytes (+16 bytes vs v1.0), 8-byte alignment.
+// Adds two new fields (`weight`, `flags`) and preserves the exact same
+// exported C ABI symbols so un-recompiled hosts upgrade in place.
+
+const WIDGET_ABI_V1_1: u32 = 101; // major = 1, minor = 1
+const DEFAULT_WEIGHT: i64 = 100;
+const FLAG_ACTIVE: i64 = 1;
+
+extern "C" fn fmx_widget_record_drop() using (FFI);
+extern "C" fn fmx_widget_read_drops() -> i64 using (FFI);
+
+pub resilient struct Widget {
+    pub id: i64,
+    pub score: i64,
+    pub weight: i64,
+    pub flags: i64,
+}
+
+impl Drop for Widget {
+    fn drop(sink self: Widget) using (FFI) {
+        let checksum: i64 = self.id + self.weight + self.flags;
+        if checksum >= 0 || checksum < 0 {
+            raw(FFI) {
+                fmx_widget_record_drop();
+            }
+        }
+    }
+}
+
+export "C" fn widget_abi_version() -> u32 {
+    return WIDGET_ABI_V1_1;
+}
+
+export "C" fn widget_size() -> u64 {
+    return sizeof(Widget);
+}
+
+export "C" fn widget_align() -> u64 {
+    return alignof(Widget);
+}
+
+export "C" fn widget_init_into(inout w: Widget, id: i64, score: i64) {
+    w = Widget {
+        id: id,
+        score: score,
+        weight: DEFAULT_WEIGHT,
+        flags: FLAG_ACTIVE,
+    };
+}
+
+export "C" fn widget_get_id(inout w: Widget) -> i64 {
+    return w.id;
+}
+
+export "C" fn widget_get_score(inout w: Widget) -> i64 {
+    return w.score;
+}
+
+export "C" fn widget_add_score(inout w: Widget, delta: i64) -> i64 {
+    w.score = w.score + delta;
+    w.flags = w.flags + 1;
+    return w.score;
+}
+
+export "C" fn widget_destroy_in_place(inout w: Widget) using (FFI) {
+    let owned: Widget = w;
+    w = Widget {
+        id: 0,
+        score: 0,
+        weight: 0,
+        flags: 0,
+    };
+}
+
+export "C" fn widget_drop_count() -> i64 using (FFI) {
+    var count: i64 = 0;
+    raw(FFI) {
+        count = fmx_widget_read_drops();
+    }
+    return count;
+}

@@ -1,0 +1,77 @@
+module widget_v1;
+
+// Fermix Resilient ABI v1.0 Library
+// Compiled with Stage-1: `fermix1 emit --lib widget_v1.fmx <out_prefix>`
+//
+// Layout v1.0: 2 x i64 = 16 bytes, 8-byte alignment.
+// Hosts NEVER hardcode sizeof(Widget) or field offsets — they query
+// `widget_size()` and `widget_align()` at runtime and pass opaque pointers.
+
+const WIDGET_ABI_V1_0: u32 = 100; // major = 1, minor = 0
+
+extern "C" fn fmx_widget_record_drop() using (FFI);
+extern "C" fn fmx_widget_read_drops() -> i64 using (FFI);
+
+pub resilient struct Widget {
+    pub id: i64,
+    pub score: i64,
+}
+
+impl Drop for Widget {
+    fn drop(sink self: Widget) using (FFI) {
+        let consumed_id: i64 = self.id;
+        if consumed_id >= 0 || consumed_id < 0 {
+            raw(FFI) {
+                fmx_widget_record_drop();
+            }
+        }
+    }
+}
+
+export "C" fn widget_abi_version() -> u32 {
+    return WIDGET_ABI_V1_0;
+}
+
+export "C" fn widget_size() -> u64 {
+    return sizeof(Widget);
+}
+
+export "C" fn widget_align() -> u64 {
+    return alignof(Widget);
+}
+
+export "C" fn widget_init_into(inout w: Widget, id: i64, score: i64) {
+    w = Widget {
+        id: id,
+        score: score,
+    };
+}
+
+export "C" fn widget_get_id(inout w: Widget) -> i64 {
+    return w.id;
+}
+
+export "C" fn widget_get_score(inout w: Widget) -> i64 {
+    return w.score;
+}
+
+export "C" fn widget_add_score(inout w: Widget, delta: i64) -> i64 {
+    w.score = w.score + delta;
+    return w.score;
+}
+
+export "C" fn widget_destroy_in_place(inout w: Widget) using (FFI) {
+    let owned: Widget = w;
+    w = Widget {
+        id: 0,
+        score: 0,
+    };
+}
+
+export "C" fn widget_drop_count() -> i64 using (FFI) {
+    var count: i64 = 0;
+    raw(FFI) {
+        count = fmx_widget_read_drops();
+    }
+    return count;
+}

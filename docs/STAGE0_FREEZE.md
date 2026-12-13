@@ -11,19 +11,31 @@
 In accordance with [ADR-10](DECISIONS.en.md#adr-10), the Rust Stage-0 compiler workspace under `crates/` is formally **frozen in maintenance-only mode**.
 
 - **Frozen Scope (`crates/`)**: All 11 Rust crates in `crates/` now serve strictly as a read-only reference implementation and historical baseline. Only **security fixes**, **CI/toolchain compatibility fixes**, and **critical bug fixes** in the shared C23 runtime (`crates/fermix-std/runtime/fermix_std.c`) are permitted.
-- **Active Development (`bootstrap/stage1/`)**: All new language features, semantic checks, lowering passes, optimizations, and compiler architecture work happen directly in pure Fermix under `bootstrap/stage1/` (including the modularized compiler sources under `bootstrap/stage1/src/` and the pure-Fermix, zero-C-runtime standard library `bootstrap/stage1/stdlib_core.fmx`).
+- **Active Development (`bootstrap/stage1/`)**: All new language features, semantic checks, lowering passes, optimizations, and compiler architecture work happen directly in pure Fermix under `bootstrap/stage1/`. Following directory consolidation, `bootstrap/stage1/` keeps a clean top-level layout containing only `fermix1.fmx` (orchestrator), `stdlib_core.fmx` (pure-Fermix, zero-C-runtime standard library), `src/` (modular compiler sources), and `tests/` (standalone verification modules and test fixtures, including `tests/{types_emit,lowering,checker}.fmx`).
 - **Non-Negotiable Invariants**:
   - Zero external Rust crate dependencies remain enforced across `crates/*` ([ADR-05](DECISIONS.en.md#adr-05)).
   - Opaque precompiled binary bootstrap blobs (such as `.wasm` or native binaries) remain strictly forbidden; the repository ships only the auditable plain-text ISO C23 seed `bootstrap/seed/fermix1.c` ([ADR-10](DECISIONS.en.md#adr-10)).
   - Rust Stage-0 (`crates/`) will not be deleted while it continues to serve as a cross-check reference against `SPEC.md`.
 
-## 2. Zero-Rust Bootstrap Recipe
+## 2. Zero-Rust Bootstrap Recipe & Standalone Stage-1 CLI
 
-Building and verifying the self-hosted Fermix Stage-1 compiler requires **zero Rust toolchain** — only a host ISO C23 compiler (`gcc`, `clang`, or `CC`) and Python 3 for the automated verification scripts.
+Building, installing, and verifying the self-hosted Fermix Stage-1 compiler requires **zero Rust toolchain** — only a host ISO C23 compiler (`gcc`, `clang`, or `CC`) and Python 3 for the automated verification scripts.
+
+### Zero-Rust One-Line Install
+
+Install `fermix1` directly from the auditable ISO C23 seed without Rust:
+
+```bash
+# Remote zero-Rust install
+curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+
+# Or install from a local repository checkout
+sh install.sh --from-local
+```
 
 ### Direct C23 Seed Compilation
 
-Compile the checked-in plain-text C23 seed directly with the Fermix C23 runtime:
+Alternatively, compile the checked-in plain-text C23 seed directly with the Fermix C23 runtime:
 
 ```bash
 gcc -std=c23 -O2 -Wall -Wextra -Werror \
@@ -32,6 +44,23 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
   crates/fermix-std/runtime/fermix_std.c \
   -o fermix1
 ```
+
+### Standalone Stage-1 CLI Parity
+
+`fermix1` provides complete standalone CLI parity without invoking Rust Stage-0:
+
+| Subcommand | Description |
+| --- | --- |
+| `fermix1 build <file.fmx> [-o <out>]` | Compiles and links a native executable backed by the [ADR-08](DECISIONS.en.md#adr-08) content-addressed build cache. |
+| `fermix1 run <file.fmx> [-- args...]` | Builds (via the ADR-08 cache) and executes a Fermix program directly. |
+| `fermix1 test <file.fmx\|dir>` | Discovers, compiles, and runs Fermix test targets. |
+| `fermix1 check <file.fmx>` | Runs Stage-1 static and semantic verification without emitting a binary. |
+| `fermix1 export-h <file.fmx> [-o <out.h>]` | Exports C23/C++23 FFI headers for `frozen` and `resilient` declarations. |
+| `fermix1 bindgen-rust <file.fmx> [-o <out.rs>]` | Generates zero-`unsafe` caller-side Rust bindings for Fermix libraries. |
+| `fermix1 emit <file.fmx> [out.c]` | Emits strict ISO C23 source code for an executable target. |
+| `fermix1 emit --lib <file.fmx> [out.c]` | Emits strict ISO C23 source code for a shared/static library target (no `main` wrapper). |
+| `fermix1 cache status\|gc\|clean` | Inspects, LRU-garbage-collects, or clears the [ADR-08](DECISIONS.en.md#adr-08) global content-addressed build cache. |
+| `fermix1 version` | Prints the Stage-1 compiler version and build metadata. |
 
 ### Automated One-Command Verification
 
@@ -45,7 +74,7 @@ This single command:
 1. Compiles `bootstrap/seed/fermix1.c` + `crates/fermix-std/runtime/fermix_std.c` into `stage1_seed` with `-std=c23 -O2 -Wall -Wextra -Werror`.
 2. Runs `stage1_seed` on the thin orchestrator `bootstrap/stage1/fermix1.fmx` (which imports the cohesive compiler modules under `bootstrap/stage1/src/`) to emit `stage2.c`.
 3. Asserts **byte-for-byte SHA-256 parity** between `bootstrap/seed/fermix1.c` and `stage2.c`.
-4. Self-compiles and executes all Stage-1 feature modules (`types_emit.fmx`, `lowering.fmx`, and `checker.fmx` — sharing the modularized lexer without duplicating lexer implementations), verifies both clean self-checks and expected negative diagnostics (`E1010`, `E2006`, `E2007`, `E2004`, `E1008`, `E1002`) on `bootstrap/stage1/tests/test_checker.fmx`, and exercises the zero-C-runtime standard library `bootstrap/stage1/stdlib_core.fmx` via `bootstrap/stage1/tests/test_stdlib_core.fmx`.
+4. Self-compiles and executes all consolidated Stage-1 verification modules under `bootstrap/stage1/tests/` (`bootstrap/stage1/tests/{types_emit,lowering,checker}.fmx` — sharing the modularized lexer under `bootstrap/stage1/src/` without duplicating lexer implementations), verifies both clean self-checks and expected negative diagnostics (`E1010`, `E2006`, `E2007`, `E2004`, `E1008`, `E1002`) on `bootstrap/stage1/tests/test_checker.fmx`, and exercises the zero-C-runtime standard library `bootstrap/stage1/stdlib_core.fmx` via `bootstrap/stage1/tests/test_stdlib_core.fmx`.
 
 ### Quantitative Quality Gate (Wired into CI)
 
@@ -98,18 +127,21 @@ python3 scripts/verify-governance.py
 
 If `stage2.c` and `stage3.c` differ on the first pass (for example, when introducing a new emission format), iterate once more (`stage3` -> `stage4.c`) until `sha256sum` reaches an exact byte-for-byte fixed point before copying into `bootstrap/seed/fermix1.c`.
 
-## 4. Self-Hosted Stage-1 Architecture Summary
+## 4. Self-Hosted Stage-1 Architecture & Ecosystem Summary
 
-Stage-1 is written in pure Fermix on top of a compact, flat integer-handle HIR and arena representation (`fmx_ast_*` node pools and `fmx_str_*` string buffers provided by `crates/fermix-std/runtime/fermix_std.c`):
+Stage-1 is written in pure Fermix on top of a compact, flat integer-handle HIR and arena representation (`fmx_ast_*` node pools and `fmx_str_*` string buffers provided by `crates/fermix-std/runtime/fermix_std.c`), with a consolidated `bootstrap/stage1/` directory containing only `fermix1.fmx`, `stdlib_core.fmx`, `src/`, and `tests/`:
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
 | **Flat Integer-Handle HIR** | `fmx_ast_*` / `fmx_str_*` | Unified flat arena (`tag`, `a`, `b`, `c` integer slots) decoupling lexing/parsing from semantic analysis, lowering, and C23 emission without pointer graphs or `'a` lifetimes. |
-| **Thin Stage-1 Orchestrator** | `bootstrap/stage1/fermix1.fmx` | Thin pure-Fermix entry point that imports and orchestrates cohesive compiler modules under `bootstrap/stage1/src/`, compiling itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c`. |
-| **Modular Compiler Sources** | `bootstrap/stage1/src/` | Cohesive pure-Fermix compiler modules (shared lexer, parser/HIR helpers, and two-pass ISO C23 emitter) imported by `fermix1.fmx` and reused across Stage-1 subsystems, eliminating duplicated lexers in `types_emit.fmx`, `lowering.fmx`, and `checker.fmx`. |
-| **Aggregate & `inout` Emitter** | `bootstrap/stage1/types_emit.fmx` | Cursor-threaded zero-warning ISO C23 emission for `struct`, `enum`, `match`, and exclusive `inout` value projections (reusing the shared lexer under `bootstrap/stage1/src/`). |
-| **Semantic Checker** | `bootstrap/stage1/checker.fmx` | Pure-Fermix static analyzer (reusing the shared lexer under `bootstrap/stage1/src/`) enforcing loop control (`E1010`), capability-scoped `raw(Cap)` ([ADR-09](DECISIONS.en.md#adr-09) / [ADR-11](DECISIONS.en.md#adr-11), `E2006`/`E2007`), `using(FFI)` propagation (`E2004`), immutable `let` protection (`E1008`), and exclusive `inout` non-aliasing (`E1002`). |
-| **Lowering Subsystems** | `bootstrap/stage1/lowering.fmx` | Lowers `defer` & deterministic LIFO `Drop` scopes, scoped `raw(Mem\|Asm\|FFI)` blocks, dual-track `where requires` / `static requires` contracts (constant folding, `E3004`/`E3007`, runtime `fermix_trap`), and `emit_generic_fn_instance` monomorphization (reusing the shared lexer under `bootstrap/stage1/src/`). |
+| **Thin Stage-1 Orchestrator** | `bootstrap/stage1/fermix1.fmx` | Thin pure-Fermix entry point implementing the full standalone CLI (`build`, `run`, `test`, `check`, `export-h`, `bindgen-rust`, `emit`, `emit --lib`, `cache status\|gc\|clean`, `version`) and compiling itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c`. |
+| **Modular Compiler Sources** | `bootstrap/stage1/src/` | Cohesive pure-Fermix compiler modules (shared lexer, parser/HIR helpers, two-pass ISO C23 emitter, ADR-08 build cache, and CLI drivers) imported by `fermix1.fmx` and reused across Stage-1 subsystems. |
+| **Aggregate & `inout` Emitter Tests** | `bootstrap/stage1/tests/types_emit.fmx` | Standalone verification module for cursor-threaded zero-warning ISO C23 emission of `struct`, `enum`, `match`, and exclusive `inout` value projections (reusing the shared lexer under `bootstrap/stage1/src/`). |
+| **Semantic Checker Tests** | `bootstrap/stage1/tests/checker.fmx` | Standalone pure-Fermix static analyzer verification module (reusing the shared lexer under `bootstrap/stage1/src/`) enforcing loop control (`E1010`), capability-scoped `raw(Cap)` ([ADR-09](DECISIONS.en.md#adr-09) / [ADR-11](DECISIONS.en.md#adr-11), `E2006`/`E2007`), `using(FFI)` propagation (`E2004`), immutable `let` protection (`E1008`), and exclusive `inout` non-aliasing (`E1002`). |
+| **Lowering Subsystems Tests** | `bootstrap/stage1/tests/lowering.fmx` | Standalone verification module for `defer` & deterministic LIFO `Drop` scopes, scoped `raw(Mem\|Asm\|FFI)` blocks, dual-track `where requires` / `static requires` contracts (constant folding, `E3004`/`E3007`, runtime `fermix_trap`), and `emit_generic_fn_instance` monomorphization. |
 | **Zero-C-Runtime Core Stdlib** | `bootstrap/stage1/stdlib_core.fmx` | Pure-Fermix, zero-C-runtime standard library providing `StrView`, `RingBuf` (with `subscript`/`yield inout`), `IntVec`, and open-addressed `IntMap`, with E2E coverage in `bootstrap/stage1/tests/test_stdlib_core.fmx`. |
 | **Zero-Rust C23 Seed** | `bootstrap/seed/fermix1.c` | Deterministically generated, human-auditable ISO C23 source seed enabling zero-Rust bootstrap verification with any standard C23 compiler. |
+| **Zero-Rust Installer** | `install.sh` | POSIX shell installer building `fermix1` directly from the ISO C23 seed (remote or `--from-local`) without requiring a Rust toolchain. |
+| **Resilient ABI Hot-Upgrade Showcase** | `examples/resilient_abi_upgrade/` | End-to-end cross-version `.so` hot-upgrade demonstration pairing Stage-1 `resilient` Value Witness Tables (`emit --lib`, `bindgen-rust`) with a zero-`unsafe` Rust caller binary swapped across library versions without recompiling the caller. |
+| **VS Code Syntax Extension** | `editors/vscode-fermix/` | Minimal TextMate grammar and language configuration extension providing `.fmx` syntax highlighting and editor integration in VS Code. |
 | **Quantitative Quality Gate** | `scripts/verify-quality.py` | CI-wired verification gate enforcing ASan + UBSan runtime checks (examples, tests, and kernel), stripped binary size ceilings (`hello <= 24 KiB`, `fermix1 <= 200 KiB`), and strict `-std=c23 -O2 -Wall -Wextra -Werror` C23 cleanliness. |
