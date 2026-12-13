@@ -1427,5 +1427,17 @@ fn emit_enum_type(
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
+    if !has_result_field {
+        let _ = writeln!(out, "impl core::fmt::Debug for {raw_name} {{");
+        let _ = writeln!(
+            out,
+            "    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{"
+        );
+        let _ = writeln!(out, "        core::fmt::Debug::fmt(&self.into_enum(), f)");
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out);
+    }
+
     Ok(())
 }

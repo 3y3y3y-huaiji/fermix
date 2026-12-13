@@ -2688,6 +2688,7 @@ impl<'a> Checker<'a> {
             } => {
                 let idx_res = self.check_expr(index, ctx);
                 let val_res = self.check_expr(value, ctx);
+                self.consume_if_move_only(value, &val_res.ty, span, ctx);
 
                 if !idx_res.ty.is_int() {
                     self.diagnostics.push(Diagnostic::error(
@@ -2804,6 +2805,7 @@ impl<'a> Checker<'a> {
                 span,
             } => {
                 let val_res = self.check_expr(value, ctx);
+                self.consume_if_move_only(value, &val_res.ty, span, ctx);
                 let Some(info) = ctx.vars.get(&target.root).cloned() else {
                     self.diagnostics.push(Diagnostic::error(
                         DiagnosticCode::E1005UndefinedSymbol,
@@ -3663,9 +3665,9 @@ impl<'a> Checker<'a> {
                         (true, false) => else_res,
                         (false, true) => then_res,
                         (false, false) => {
-                            if !expr_compatible_with_type(&then_res.ty, &else_res)
-                                && !expr_compatible_with_type(&else_res.ty, &then_res)
-                            {
+                            let then_compat = expr_compatible_with_type(&then_res.ty, &else_res);
+                            let else_compat = expr_compatible_with_type(&else_res.ty, &then_res);
+                            if !then_compat && !else_compat {
                                 self.diagnostics.push(Diagnostic::error(
                                     DiagnosticCode::E1006TypeMismatch,
                                     span.clone(),
@@ -3676,13 +3678,21 @@ impl<'a> Checker<'a> {
                                     "Both branches of an `if` expression must evaluate to compatible types.",
                                 ));
                             }
-                            if then_res.ty.is_int() {
-                                ExprResult::with_interval(
-                                    then_res.ty,
-                                    then_res.interval.join(else_res.interval),
-                                )
+                            let both_int = then_res.ty.is_int() && else_res.ty.is_int();
+                            let result_ty = if then_compat || !else_compat {
+                                then_res.ty
                             } else {
-                                ExprResult::new(then_res.ty)
+                                else_res.ty
+                            };
+                            if result_ty.is_int() {
+                                let joined = if both_int {
+                                    then_res.interval.join(else_res.interval)
+                                } else {
+                                    then_res.interval
+                                };
+                                ExprResult::with_interval(result_ty, joined)
+                            } else {
+                                ExprResult::new(result_ty)
                             }
                         }
                     }
@@ -6006,7 +6016,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Marks the source binding as moved when `expr` is a place of a move-only type.
+    /// Marks the source binding as moved when `expr` yields a place of a move-only type.
     fn consume_if_move_only(
         &mut self,
         expr: &Expr,
@@ -6017,27 +6027,93 @@ impl<'a> Checker<'a> {
         if !self.is_move_only_type(ty) {
             return;
         }
-        if let Expr::Place(place) = expr
-            && let Some(info) = ctx.vars.get_mut(&place.root)
-        {
-            if info.is_inout_param {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        DiagnosticCode::E1004InoutEscape,
-                        move_span.clone(),
-                        format!(
-                            "cannot move out of `inout` parameter `{}` of move-only type `{ty}`",
-                            place.root
-                        ),
-                        "`inout` parameters are borrowed from the caller and cannot be moved out.",
-                    )
-                    .with_suggestion("pass by `inout` or `let`, or change the parameter to `sink`"),
-                );
+        let mut shadowed = BTreeSet::new();
+        self.consume_if_move_only_inner(expr, ty, move_span, ctx, &mut shadowed);
+    }
+
+    fn consume_if_move_only_inner(
+        &mut self,
+        expr: &Expr,
+        ty: &Type,
+        move_span: &Span,
+        ctx: &mut FnContext<'a>,
+        shadowed: &mut BTreeSet<String>,
+    ) {
+        match expr {
+            Expr::Place(place) => {
+                if shadowed.contains(&place.root) {
+                    return;
+                }
+                if let Some(info) = ctx.vars.get_mut(&place.root) {
+                    if info.is_inout_param {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                DiagnosticCode::E1004InoutEscape,
+                                move_span.clone(),
+                                format!(
+                                    "cannot move out of `inout` parameter `{}` of move-only type `{ty}`",
+                                    place.root
+                                ),
+                                "`inout` parameters are borrowed from the caller and cannot be moved out.",
+                            )
+                            .with_suggestion(
+                                "pass by `inout` or `let`, or change the parameter to `sink`",
+                            ),
+                        );
+                    }
+                    if matches!(info.ownership, OwnershipState::Initialized) {
+                        info.ownership = OwnershipState::Moved {
+                            moved_at: move_span.clone(),
+                        };
+                    }
+                    info.unhandled_err = None;
+                }
             }
-            info.ownership = OwnershipState::Moved {
-                moved_at: move_span.clone(),
-            };
-            info.unhandled_err = None;
+            Expr::Block {
+                stmts,
+                tail: Some(tail_expr),
+                ..
+            } => {
+                let mut added = Vec::new();
+                for stmt in stmts {
+                    if let Stmt::Let { name, .. } = stmt
+                        && shadowed.insert(name.clone())
+                    {
+                        added.push(name.clone());
+                    }
+                }
+                self.consume_if_move_only_inner(tail_expr, ty, move_span, ctx, shadowed);
+                for name in added {
+                    shadowed.remove(&name);
+                }
+            }
+            Expr::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.consume_if_move_only_inner(then_branch, ty, move_span, ctx, shadowed);
+                if let Some(else_expr) = else_branch {
+                    self.consume_if_move_only_inner(else_expr, ty, move_span, ctx, shadowed);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    let mut added = Vec::new();
+                    if let MatchPattern::Variant { bindings, .. } = &arm.pattern {
+                        for b in bindings {
+                            if shadowed.insert(b.clone()) {
+                                added.push(b.clone());
+                            }
+                        }
+                    }
+                    self.consume_if_move_only_inner(&arm.body, ty, move_span, ctx, shadowed);
+                    for b in added {
+                        shadowed.remove(&b);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

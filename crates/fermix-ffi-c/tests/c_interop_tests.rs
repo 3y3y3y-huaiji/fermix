@@ -740,6 +740,7 @@ fn test_5_composite_slice_and_result_abi_static_asserts_compile() {
 
     let exported = export_c_header(&config, &[], &fns).expect("export composite header");
     assert!(exported.header_source.contains("fermix_slice_u8_t"));
+    assert!(exported.header_source.contains("const uint8_t* ptr;"));
     assert!(exported.header_source.contains("fermix_result_u64_i32_t"));
 
     let dir = make_temp_dir("test5");
@@ -749,9 +750,10 @@ fn test_5_composite_slice_and_result_abi_static_asserts_compile() {
     let check_c = r#"
 #include "composite.h"
 int main(void) {
-    fermix_slice_u8_t s = { .ptr = nullptr, .len = 0 };
+    const uint8_t data[] = { 1U, 2U, 3U };
+    fermix_slice_u8_t s = { .ptr = data, .len = sizeof(data) };
     fermix_result_u64_i32_t r = { .tag = 0, .payload = { .ok = 12345U } };
-    return (s.len == 0 && r.tag == 0 && r.payload.ok == 12345U) ? 0 : 1;
+    return (s.ptr[2] == 3U && s.len == 3 && r.tag == 0 && r.payload.ok == 12345U) ? 0 : 1;
 }
 "#;
     let check_c_path = dir.join("check_composite.c");

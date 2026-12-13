@@ -8717,3 +8717,618 @@ fn primitive_as_casts_and_interval_widening() {
         fail_rep.diagnostics
     );
 }
+
+#[test]
+fn field_and_index_assign_move_only_consumes_source_with_e1002() {
+    use fermix_check::{ExtendedModule, ImplDef, V02ModuleMeta, check_extended_module_v02};
+
+    let note_struct = StructDef {
+        name: "Note".into(),
+        is_resilient: false,
+        fields: vec![FieldDef {
+            name: "id".into(),
+            ty: Type::I64,
+            span: sp(2, 5),
+        }],
+        span: sp(1, 1),
+    };
+    let record_struct = StructDef {
+        name: "Record".into(),
+        is_resilient: false,
+        fields: vec![FieldDef {
+            name: "field".into(),
+            ty: Type::Struct("Note".into()),
+            span: sp(6, 5),
+        }],
+        span: sp(5, 1),
+    };
+    let drop_impl = ImplDef {
+        interface_name: "Drop".into(),
+        target_type: "Note".into(),
+        methods: vec![FnDef {
+            name: "drop".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Sink,
+                ty: Type::Struct("Note".into()),
+                span: sp(10, 13),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![]),
+            span: sp(10, 5),
+        }],
+        span: sp(9, 1),
+    };
+    let helper_fns = vec![
+        FnDef {
+            name: "note_new".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Struct("Note".into()),
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(12, 1),
+        },
+        FnDef {
+            name: "note_use".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "n".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("Note".into()),
+                span: sp(13, 13),
+            }],
+            ret_ty: Type::I64,
+            using: vec![],
+            where_clauses: vec![],
+            body: None,
+            span: sp(13, 1),
+        },
+    ];
+
+    let run_fn = |fn_name: &str, params: Vec<Param>, body: Vec<Stmt>| {
+        let mut fns = helper_fns.clone();
+        fns.push(FnDef {
+            name: fn_name.into(),
+            abi: FnAbi::Fermix,
+            params,
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(body),
+            span: sp(20, 1),
+        });
+        let ext = ExtendedModule {
+            module: Module {
+                name: fn_name.into(),
+                structs: vec![note_struct.clone(), record_struct.clone()],
+                functions: fns,
+            },
+            enums: vec![],
+            interfaces: vec![],
+            impls: vec![drop_impl.clone()],
+        };
+        check_extended_module_v02(&ext, &V02ModuleMeta::default())
+    };
+
+    let mk_note_call = |line: usize| Expr::Call {
+        callee: "note_new".into(),
+        args: vec![],
+        span: sp(line, 16),
+    };
+    let mk_record_init = |line: usize| Expr::StructInit {
+        struct_name: "Record".into(),
+        fields: vec![("field".into(), mk_note_call(line))],
+        span: sp(line, 14),
+    };
+    let mk_use_note = |name: &str, line: usize| Stmt::Expr {
+        expr: Expr::Call {
+            callee: "note_use".into(),
+            args: vec![Arg {
+                mode: ArgMode::Let,
+                expr: var(name, line, 14),
+                span: sp(line, 14),
+            }],
+            span: sp(line, 5),
+        },
+        span: sp(line, 5),
+    };
+
+    // 1. `r.field = note;` followed by reusing `note` -> E1002
+    let field_uam = run_fn(
+        "field_assign_uam",
+        vec![],
+        vec![
+            Stmt::Let {
+                name: "r".into(),
+                mutable: true,
+                ty: Some(Type::Struct("Record".into())),
+                value: mk_record_init(21),
+                span: sp(21, 5),
+            },
+            Stmt::Let {
+                name: "note".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Note".into())),
+                value: mk_note_call(22),
+                span: sp(22, 5),
+            },
+            Stmt::Assign {
+                place: Place::field("r", "field", sp(23, 5)),
+                value: var("note", 23, 15),
+                span: sp(23, 5),
+            },
+            mk_use_note("note", 24),
+        ],
+    );
+    assert!(
+        field_uam.has_error(DiagnosticCode::E1002UseAfterMove),
+        "`r.field = note;` followed by reusing `note` must fail with E1002, got: {:?}",
+        field_uam.diagnostics
+    );
+
+    // 2. `r.field = note;` without reusing `note` -> passes, and only `r` is dropped
+    let field_ok = run_fn(
+        "field_assign_ok",
+        vec![],
+        vec![
+            Stmt::Let {
+                name: "r".into(),
+                mutable: true,
+                ty: Some(Type::Struct("Record".into())),
+                value: mk_record_init(21),
+                span: sp(21, 5),
+            },
+            Stmt::Let {
+                name: "note".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Note".into())),
+                value: mk_note_call(22),
+                span: sp(22, 5),
+            },
+            Stmt::Assign {
+                place: Place::field("r", "field", sp(23, 5)),
+                value: var("note", 23, 15),
+                span: sp(23, 5),
+            },
+        ],
+    );
+    assert!(
+        field_ok.is_ok(),
+        "`r.field = note;` without reuse should pass, got: {:?}",
+        field_ok.diagnostics
+    );
+    assert_eq!(
+        field_ok.drop_schedule.get("field_assign_ok"),
+        Some(&vec![("r".to_string(), "Record".to_string())]),
+        "moved `note` must not be scheduled for Drop alongside `r`"
+    );
+
+    // 3. `arr[0] = note;` followed by reusing `note` -> E1002
+    let arr_ty = Type::Array {
+        elem: Box::new(Type::Struct("Note".into())),
+        len: 1,
+    };
+    let index_uam = run_fn(
+        "index_assign_uam",
+        vec![],
+        vec![
+            Stmt::Let {
+                name: "arr".into(),
+                mutable: true,
+                ty: Some(arr_ty.clone()),
+                value: Expr::ArrayLit {
+                    elems: vec![mk_note_call(21)],
+                    span: sp(21, 16),
+                },
+                span: sp(21, 5),
+            },
+            Stmt::Let {
+                name: "note".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Note".into())),
+                value: mk_note_call(22),
+                span: sp(22, 5),
+            },
+            Stmt::IndexAssign {
+                target: var("arr", 23, 5),
+                index: Expr::Lit {
+                    lit: Literal::I64(0),
+                    span: sp(23, 9),
+                },
+                value: var("note", 23, 14),
+                span: sp(23, 5),
+            },
+            mk_use_note("note", 24),
+        ],
+    );
+    assert!(
+        index_uam.has_error(DiagnosticCode::E1002UseAfterMove),
+        "`arr[0] = note;` followed by reusing `note` must fail with E1002, got: {:?}",
+        index_uam.diagnostics
+    );
+
+    // 4. `arr[0] = note;` without reusing `note` -> passes
+    let index_ok = run_fn(
+        "index_assign_ok",
+        vec![],
+        vec![
+            Stmt::Let {
+                name: "arr".into(),
+                mutable: true,
+                ty: Some(arr_ty),
+                value: Expr::ArrayLit {
+                    elems: vec![mk_note_call(21)],
+                    span: sp(21, 16),
+                },
+                span: sp(21, 5),
+            },
+            Stmt::Let {
+                name: "note".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Note".into())),
+                value: mk_note_call(22),
+                span: sp(22, 5),
+            },
+            Stmt::IndexAssign {
+                target: var("arr", 23, 5),
+                index: Expr::Lit {
+                    lit: Literal::I64(0),
+                    span: sp(23, 9),
+                },
+                value: var("note", 23, 14),
+                span: sp(23, 5),
+            },
+        ],
+    );
+    assert!(
+        index_ok.is_ok(),
+        "`arr[0] = note;` without reuse should pass, got: {:?}",
+        index_ok.diagnostics
+    );
+
+    // 5. `r.field = if cond { note1 } else { note2 };` moves both branch sources -> E1002 on reuse
+    let if_move_uam = run_fn(
+        "field_assign_if_move_uam",
+        vec![Param {
+            name: "cond".into(),
+            mode: ParamMode::Let,
+            ty: Type::Bool,
+            span: sp(20, 30),
+        }],
+        vec![
+            Stmt::Let {
+                name: "r".into(),
+                mutable: true,
+                ty: Some(Type::Struct("Record".into())),
+                value: mk_record_init(21),
+                span: sp(21, 5),
+            },
+            Stmt::Let {
+                name: "note1".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Note".into())),
+                value: mk_note_call(22),
+                span: sp(22, 5),
+            },
+            Stmt::Let {
+                name: "note2".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Note".into())),
+                value: mk_note_call(23),
+                span: sp(23, 5),
+            },
+            Stmt::Assign {
+                place: Place::field("r", "field", sp(24, 5)),
+                value: Expr::If {
+                    cond: Box::new(var("cond", 24, 18)),
+                    then_branch: Box::new(var("note1", 24, 25)),
+                    else_branch: Some(Box::new(var("note2", 24, 39))),
+                    span: sp(24, 15),
+                },
+                span: sp(24, 5),
+            },
+            mk_use_note("note1", 25),
+        ],
+    );
+    assert!(
+        if_move_uam.has_error(DiagnosticCode::E1002UseAfterMove),
+        "reusing `note1` after moving it via `if` into `r.field` must fail with E1002, got: {:?}",
+        if_move_uam.diagnostics
+    );
+}
+
+#[test]
+fn if_expr_value_type_checking_interval_join_and_mismatch() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let require_unit_bit = FnDef {
+        name: "require_unit_bit".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "v".into(),
+            mode: ParamMode::Let,
+            ty: Type::U64,
+            span: sp(1, 21),
+        }],
+        ret_ty: Type::U64,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::And(
+                Box::new(Predicate::Cmp {
+                    op: CmpOp::Ge,
+                    lhs: ContractTerm::Var("v".into()),
+                    rhs: ContractTerm::Int(0),
+                }),
+                Box::new(Predicate::Cmp {
+                    op: CmpOp::Le,
+                    lhs: ContractTerm::Var("v".into()),
+                    rhs: ContractTerm::Int(1),
+                }),
+            ),
+            span: sp(1, 35),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(var("v", 2, 12)),
+            span: sp(2, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    let cast_u64 = |n: i64, line: usize, col: usize| Expr::Cast {
+        expr: Box::new(Expr::Lit {
+            lit: Literal::I64(n),
+            span: sp(line, col),
+        }),
+        ty: Type::U64,
+        span: sp(line, col),
+    };
+
+    // Valid: `let x: u64 = if cond { 1 as u64 } else { 0 as u64 };` with joined interval [0, 1]
+    // and `let y: u64 = if cond { 1 as u64 } else { return 0 as u64; };` (T and Never).
+    let pass_fn = FnDef {
+        name: "if_u64_pass".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "cond".into(),
+            mode: ParamMode::Let,
+            ty: Type::Bool,
+            span: sp(5, 16),
+        }],
+        ret_ty: Type::U64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "x".into(),
+                mutable: false,
+                ty: Some(Type::U64),
+                value: Expr::If {
+                    cond: Box::new(var("cond", 6, 21)),
+                    then_branch: Box::new(Expr::Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(cast_u64(1, 6, 28))),
+                        span: sp(6, 26),
+                    }),
+                    else_branch: Some(Box::new(Expr::Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(cast_u64(0, 6, 46))),
+                        span: sp(6, 44),
+                    })),
+                    span: sp(6, 18),
+                },
+                span: sp(6, 5),
+            },
+            Stmt::Let {
+                name: "checked".into(),
+                mutable: false,
+                ty: Some(Type::U64),
+                value: Expr::Call {
+                    callee: "require_unit_bit".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("x", 7, 37),
+                        span: sp(7, 37),
+                    }],
+                    span: sp(7, 20),
+                },
+                span: sp(7, 5),
+            },
+            Stmt::Let {
+                name: "y".into(),
+                mutable: false,
+                ty: Some(Type::U64),
+                value: Expr::If {
+                    cond: Box::new(var("cond", 8, 21)),
+                    then_branch: Box::new(cast_u64(1, 8, 28)),
+                    else_branch: Some(Box::new(Expr::Block {
+                        stmts: vec![Stmt::Return {
+                            value: Some(var("checked", 8, 52)),
+                            span: sp(8, 45),
+                        }],
+                        tail: None,
+                        span: sp(8, 43),
+                    })),
+                    span: sp(8, 18),
+                },
+                span: sp(8, 5),
+            },
+            Stmt::Return {
+                value: Some(var("y", 9, 12)),
+                span: sp(9, 5),
+            },
+        ]),
+        span: sp(5, 1),
+    };
+
+    let pass_ext = ExtendedModule {
+        module: Module {
+            name: "if_expr_pass".into(),
+            structs: vec![],
+            functions: vec![require_unit_bit, pass_fn],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let mut meta = V02ModuleMeta::default();
+    meta.static_contract_clauses
+        .insert(("require_unit_bit".into(), 0));
+    let pass_rep = check_extended_module_v02(&pass_ext, &meta);
+    assert!(
+        pass_rep.is_ok(),
+        "valid `if` value expression with u64 branches and interval [0, 1] should pass, got: {:?}",
+        pass_rep.diagnostics
+    );
+    assert_eq!(
+        pass_rep.inferred_local_type("if_u64_pass", "x"),
+        Some(&Type::U64)
+    );
+
+    // Mismatched branch types: `if cond { 1 as u64 } else { true }` -> E1006
+    let mismatch_fn = FnDef {
+        name: "if_mismatch".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "cond".into(),
+            mode: ParamMode::Let,
+            ty: Type::Bool,
+            span: sp(12, 16),
+        }],
+        ret_ty: Type::U64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::If {
+                cond: Box::new(var("cond", 13, 15)),
+                then_branch: Box::new(cast_u64(1, 13, 22)),
+                else_branch: Some(Box::new(Expr::Lit {
+                    lit: Literal::Bool(true),
+                    span: sp(13, 40),
+                })),
+                span: sp(13, 12),
+            }),
+            span: sp(13, 5),
+        }]),
+        span: sp(12, 1),
+    };
+    let fail_ext = ExtendedModule {
+        module: Module {
+            name: "if_expr_fail".into(),
+            structs: vec![],
+            functions: vec![mismatch_fn],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let fail_rep = check_extended_module_v02(&fail_ext, &V02ModuleMeta::default());
+    assert!(
+        fail_rep.has_error(DiagnosticCode::E1006TypeMismatch),
+        "mismatched `if` branches must fail with E1006, got: {:?}",
+        fail_rep.diagnostics
+    );
+}
+
+#[test]
+fn diagnostics_display_exact_primitive_integer_widths() {
+    use fermix_check::{
+        EnumDef, EnumVariantDef, ExtendedModule, V02ModuleMeta, check_extended_module_v02,
+    };
+
+    let codec_err = EnumDef {
+        name: "CodecErr".into(),
+        variants: vec![EnumVariantDef {
+            name: "Truncated".into(),
+            payload: vec![],
+            span: sp(2, 5),
+        }],
+        span: sp(1, 1),
+    };
+    let varint_decode = FnDef {
+        name: "varint_decode_u64".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Fallible {
+            ok: Box::new(Type::U64),
+            err: Box::new(Type::Enum("CodecErr".into())),
+        },
+        using: vec![],
+        where_clauses: vec![],
+        body: None,
+        span: sp(4, 1),
+    };
+    let bad_caller = FnDef {
+        name: "bad_caller".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::U64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "x".into(),
+                mutable: false,
+                ty: Some(Type::U64),
+                value: Expr::Call {
+                    callee: "varint_decode_u64".into(),
+                    args: vec![],
+                    span: sp(6, 18),
+                },
+                span: sp(6, 5),
+            },
+            Stmt::Return {
+                value: Some(var("x", 7, 12)),
+                span: sp(7, 5),
+            },
+        ]),
+        span: sp(5, 1),
+    };
+    let ext = ExtendedModule {
+        module: Module {
+            name: "int_display".into(),
+            structs: vec![],
+            functions: vec![varint_decode, bad_caller],
+        },
+        enums: vec![codec_err],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let rep = check_extended_module_v02(&ext, &V02ModuleMeta::default());
+    let e1006 = rep
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::E1006TypeMismatch)
+        .expect("expected E1006TypeMismatch diagnostic");
+    assert!(
+        e1006.message.contains("expected `u64`, found `u64 ! CodecErr`"),
+        "diagnostic must display exact `u64` type instead of `i64`, got: {}",
+        e1006.message
+    );
+    assert!(
+        !e1006.message.contains("i64"),
+        "diagnostic must not collapse `u64` to `i64`, got: {}",
+        e1006.message
+    );
+
+    // Verify all primitive integer widths format distinctly.
+    let expected_names = [
+        (Type::I8, "i8"),
+        (Type::I16, "i16"),
+        (Type::I32, "i32"),
+        (Type::I64, "i64"),
+        (Type::Isize, "isize"),
+        (Type::U8, "u8"),
+        (Type::U16, "u16"),
+        (Type::U32, "u32"),
+        (Type::U64, "u64"),
+        (Type::Usize, "usize"),
+    ];
+    for (ty, expected) in expected_names {
+        assert_eq!(ty.to_string(), expected);
+    }
+}

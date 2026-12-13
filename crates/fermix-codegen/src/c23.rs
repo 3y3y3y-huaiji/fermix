@@ -536,8 +536,7 @@ impl<'a> LoweringCtx<'a> {
 
     fn emit_all(&mut self) -> Result<EmittedUnit, C23Error> {
         self.emit_preamble();
-        self.emit_frozen_structs()?;
-        self.emit_enums()?;
+        self.emit_frozen_structs_and_enums()?;
         self.emit_slices()?;
         self.emit_results()?;
         self.emit_interfaces()?;
@@ -679,76 +678,159 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
         );
     }
 
-    fn emit_frozen_structs(&mut self) -> Result<(), C23Error> {
-        for def in &self.module.frozen_structs {
-            let layout = self
-                .frozen_layouts
-                .get(&def.name)
-                .ok_or_else(|| C23Error::Codegen(format!("missing frozen layout {}", def.name)))?;
-            let c_name = format!("fermix_frozen_{}", sanitize_c_ident(&def.name));
-            writeln!(self.out, "typedef struct {c_name} {{").unwrap();
-            if layout.fields.is_empty() {
-                writeln!(self.out, "    uint8_t _fermix_empty;").unwrap();
-            } else {
-                for field in &layout.fields {
-                    let decl = abi_type_to_c_decl(&field.ty, &sanitize_c_ident(&field.name))?;
-                    writeln!(self.out, "    {decl};").unwrap();
+    fn emit_frozen_structs_and_enums(&mut self) -> Result<(), C23Error> {
+        fn abi_type_deps(ty: &AbiType, deps: &mut Vec<(bool, String)>) {
+            match ty {
+                AbiType::FrozenStruct(l) => deps.push((false, l.name.clone())),
+                AbiType::Enum(l) => deps.push((true, l.name.clone())),
+                AbiType::Array { elem, .. } | AbiType::Slice(elem) => abi_type_deps(elem, deps),
+                AbiType::Result { ok, err } => {
+                    abi_type_deps(ok, deps);
+                    abi_type_deps(err, deps);
                 }
+                _ => {}
             }
-            writeln!(self.out, "}} {c_name};").unwrap();
+        }
+        fn mir_type_deps(ty: &MirType, deps: &mut Vec<(bool, String)>) {
+            match ty {
+                MirType::FrozenStruct(n) => deps.push((false, n.clone())),
+                MirType::Enum(n) => deps.push((true, n.clone())),
+                MirType::Array { elem, .. } | MirType::Slice(elem) => mir_type_deps(elem, deps),
+                MirType::Result { ok, err } => {
+                    mir_type_deps(ok, deps);
+                    mir_type_deps(err, deps);
+                }
+                _ => {}
+            }
+        }
 
-            if self.options.emit_abi_assertions {
-                writeln!(
-                    self.out,
-                    "static_assert(sizeof({c_name}) == {}, \"frozen struct {} size mismatch\");",
-                    layout.c_storage_size(),
-                    def.name
-                )
-                .unwrap();
-                writeln!(
-                    self.out,
-                    "static_assert(alignof({c_name}) == {}, \"frozen struct {} align mismatch\");",
-                    layout.align, def.name
-                )
-                .unwrap();
-                for field in &layout.fields {
-                    writeln!(
-                        self.out,
-                        "static_assert(offsetof({c_name}, {}) == {}, \"frozen struct {}.{} offset mismatch\");",
-                        sanitize_c_ident(&field.name),
-                        field.offset,
-                        def.name,
-                        field.name
-                    )
-                    .unwrap();
+        let mut emitted_frozen = vec![false; self.module.frozen_structs.len()];
+        let mut emitted_enums = vec![false; self.module.enums.len()];
+        let mut emitted_names: HashSet<(bool, String)> = HashSet::new();
+
+        // Iteratively emit enums and frozen structs once all of their dependencies are emitted.
+        let total = self.module.frozen_structs.len() + self.module.enums.len();
+        for _ in 0..=total {
+            let mut progress = false;
+            for idx in 0..self.module.enums.len() {
+                if emitted_enums[idx] {
+                    continue;
+                }
+                let mut deps = Vec::new();
+                for v in &self.module.enums[idx].variants {
+                    for (_, fty) in &v.payload {
+                        mir_type_deps(fty, &mut deps);
+                    }
+                }
+                if deps.iter().all(|d| emitted_names.contains(d)) {
+                    self.emit_single_enum(idx)?;
+                    emitted_enums[idx] = true;
+                    emitted_names.insert((true, self.module.enums[idx].name.clone()));
+                    progress = true;
                 }
             }
-            self.out.push('\n');
+            for idx in 0..self.module.frozen_structs.len() {
+                if emitted_frozen[idx] {
+                    continue;
+                }
+                let mut deps = Vec::new();
+                for f in &self.module.frozen_structs[idx].fields {
+                    abi_type_deps(&f.ty, &mut deps);
+                }
+                if deps.iter().all(|d| emitted_names.contains(d)) {
+                    self.emit_single_frozen_struct(idx)?;
+                    emitted_frozen[idx] = true;
+                    emitted_names.insert((false, self.module.frozen_structs[idx].name.clone()));
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+
+        // Emit any remaining items (e.g. external/unknown dependency references).
+        for idx in 0..self.module.enums.len() {
+            if !emitted_enums[idx] {
+                self.emit_single_enum(idx)?;
+            }
+        }
+        for idx in 0..self.module.frozen_structs.len() {
+            if !emitted_frozen[idx] {
+                self.emit_single_frozen_struct(idx)?;
+            }
         }
         Ok(())
     }
 
-    fn emit_enums(&mut self) -> Result<(), C23Error> {
-        for def in &self.module.enums {
-            let c_name = format!("fermix_enum_{}", sanitize_c_ident(&def.name));
-            writeln!(self.out, "typedef struct {c_name} {{").unwrap();
-            writeln!(self.out, "    uint32_t tag;").unwrap();
-            writeln!(self.out, "    union {{").unwrap();
-            writeln!(self.out, "        uint8_t _fermix_unit;").unwrap();
-            for variant in &def.variants {
-                if !variant.payload.is_empty() {
-                    let v_ident = format!("v_{}", sanitize_c_ident(&variant.name));
-                    writeln!(self.out, "        struct {{").unwrap();
-                    for (fname, fty) in &variant.payload {
-                        let decl = mir_var_decl(fty, &sanitize_c_ident(fname))?;
-                        writeln!(self.out, "            {decl};").unwrap();
-                    }
-                    writeln!(self.out, "        }} {v_ident};").unwrap();
-                }
+    fn emit_single_frozen_struct(&mut self, idx: usize) -> Result<(), C23Error> {
+        let def = &self.module.frozen_structs[idx];
+        let layout = self
+            .frozen_layouts
+            .get(&def.name)
+            .ok_or_else(|| C23Error::Codegen(format!("missing frozen layout {}", def.name)))?;
+        let c_name = format!("fermix_frozen_{}", sanitize_c_ident(&def.name));
+        writeln!(self.out, "typedef struct {c_name} {{").unwrap();
+        if layout.fields.is_empty() {
+            writeln!(self.out, "    uint8_t _fermix_empty;").unwrap();
+        } else {
+            for field in &layout.fields {
+                let decl = abi_type_to_c_decl(&field.ty, &sanitize_c_ident(&field.name))?;
+                writeln!(self.out, "    {decl};").unwrap();
             }
-            writeln!(self.out, "    }} payload;").unwrap();
-            writeln!(self.out, "}} {c_name};\n").unwrap();
         }
+        writeln!(self.out, "}} {c_name};").unwrap();
+
+        if self.options.emit_abi_assertions {
+            writeln!(
+                self.out,
+                "static_assert(sizeof({c_name}) == {}, \"frozen struct {} size mismatch\");",
+                layout.c_storage_size(),
+                def.name
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static_assert(alignof({c_name}) == {}, \"frozen struct {} align mismatch\");",
+                layout.align, def.name
+            )
+            .unwrap();
+            for field in &layout.fields {
+                writeln!(
+                    self.out,
+                    "static_assert(offsetof({c_name}, {}) == {}, \"frozen struct {}.{} offset mismatch\");",
+                    sanitize_c_ident(&field.name),
+                    field.offset,
+                    def.name,
+                    field.name
+                )
+                .unwrap();
+            }
+        }
+        self.out.push('\n');
+        Ok(())
+    }
+
+    fn emit_single_enum(&mut self, idx: usize) -> Result<(), C23Error> {
+        let def = &self.module.enums[idx];
+        let c_name = format!("fermix_enum_{}", sanitize_c_ident(&def.name));
+        writeln!(self.out, "typedef struct {c_name} {{").unwrap();
+        writeln!(self.out, "    uint32_t tag;").unwrap();
+        writeln!(self.out, "    union {{").unwrap();
+        writeln!(self.out, "        uint8_t _fermix_unit;").unwrap();
+        for variant in &def.variants {
+            if !variant.payload.is_empty() {
+                let v_ident = format!("v_{}", sanitize_c_ident(&variant.name));
+                writeln!(self.out, "        struct {{").unwrap();
+                for (fname, fty) in &variant.payload {
+                    let decl = mir_var_decl(fty, &sanitize_c_ident(fname))?;
+                    writeln!(self.out, "            {decl};").unwrap();
+                }
+                writeln!(self.out, "        }} {v_ident};").unwrap();
+            }
+        }
+        writeln!(self.out, "    }} payload;").unwrap();
+        writeln!(self.out, "}} {c_name};\n").unwrap();
         Ok(())
     }
 
@@ -3209,6 +3291,9 @@ fn abi_type_to_c_type(ty: &AbiType) -> Result<String, C23Error> {
         AbiType::Ptr => "void *".to_string(),
         AbiType::FrozenStruct(layout) => {
             format!("fermix_frozen_{}", sanitize_c_ident(&layout.name))
+        }
+        AbiType::Enum(layout) => {
+            format!("fermix_enum_{}", sanitize_c_ident(&layout.name))
         }
         other => {
             return Err(C23Error::Codegen(format!(
