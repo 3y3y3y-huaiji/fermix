@@ -1,0 +1,612 @@
+module test_stdlib_core;
+
+// Comprehensive E2E test fixture for pure-Fermix, zero-C-runtime stdlib containers:
+//   - StrView (zero-allocation string/byte slice view + FNV-1a hashing)
+//   - RingBuf (fixed [i64; 64] circular buffer with wrap-around & subscript/yield mutation)
+//   - IntVec  (fixed [i64; 64] stack vector with @zeroed() init, swap_at, pop, clear)
+//   - IntMap  (fixed [i64; 64] open-addressed linear-probing hash map)
+// Exercises ADR-11 syntax: raw(FFI), Enum.Variant, catch e =>, where requires, subscript/yield.
+
+const FNV1A_32_OFFSET: i64 = 2166136261;
+const FNV1A_32_PRIME: i64 = 16777619;
+const FNV1A_32_MOD: i64 = 4294967296;
+const STD_CAP: i64 = 64;
+const MAP_SLOT_EMPTY: i64 = 0;
+const MAP_SLOT_OCCUPIED: i64 = 1;
+
+enum StdErr {
+    OutOfBounds,
+    Empty,
+    Full,
+    NotFound,
+}
+
+enum SlotState {
+    Empty,
+    Occupied,
+}
+
+fn xor_u8(a: i64, b: i64) -> i64
+    where requires a >= 0 && a < 256 && b >= 0 && b < 256
+{
+    var x: i64 = a;
+    var y: i64 = b;
+    var bit: i64 = 1;
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while i < 8 {
+        if (x % 2) != (y % 2) {
+            acc += bit;
+        }
+        x = x / 2;
+        y = y / 2;
+        bit = bit * 2;
+        i += 1;
+    }
+    return acc;
+}
+
+fn fnv1a_step(hash: i64, byte_val: i64) -> i64
+    where requires hash >= 0 && hash < FNV1A_32_MOD && byte_val >= 0 && byte_val < 256
+{
+    let low: i64 = hash % 256;
+    let high: i64 = hash - low;
+    let mixed: i64 = high + xor_u8(low, byte_val);
+    return (mixed * FNV1A_32_PRIME) % FNV1A_32_MOD;
+}
+
+// ---- StrView ----
+
+frozen struct StrView {
+    pub ptr: str,
+    pub start: i64,
+    pub len: i64,
+}
+
+fn strview_from_cstr(s: str) -> StrView using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        while s[n] != 0 {
+            n += 1;
+        }
+    }
+    return StrView { ptr: s, start: 0, len: n };
+}
+
+fn strview_len(v: StrView) -> i64
+    where requires v.start >= 0 && v.len >= 0
+{
+    return v.len;
+}
+
+fn strview_is_empty(v: StrView) -> bool
+    where requires v.start >= 0 && v.len >= 0
+{
+    return v.len == 0;
+}
+
+fn strview_byte_at(v: StrView, idx: i64) -> i64 using (FFI)
+    where requires v.start >= 0 && v.len >= 0 && idx >= 0 && idx < v.len
+{
+    var b: i64 = 0;
+    raw(FFI) {
+        b = v.ptr[v.start + idx];
+    }
+    if b < 0 {
+        b += 256;
+    }
+    return b;
+}
+
+fn strview_try_byte_at(v: StrView, idx: i64) -> i64 ! StdErr using (FFI) {
+    if idx < 0 || idx >= v.len {
+        fail StdErr.OutOfBounds;
+    }
+    return strview_byte_at(v, idx);
+}
+
+fn strview_slice(v: StrView, rel_start: i64, rel_len: i64) -> StrView
+    where requires v.start >= 0 && v.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= v.len
+{
+    return StrView { ptr: v.ptr, start: v.start + rel_start, len: rel_len };
+}
+
+fn strview_equals(a: StrView, b: StrView) -> bool using (FFI)
+    where requires a.start >= 0 && a.len >= 0 && b.start >= 0 && b.len >= 0
+{
+    if a.len != b.len {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len {
+        if strview_byte_at(a, i) != strview_byte_at(b, i) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn strview_starts_with(v: StrView, prefix: StrView) -> bool using (FFI)
+    where requires v.start >= 0 && v.len >= 0 && prefix.start >= 0 && prefix.len >= 0
+{
+    if prefix.len > v.len {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < prefix.len {
+        if strview_byte_at(v, i) != strview_byte_at(prefix, i) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn strview_hash(v: StrView) -> i64 using (FFI)
+    where requires v.start >= 0 && v.len >= 0
+{
+    var h: i64 = FNV1A_32_OFFSET;
+    var i: i64 = 0;
+    while i < v.len {
+        h = fnv1a_step(h, strview_byte_at(v, i));
+        i += 1;
+    }
+    return h;
+}
+
+// ---- RingBuf ----
+
+frozen struct RingBuf {
+    pub data: [i64; 64],
+    pub head: i64,
+    pub len: i64,
+}
+
+fn ringbuf_new() -> RingBuf {
+    return RingBuf { data: @zeroed(), head: 0, len: 0 };
+}
+
+fn ringbuf_is_empty(r: RingBuf) -> bool
+    where requires r.len >= 0 && r.len <= STD_CAP
+{
+    return r.len == 0;
+}
+
+fn ringbuf_is_full(r: RingBuf) -> bool
+    where requires r.len >= 0 && r.len <= STD_CAP
+{
+    return r.len == STD_CAP;
+}
+
+fn ringbuf_push(inout r: RingBuf, val: i64) -> bool
+    where requires r.head >= 0 && r.head < STD_CAP && r.len >= 0 && r.len <= STD_CAP
+{
+    if r.len == STD_CAP {
+        return false;
+    }
+    let slot: i64 = (r.head + r.len) % STD_CAP;
+    r.data[slot] = val;
+    r.len += 1;
+    return true;
+}
+
+fn ringbuf_pop(inout r: RingBuf) -> i64 ! StdErr
+    where requires r.head >= 0 && r.head < STD_CAP && r.len >= 0 && r.len <= STD_CAP
+{
+    if r.len == 0 {
+        fail StdErr.Empty;
+    }
+    let val: i64 = r.data[r.head];
+    r.head = (r.head + 1) % STD_CAP;
+    r.len -= 1;
+    return val;
+}
+
+subscript ringbuf_at(r: RingBuf, idx: i64) -> i64
+    where requires r.head >= 0 && r.head < STD_CAP && idx >= 0 && idx < r.len
+{
+    yield r.data[(r.head + idx) % STD_CAP];
+}
+
+subscript ringbuf_set_at(inout r: RingBuf, idx: i64, val: i64) -> i64
+    where requires r.head >= 0 && r.head < STD_CAP && idx >= 0 && idx < r.len
+{
+    let slot: i64 = (r.head + idx) % STD_CAP;
+    let prev: i64 = r.data[slot];
+    r.data[slot] = val;
+    yield prev;
+}
+
+// ---- IntVec ----
+
+frozen struct IntVec {
+    pub data: [i64; 64],
+    pub len: i64,
+}
+
+fn intvec_new() -> IntVec {
+    return IntVec { data: @zeroed(), len: 0 };
+}
+
+fn intvec_len(v: IntVec) -> i64
+    where requires v.len >= 0 && v.len <= STD_CAP
+{
+    return v.len;
+}
+
+fn intvec_is_empty(v: IntVec) -> bool
+    where requires v.len >= 0 && v.len <= STD_CAP
+{
+    return v.len == 0;
+}
+
+fn intvec_push(inout v: IntVec, val: i64) -> bool
+    where requires v.len >= 0 && v.len <= STD_CAP
+{
+    if v.len == STD_CAP {
+        return false;
+    }
+    v.data[v.len] = val;
+    v.len += 1;
+    return true;
+}
+
+fn intvec_pop(inout v: IntVec) -> i64 ! StdErr
+    where requires v.len >= 0 && v.len <= STD_CAP
+{
+    if v.len == 0 {
+        fail StdErr.Empty;
+    }
+    v.len -= 1;
+    return v.data[v.len];
+}
+
+fn intvec_get(v: IntVec, idx: i64) -> i64
+    where requires v.len >= 0 && v.len <= STD_CAP && idx >= 0 && idx < v.len
+{
+    return v.data[idx];
+}
+
+fn intvec_swap_at(inout v: IntVec, i: i64, j: i64)
+    where requires v.len >= 0 && v.len <= STD_CAP && i >= 0 && i < v.len && j >= 0 && j < v.len
+{
+    let tmp: i64 = v.data[i];
+    v.data[i] = v.data[j];
+    v.data[j] = tmp;
+}
+
+fn intvec_clear(inout v: IntVec) {
+    v.len = 0;
+}
+
+// ---- IntMap ----
+
+frozen struct IntMap {
+    pub keys: [i64; 64],
+    pub values: [i64; 64],
+    pub states: [i64; 64],
+    pub len: i64,
+}
+
+fn intmap_bucket(key: i64) -> i64 {
+    var k: i64 = key % STD_CAP;
+    if k < 0 {
+        k += STD_CAP;
+    }
+    return k;
+}
+
+fn intmap_slot_state(raw_state: i64) -> SlotState {
+    if raw_state == MAP_SLOT_OCCUPIED {
+        return SlotState.Occupied;
+    }
+    return SlotState.Empty;
+}
+
+fn intmap_new() -> IntMap {
+    return IntMap {
+        keys: @zeroed(),
+        values: @zeroed(),
+        states: @zeroed(),
+        len: 0,
+    };
+}
+
+fn intmap_len(m: IntMap) -> i64
+    where requires m.len >= 0 && m.len <= STD_CAP
+{
+    return m.len;
+}
+
+fn intmap_put(inout m: IntMap, key: i64, val: i64) -> bool
+    where requires m.len >= 0 && m.len <= STD_CAP
+{
+    let start: i64 = intmap_bucket(key);
+    var step: i64 = 0;
+    while step < STD_CAP {
+        let slot: i64 = (start + step) % STD_CAP;
+        let st: SlotState = intmap_slot_state(m.states[slot]);
+        var is_empty: bool = false;
+        match st {
+            SlotState.Empty => {
+                is_empty = true;
+            },
+            SlotState.Occupied => {
+                is_empty = false;
+            },
+        }
+        if is_empty {
+            m.keys[slot] = key;
+            m.values[slot] = val;
+            m.states[slot] = MAP_SLOT_OCCUPIED;
+            m.len += 1;
+            return true;
+        }
+        if m.keys[slot] == key {
+            m.values[slot] = val;
+            return true;
+        }
+        step += 1;
+    }
+    return false;
+}
+
+fn intmap_contains(m: IntMap, key: i64) -> bool
+    where requires m.len >= 0 && m.len <= STD_CAP
+{
+    let start: i64 = intmap_bucket(key);
+    var step: i64 = 0;
+    while step < STD_CAP {
+        let slot: i64 = (start + step) % STD_CAP;
+        if m.states[slot] == MAP_SLOT_EMPTY {
+            return false;
+        }
+        if m.keys[slot] == key {
+            return true;
+        }
+        step += 1;
+    }
+    return false;
+}
+
+fn intmap_get(m: IntMap, key: i64) -> i64 ! StdErr
+    where requires m.len >= 0 && m.len <= STD_CAP
+{
+    let start: i64 = intmap_bucket(key);
+    var step: i64 = 0;
+    while step < STD_CAP {
+        let slot: i64 = (start + step) % STD_CAP;
+        if m.states[slot] == MAP_SLOT_EMPTY {
+            fail StdErr.NotFound;
+        }
+        if m.keys[slot] == key {
+            return m.values[slot];
+        }
+        step += 1;
+    }
+    fail StdErr.NotFound;
+}
+
+// ---- E2E Test Drivers ----
+
+fn run_strview_tests() -> i64 using (FFI) {
+    let empty: StrView = strview_from_cstr("");
+    if !strview_is_empty(empty) || strview_len(empty) != 0 {
+        return -1;
+    }
+    let full: StrView = strview_from_cstr("fermix_foobar");
+    if strview_is_empty(full) || strview_len(full) != 13 {
+        return -2;
+    }
+    let pref: StrView = strview_from_cstr("fermix_");
+    let wrong_pref: StrView = strview_from_cstr("fermix-");
+    if !strview_starts_with(full, pref) || strview_starts_with(full, wrong_pref) {
+        return -3;
+    }
+    let tail: StrView = strview_slice(full, 7, 6);
+    let foobar: StrView = strview_from_cstr("foobar");
+    if !strview_equals(tail, foobar) || strview_equals(tail, pref) {
+        return -4;
+    }
+    let oob_neg: i64 = strview_try_byte_at(tail, -1) catch e => -55;
+    let oob_hi: i64 = strview_try_byte_at(tail, 6) catch e => -66;
+    let ok_b: i64 = strview_try_byte_at(tail, 0) catch e => -1;
+    if oob_neg != -55 || oob_hi != -66 || ok_b != 102 {
+        return -5;
+    }
+    return strview_hash(tail);
+}
+
+fn run_ringbuf_tests() -> i64 {
+    var rb: RingBuf = ringbuf_new();
+    if !ringbuf_is_empty(rb) || ringbuf_is_full(rb) {
+        return -1;
+    }
+    let empty_err: i64 = ringbuf_pop(inout rb) catch e => -77;
+    if empty_err != -77 {
+        return -2;
+    }
+    // Fill all 64 slots: 0..63
+    var i: i64 = 0;
+    while i < 64 {
+        if !ringbuf_push(inout rb, i) {
+            return -3;
+        }
+        i += 1;
+    }
+    if !ringbuf_is_full(rb) || ringbuf_push(inout rb, 999) {
+        return -4;
+    }
+    // Pop 20 items (0..19) then push 20 items (200..219) to exercise wrap-around
+    var j: i64 = 0;
+    while j < 20 {
+        let popped: i64 = ringbuf_pop(inout rb) catch e => -1;
+        if popped != j {
+            return -5;
+        }
+        j += 1;
+    }
+    var k: i64 = 0;
+    while k < 20 {
+        if !ringbuf_push(inout rb, 200 + k) {
+            return -6;
+        }
+        k += 1;
+    }
+    if !ringbuf_is_full(rb) || rb.head != 20 {
+        return -7;
+    }
+    // Check subscript reads before and after wrap boundary (idx 44 -> physical slot 0)
+    if ringbuf_at(rb, 0) != 20 || ringbuf_at(rb, 43) != 63 || ringbuf_at(rb, 44) != 200 || ringbuf_at(rb, 63) != 219 {
+        return -8;
+    }
+    // Mutate across wrap boundary via subscript + yield
+    let prev: i64 = ringbuf_set_at(inout rb, 50, 7777);
+    if prev != 206 || ringbuf_at(rb, 50) != 7777 {
+        return -9;
+    }
+    // Drain all 64 items and confirm mutated value appears at exact FIFO position 50
+    var seen_mut: i64 = 0;
+    var idx: i64 = 0;
+    while idx < 64 {
+        let v: i64 = ringbuf_pop(inout rb) catch e => -1;
+        if idx == 50 {
+            seen_mut = v;
+        }
+        idx += 1;
+    }
+    if !ringbuf_is_empty(rb) || seen_mut != 7777 {
+        return -10;
+    }
+    return seen_mut;
+}
+
+fn run_intvec_tests() -> i64 {
+    var vec: IntVec = intvec_new();
+    if !intvec_is_empty(vec) || intvec_len(vec) != 0 {
+        return -1;
+    }
+    let e_pop: i64 = intvec_pop(inout vec) catch e => -88;
+    if e_pop != -88 {
+        return -2;
+    }
+    // Push 10, 20, 30, 40, 50
+    var i: i64 = 1;
+    while i <= 5 {
+        if !intvec_push(inout vec, i * 10) {
+            return -3;
+        }
+        i += 1;
+    }
+    // Swap endpoints and middle: [50, 40, 30, 20, 10]
+    intvec_swap_at(inout vec, 0, 4);
+    intvec_swap_at(inout vec, 1, 3);
+    intvec_swap_at(inout vec, 2, 2);
+    if intvec_get(vec, 0) != 50 || intvec_get(vec, 1) != 40 || intvec_get(vec, 4) != 10 {
+        return -4;
+    }
+    let top: i64 = intvec_pop(inout vec) catch e => -1;
+    if top != 10 || intvec_len(vec) != 4 {
+        return -5;
+    }
+    var sum: i64 = 0;
+    var j: i64 = 0;
+    while j < intvec_len(vec) {
+        sum += intvec_get(vec, j);
+        j += 1;
+    }
+    // Clear and fill to full capacity 64, verify 65th push fails
+    intvec_clear(inout vec);
+    if !intvec_is_empty(vec) || intvec_len(vec) != 0 {
+        return -6;
+    }
+    var k: i64 = 0;
+    while k < 64 {
+        if !intvec_push(inout vec, k) {
+            return -7;
+        }
+        k += 1;
+    }
+    if intvec_push(inout vec, 64) || intvec_len(vec) != 64 {
+        return -8;
+    }
+    return sum;
+}
+
+fn run_intmap_tests() -> i64 {
+    var m: IntMap = intmap_new();
+    if intmap_len(m) != 0 || intmap_contains(m, 5) {
+        return -1;
+    }
+    let miss: i64 = intmap_get(m, 5) catch e => -99;
+    if miss != -99 {
+        return -2;
+    }
+    // Colliding keys in bucket 5: 5, 69, 133, -59 (all % 64 == 5)
+    if !intmap_put(inout m, 5, 100) || !intmap_put(inout m, 69, 200) || !intmap_put(inout m, 133, 300) || !intmap_put(inout m, -59, 400) {
+        return -3;
+    }
+    // Wrap-around bucket 63 collision: 63, 127, 191
+    if !intmap_put(inout m, 63, 630) || !intmap_put(inout m, 127, 1270) || !intmap_put(inout m, 191, 1910) {
+        return -4;
+    }
+    if intmap_len(m) != 7 {
+        return -5;
+    }
+    // Overwrite colliding key 133 -> 3333 without increasing len
+    if !intmap_put(inout m, 133, 3333) || intmap_len(m) != 7 {
+        return -6;
+    }
+    let v_neg: i64 = intmap_get(m, -59) catch e => -1;
+    let v_wrap: i64 = intmap_get(m, 191) catch e => -1;
+    let v_over: i64 = intmap_get(m, 133) catch e => -1;
+    if v_neg != 400 || v_wrap != 1910 || v_over != 3333 {
+        return -7;
+    }
+    // Fill remaining 57 slots so table is completely full (len == 64)
+    var k: i64 = 1000;
+    while intmap_len(m) < 64 {
+        if !intmap_put(inout m, k, k * 2) {
+            return -8;
+        }
+        k += 1;
+    }
+    // Inserting a new key into a full map fails, but overwriting an existing key succeeds
+    if intmap_put(inout m, 99999, 1) {
+        return -9;
+    }
+    if !intmap_put(inout m, 133, 4444) || intmap_len(m) != 64 {
+        return -10;
+    }
+    if !intmap_contains(m, -59) || intmap_contains(m, 99999) {
+        return -11;
+    }
+    let final_v: i64 = intmap_get(m, 133) catch e => -1;
+    return final_v;
+}
+
+fn main() -> i32 {
+    let h: i64 = run_strview_tests();
+    if h != 3214735720 {
+        return 1;
+    }
+    let rb_val: i64 = run_ringbuf_tests();
+    if rb_val != 7777 {
+        return 2;
+    }
+    let vec_sum: i64 = run_intvec_tests();
+    if vec_sum != 140 {
+        return 3;
+    }
+    let map_val: i64 = run_intmap_tests();
+    if map_val != 4444 {
+        return 4;
+    }
+
+    @print("strview_hash", h);
+    @print("ringbuf_wrap_mut", rb_val);
+    @print("intvec_sum", vec_sum);
+    @print("intmap_probe_val", map_val);
+    return 0;
+}

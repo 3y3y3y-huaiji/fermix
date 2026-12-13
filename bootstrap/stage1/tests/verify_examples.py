@@ -10,13 +10,17 @@ Verifies:
   c) `stage1 check bootstrap/stage1/tests/test_checker.fmx <diag_file>` exits non-zero
      and emits all 6 required diagnostic codes: E1010, E2006, E2007, E2004, E1008, E1002.
   d) `stage1 emit` + `cc -std=c23 -O2 -Wall -Wextra -Werror` compiles and executes (exit 0):
+       - bootstrap/stage1/stdlib_core.fmx
+       - bootstrap/stage1/tests/test_stdlib_core.fmx
        - bootstrap/stage1/tests/stage1_e2e_suite.fmx
        - bootstrap/stage1/types_emit.fmx (linked with fermix_std.c)
        - bootstrap/stage1/lowering.fmx (linked with fermix_std.c)
        - examples/scoped_unsafe.fmx
        - examples/self_host_primitives.fmx (linked with fermix_std.c)
-  e) `stage1 build examples/scoped_unsafe.fmx -o <tmp_bin>` builds a native binary
-     directly via Stage-1 `build` and executes it with exit 0.
+  e) `stage1 build` builds native binaries directly via Stage-1 `build` and executes
+     them with exit 0 and verified stdout (`examples/scoped_unsafe.fmx`,
+     `bootstrap/stage1/tests/test_stack_array_struct.fmx`, and
+     `bootstrap/stage1/tests/test_stdlib_core.fmx`).
 """
 
 from __future__ import annotations
@@ -35,11 +39,13 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/types_emit.fmx",
     "bootstrap/stage1/checker.fmx",
     "bootstrap/stage1/lowering.fmx",
+    "bootstrap/stage1/stdlib_core.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
     "bootstrap/stage1/tests/stage1_e2e_suite.fmx",
     "bootstrap/stage1/tests/test_stack_array_struct.fmx",
+    "bootstrap/stage1/tests/test_stdlib_core.fmx",
 )
 
 EXPECTED_DIAG_CODES: tuple[str, ...] = (
@@ -52,6 +58,8 @@ EXPECTED_DIAG_CODES: tuple[str, ...] = (
 )
 
 EMIT_TARGETS: tuple[tuple[str, bool], ...] = (
+    ("bootstrap/stage1/stdlib_core.fmx", False),
+    ("bootstrap/stage1/tests/test_stdlib_core.fmx", False),
     ("bootstrap/stage1/tests/stage1_e2e_suite.fmx", False),
     ("bootstrap/stage1/types_emit.fmx", True),
     ("bootstrap/stage1/lowering.fmx", True),
@@ -251,6 +259,33 @@ def verify_stage1_build(
                 f"(missing {expected_line!r})"
             )
     print("[PASS] stage1 build + run + output: bootstrap/stage1/tests/test_stack_array_struct.fmx")
+
+    stdlib_src = root / "bootstrap" / "stage1" / "tests" / "test_stdlib_core.fmx"
+    if not stdlib_src.is_file():
+        raise RuntimeError(f"Missing build target: {stdlib_src}")
+    stdlib_bin = work / f"test_stdlib_core_built{exe_suffix}"
+    run_cmd(
+        [str(stage1), "build", str(stdlib_src), "-o", str(stdlib_bin)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    if not stdlib_bin.is_file():
+        raise RuntimeError(f"stage1 build did not produce binary: {stdlib_bin}")
+    stdlib_proc = run_cmd([str(stdlib_bin)], cwd=root, env=env, expect_success=True)
+    stdlib_expected_lines = (
+        "strview_hash = 3214735720",
+        "ringbuf_wrap_mut = 7777",
+        "intvec_sum = 140",
+        "intmap_probe_val = 4444",
+    )
+    for expected_line in stdlib_expected_lines:
+        if expected_line not in stdlib_proc.stdout:
+            raise RuntimeError(
+                f"Unexpected output from test_stdlib_core: {stdlib_proc.stdout!r} "
+                f"(missing {expected_line!r})"
+            )
+    print("[PASS] stage1 build + run + output: bootstrap/stage1/tests/test_stdlib_core.fmx")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
