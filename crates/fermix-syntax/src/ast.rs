@@ -659,6 +659,9 @@ pub enum ExprKind {
         body: Block,
     },
     Unsafe {
+        /// Fine-grained raw capabilities (e.g. `unsafe(RawMem, Asm) { ... }`).
+        /// Empty denotes a bare `unsafe { ... }` block (rejected by checker with E2006).
+        caps: Vec<Ident>,
         body: Block,
     },
     Try {

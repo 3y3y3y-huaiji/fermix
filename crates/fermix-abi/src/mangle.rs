@@ -215,6 +215,18 @@ pub fn parse_mangled_symbol(symbol: &str) -> Option<ParsedSymbol<'_>> {
     Some(ParsedSymbol { module, name, hash })
 }
 
+/// Pure-Rust zero-dependency SHA-256 returning the full 64 lowercase hex characters (256 bits).
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = sha256(data);
+    let mut out = String::with_capacity(64);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &byte in &digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
 /// Pure-Rust zero-dependency SHA-256 returning the first 16 lowercase hex characters (64 bits).
 pub fn sha256_hex_16(data: &[u8]) -> String {
     let digest = sha256(data);

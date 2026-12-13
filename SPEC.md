@@ -112,6 +112,7 @@ fn submit_read(
 - Capability parameters support `let` (default) and `inout` modes, and may be named (`ring: IoRing`) or anonymous (`Allocator`, `FFI`).
 - Callers provide capabilities either implicitly from an enclosing `using(...)` scope or explicitly via a `with(...)` block.
 - Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
+- Low-level escape hatches are capability-scoped rather than monolithic (ADR-09): bare `unsafe { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`) and declare matching `using(RawMem)` / `using(Asm)` / `using(FFI)` on the enclosing function (`E2007`). `RawMem` and `Asm` are never granted implicitly, even to `main`.
 
 ### 3.6 Register Error Returns (`! ErrorType`)
 Functions that can fail declare `! ErrorType` immediately after the return type (or after the parameter list when returning `unit`):
@@ -342,6 +343,8 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function |
 | `E2004` | Effects | Calling `extern "C"` without `using(FFI)` capability |
 | `E2005` | Resource Safety | Discarded `@must_use` return value |
+| `E2006` | Effects | Unscoped `unsafe { ... }` block or unknown raw capability in `unsafe(...)` (ADR-09) |
+| `E2007` | Effects | `unsafe(Cap)` block used without explicit `using (Cap)` capability (ADR-09) |
 | `E3001` | Initialization | Reading uninitialized or partially initialized `UninitBuf` |
 | `E3002` | Initialization | Freezing uninitialized `UninitBuf` |
 | `E3003` | Bounds | Invalid buffer operation or static out-of-bounds index |

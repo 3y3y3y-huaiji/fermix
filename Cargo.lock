@@ -66,6 +66,7 @@ dependencies = [
 name = "fermix-pkg"
 version = "0.2.0"
 dependencies = [
+ "fermix-abi",
  "fermix-syntax",
 ]
 

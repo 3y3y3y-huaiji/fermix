@@ -240,7 +240,9 @@ fn collect_generic_method_calls_expr(
                 collect_generic_method_calls_expr(source, &arg.expr, param_tp_map, out);
             }
         }
-        a::ExprKind::Block(b) | a::ExprKind::Loop { body: b } | a::ExprKind::Unsafe { body: b } => {
+        a::ExprKind::Block(b)
+        | a::ExprKind::Loop { body: b }
+        | a::ExprKind::Unsafe { body: b, .. } => {
             collect_generic_method_calls(source, b, param_tp_map, out);
         }
         a::ExprKind::If {
@@ -750,6 +752,8 @@ pub fn lower_module_to_extended_hir_v02(
                             "alloc" | "allocator" => h::Capability::Alloc,
                             "io" | "ioring" => h::Capability::Io,
                             "ffi" => h::Capability::Ffi,
+                            "rawmem" | "raw_mem" => h::Capability::RawMem,
+                            "asm" => h::Capability::Asm,
                             other => h::Capability::Custom(other.to_string()),
                         }
                     })
@@ -1168,6 +1172,8 @@ impl<'a> HirCtx<'a> {
                     "alloc" | "allocator" => h::Capability::Alloc,
                     "io" | "ioring" => h::Capability::Io,
                     "ffi" => h::Capability::Ffi,
+                    "rawmem" | "raw_mem" => h::Capability::RawMem,
+                    "asm" => h::Capability::Asm,
                     other => h::Capability::Custom(other.to_string()),
                 }
             })
@@ -1234,6 +1240,7 @@ impl<'a> HirCtx<'a> {
                 | a::ExprKind::Continue
                 | a::ExprKind::Fail { .. } => true,
                 a::ExprKind::If { then_branch, .. } => then_branch.tail.is_none(),
+                a::ExprKind::Unsafe { body, .. } => body.tail.is_none(),
                 _ => false,
             };
             if is_stmt_tail {
@@ -1269,6 +1276,13 @@ impl<'a> HirCtx<'a> {
                 if let Some(t) = &inferred {
                     self.locals.insert(name.clone(), t.clone());
                 }
+                if let a::ExprKind::Unsafe { caps, body } = &value.kind {
+                    out.push(h::Stmt::UnsafeBlock {
+                        caps: caps.iter().map(|c| c.name.clone()).collect(),
+                        body: self.lower_block(body),
+                        span: map_span(self.source, value.span),
+                    });
+                }
                 let lowered_val = self.lower_expr(value, hty.as_ref());
                 out.push(h::Stmt::Let {
                     name,
@@ -1283,6 +1297,13 @@ impl<'a> HirCtx<'a> {
                 let inferred = hty.clone().or_else(|| self.peek_expr_type(value));
                 if let Some(t) = &inferred {
                     self.locals.insert(name.name.clone(), t.clone());
+                }
+                if let a::ExprKind::Unsafe { caps, body } = &value.kind {
+                    out.push(h::Stmt::UnsafeBlock {
+                        caps: caps.iter().map(|c| c.name.clone()).collect(),
+                        body: self.lower_block(body),
+                        span: map_span(self.source, value.span),
+                    });
                 }
                 let lowered_val = self.lower_expr(value, hty.as_ref());
                 out.push(h::Stmt::Let {
@@ -1463,6 +1484,13 @@ impl<'a> HirCtx<'a> {
                             span: map_span(self.source, expr.span),
                         });
                     }
+                }
+                a::ExprKind::Unsafe { caps, body } => {
+                    out.push(h::Stmt::UnsafeBlock {
+                        caps: caps.iter().map(|c| c.name.clone()).collect(),
+                        body: self.lower_block(body),
+                        span: map_span(self.source, expr.span),
+                    });
                 }
                 a::ExprKind::BuiltinCall { name, args, .. } if name.name == "print" => {
                     if let Some(val_arg) = args.get(1) {
@@ -1884,7 +1912,7 @@ impl<'a> HirCtx<'a> {
                     span,
                 }
             }
-            a::ExprKind::Block(blk) => {
+            a::ExprKind::Block(blk) | a::ExprKind::Unsafe { body: blk, .. } => {
                 if let Some(tail) = &blk.tail {
                     self.lower_expr(tail, hint)
                 } else {

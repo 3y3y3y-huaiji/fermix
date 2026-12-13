@@ -47,3 +47,15 @@
 - **Decision**: Formally name the language **Fermix** (derived from *Fermions* and the Pauli exclusion principle) and standardize all tooling and binary identifiers: `fermix` CLI, `.fmx` source extension, `fermix.toml` manifest, `fermix-*` workspace crates, `"FMX1"` (`0x464D_5831`) resilient `ValueWitnessTable` magic, and `fermix_v1__` symbol mangling prefix.
 - **Rationale**: The earlier prototype name collided with generic mathematical notation and existing trademarks; Fermix establishes an unambiguous independent identity that directly echoes MVS exclusive `inout` non-aliasing semantics.
 - **Forbidden rollback**: Never reintroduce or mix legacy prototype naming prefixes in public ABI symbols, CLI surfaces, crates, or documentation.
+
+## ADR-08: Global Content-Addressed Build Cache with Automatic LRU Eviction {#adr-08}
+
+- **Decision**: Implement a user-level global content-addressed build cache in `fermix-pkg` and `fermix-cli` (default `~/.cache/fermix` or `%LOCALAPPDATA%\fermix\cache`, overridable via `FERMIX_CACHE_DIR`), keyed by SHA-256 of canonical generated source, ABI/version, backend flags, and host target to deduplicate compiled binaries and the `fermix-std` static runtime across workspaces, bounded by automatic LRU eviction (`FERMIX_CACHE_MAX_MB`, default 512 MiB) and managed via `fermix cache status|gc|clean`.
+- **Rationale**: Per-workspace `target/` directories duplicate identical dependency builds across repositories and silently accumulate tens to hundreds of gigabytes of stale artifacts; a bounded global content-addressed cache delivers fast rebuilds without disk bloat.
+- **Forbidden Rollback**: Never emit unbounded per-workspace private build-cache trees or remove automatic LRU size enforcement from the global cache.
+
+## ADR-09: Capability-Scoped Fine-Grained `unsafe(Cap)` Replacing Monolithic `unsafe {}` {#adr-09}
+
+- **Decision**: Forbid unscoped bare `unsafe { ... }` blocks (`E2006`), requiring every low-level escape hatch to name explicit raw capabilities (`unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`) matched by explicit `using (RawMem)` / `using (Asm)` / `using (FFI)` on the enclosing function (`E2007`); `RawMem` and `Asm` are never granted implicitly, even to `main`.
+- **Rationale**: A single monolithic `unsafe` keyword conflates FFI calls, raw memory access, and inline assembly, obscuring privilege boundaries for both human and AI reviewers; binding escape hatches to fine-grained `using(...)` capabilities keeps audit surfaces narrow and visible at function signatures.
+- **Forbidden Rollback**: Never re-enable unscoped `unsafe {}` blocks or grant `RawMem`/`Asm` implicitly to `main`.

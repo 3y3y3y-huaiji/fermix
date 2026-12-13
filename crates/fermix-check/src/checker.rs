@@ -2002,6 +2002,72 @@ impl<'a> Checker<'a> {
                 }
             }
 
+            Stmt::UnsafeBlock { caps, body, span } => {
+                if caps.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E2006UnscopedUnsafe,
+                            span.clone(),
+                            "unscoped `unsafe { ... }` block is forbidden",
+                            "Fermix forbids monolithic `unsafe` blocks; declare fine-grained raw capabilities such as `unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`.",
+                        )
+                        .with_suggestion(
+                            "specify explicit raw capabilities, e.g. `unsafe(RawMem) { ... }`",
+                        ),
+                    );
+                } else {
+                    for raw_cap in caps {
+                        if let Some(canonical) = parse_raw_capability_name(raw_cap) {
+                            let allowed = match canonical {
+                                Capability::Ffi => {
+                                    ctx.func.name == "main" || has_ffi_capability(&ctx.func.using)
+                                }
+                                Capability::RawMem => has_raw_mem_capability(&ctx.func.using),
+                                Capability::Asm => has_asm_capability(&ctx.func.using),
+                                _ => false,
+                            };
+                            if !allowed {
+                                let cap_name = canonical.as_str();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        DiagnosticCode::E2007MissingRawCapability,
+                                        span.clone(),
+                                        format!(
+                                            "`unsafe({cap_name})` requires explicit `using ({cap_name})` capability in `{}`",
+                                            ctx.func.name
+                                        ),
+                                        format!(
+                                            "Raw capability `{cap_name}` is never granted implicitly; the enclosing function must declare `using ({cap_name})`."
+                                        ),
+                                    )
+                                    .with_suggestion(format!(
+                                        "add `using ({cap_name})` to the signature of `{}`",
+                                        ctx.func.name
+                                    )),
+                                );
+                            }
+                        } else {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E2006UnscopedUnsafe,
+                                    span.clone(),
+                                    format!(
+                                        "unknown raw capability `{raw_cap}` in `unsafe(...)`"
+                                    ),
+                                    "Supported fine-grained raw capabilities are `RawMem`, `Asm`, and `FFI`.",
+                                )
+                                .with_suggestion(
+                                    "replace with a supported raw capability: `RawMem`, `Asm`, or `FFI`",
+                                ),
+                            );
+                        }
+                    }
+                }
+                for s in body {
+                    self.check_stmt(s, ctx);
+                }
+            }
+
             Stmt::WhereCheck { clause } => {
                 let (verdict, detail) = ctx.env.eval_predicate(&clause.predicate);
                 let pred_str = clause.predicate.to_string();
@@ -3941,6 +4007,9 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
             Stmt::Yield { value, .. } => {
                 collect_mutated_vars_expr(value, out);
             }
+            Stmt::UnsafeBlock { body, .. } => {
+                collect_mutated_vars(body, out);
+            }
             Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::WhereCheck { .. } => {}
         }
     }
@@ -3949,6 +4018,7 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
 fn stmts_contain_break(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Break { .. } => true,
+        Stmt::UnsafeBlock { body, .. } => stmts_contain_break(body),
         Stmt::If {
             then_branch,
             else_branch,
@@ -4083,4 +4153,34 @@ fn is_ffi_capability(cap: &Capability) -> bool {
 
 fn has_ffi_capability(using: &[Capability]) -> bool {
     using.iter().any(is_ffi_capability)
+}
+
+fn is_raw_mem_capability(cap: &Capability) -> bool {
+    matches!(cap, Capability::RawMem)
+        || matches!(cap, Capability::Custom(name) if name.eq_ignore_ascii_case("rawmem") || name.eq_ignore_ascii_case("raw_mem"))
+}
+
+fn has_raw_mem_capability(using: &[Capability]) -> bool {
+    using.iter().any(is_raw_mem_capability)
+}
+
+fn is_asm_capability(cap: &Capability) -> bool {
+    matches!(cap, Capability::Asm)
+        || matches!(cap, Capability::Custom(name) if name.eq_ignore_ascii_case("asm"))
+}
+
+fn has_asm_capability(using: &[Capability]) -> bool {
+    using.iter().any(is_asm_capability)
+}
+
+fn parse_raw_capability_name(raw: &str) -> Option<Capability> {
+    if raw.eq_ignore_ascii_case("rawmem") || raw.eq_ignore_ascii_case("raw_mem") {
+        Some(Capability::RawMem)
+    } else if raw.eq_ignore_ascii_case("asm") {
+        Some(Capability::Asm)
+    } else if raw.eq_ignore_ascii_case("ffi") {
+        Some(Capability::Ffi)
+    } else {
+        None
+    }
 }

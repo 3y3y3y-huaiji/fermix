@@ -20,7 +20,7 @@ pub use layout::{
 };
 pub use mangle::{
     AbiVersion, ParsedSymbol, SymbolKey, SymbolKind, mangle_symbol, parse_mangled_symbol,
-    sha256_hex_16,
+    sha256_hex, sha256_hex_16,
 };
 pub use resilient::{
     FERMIX_VWT_MAGIC, ResilientFieldDescriptor, ValueWitnessFlags, ValueWitnessTable,

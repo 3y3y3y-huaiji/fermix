@@ -25,7 +25,10 @@ use fermix_ffi_rust::{
     FermixFunction, FermixModuleSpec, FermixParam, MvsMode, RustBindgenConfig,
     generate_rust_bindings,
 };
-use fermix_pkg::{LspServer, Manifest, format_fermix_source, resolve_entry};
+use fermix_pkg::{
+    BuildCache, CacheKeyInput, LspServer, Manifest, format_fermix_source, platform_artifact_ext,
+    resolve_entry,
+};
 use fermix_std::build_static_runtime;
 use fermix_syntax::ast as a;
 use fermix_syntax::parse_named;
@@ -45,6 +48,7 @@ fn usage() -> &'static str {
   fermix import-c <header.h> [-o <out.fmx>]    Import a C11/C23 header into Fermix `extern \"C\"` bindings
   fermix export-h <file.fmx> [-o <out.h>]      Export frozen/resilient structs and `export \"C\"` fns to C23/C++23 .h
   fermix bindgen-rust <file.fmx> [-o <out.rs>] Generate zero-`unsafe` caller Rust bindings for a .fmx module
+  fermix cache [status|gc [--max-mb N]|clean]  Inspect or prune the global content-addressed cache
   fermix lsp                                   Start the Fermix LSP server over stdio
   fermix --version                             Show compiler version"
 }
@@ -73,6 +77,7 @@ fn main() -> ExitCode {
         "import-c" => cmd_import_c(&args[1..]),
         "export-h" => cmd_export_h(&args[1..]),
         "bindgen-rust" => cmd_bindgen_rust(&args[1..]),
+        "cache" => cmd_cache(&args[1..]),
         "lsp" => cmd_lsp(),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n\n{}", usage());
@@ -231,6 +236,7 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
     let mut release = false;
     let mut shared_lib = false;
     let mut link_std = false;
+    let mut use_cache = true;
     let mut backend_name = "c23".to_string();
     let mut link_libs: Vec<String> = Vec::new();
     let mut link_search: Vec<PathBuf> = Vec::new();
@@ -260,6 +266,10 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
             }
             "--std" => {
                 link_std = true;
+                i += 1;
+            }
+            "--no-cache" => {
+                use_cache = false;
                 i += 1;
             }
             "--backend" => {
@@ -441,19 +451,22 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let cache = BuildCache::open_default();
+
     if link_std {
-        let std_dir = env::temp_dir().join("fermix_std_runtime");
-        match build_static_runtime(&std_dir) {
-            Ok(_) => {
-                link_search.push(std_dir);
-                if !link_libs.iter().any(|l| l == "fermix_std") {
-                    link_libs.push("fermix_std".to_string());
-                }
-            }
-            Err(e) => {
-                eprintln!("error: failed to build fermix-std runtime: {e}");
-                return ExitCode::FAILURE;
-            }
+        let std_dir = if use_cache {
+            cache.runtime_dir(VERSION)
+        } else {
+            env::temp_dir().join("fermix_std_runtime")
+        };
+        let need_build = !use_cache || !std_dir.join("libfermix_std.a").is_file();
+        if need_build && let Err(e) = build_static_runtime(&std_dir) {
+            eprintln!("error: failed to build fermix-std runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+        link_search.push(std_dir);
+        if !link_libs.iter().any(|l| l == "fermix_std") {
+            link_libs.push("fermix_std".to_string());
         }
     }
 
@@ -468,6 +481,58 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
             PathBuf::from(stem)
         }
     });
+
+    let cache_ext = platform_artifact_ext(shared_lib);
+    let cache_key = BuildCache::compute_key(&CacheKeyInput {
+        compiler_version: VERSION,
+        backend: &backend_name,
+        release,
+        shared_lib,
+        test_mode,
+        link_std,
+        link_libs: &link_libs,
+        link_search: &link_search,
+        generated_source: &unit.source_code,
+    });
+
+    if use_cache && let Some(cached_path) = cache.get(&cache_key, cache_ext) {
+        if !run_after {
+            if let Some(parent) = out_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::copy(&cached_path, &out_path) {
+                eprintln!(
+                    "error: failed to copy cached artifact to `{}`: {e}",
+                    out_path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            println!(
+                "compiled `{}` -> `{}` (cached {})",
+                path,
+                out_path.display(),
+                &cache_key[..12]
+            );
+            return ExitCode::SUCCESS;
+        }
+        let status = match Command::new(&cached_path).status() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!(
+                    "error: failed to execute cached `{}`: {e}",
+                    cached_path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+        return match status.code() {
+            Some(0) => ExitCode::SUCCESS,
+            Some(code) => ExitCode::from(code as u8),
+            None => ExitCode::FAILURE,
+        };
+    }
 
     let mut compile_opts = if shared_lib {
         CompileOptions::shared_library(&out_path)
@@ -498,6 +563,10 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
             }
         }
     };
+
+    if use_cache {
+        let _ = cache.put(&cache_key, cache_ext, &artifact.path);
+    }
 
     if !run_after {
         println!(
@@ -1076,6 +1145,82 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
         print!("{}", generated.source);
     }
     ExitCode::SUCCESS
+}
+
+fn cmd_cache(args: &[String]) -> ExitCode {
+    let cache = BuildCache::open_default();
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    match sub {
+        "status" | "stats" => match cache.stats() {
+            Ok(s) => {
+                let used_mb = s.total_bytes as f64 / (1024.0 * 1024.0);
+                let max_mb = s.max_bytes as f64 / (1024.0 * 1024.0);
+                println!("cache dir: {}", s.root.display());
+                println!(
+                    "entries:   {} ({:.2} MiB / {:.0} MiB limit, {} bytes)",
+                    s.entry_count, used_mb, max_mb, s.total_bytes
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: failed to inspect cache: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        "gc" => {
+            let mut max_bytes = cache.max_bytes();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "--max-mb" {
+                    if i + 1 >= args.len() {
+                        eprintln!("error: `--max-mb` requires an integer value");
+                        return ExitCode::from(2);
+                    }
+                    match args[i + 1].parse::<u64>() {
+                        Ok(mb) => max_bytes = mb.saturating_mul(1024 * 1024),
+                        Err(_) => {
+                            eprintln!("error: invalid `--max-mb` value `{}`", args[i + 1]);
+                            return ExitCode::from(2);
+                        }
+                    }
+                    i += 2;
+                } else {
+                    eprintln!("error: unexpected argument `{}` for `fermix cache gc`", args[i]);
+                    return ExitCode::from(2);
+                }
+            }
+            match cache.gc(max_bytes) {
+                Ok(r) => {
+                    println!(
+                        "cache gc: evicted {} entries ({} bytes reclaimed), {} entries remaining ({} bytes)",
+                        r.evicted_entries, r.reclaimed_bytes, r.remaining_entries, r.remaining_bytes
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: cache gc failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "clean" => match cache.clean() {
+            Ok(r) => {
+                println!(
+                    "cache clean: removed {} entries ({} bytes reclaimed)",
+                    r.evicted_entries, r.reclaimed_bytes
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: cache clean failed: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        other => {
+            eprintln!("error: unknown cache subcommand `{other}` (expected `status`, `gc`, or `clean`)");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn cmd_lsp() -> ExitCode {

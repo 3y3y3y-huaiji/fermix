@@ -1943,7 +1943,7 @@ impl<'a> FnLowerer<'a> {
                 let target_ty = lower_mir_type(ty, self.catalog)?;
                 self.lower_expr(inner, Some(&target_ty))
             }
-            a::ExprKind::Block(blk) => {
+            a::ExprKind::Block(blk) | a::ExprKind::Unsafe { body: blk, .. } => {
                 for s in &blk.stmts {
                     self.lower_stmt(s)?;
                 }
@@ -2291,7 +2291,7 @@ fn expr_references_var(expr: &a::Expr, name: &str) -> bool {
         a::ExprKind::Block(blk)
         | a::ExprKind::Loop { body: blk }
         | a::ExprKind::Comptime { body: blk }
-        | a::ExprKind::Unsafe { body: blk } => block_references_var(blk, name),
+        | a::ExprKind::Unsafe { body: blk, .. } => block_references_var(blk, name),
         a::ExprKind::If {
             cond,
             then_branch,
@@ -2434,7 +2434,7 @@ fn expr_has_control_flow(expr: &a::Expr) -> bool {
         | a::ExprKind::Fail { .. }
         | a::ExprKind::Try { .. }
         | a::ExprKind::Catch { .. } => true,
-        a::ExprKind::Block(b) => block_has_control_flow(b),
+        a::ExprKind::Block(b) | a::ExprKind::Unsafe { body: b, .. } => block_has_control_flow(b),
         a::ExprKind::Assign { target, value, .. } => {
             expr_has_control_flow(target) || expr_has_control_flow(value)
         }
