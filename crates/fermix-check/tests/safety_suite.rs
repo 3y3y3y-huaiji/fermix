@@ -4351,3 +4351,90 @@ fn stage1_break_continue_loop_depth_and_str_ffi() {
         bad_report.diagnostics
     );
 }
+
+#[test]
+fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
+    // Valid: unsafe(RawMem) inside a function declaring `using (RawMem)`.
+    let ok_mod = Module {
+        name: "adr09_ok".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "kernel".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::RawMem],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![Stmt::UnsafeBlock {
+                caps: vec!["RawMem".into()],
+                body: vec![],
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let ok_report = check_module(&ok_mod);
+    assert!(
+        ok_report.is_ok(),
+        "expected valid unsafe(RawMem) with using(RawMem) to pass, got: {:?}",
+        ok_report.diagnostics
+    );
+
+    // Invalid 1: bare unscoped `unsafe { ... }` must fail with E2006.
+    let unscoped_mod = Module {
+        name: "adr09_unscoped".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "main".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![Capability::RawMem],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![Stmt::UnsafeBlock {
+                caps: vec![],
+                body: vec![],
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let unscoped_report = check_module(&unscoped_mod);
+    assert!(
+        unscoped_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::E2006UnscopedUnsafe),
+        "expected E2006UnscopedUnsafe, got: {:?}",
+        unscoped_report.diagnostics
+    );
+
+    // Invalid 2: `unsafe(RawMem)` in `main` without `using (RawMem)` must fail with E2007.
+    let missing_cap_mod = Module {
+        name: "adr09_missing".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "main".into(),
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            abi: FnAbi::Fermix,
+            body: Some(vec![Stmt::UnsafeBlock {
+                caps: vec!["RawMem".into()],
+                body: vec![],
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let missing_report = check_module(&missing_cap_mod);
+    assert!(
+        missing_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::E2007MissingRawCapability),
+        "expected E2007MissingRawCapability, got: {:?}",
+        missing_report.diagnostics
+    );
+}

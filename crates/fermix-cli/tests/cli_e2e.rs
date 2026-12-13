@@ -559,3 +559,121 @@ fn main() -> i32 {
         "expected E1010 diagnostic for break/continue outside loop, got: {combined}"
     );
 }
+
+#[test]
+fn scoped_unsafe_example_and_diagnostics_e2e() {
+    let example = workspace_root().join("examples").join("scoped_unsafe.fmx");
+    let run = fermix_cmd()
+        .args(["run", example.to_str().unwrap()])
+        .output()
+        .expect("run scoped_unsafe.fmx");
+    assert!(
+        run.status.success(),
+        "scoped_unsafe.fmx failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let bad_file =
+        std::env::temp_dir().join(format!("fermix_cli_bad_unsafe_{}.fmx", std::process::id()));
+    std::fs::write(
+        &bad_file,
+        r#"
+fn main() -> i32 {
+    unsafe {
+        let a: i64 = 1;
+    }
+    unsafe(RawMem) {
+        let b: i64 = 2;
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("write bad_unsafe file");
+
+    let chk = fermix_cmd()
+        .args(["check", bad_file.to_str().unwrap()])
+        .output()
+        .expect("check bad_unsafe");
+    let _ = std::fs::remove_file(&bad_file);
+
+    assert!(!chk.status.success(), "expected E2006/E2007 failure");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        combined.contains("E2006") && combined.contains("E2007"),
+        "expected both E2006 and E2007 diagnostics, got: {combined}"
+    );
+}
+
+#[test]
+fn global_content_addressed_cache_hit_and_cli_commands() {
+    let cache_dir =
+        std::env::temp_dir().join(format!("fermix_cli_cache_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    let example = workspace_root().join("examples").join("hello.fmx");
+    let out1 = cache_dir.join("out1.bin");
+    let out2 = cache_dir.join("out2.bin");
+
+    // First build populates the global cache.
+    let b1 = fermix_cmd()
+        .env("FERMIX_CACHE_DIR", &cache_dir)
+        .args([
+            "build",
+            example.to_str().unwrap(),
+            "-o",
+            out1.to_str().unwrap(),
+        ])
+        .output()
+        .expect("first build");
+    assert!(
+        b1.status.success(),
+        "first build failed: {}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+
+    // Second build with identical source hits the global cache.
+    let b2 = fermix_cmd()
+        .env("FERMIX_CACHE_DIR", &cache_dir)
+        .args([
+            "build",
+            example.to_str().unwrap(),
+            "-o",
+            out2.to_str().unwrap(),
+        ])
+        .output()
+        .expect("second build");
+    assert!(
+        b2.status.success(),
+        "second build failed: {}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    let b2_out = String::from_utf8_lossy(&b2.stdout);
+    assert!(
+        b2_out.contains("(cached "),
+        "expected cache hit message on second build, got: {b2_out}"
+    );
+
+    // `fermix cache status` and `fermix cache clean` succeed.
+    let status = fermix_cmd()
+        .env("FERMIX_CACHE_DIR", &cache_dir)
+        .args(["cache", "status"])
+        .output()
+        .expect("cache status");
+    assert!(status.status.success());
+    let status_out = String::from_utf8_lossy(&status.stdout);
+    assert!(status_out.contains("entries:"), "got: {status_out}");
+
+    let clean = fermix_cmd()
+        .env("FERMIX_CACHE_DIR", &cache_dir)
+        .args(["cache", "clean"])
+        .output()
+        .expect("cache clean");
+    assert!(clean.status.success());
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}

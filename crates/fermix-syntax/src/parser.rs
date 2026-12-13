@@ -1805,9 +1805,23 @@ impl Parser {
             }
             TokenKind::KwUnsafe => {
                 self.advance();
+                let mut caps = Vec::new();
+                if self.eat(&TokenKind::LParen).is_some() {
+                    while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+                        if let Some(ident) = self.expect_ident("raw capability name") {
+                            caps.push(ident);
+                        } else {
+                            break;
+                        }
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::RParen, "E0164");
+                }
                 let body = self.parse_block();
                 let span = Span::new(start, body.span.end);
-                Expr::new(ExprKind::Unsafe { body }, span)
+                Expr::new(ExprKind::Unsafe { caps, body }, span)
             }
             TokenKind::KwReturn => {
                 self.advance();

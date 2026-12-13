@@ -159,6 +159,8 @@ pub enum Capability {
     Alloc,
     Io,
     Ffi,
+    RawMem,
+    Asm,
     Custom(String),
 }
 
@@ -168,6 +170,8 @@ impl Capability {
             Capability::Alloc => "alloc",
             Capability::Io => "io",
             Capability::Ffi => "FFI",
+            Capability::RawMem => "RawMem",
+            Capability::Asm => "Asm",
             Capability::Custom(name) => name.as_str(),
         }
     }
@@ -549,6 +553,12 @@ pub enum Stmt {
     Break { span: Span },
     /// Skip to the next iteration of the innermost enclosing loop (`continue`).
     Continue { span: Span },
+    /// Capability-scoped `unsafe(RawMem, ...)` block (ADR-09).
+    UnsafeBlock {
+        caps: Vec<String>,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     /// Explicit inline `where` contract check / assertion.
     WhereCheck { clause: WhereClause },
 }

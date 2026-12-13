@@ -1,0 +1,19 @@
+// Demonstrates ADR-09: capability-scoped fine-grained `unsafe(RawMem)` blocks.
+// Bare `unsafe { ... }` is rejected with E2006, and `unsafe(RawMem)` without
+// `using (RawMem)` in the function signature is rejected with E2007.
+
+fn raw_memory_kernel(x: i64) -> i64 using (RawMem) {
+    let val: i64 = unsafe(RawMem) {
+        let boosted: i64 = x * 2;
+        boosted + 10
+    };
+    return val;
+}
+
+fn main() -> i32 using (RawMem) {
+    let res: i64 = raw_memory_kernel(16);
+    if res == 42 {
+        return 0;
+    }
+    return 1;
+}
