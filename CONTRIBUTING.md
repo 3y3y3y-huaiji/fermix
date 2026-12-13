@@ -9,6 +9,7 @@
 - **机械门禁优于口头承诺**：所有语法、类型检查、ABI、跨平台工具链与治理规则必须由自动化测试和 `scripts/verify-governance.py` 强制校验。
 - **SPEC 单一事实来源**：任何语言语法、诊断码或 ABI 语义变更，必须在同一 PR 中同步更新 [SPEC.md](SPEC.md) 与单元测试。
 - **先 ADR 后大改**：涉及语言语义、编译管线或后端架构的重大调整，须先在 [docs/DECISIONS.md](docs/DECISIONS.md)（及 `.en.md`）记录三句式 ADR。
+- **以造真实基建检验编译器**：鼓励用纯 Fermix 编写真实系统级基础设施轮子（如算法内核、压缩编解码、协议解析器、跨语言网关）并通过 C23（ASan+UBSan）与 `#![forbid(unsafe_code)]` Rust 双宿主压测；过程中暴露的编译器缺陷严禁静默绕过，须保留最小复现并直接修复或提交追踪。
 - **工具链中性与零外部依赖**：`crates/*` 维持零外部 Rust crate 依赖，严禁硬编码宿主机编译器绝对路径。
 
 ## 标准提交流程
@@ -22,7 +23,7 @@
    RUSTFLAGS="-D warnings" cargo test --workspace
    python scripts/verify-governance.py
    ```
-4. 使用英文 Conventional Commits 填写 PR 标题（如 `feat(check): enforce definition-site generic bounds`），按 `.github/PULL_REQUEST_TEMPLATE.md` 如实勾选实跑验证项。
+4. 使用英文 Conventional Commits 填写 PR 标题（如 `feat(check): enforce definition-site generic bounds`），按 `.github/PULL_REQUEST_TEMPLATE.md` 在顶部（`## Summary` 之前）展开填写 `<details open><summary>简体中文</summary>` 摘要并如实勾选实跑验证项。
 
 ## 联系方式
 
