@@ -1192,9 +1192,7 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 let vwt_fn = self.lookup_vwt_symbol(rname)?;
                 writeln!(self.out, "    fermix_resilient_free({vwt_fn}(), {expr});").unwrap();
             }
-            MirType::Array { elem, len }
-                if mir_type_needs_drop(elem, self.module) && *len > 0 =>
-            {
+            MirType::Array { elem, len } if mir_type_needs_drop(elem, self.module) && *len > 0 => {
                 let idx_var = format!("_di_{}", *depth);
                 *depth += 1;
                 writeln!(
