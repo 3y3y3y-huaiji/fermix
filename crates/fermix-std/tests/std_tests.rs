@@ -961,3 +961,198 @@ int main(void) {
         String::from_utf8_lossy(&run_out.stderr),
     );
 }
+
+#[test]
+fn adr12_c23_flags_include_fwrapv_and_concurrency_symbols_covered() {
+    assert!(
+        C23_STRICT_FLAGS.contains(&"-fwrapv"),
+        "C23_STRICT_FLAGS must include -fwrapv for defined wrapping signed integer semantics"
+    );
+
+    let concurrency_symbols = [
+        "fmx_atomic_new",
+        "fmx_atomic_load",
+        "fmx_atomic_store",
+        "fmx_atomic_fetch_add",
+        "fmx_atomic_cas",
+        "fmx_atomic_free",
+        "fmx_mutex_new",
+        "fmx_mutex_lock_get",
+        "fmx_mutex_set_unlock",
+        "fmx_mutex_with_add",
+        "fmx_mutex_free",
+        "fmx_chan_new",
+        "fmx_chan_send",
+        "fmx_chan_recv",
+        "fmx_chan_close",
+        "fmx_chan_free",
+        "fmx_thread_spawn_i64",
+        "fmx_thread_join",
+    ];
+
+    for sym in concurrency_symbols {
+        assert!(
+            FERMIX_STD_HEADER.contains(sym),
+            "runtime/fermix_std.h missing `{sym}`"
+        );
+        assert!(
+            FERMIX_STD_SOURCE.contains(sym),
+            "runtime/fermix_std.c missing `{sym}`"
+        );
+        assert!(
+            FERMIX_STD_PRELUDE.contains(sym),
+            "std/prelude.fmx missing `{sym}`"
+        );
+    }
+}
+
+#[test]
+fn adr12_multithreaded_concurrency_primitives_exact_sums() {
+    let out_dir = fresh_temp_dir("adr12_concurrency");
+    let archive = build_static_runtime(&out_dir).expect("build_static_runtime should succeed");
+
+    let driver_c = out_dir.join("driver.c");
+    let driver_bin = out_dir.join("driver");
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+#include <stdint.h>
+
+static constexpr int64_t NUM_THREADS = 4;
+static constexpr int64_t ITERS_PER_THREAD = 2000;
+
+static int64_t g_atomic = 0;
+static int64_t g_cas_atomic = 0;
+static int64_t g_mutex_add = 0;
+static int64_t g_mutex_manual = 0;
+static int64_t g_chan = 0;
+
+static void worker_fn(int64_t worker_id) {
+    int64_t weight = worker_id + 1;
+    for (int64_t i = 0; i < ITERS_PER_THREAD; ++i) {
+        (void)fmx_atomic_fetch_add(g_atomic, 1);
+
+        /* CAS loop adding 2 */
+        for (;;) {
+            int64_t cur = fmx_atomic_load(g_cas_atomic);
+            if (fmx_atomic_cas(g_cas_atomic, cur, cur + 2) == 1) {
+                break;
+            }
+        }
+
+        (void)fmx_mutex_with_add(g_mutex_add, weight);
+
+        int64_t prev = fmx_mutex_lock_get(g_mutex_manual);
+        fmx_mutex_set_unlock(g_mutex_manual, prev + 3);
+
+        int64_t sent = fmx_chan_send(g_chan, weight);
+        assert(sent == 1);
+    }
+}
+
+int main(void) {
+    g_atomic = fmx_atomic_new(10);
+    assert(fmx_atomic_load(g_atomic) == 10);
+    fmx_atomic_store(g_atomic, 0);
+    assert(fmx_atomic_load(g_atomic) == 0);
+    assert(fmx_atomic_cas(g_atomic, 99, 1) == 0);
+
+    g_cas_atomic = fmx_atomic_new(0);
+    g_mutex_add = fmx_mutex_new(0);
+    g_mutex_manual = fmx_mutex_new(0);
+    g_chan = fmx_chan_new(8);
+
+    int64_t tids[NUM_THREADS];
+    for (int64_t t = 0; t < NUM_THREADS; ++t) {
+        tids[t] = fmx_thread_spawn_i64(worker_fn, t);
+        assert(tids[t] != 0);
+    }
+
+    int64_t total_msgs = NUM_THREADS * ITERS_PER_THREAD;
+    int64_t chan_sum = 0;
+    for (int64_t i = 0; i < total_msgs; ++i) {
+        int64_t v = fmx_chan_recv(g_chan);
+        assert(v >= 1 && v <= NUM_THREADS);
+        chan_sum += v;
+    }
+
+    for (int64_t t = 0; t < NUM_THREADS; ++t) {
+        assert(fmx_thread_join(tids[t]) == 0);
+    }
+
+    /* Expected sums across 4 threads (weights 1+2+3+4 = 10) */
+    assert(fmx_atomic_load(g_atomic) == NUM_THREADS * ITERS_PER_THREAD);
+    assert(fmx_atomic_load(g_cas_atomic) == NUM_THREADS * ITERS_PER_THREAD * 2);
+    assert(fmx_mutex_with_add(g_mutex_add, 0) == 10 * ITERS_PER_THREAD);
+    assert(fmx_mutex_with_add(g_mutex_manual, 0) == NUM_THREADS * ITERS_PER_THREAD * 3);
+    assert(chan_sum == 10 * ITERS_PER_THREAD);
+
+    /* Channel close semantics */
+    fmx_chan_close(g_chan);
+    assert(fmx_chan_send(g_chan, 42) == 0);
+    assert(fmx_chan_recv(g_chan) == 0);
+
+    /* Capacity clamping (< 1 -> 1) */
+    int64_t small_ch = fmx_chan_new(0);
+    assert(fmx_chan_send(small_ch, 777) == 1);
+    fmx_chan_close(small_ch);
+    assert(fmx_chan_recv(small_ch) == 777);
+    assert(fmx_chan_recv(small_ch) == 0);
+    fmx_chan_free(small_ch);
+
+    /* Free all resources (including null-handle no-ops) */
+    fmx_chan_free(g_chan);
+    fmx_mutex_free(g_mutex_manual);
+    fmx_mutex_free(g_mutex_add);
+    fmx_atomic_free(g_cas_atomic);
+    fmx_atomic_free(g_atomic);
+    fmx_chan_free(0);
+    fmx_mutex_free(0);
+    fmx_atomic_free(0);
+    assert(fmx_thread_join(0) == -1);
+
+    return 0;
+}
+"#;
+    fs::write(&driver_c, driver_src).expect("write driver.c");
+
+    let compiler = find_c23_compiler();
+    let mut cc = Command::new(&compiler);
+    configure_compiler_env(&mut cc, &compiler);
+    cc.args(C23_STRICT_FLAGS)
+        .arg("-I")
+        .arg(&out_dir)
+        .arg(&driver_c)
+        .arg(&archive);
+    #[cfg(unix)]
+    cc.arg("-pthread");
+    cc.arg("-o").arg(&driver_bin);
+
+    let compile_out = cc
+        .output()
+        .expect("invoke C23 compiler for adr12_concurrency");
+    assert!(
+        compile_out.status.success(),
+        "adr12_concurrency C23 compilation failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile_out.stdout),
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+    assert!(
+        compile_out.stderr.is_empty(),
+        "adr12_concurrency expected zero compiler warnings, got:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let run_out = Command::new(&driver_bin)
+        .output()
+        .expect("run adr12_concurrency driver");
+    let _ = fs::remove_dir_all(&out_dir);
+    assert!(
+        run_out.status.success(),
+        "adr12_concurrency driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+}

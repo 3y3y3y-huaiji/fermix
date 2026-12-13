@@ -217,6 +217,32 @@ int64_t fmx_ast_b(int64_t arena_h, int64_t node_id);
 int64_t fmx_ast_c(int64_t arena_h, int64_t node_id);
 void fmx_ast_free(int64_t arena_h);
 
+/* =========================================================================
+ * ADR-12 Concurrency Primitives: AtomicI64, MutexI64, ChannelI64, OS Threads
+ * ========================================================================= */
+
+int64_t fmx_atomic_new(int64_t init);
+int64_t fmx_atomic_load(int64_t h);
+void fmx_atomic_store(int64_t h, int64_t val);
+int64_t fmx_atomic_fetch_add(int64_t h, int64_t delta);
+int64_t fmx_atomic_cas(int64_t h, int64_t expected, int64_t desired);
+void fmx_atomic_free(int64_t h);
+
+int64_t fmx_mutex_new(int64_t init);
+int64_t fmx_mutex_lock_get(int64_t h);
+void fmx_mutex_set_unlock(int64_t h, int64_t val);
+int64_t fmx_mutex_with_add(int64_t h, int64_t delta);
+void fmx_mutex_free(int64_t h);
+
+int64_t fmx_chan_new(int64_t capacity);
+int64_t fmx_chan_send(int64_t h, int64_t val);
+int64_t fmx_chan_recv(int64_t h);
+void fmx_chan_close(int64_t h);
+void fmx_chan_free(int64_t h);
+
+int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg);
+int64_t fmx_thread_join(int64_t tid);
+
 #ifdef __cplusplus
 }
 #endif

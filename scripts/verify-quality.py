@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Quantitative quality gate for the Fermix Stage-1 compiler and C23 backend.
 
-Implements three deterministic quality checks (Python 3 stdlib only, zero Rust required):
-  Check 1: ASan + UBSan runtime verification across runnable examples, Stage-1 tests,
-           stdlib_core, and prod_packet_kernel.
-  Check 2: Stripped binary size regression guard for `hello` (<= 24 KiB) and
-           `fermix1` (<= 200 KiB).
-  Check 3: Generated C23 strictness check (`-std=c23 -O2 -Wall -Wextra -Werror`)
+Implements four deterministic quality checks (Python 3 stdlib only, zero Rust required):
+  Check 1: ASan + UBSan runtime verification (`-fwrapv`) across runnable examples
+           (including `examples/concurrency_safe.fmx`), Stage-1 tests, stdlib_core,
+           and prod_packet_kernel.
+  Check 2: Stripped binary size regression guard (`-fwrapv`) for `hello` (<= 24 KiB)
+           and `fermix1` (<= 200 KiB).
+  Check 3: Generated C23 strictness check (`-std=c23 -O2 -fwrapv -Wall -Wextra -Werror`)
            across all emitted C files from Check 1 plus `examples/resilient_export.fmx`.
+  Check 4: ThreadSanitizer (TSan) concurrency verification
+           (`-std=c23 -O1 -g -fwrapv -fsanitize=thread -pthread`) across
+           `examples/concurrency_safe.fmx` and optional ADR-12 concurrency tests.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ FERMIX1_SIZE_LIMIT_BYTES: int = 204_800  # 200 KiB
 STRICT_C23_FLAGS: tuple[str, ...] = (
     "-std=c23",
     "-O2",
+    "-fwrapv",
     "-Wall",
     "-Wextra",
     "-Werror",
@@ -38,8 +43,18 @@ SANITIZER_C23_FLAGS: tuple[str, ...] = (
     "-std=c23",
     "-O1",
     "-g",
+    "-fwrapv",
     "-fsanitize=address,undefined",
     "-fno-omit-frame-pointer",
+)
+
+TSAN_C23_FLAGS: tuple[str, ...] = (
+    "-std=c23",
+    "-O1",
+    "-g",
+    "-fwrapv",
+    "-fsanitize=thread",
+    "-pthread",
 )
 
 SANITIZER_ERROR_MARKERS: tuple[str, ...] = (
@@ -49,12 +64,19 @@ SANITIZER_ERROR_MARKERS: tuple[str, ...] = (
     "runtime error:",
 )
 
+TSAN_ERROR_MARKERS: tuple[str, ...] = (
+    "WARNING: ThreadSanitizer",
+    "ERROR: ThreadSanitizer",
+    "SUMMARY: ThreadSanitizer",
+)
+
 
 @dataclass(frozen=True)
 class TargetSpec:
     rel_path: str
     link_std: bool = False
     link_math: bool = False
+    link_pthread: bool = False
     optional: bool = False
     is_lib_with_host: bool = False
     host_c_rel: str | None = None
@@ -85,6 +107,7 @@ CHECK1_TARGETS: tuple[TargetSpec, ...] = (
     TargetSpec("examples/hello.fmx"),
     TargetSpec("examples/scoped_unsafe.fmx"),
     TargetSpec("examples/self_host_primitives.fmx", link_std=True),
+    TargetSpec("examples/concurrency_safe.fmx", link_std=True, link_pthread=True),
     TargetSpec("examples/restrict_loop.fmx"),
     TargetSpec("examples/static_contracts.fmx"),
     TargetSpec("examples/c_ffi_math.fmx", link_math=True),
@@ -102,6 +125,16 @@ CHECK1_TARGETS: tuple[TargetSpec, ...] = (
         "examples/prod_packet_kernel/packet_kernel.fmx",
         is_lib_with_host=True,
         host_c_rel="examples/prod_packet_kernel/host_c_demo.c",
+    ),
+)
+
+CHECK4_TSAN_TARGETS: tuple[TargetSpec, ...] = (
+    TargetSpec("examples/concurrency_safe.fmx", link_std=True, link_pthread=True),
+    TargetSpec(
+        "bootstrap/stage1/tests/test_adr12_safety_and_concurrency.fmx",
+        link_std=True,
+        link_pthread=True,
+        optional=True,
     ),
 )
 
@@ -183,7 +216,7 @@ def build_seed_stage1(root: Path, cc: Sequence[str], work: Path, exe_suffix: str
         raise RuntimeError(f"Missing Fermix std runtime C source: {std_c}")
 
     stage1_bin = work / f"fermix1_seed{exe_suffix}"
-    cmd = [
+    cmd: list[str] = [
         *cc,
         *STRICT_C23_FLAGS,
         f"-I{std_dir}",
@@ -192,6 +225,8 @@ def build_seed_stage1(root: Path, cc: Sequence[str], work: Path, exe_suffix: str
         "-o",
         str(stage1_bin),
     ]
+    if os.name != "nt":
+        cmd.append("-pthread")
     proc = run_cmd(cmd, cwd=root)
     if proc.returncode != 0:
         raise RuntimeError(f"Failed to build temporary fermix1 from seed:\n{format_failure(cmd, proc)}")
@@ -208,8 +243,19 @@ def sanitizer_runtime_env() -> dict[str, str]:
     return env
 
 
+def tsan_runtime_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["TSAN_OPTIONS"] = "halt_on_error=1:second_deadlock_stack=1"
+    return env
+
+
 def has_sanitizer_diagnostics(stderr: str) -> bool:
     return any(marker in stderr for marker in SANITIZER_ERROR_MARKERS)
+
+
+def has_tsan_diagnostics(stdout: str, stderr: str) -> bool:
+    combined = f"{stdout}\n{stderr}"
+    return any(marker in combined for marker in TSAN_ERROR_MARKERS)
 
 
 def probe_sanitizers(cc: Sequence[str], work: Path, exe_suffix: str) -> tuple[bool, str]:
@@ -236,6 +282,38 @@ def probe_sanitizers(cc: Sequence[str], work: Path, exe_suffix: str) -> tuple[bo
     run_proc = run_cmd([str(probe_bin)], cwd=work, env=sanitizer_runtime_env())
     if run_proc.returncode != 0 or has_sanitizer_diagnostics(run_proc.stderr):
         return False, f"sanitizer runtime probe failed:\n{format_failure([str(probe_bin)], run_proc)}"
+    return True, ""
+
+
+def probe_tsan(cc: Sequence[str], work: Path, exe_suffix: str) -> tuple[bool, str]:
+    probe_c = work / "tsan_probe.c"
+    probe_bin = work / f"tsan_probe{exe_suffix}"
+    probe_c.write_text(
+        "#include <pthread.h>\n"
+        "#include <stdatomic.h>\n"
+        "#include <stdint.h>\n"
+        "static _Atomic int64_t g_count = 0;\n"
+        "static void *tsan_worker(void *arg) {\n"
+        "    (void)arg;\n"
+        "    atomic_fetch_add(&g_count, 1);\n"
+        "    return nullptr;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    pthread_t th;\n"
+        "    if (pthread_create(&th, nullptr, tsan_worker, nullptr) != 0) { return 1; }\n"
+        "    if (pthread_join(th, nullptr) != 0) { return 1; }\n"
+        "    return atomic_load(&g_count) == 1 ? 0 : 1;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    compile_cmd = [*cc, *TSAN_C23_FLAGS, str(probe_c), "-o", str(probe_bin)]
+    c_proc = run_cmd(compile_cmd, cwd=work)
+    if c_proc.returncode != 0:
+        return False, f"TSan compile probe failed:\n{format_failure(compile_cmd, c_proc)}"
+
+    run_proc = run_cmd([str(probe_bin)], cwd=work, env=tsan_runtime_env())
+    if run_proc.returncode != 0 or has_tsan_diagnostics(run_proc.stdout, run_proc.stderr):
+        return False, f"TSan runtime probe failed:\n{format_failure([str(probe_bin)], run_proc)}"
     return True, ""
 
 
@@ -340,6 +418,8 @@ def run_check1_sanitizers(
             if target.spec.link_std:
                 cmd.extend([str(std_c), f"-I{std_dir}"])
         cmd.extend(["-o", str(out_bin)])
+        if (target.spec.link_pthread or target.spec.link_std) and os.name != "nt":
+            cmd.append("-pthread")
         if target.spec.link_math:
             cmd.append("-lm")
 
@@ -386,7 +466,7 @@ def run_check2_binary_sizes(
     size_dir = work / "size_check"
     size_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. hello.fmx via Stage-1 fermix1 (`emit` + `$CC -std=c23 -O2`)
+    # 1. hello.fmx via Stage-1 fermix1 (`emit` + `$CC -std=c23 -O2 -fwrapv`)
     hello_src = root / "examples" / "hello.fmx"
     hello_c = size_dir / "hello.c"
     hello_bin = size_dir / f"hello{exe_suffix}"
@@ -398,7 +478,7 @@ def run_check2_binary_sizes(
         print(f"[FAIL] {msg}", file=sys.stderr)
         result.details.append(msg)
     else:
-        hello_cc_cmd = [*cc, "-std=c23", "-O2", str(hello_c), "-o", str(hello_bin)]
+        hello_cc_cmd = [*cc, "-std=c23", "-O2", "-fwrapv", str(hello_c), "-o", str(hello_bin)]
         cc_proc = run_cmd(hello_cc_cmd, cwd=root)
         if cc_proc.returncode != 0:
             result.failed += 1
@@ -431,21 +511,24 @@ def run_check2_binary_sizes(
                     print(f"[FAIL] {msg}", file=sys.stderr)
                     result.details.append(msg)
 
-    # 2. fermix1 itself (`bootstrap/seed/fermix1.c` + `crates/fermix-std/runtime/fermix_std.c` with `-std=c23 -O2`)
+    # 2. fermix1 itself (`bootstrap/seed/fermix1.c` + `crates/fermix-std/runtime/fermix_std.c` with `-std=c23 -O2 -fwrapv`)
     seed_c = root / "bootstrap" / "seed" / "fermix1.c"
     std_dir = root / "crates" / "fermix-std" / "runtime"
     std_c = std_dir / "fermix_std.c"
     fermix1_bin = size_dir / f"fermix1{exe_suffix}"
-    f1_cc_cmd = [
+    f1_cc_cmd: list[str] = [
         *cc,
         "-std=c23",
         "-O2",
+        "-fwrapv",
         f"-I{std_dir}",
         str(seed_c),
         str(std_c),
         "-o",
         str(fermix1_bin),
     ]
+    if os.name != "nt":
+        f1_cc_cmd.append("-pthread")
     f1_proc = run_cmd(f1_cc_cmd, cwd=root)
     if f1_proc.returncode != 0:
         result.failed += 1
@@ -489,8 +572,8 @@ def run_check3_c23_strictness(
     emit_errors: Sequence[str],
     work: Path,
 ) -> CheckResult:
-    result = CheckResult(name="Check 3: Generated C23 Strictness (-std=c23 -O2 -Wall -Wextra -Werror)")
-    print("\n=== Check 3: Generated C23 Strictness (-std=c23 -O2 -Wall -Wextra -Werror) ===")
+    result = CheckResult(name="Check 3: Generated C23 Strictness (-std=c23 -O2 -fwrapv -Wall -Wextra -Werror)")
+    print("\n=== Check 3: Generated C23 Strictness (-std=c23 -O2 -fwrapv -Wall -Wextra -Werror) ===")
 
     for err in emit_errors:
         result.failed += 1
@@ -558,9 +641,102 @@ def run_check3_c23_strictness(
     return result
 
 
+def run_check4_tsan(
+    root: Path,
+    stage1: Path,
+    cc: Sequence[str],
+    work: Path,
+    exe_suffix: str,
+    allow_no_sanitizers: bool,
+) -> CheckResult:
+    result = CheckResult(name="Check 4: ThreadSanitizer (TSan) Concurrency Verification")
+    print("\n=== Check 4: ThreadSanitizer (TSan) Concurrency Verification ===")
+
+    ok, reason = probe_tsan(cc, work, exe_suffix)
+    if not ok:
+        if allow_no_sanitizers:
+            result.skipped = True
+            msg = f"[SKIP] ThreadSanitizer runtime unavailable (--allow-no-sanitizers set): {reason}"
+            print(msg)
+            result.details.append(msg)
+            return result
+        result.failed = 1
+        msg = (
+            f"[FAIL] Host C23 toolchain lacks working ThreadSanitizer runtime libraries "
+            f"(pass --allow-no-sanitizers to bypass):\n{reason}"
+        )
+        print(msg, file=sys.stderr)
+        result.details.append(msg)
+        return result
+
+    std_dir = root / "crates" / "fermix-std" / "runtime"
+    std_c = std_dir / "fermix_std.c"
+    tsan_env = tsan_runtime_env()
+    tsan_dir = work / "tsan_bins"
+    tsan_dir.mkdir(parents=True, exist_ok=True)
+
+    for idx, spec in enumerate(CHECK4_TSAN_TARGETS):
+        src = root / spec.rel_path
+        if not src.is_file():
+            if spec.optional:
+                print(f"[SKIP] optional TSan target not present: {spec.rel_path}")
+                continue
+            result.failed += 1
+            msg = f"Missing required TSan target: {spec.rel_path}"
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+            continue
+
+        stem = f"{idx:02d}_{src.stem}"
+        out_c = tsan_dir / f"{stem}.c"
+        out_bin = tsan_dir / f"{stem}{exe_suffix}"
+
+        emit_cmd = [str(stage1), "emit", str(src), str(out_c)]
+        e_proc = run_cmd(emit_cmd, cwd=root)
+        if e_proc.returncode != 0 or not out_c.is_file() or out_c.stat().st_size == 0:
+            result.failed += 1
+            msg = f"TSan emit failed for {spec.rel_path}:\n{format_failure(emit_cmd, e_proc)}"
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+            continue
+
+        cc_cmd: list[str] = [
+            *cc,
+            *TSAN_C23_FLAGS,
+            f"-I{std_dir}",
+            str(out_c),
+            str(std_c),
+            "-o",
+            str(out_bin),
+        ]
+        c_proc = run_cmd(cc_cmd, cwd=root)
+        if c_proc.returncode != 0:
+            result.failed += 1
+            msg = f"TSan compile failed for {spec.rel_path}:\n{format_failure(cc_cmd, c_proc)}"
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+            continue
+
+        r_proc = run_cmd([str(out_bin)], cwd=root, env=tsan_env)
+        if r_proc.returncode != 0 or has_tsan_diagnostics(r_proc.stdout, r_proc.stderr):
+            result.failed += 1
+            msg = f"TSan runtime failed for {spec.rel_path}:\n{format_failure([str(out_bin)], r_proc)}"
+            print(f"[FAIL] {msg}", file=sys.stderr)
+            result.details.append(msg)
+            continue
+
+        result.passed += 1
+        print(f"[PASS] TSan (0 data races): {spec.rel_path}")
+
+    return result
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run the Fermix quantitative quality gate (ASan/UBSan, binary size guard, C23 strictness)."
+        description=(
+            "Run the Fermix quantitative quality gate "
+            "(ASan/UBSan, binary size guard, C23 strictness, and TSan concurrency)."
+        )
     )
     parser.add_argument(
         "--cc",
@@ -576,7 +752,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-no-sanitizers",
         action="store_true",
-        help="Allow skipping Check 1 if the host toolchain lacks ASan/UBSan runtime libraries.",
+        help="Allow skipping Check 1 (ASan/UBSan) or Check 4 (TSan) if the host toolchain lacks sanitizer runtimes.",
     )
     return parser.parse_args(argv)
 
@@ -629,9 +805,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 emit_errors=emit_errors,
                 work=work,
             )
+            c4 = run_check4_tsan(
+                root=root,
+                stage1=stage1,
+                cc=cc,
+                work=work,
+                exe_suffix=exe_suffix,
+                allow_no_sanitizers=args.allow_no_sanitizers,
+            )
 
         print("\n=== Quality Gate Summary ===")
-        all_results = (c1, c2, c3)
+        all_results = (c1, c2, c3, c4)
         total_failed = 0
         for res in all_results:
             if res.skipped:

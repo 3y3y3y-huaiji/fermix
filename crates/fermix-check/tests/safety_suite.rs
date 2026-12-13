@@ -4841,3 +4841,304 @@ fn compile_fail_logical_and_or_still_reject_integers() {
         report.diagnostics
     );
 }
+
+#[test]
+fn adr12_spawn_capability_enforcement() {
+    // 1. `spawn`, `fmx_thread_spawn_i64`, and `parallel` without `using(Spawn)` trigger E5002
+    //    even inside `main` (Spawn is NEVER implicitly granted).
+    let missing_spawn = Module {
+        name: "adr12_missing_spawn".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "main".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::I32,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "spawn".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: Expr::Lit {
+                                lit: Literal::I64(1),
+                                span: sp(2, 11),
+                            },
+                            span: sp(2, 11),
+                        }],
+                        span: sp(2, 5),
+                    },
+                    span: sp(2, 5),
+                },
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "fmx_thread_spawn_i64".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: Expr::Lit {
+                                lit: Literal::I64(2),
+                                span: sp(3, 26),
+                            },
+                            span: sp(3, 26),
+                        }],
+                        span: sp(3, 5),
+                    },
+                    span: sp(3, 5),
+                },
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "parallel".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: Expr::Lit {
+                                lit: Literal::I64(3),
+                                span: sp(4, 14),
+                            },
+                            span: sp(4, 14),
+                        }],
+                        span: sp(4, 5),
+                    },
+                    span: sp(4, 5),
+                },
+                Stmt::Return {
+                    value: Some(Expr::Lit {
+                        lit: Literal::I32(0),
+                        span: sp(5, 12),
+                    }),
+                    span: sp(5, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&missing_spawn);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.error_count(),
+        3,
+        "expected 3 E5002 errors, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E5002MissingSpawnCapability),
+        "expected all diagnostics to be E5002MissingSpawnCapability, got: {:?}",
+        report.diagnostics
+    );
+
+    // 2. With `using(Spawn)`, all three thread-spawning calls succeed.
+    let mut with_spawn = missing_spawn;
+    with_spawn.name = "adr12_with_spawn".into();
+    with_spawn.functions[0].using = vec![Capability::Spawn];
+
+    let ok_report = check_module(&with_spawn);
+    assert!(
+        ok_report.is_ok(),
+        "expected calls with using(Spawn) to pass, got: {:?}",
+        ok_report.diagnostics
+    );
+}
+
+#[test]
+fn adr12_mvs_auto_send_enforcement() {
+    let structs = vec![
+        StructDef {
+            name: "PurePoint".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "x".into(),
+                    ty: Type::I64,
+                    span: sp(1, 5),
+                },
+                FieldDef {
+                    name: "y".into(),
+                    ty: Type::I64,
+                    span: sp(2, 5),
+                },
+            ],
+            span: sp(1, 1),
+        },
+        StructDef {
+            name: "RawMutBuf".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "ptr".into(),
+                ty: Type::RawPtr {
+                    mutable: true,
+                    inner: Box::new(Type::I32),
+                },
+                span: sp(5, 5),
+            }],
+            span: sp(5, 1),
+        },
+        StructDef {
+            name: "RawConstBuf".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "ptr".into(),
+                ty: Type::RawPtr {
+                    mutable: false,
+                    inner: Box::new(Type::I32),
+                },
+                span: sp(8, 5),
+            }],
+            span: sp(8, 1),
+        },
+        StructDef {
+            name: "TransitiveNonSend".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "inner".into(),
+                ty: Type::Struct("RawMutBuf".into()),
+                span: sp(11, 5),
+            }],
+            span: sp(11, 1),
+        },
+    ];
+
+    // 1. Pure value struct is auto-Send across `spawn` and `channel_send`.
+    let send_ok = Module {
+        name: "adr12_send_ok".into(),
+        structs: structs.clone(),
+        functions: vec![FnDef {
+            name: "send_pure".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "pt".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("PurePoint".into()),
+                span: sp(15, 14),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "spawn".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("pt", 16, 11),
+                            span: sp(16, 11),
+                        }],
+                        span: sp(16, 5),
+                    },
+                    span: sp(16, 5),
+                },
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "channel_send".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("pt", 17, 18),
+                            span: sp(17, 18),
+                        }],
+                        span: sp(17, 5),
+                    },
+                    span: sp(17, 5),
+                },
+            ]),
+            span: sp(15, 1),
+        }],
+    };
+    let ok_report = check_module(&send_ok);
+    assert!(
+        ok_report.is_ok(),
+        "expected pure value struct to be auto-Send, got: {:?}",
+        ok_report.diagnostics
+    );
+
+    // 2. Direct `*var u8`, `*u8`, and transitive raw-pointer structs trigger E5001.
+    let send_err = Module {
+        name: "adr12_send_err".into(),
+        structs,
+        functions: vec![FnDef {
+            name: "send_raw".into(),
+            abi: FnAbi::Fermix,
+            params: vec![
+                Param {
+                    name: "m".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("RawMutBuf".into()),
+                    span: sp(20, 13),
+                },
+                Param {
+                    name: "c".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("RawConstBuf".into()),
+                    span: sp(20, 28),
+                },
+                Param {
+                    name: "t".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("TransitiveNonSend".into()),
+                    span: sp(20, 45),
+                },
+            ],
+            ret_ty: Type::Unit,
+            using: vec![Capability::Spawn],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "spawn".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("m", 21, 11),
+                            span: sp(21, 11),
+                        }],
+                        span: sp(21, 5),
+                    },
+                    span: sp(21, 5),
+                },
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "channel_send".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("c", 22, 18),
+                            span: sp(22, 18),
+                        }],
+                        span: sp(22, 5),
+                    },
+                    span: sp(22, 5),
+                },
+                Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "fmx_thread_spawn_i64".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Let,
+                            expr: var("t", 23, 26),
+                            span: sp(23, 26),
+                        }],
+                        span: sp(23, 5),
+                    },
+                    span: sp(23, 5),
+                },
+            ]),
+            span: sp(20, 1),
+        }],
+    };
+    let err_report = check_module(&send_err);
+    assert!(!err_report.is_ok());
+    assert_eq!(
+        err_report.error_count(),
+        3,
+        "expected 3 E5001 errors, got: {:?}",
+        err_report.diagnostics
+    );
+    assert!(
+        err_report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E5001NonSendThreadTransfer),
+        "expected all diagnostics to be E5001NonSendThreadTransfer, got: {:?}",
+        err_report.diagnostics
+    );
+}

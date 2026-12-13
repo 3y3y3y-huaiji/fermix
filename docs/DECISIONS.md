@@ -71,3 +71,9 @@
 - **决定**：对 Fermix 表层文法与调用风格实施六项统一——（1）以 `raw(Mem|Asm|FFI)` 与 `using(Mem|Asm|FFI)` 取代 `unsafe(RawMem|Asm|FFI)` 并移除 `unsafe` 关键字与 `unsafe fn`（保留诊断码 `E2006`/`E2007`）；（2）全面退役 `::`，将模块路径、枚举变体（`Enum.Variant`）与显式泛型调用（`f.[T](x)`）统一为 `.` 分隔符；（3）将错误捕获绑定语法统一为与 `match` 分支一致的 `expr catch e => body`（取代 `catch |e|`）；（4）裸指针类型统一为 `*T`（只读）与 `*var T`（可变），彻底移除 `mut` 保留字；（5）规范 `where requires <expr>` 与 `where static requires <expr>` 省略外层冗余括号；（6）统一能力子句与逃生舱调用风格（`using(Cap)`、`raw(Cap)`），消除来自 Rust 的表层语法残留。
 - **原因**：早期原型混杂了 `::`、`|e|`、`*mut T`、`unsafe(RawMem)` 与带括号 `requires(...)` 等多源语法风格，割裂了 Fermix 自身的 `let`/`var`、`=>` 分支与 `.` 路径心智模型，增加了人类与 AI 编写和解析的歧义成本。
 - **禁止回退的方案**：禁止在 `SPEC.md`、示例或自举前端中重新引入 `unsafe`、`mut`、`::` 路径/泛型分隔符、`catch |e|` 或带外层括号的 `where requires(...)` 规范写法。
+
+## ADR-12：100% 内存安全与零数据竞争并发模型（三道硬防线） {#adr-12}
+
+- **决定**：通过三道硬防线在语言语义、C23 后端与 CI 门禁上机械锁定 100% 内存安全与零数据竞争并发——（1）**第一道防线（单线程零 UB 地基）**：所有 C23 后端默认启用 `-fwrapv` 保证有符号整数确定性二补码回绕、数组索引默认插入越界 `fermix_trap` 检查（仅当静态证明未越界时消除），并在 Stage-1 检查器中实施流敏感 `sink` 移动追踪与字段级 `inout` 互斥非别名校验；（2）**第二道防线（无 `'static` 地狱的 MVS 零数据竞争并发）**：纯值类型自动满足 `Send`、跨线程传递强制使用 `sink` 移交所有权、含裸指针/句柄的类型自动非 `Send`（跨线程传递报 `E5001`）、创建线程必须显式声明 `using(Spawn)` 能力（缺失报 `E5002`，且绝不隐式授予 `main`），同时提供作用域 `parallel` 借用与三种受审计共享状态通道（`Atomic`、`Channel`、`Mutex`）；（3）**第三道防线（三合一消毒器门禁）**：在 `scripts/verify-quality.py` 中新增 Check 4（ThreadSanitizer / TSan），与 ASan + UBSan 构成空间、时间与并发安全三合一 CI 机械门禁。
+- **原因**：仅靠单线程值语义无法阻断 C 后端有符号溢出 UB、数组越界或跨线程共享可变状态引发的数据竞争，而引入 Rust 式的 `'static` 生命周期传播会破坏 Fermix 无 `'a` 的心智模型；三道防线以最小语法负担把单线程零 UB、MVS 并发隔离与 TSan 机械验证连成闭环。
+- **禁止回退的方案**：禁止在 C23 编译管线中移除 `-fwrapv` 或默认数组越界 `fermix_trap` 守卫，禁止允许含裸指针/句柄的非 `Send` 值跨线程传递或向 `main` 隐式授予 `Spawn` 能力，也禁止从 `scripts/verify-quality.py` 移除 TSan 并发门禁。

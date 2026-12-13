@@ -1,7 +1,7 @@
 # Fermix v0.2 Language Specification
 
 **Status:** Active Specification (v0.2.0 — Supersedes v0.1.0 Draft; see [docs/DECISIONS.md](docs/DECISIONS.md))  
-**Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, and canonical diagnostic codes.
+**Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, memory & zero-data-race concurrency safety (ADR-12), and canonical diagnostic codes.
 
 ---
 
@@ -114,6 +114,7 @@ fn submit_read(
 - Callers provide capabilities either implicitly from an enclosing `using(...)` scope or explicitly via a `with(...)` block.
 - Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
 - Low-level escape hatches are capability-scoped rather than monolithic (ADR-09, ADR-11): bare `raw { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`raw(Mem)`, `raw(Asm)`, or `raw(FFI)`) and declare matching `using(Mem)` / `using(Asm)` / `using(FFI)` on the enclosing function (`E2007`). `Mem` and `Asm` are never granted implicitly, even to `main`.
+- Thread spawning requires the explicit `Spawn` capability (`using(Spawn)`, ADR-12): spawning threads without `using(Spawn)` emits `E5002`. Alongside `Mem` and `Asm`, `Spawn` is never granted implicitly, even to `main`.
 
 ### 3.6 Register Error Returns (`! ErrorType`)
 Functions that can fail declare `! ErrorType` immediately after the return type (or after the parameter list when returning `unit`):
@@ -142,6 +143,12 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 
 ### 3.9 Compile-Time Evaluation (`comptime`)
 - `comptime fn`, `comptime const`, `comptime { ... }`, `comptime if`, `comptime for` execute deterministically under explicit fuel and recursion limits.
+
+### 3.10 Memory Safety & Zero-Data-Race Concurrency (ADR-12)
+Fermix enforces spatial, temporal, and concurrency safety across three lines of defense without `'a` or `'static` lifetime annotations:
+- **Deterministic Signed Wrapping (`-fwrapv`):** All C23 backends compile with `-fwrapv`, guaranteeing deterministic two's-complement signed integer wrapping rather than C signed-overflow undefined behavior.
+- **Default Bounds-Checked Array Indexing:** Array indexing is bounds-checked by default, emitting a deterministic runtime `fermix_trap` unless statically proven in-bounds. Stage-1 static checking additionally enforces flow-sensitive `sink` move tracking (`E1002`) and field-level `inout` non-aliasing (`E1003`).
+- **MVS Auto-`Send` & Explicit `using(Spawn)`:** Pure value types are automatically `Send`; transferring values across thread boundaries requires explicit `sink` ownership transfer. Raw-pointer (`*T`, `*var T`) and raw-handle types are non-`Send` and rejected across thread boundaries (`E5001`). Spawning threads requires explicit `using(Spawn)` (`E5002`, never implicitly granted to `main`). Structured concurrent borrowing uses scoped `parallel` blocks, while cross-thread shared state is restricted to three audited channels: `Atomic`, `Channel`, and `Mutex`.
 
 ---
 
@@ -357,3 +364,5 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) |
 | `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) |
 | `E4001` | ABI Boundary | Passing or returning a `resilient struct` by value across C ABI |
+| `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
+| `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |

@@ -1147,3 +1147,91 @@ fn main() -> i32 using(Mem) {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn adr12_fwrapv_and_array_bounds_safety_e2e() {
+    let pid = std::process::id();
+
+    // 1. Deterministic two's-complement signed wrapping under `-fwrapv` + in-bounds array access.
+    let ok_file = std::env::temp_dir().join(format!("fermix_cli_adr12_ok_{pid}.fmx"));
+    std::fs::write(
+        &ok_file,
+        r#"
+fn wrap_add(x: i64, y: i64) -> i64 {
+    return x + y;
+}
+
+fn read_elem(idx: i64) -> i64 {
+    var arr: [i64; 4] = @zeroed();
+    arr[0] = 10;
+    arr[1] = 20;
+    arr[2] = 30;
+    arr[3] = 40;
+    return arr[idx];
+}
+
+fn main() -> i32 {
+    let max_i64: i64 = 9223372036854775807;
+    let wrapped: i64 = wrap_add(max_i64, 1);
+    let v: i64 = read_elem(2);
+    if wrapped < 0 && v == 30 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr12 ok file");
+
+    let run_ok = fermix_cmd()
+        .args(["run", ok_file.to_str().unwrap()])
+        .output()
+        .expect("run adr12 ok");
+    let _ = std::fs::remove_file(&ok_file);
+    assert!(
+        run_ok.status.success(),
+        "adr12 fwrapv/in-bounds run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run_ok.stdout),
+        String::from_utf8_lossy(&run_ok.stderr)
+    );
+
+    // 2. Out-of-bounds dynamic array indexing must trap at runtime.
+    let oob_file = std::env::temp_dir().join(format!("fermix_cli_adr12_oob_{pid}.fmx"));
+    std::fs::write(
+        &oob_file,
+        r#"
+fn read_oob(idx: i64) -> i64 {
+    var arr: [i64; 4] = @zeroed();
+    arr[0] = 10;
+    arr[1] = 20;
+    arr[2] = 30;
+    arr[3] = 40;
+    return arr[idx];
+}
+
+fn main() -> i32 {
+    let x: i64 = read_oob(4);
+    if x == 0 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr12 oob file");
+
+    let run_oob = fermix_cmd()
+        .args(["run", oob_file.to_str().unwrap()])
+        .output()
+        .expect("run adr12 oob");
+    let _ = std::fs::remove_file(&oob_file);
+    assert!(
+        !run_oob.status.success(),
+        "expected out-of-bounds array access to trap, but exited cleanly"
+    );
+    let oob_stderr = String::from_utf8_lossy(&run_oob.stderr);
+    assert!(
+        oob_stderr.contains("FERMIX TRAP: array index out of bounds"),
+        "expected array bounds trap message on stderr, got:\n{oob_stderr}"
+    );
+}

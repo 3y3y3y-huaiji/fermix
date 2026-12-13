@@ -161,6 +161,7 @@ pub enum Capability {
     Ffi,
     Mem,
     Asm,
+    Spawn,
     Custom(String),
 }
 
@@ -172,6 +173,7 @@ impl Capability {
             Capability::Ffi => "FFI",
             Capability::Mem => "Mem",
             Capability::Asm => "Asm",
+            Capability::Spawn => "Spawn",
             Capability::Custom(name) => name.as_str(),
         }
     }
@@ -219,6 +221,11 @@ pub enum Type {
         mutable: bool,
         inner: Box<Type>,
     },
+    /// Raw pointer type (`*T` or `*var T`). Allowed in structs but non-`Send` (ADR-12).
+    RawPtr {
+        mutable: bool,
+        inner: Box<Type>,
+    },
 }
 
 impl Type {
@@ -244,6 +251,7 @@ impl Type {
                 | Type::F32
                 | Type::F64
                 | Type::Never
+                | Type::RawPtr { .. }
         )
     }
 
@@ -286,6 +294,13 @@ impl fmt::Display for Type {
                     write!(f, "&inout {inner}")
                 } else {
                     write!(f, "&{inner}")
+                }
+            }
+            Type::RawPtr { mutable, inner } => {
+                if *mutable {
+                    write!(f, "*var {inner}")
+                } else {
+                    write!(f, "*{inner}")
                 }
             }
         }

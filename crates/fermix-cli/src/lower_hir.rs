@@ -754,6 +754,7 @@ pub fn lower_module_to_extended_hir_v02(
                             "ffi" => h::Capability::Ffi,
                             "mem" => h::Capability::Mem,
                             "asm" => h::Capability::Asm,
+                            "spawn" => h::Capability::Spawn,
                             other => h::Capability::Custom(other.to_string()),
                         }
                     })
@@ -882,7 +883,7 @@ fn lower_type_with_consts(
             )),
             len: eval_const_usize_with_consts(len, int_consts).unwrap_or(0),
         },
-        a::TypeKind::RawPtr { is_mut, target } => h::Type::BorrowedRef {
+        a::TypeKind::RawPtr { is_mut, target } => h::Type::RawPtr {
             mutable: *is_mut,
             inner: Box::new(lower_type_with_consts(
                 target,
@@ -1174,6 +1175,7 @@ impl<'a> HirCtx<'a> {
                     "ffi" => h::Capability::Ffi,
                     "mem" => h::Capability::Mem,
                     "asm" => h::Capability::Asm,
+                    "spawn" => h::Capability::Spawn,
                     other => h::Capability::Custom(other.to_string()),
                 }
             })

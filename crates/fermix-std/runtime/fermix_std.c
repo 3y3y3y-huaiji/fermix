@@ -3,6 +3,7 @@
 #include "fermix_std.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1269,4 +1270,432 @@ void fmx_ast_free(int64_t arena_h) {
     g_fmx_ast_pool.arenas[idx].alive = false;
     g_fmx_ast_pool.arenas[idx].next_free = g_fmx_ast_pool.free_head;
     g_fmx_ast_pool.free_head = (int64_t)idx;
+}
+
+/* =========================================================================
+ * ADR-12 Concurrency Primitives: AtomicI64, MutexI64, ChannelI64, OS Threads
+ * ========================================================================= */
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+static_assert(
+    sizeof(int64_t) >= sizeof(void *),
+    "Fermix concurrency handles require sizeof(int64_t) >= sizeof(void *)"
+);
+
+/* --- AtomicI64 --- */
+
+typedef struct FmxAtomicI64 {
+    _Atomic int64_t value;
+} FmxAtomicI64;
+
+static FmxAtomicI64 *fmx_atomic_from_handle(int64_t h) {
+    if (h == 0) {
+        fermix_trap("null AtomicI64 handle");
+    }
+    return (FmxAtomicI64 *)(uintptr_t)h;
+}
+
+int64_t fmx_atomic_new(int64_t init) {
+    FmxAtomicI64 *a = (FmxAtomicI64 *)fermix_xmalloc(sizeof(FmxAtomicI64));
+    atomic_init(&a->value, init);
+    return (int64_t)(uintptr_t)a;
+}
+
+int64_t fmx_atomic_load(int64_t h) {
+    FmxAtomicI64 *a = fmx_atomic_from_handle(h);
+    return atomic_load_explicit(&a->value, memory_order_seq_cst);
+}
+
+void fmx_atomic_store(int64_t h, int64_t val) {
+    FmxAtomicI64 *a = fmx_atomic_from_handle(h);
+    atomic_store_explicit(&a->value, val, memory_order_seq_cst);
+}
+
+int64_t fmx_atomic_fetch_add(int64_t h, int64_t delta) {
+    FmxAtomicI64 *a = fmx_atomic_from_handle(h);
+    return atomic_fetch_add_explicit(&a->value, delta, memory_order_seq_cst);
+}
+
+int64_t fmx_atomic_cas(int64_t h, int64_t expected, int64_t desired) {
+    FmxAtomicI64 *a = fmx_atomic_from_handle(h);
+    int64_t exp = expected;
+    bool swapped = atomic_compare_exchange_strong_explicit(
+        &a->value,
+        &exp,
+        desired,
+        memory_order_seq_cst,
+        memory_order_seq_cst
+    );
+    return swapped ? 1 : 0;
+}
+
+void fmx_atomic_free(int64_t h) {
+    if (h == 0) {
+        return;
+    }
+    FmxAtomicI64 *a = (FmxAtomicI64 *)(uintptr_t)h;
+    free(a);
+}
+
+/* --- MutexI64 --- */
+
+typedef struct FmxMutexI64 {
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+#else
+    pthread_mutex_t lock;
+#endif
+    int64_t value;
+} FmxMutexI64;
+
+static FmxMutexI64 *fmx_mutex_from_handle(int64_t h) {
+    if (h == 0) {
+        fermix_trap("null MutexI64 handle");
+    }
+    return (FmxMutexI64 *)(uintptr_t)h;
+}
+
+int64_t fmx_mutex_new(int64_t init) {
+    FmxMutexI64 *m = (FmxMutexI64 *)fermix_xmalloc(sizeof(FmxMutexI64));
+#if defined(_WIN32)
+    InitializeCriticalSection(&m->lock);
+#else
+    if (pthread_mutex_init(&m->lock, nullptr) != 0) {
+        free(m);
+        fermix_trap("pthread_mutex_init failed");
+    }
+#endif
+    m->value = init;
+    return (int64_t)(uintptr_t)m;
+}
+
+int64_t fmx_mutex_lock_get(int64_t h) {
+    FmxMutexI64 *m = fmx_mutex_from_handle(h);
+#if defined(_WIN32)
+    EnterCriticalSection(&m->lock);
+#else
+    if (pthread_mutex_lock(&m->lock) != 0) {
+        fermix_trap("pthread_mutex_lock failed");
+    }
+#endif
+    return m->value;
+}
+
+void fmx_mutex_set_unlock(int64_t h, int64_t val) {
+    FmxMutexI64 *m = fmx_mutex_from_handle(h);
+    m->value = val;
+#if defined(_WIN32)
+    LeaveCriticalSection(&m->lock);
+#else
+    if (pthread_mutex_unlock(&m->lock) != 0) {
+        fermix_trap("pthread_mutex_unlock failed");
+    }
+#endif
+}
+
+int64_t fmx_mutex_with_add(int64_t h, int64_t delta) {
+    FmxMutexI64 *m = fmx_mutex_from_handle(h);
+#if defined(_WIN32)
+    EnterCriticalSection(&m->lock);
+#else
+    if (pthread_mutex_lock(&m->lock) != 0) {
+        fermix_trap("pthread_mutex_lock failed");
+    }
+#endif
+    int64_t next = (int64_t)((uint64_t)m->value + (uint64_t)delta);
+    m->value = next;
+#if defined(_WIN32)
+    LeaveCriticalSection(&m->lock);
+#else
+    if (pthread_mutex_unlock(&m->lock) != 0) {
+        fermix_trap("pthread_mutex_unlock failed");
+    }
+#endif
+    return next;
+}
+
+void fmx_mutex_free(int64_t h) {
+    if (h == 0) {
+        return;
+    }
+    FmxMutexI64 *m = (FmxMutexI64 *)(uintptr_t)h;
+#if defined(_WIN32)
+    DeleteCriticalSection(&m->lock);
+#else
+    (void)pthread_mutex_destroy(&m->lock);
+#endif
+    free(m);
+}
+
+/* --- ChannelI64 --- */
+
+typedef struct FmxChannelI64 {
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE not_full;
+    CONDITION_VARIABLE not_empty;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t not_full;
+    pthread_cond_t not_empty;
+#endif
+    int64_t *buf;
+    size_t cap;
+    size_t head;
+    size_t tail;
+    size_t count;
+    bool closed;
+} FmxChannelI64;
+
+static FmxChannelI64 *fmx_chan_from_handle(int64_t h) {
+    if (h == 0) {
+        fermix_trap("null ChannelI64 handle");
+    }
+    return (FmxChannelI64 *)(uintptr_t)h;
+}
+
+int64_t fmx_chan_new(int64_t capacity) {
+    size_t cap = (capacity < 1) ? 1 : (size_t)capacity;
+    size_t bytes = fermix_checked_mul(cap, sizeof(int64_t), "ChannelI64 buffer overflow");
+
+    FmxChannelI64 *ch = (FmxChannelI64 *)fermix_xmalloc(sizeof(FmxChannelI64));
+    int64_t *buf = (int64_t *)fermix_xmalloc(bytes);
+
+#if defined(_WIN32)
+    InitializeCriticalSection(&ch->lock);
+    InitializeConditionVariable(&ch->not_full);
+    InitializeConditionVariable(&ch->not_empty);
+#else
+    if (pthread_mutex_init(&ch->lock, nullptr) != 0) {
+        free(buf);
+        free(ch);
+        fermix_trap("ChannelI64 pthread_mutex_init failed");
+    }
+    if (pthread_cond_init(&ch->not_full, nullptr) != 0) {
+        (void)pthread_mutex_destroy(&ch->lock);
+        free(buf);
+        free(ch);
+        fermix_trap("ChannelI64 pthread_cond_init(not_full) failed");
+    }
+    if (pthread_cond_init(&ch->not_empty, nullptr) != 0) {
+        (void)pthread_cond_destroy(&ch->not_full);
+        (void)pthread_mutex_destroy(&ch->lock);
+        free(buf);
+        free(ch);
+        fermix_trap("ChannelI64 pthread_cond_init(not_empty) failed");
+    }
+#endif
+
+    ch->buf = buf;
+    ch->cap = cap;
+    ch->head = 0;
+    ch->tail = 0;
+    ch->count = 0;
+    ch->closed = false;
+    return (int64_t)(uintptr_t)ch;
+}
+
+int64_t fmx_chan_send(int64_t h, int64_t val) {
+    FmxChannelI64 *ch = fmx_chan_from_handle(h);
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->lock);
+    while (ch->count == ch->cap && !ch->closed) {
+        (void)SleepConditionVariableCS(&ch->not_full, &ch->lock, INFINITE);
+    }
+    if (ch->closed) {
+        LeaveCriticalSection(&ch->lock);
+        return 0;
+    }
+    ch->buf[ch->tail] = val;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->count++;
+    WakeConditionVariable(&ch->not_empty);
+    LeaveCriticalSection(&ch->lock);
+    return 1;
+#else
+    if (pthread_mutex_lock(&ch->lock) != 0) {
+        fermix_trap("ChannelI64 pthread_mutex_lock failed");
+    }
+    while (ch->count == ch->cap && !ch->closed) {
+        if (pthread_cond_wait(&ch->not_full, &ch->lock) != 0) {
+            (void)pthread_mutex_unlock(&ch->lock);
+            fermix_trap("ChannelI64 pthread_cond_wait(not_full) failed");
+        }
+    }
+    if (ch->closed) {
+        (void)pthread_mutex_unlock(&ch->lock);
+        return 0;
+    }
+    ch->buf[ch->tail] = val;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->count++;
+    (void)pthread_cond_signal(&ch->not_empty);
+    (void)pthread_mutex_unlock(&ch->lock);
+    return 1;
+#endif
+}
+
+int64_t fmx_chan_recv(int64_t h) {
+    FmxChannelI64 *ch = fmx_chan_from_handle(h);
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->lock);
+    while (ch->count == 0 && !ch->closed) {
+        (void)SleepConditionVariableCS(&ch->not_empty, &ch->lock, INFINITE);
+    }
+    if (ch->count == 0 && ch->closed) {
+        LeaveCriticalSection(&ch->lock);
+        return 0;
+    }
+    int64_t val = ch->buf[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->count--;
+    WakeConditionVariable(&ch->not_full);
+    LeaveCriticalSection(&ch->lock);
+    return val;
+#else
+    if (pthread_mutex_lock(&ch->lock) != 0) {
+        fermix_trap("ChannelI64 pthread_mutex_lock failed");
+    }
+    while (ch->count == 0 && !ch->closed) {
+        if (pthread_cond_wait(&ch->not_empty, &ch->lock) != 0) {
+            (void)pthread_mutex_unlock(&ch->lock);
+            fermix_trap("ChannelI64 pthread_cond_wait(not_empty) failed");
+        }
+    }
+    if (ch->count == 0 && ch->closed) {
+        (void)pthread_mutex_unlock(&ch->lock);
+        return 0;
+    }
+    int64_t val = ch->buf[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->count--;
+    (void)pthread_cond_signal(&ch->not_full);
+    (void)pthread_mutex_unlock(&ch->lock);
+    return val;
+#endif
+}
+
+void fmx_chan_close(int64_t h) {
+    FmxChannelI64 *ch = fmx_chan_from_handle(h);
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->lock);
+    ch->closed = true;
+    WakeAllConditionVariable(&ch->not_empty);
+    WakeAllConditionVariable(&ch->not_full);
+    LeaveCriticalSection(&ch->lock);
+#else
+    if (pthread_mutex_lock(&ch->lock) != 0) {
+        fermix_trap("ChannelI64 pthread_mutex_lock failed");
+    }
+    ch->closed = true;
+    (void)pthread_cond_broadcast(&ch->not_empty);
+    (void)pthread_cond_broadcast(&ch->not_full);
+    (void)pthread_mutex_unlock(&ch->lock);
+#endif
+}
+
+void fmx_chan_free(int64_t h) {
+    if (h == 0) {
+        return;
+    }
+    FmxChannelI64 *ch = (FmxChannelI64 *)(uintptr_t)h;
+#if defined(_WIN32)
+    DeleteCriticalSection(&ch->lock);
+#else
+    (void)pthread_cond_destroy(&ch->not_empty);
+    (void)pthread_cond_destroy(&ch->not_full);
+    (void)pthread_mutex_destroy(&ch->lock);
+#endif
+    free(ch->buf);
+    free(ch);
+}
+
+/* --- OS Threads (Spawn) --- */
+
+typedef struct FmxThreadTask {
+    void (*fn)(int64_t);
+    int64_t arg;
+} FmxThreadTask;
+
+typedef struct FmxThreadHandle {
+#if defined(_WIN32)
+    HANDLE handle;
+#else
+    pthread_t thread;
+#endif
+} FmxThreadHandle;
+
+#if defined(_WIN32)
+static DWORD WINAPI fmx_thread_trampoline(LPVOID raw) {
+    FmxThreadTask *task = (FmxThreadTask *)raw;
+    void (*fn)(int64_t) = task->fn;
+    int64_t arg = task->arg;
+    free(task);
+    if (fn != nullptr) {
+        fn(arg);
+    }
+    return 0;
+}
+#else
+static void *fmx_thread_trampoline(void *raw) {
+    FmxThreadTask *task = (FmxThreadTask *)raw;
+    void (*fn)(int64_t) = task->fn;
+    int64_t arg = task->arg;
+    free(task);
+    if (fn != nullptr) {
+        fn(arg);
+    }
+    return nullptr;
+}
+#endif
+
+int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
+    if (fn == nullptr) {
+        fermix_trap("null thread entry function");
+    }
+    FmxThreadTask *task = (FmxThreadTask *)fermix_xmalloc(sizeof(FmxThreadTask));
+    task->fn = fn;
+    task->arg = arg;
+
+    FmxThreadHandle *th = (FmxThreadHandle *)fermix_xmalloc(sizeof(FmxThreadHandle));
+#if defined(_WIN32)
+    th->handle = CreateThread(nullptr, 0, fmx_thread_trampoline, task, 0, nullptr);
+    if (th->handle == nullptr) {
+        free(task);
+        free(th);
+        fermix_trap("CreateThread failed");
+    }
+#else
+    if (pthread_create(&th->thread, nullptr, fmx_thread_trampoline, task) != 0) {
+        free(task);
+        free(th);
+        fermix_trap("pthread_create failed");
+    }
+#endif
+    return (int64_t)(uintptr_t)th;
+}
+
+int64_t fmx_thread_join(int64_t tid) {
+    if (tid == 0) {
+        return -1;
+    }
+    FmxThreadHandle *th = (FmxThreadHandle *)(uintptr_t)tid;
+#if defined(_WIN32)
+    DWORD rc = WaitForSingleObject(th->handle, INFINITE);
+    (void)CloseHandle(th->handle);
+    free(th);
+    return (rc == WAIT_OBJECT_0) ? 0 : -1;
+#else
+    int rc = pthread_join(th->thread, nullptr);
+    free(th);
+    return (rc == 0) ? 0 : -1;
+#endif
 }
