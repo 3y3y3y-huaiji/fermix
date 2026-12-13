@@ -1185,7 +1185,10 @@ fn cmd_cache(args: &[String]) -> ExitCode {
                     }
                     i += 2;
                 } else {
-                    eprintln!("error: unexpected argument `{}` for `fermix cache gc`", args[i]);
+                    eprintln!(
+                        "error: unexpected argument `{}` for `fermix cache gc`",
+                        args[i]
+                    );
                     return ExitCode::from(2);
                 }
             }
@@ -1193,7 +1196,10 @@ fn cmd_cache(args: &[String]) -> ExitCode {
                 Ok(r) => {
                     println!(
                         "cache gc: evicted {} entries ({} bytes reclaimed), {} entries remaining ({} bytes)",
-                        r.evicted_entries, r.reclaimed_bytes, r.remaining_entries, r.remaining_bytes
+                        r.evicted_entries,
+                        r.reclaimed_bytes,
+                        r.remaining_entries,
+                        r.remaining_bytes
                     );
                     ExitCode::SUCCESS
                 }
@@ -1217,7 +1223,9 @@ fn cmd_cache(args: &[String]) -> ExitCode {
             }
         },
         other => {
-            eprintln!("error: unknown cache subcommand `{other}` (expected `status`, `gc`, or `clean`)");
+            eprintln!(
+                "error: unknown cache subcommand `{other}` (expected `status`, `gc`, or `clean`)"
+            );
             ExitCode::from(2)
         }
     }

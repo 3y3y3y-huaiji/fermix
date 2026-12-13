@@ -573,10 +573,8 @@ fn scoped_unsafe_example_and_diagnostics_e2e() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    let bad_file = std::env::temp_dir().join(format!(
-        "fermix_cli_bad_unsafe_{}.fmx",
-        std::process::id()
-    ));
+    let bad_file =
+        std::env::temp_dir().join(format!("fermix_cli_bad_unsafe_{}.fmx", std::process::id()));
     std::fs::write(
         &bad_file,
         r#"
@@ -613,10 +611,8 @@ fn main() -> i32 {
 
 #[test]
 fn global_content_addressed_cache_hit_and_cli_commands() {
-    let cache_dir = std::env::temp_dir().join(format!(
-        "fermix_cli_cache_e2e_{}",
-        std::process::id()
-    ));
+    let cache_dir =
+        std::env::temp_dir().join(format!("fermix_cli_cache_e2e_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache_dir);
 
     let example = workspace_root().join("examples").join("hello.fmx");
