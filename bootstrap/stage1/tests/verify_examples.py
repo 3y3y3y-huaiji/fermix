@@ -460,6 +460,59 @@ def verify_inout_inplace_and_e1008(
         raise RuntimeError(f"Expected E1008 on root receiver `q`, got: {diag_text!r}")
     print("[PASS] stage1 E1008 immutable struct field mutation check")
 
+    # 5. Strict call-site `inout` mode (`E1007`) and mutable place (`E1008`) checks
+    inout_cases = [
+        (
+            "missing_inout_direct",
+            "module t;\nfn bump(inout v: i64) { v += 1; }\nfn main() -> i32 { var x: i64 = 1; bump(x); return 0; }\n",
+            "E1007",
+        ),
+        (
+            "missing_inout_second_arg",
+            "module t;\nfn add_to(d: i64, inout v: i64) { v += d; }\nfn main() -> i32 { var x: i64 = 1; add_to(2, x); return 0; }\n",
+            "E1007",
+        ),
+        (
+            "unexpected_inout",
+            "module t;\nfn read_v(v: i64) -> i64 { return v; }\nfn main() -> i32 { var x: i64 = 1; let _ = read_v(inout x); return 0; }\n",
+            "E1007",
+        ),
+        (
+            "missing_inout_generic",
+            "module t;\nfn reset_g[T](inout a: T, b: T) { a = b; }\nfn main() -> i32 { var x: i64 = 1; reset_g.[i64](x, 2); return 0; }\n",
+            "E1007",
+        ),
+        (
+            "missing_inout_extern",
+            "module t;\nextern \"C\" fn c_bump(inout v: i64) using (FFI);\nfn f() using (FFI) { var x: i64 = 1; c_bump(x); }\nfn main() -> i32 { return 0; }\n",
+            "E1007",
+        ),
+        (
+            "non_place_literal_inout",
+            "module t;\nfn bump(inout v: i64) { v += 1; }\nfn main() -> i32 { bump(inout 42); return 0; }\n",
+            "E1008",
+        ),
+        (
+            "non_place_expr_inout",
+            "module t;\nfn bump(inout v: i64) { v += 1; }\nfn main() -> i32 { var x: i64 = 1; bump(inout x + 1); return 0; }\n",
+            "E1008",
+        ),
+        (
+            "immutable_let_inout",
+            "module t;\nfn bump(inout v: i64) { v += 1; }\nfn main() -> i32 { let c: i64 = 1; bump(inout c); return 0; }\n",
+            "E1008",
+        ),
+    ]
+    for cname, csrc, expected_code in inout_cases:
+        cfmx = work / f"neg_inout_{cname}.fmx"
+        cdiag = work / f"neg_inout_{cname}.diag"
+        cfmx.write_text(csrc, encoding="utf-8")
+        run_cmd([str(stage1), "check", str(cfmx), str(cdiag)], cwd=root, env=env, expect_success=False)
+        ctext = cdiag.read_text(encoding="utf-8") if cdiag.is_file() else ""
+        if expected_code not in ctext:
+            raise RuntimeError(f"Case {cname}: expected {expected_code}, got: {ctext!r}")
+    print(f"[PASS] stage1 strict call-site inout checks ({len(inout_cases)} cases verified: E1007/E1008)")
+
 
 
 

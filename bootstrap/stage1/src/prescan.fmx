@@ -327,7 +327,11 @@ fn ctx_find_fn_param_type(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, param
     var i: i64 = 0;
     while i < n {
         if fmx_ast_tag(arr, i) == param_idx && tok_eq_tok(toks, src, fmx_ast_a(arr, i), fn_name_pos) {
-            return fmx_ast_b(arr, i);
+            let tp: i64 = fmx_ast_b(arr, i);
+            if tp >= 0 && tok_kind(toks, tp) == TOK_IDENT {
+                return tp;
+            }
+            return -1;
         }
         i += 1;
     }
@@ -340,13 +344,32 @@ fn ctx_find_fn_param_const_ptr(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, 
     var i: i64 = 0;
     while i < n {
         if fmx_ast_tag(arr, i) == param_idx && tok_eq_tok(toks, src, fmx_ast_a(arr, i), fn_name_pos) {
-            if fmx_ast_c(arr, i) == 1 {
+            if (fmx_ast_c(arr, i) & 1) != 0 {
                 let tp: i64 = fmx_ast_b(arr, i);
-                if ctx_is_large_struct(ctx, toks, src, tp) {
+                if tp >= 0 && ctx_is_large_struct(ctx, toks, src, tp) {
                     return tp;
                 }
             }
             return -1;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn ctx_find_fn_param_mode(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, param_idx: i64) -> i64 using (FFI) {
+    if ctx < 0 || fn_name_pos < 0 {
+        return -1;
+    }
+    let arr: i64 = fmx_ast_tag(ctx, CTX_FN_PARAMS);
+    let n: i64 = fmx_ast_a(ctx, CTX_FN_PARAMS);
+    var i: i64 = 0;
+    while i < n {
+        if fmx_ast_tag(arr, i) == param_idx && tok_eq_tok(toks, src, fmx_ast_a(arr, i), fn_name_pos) {
+            if (fmx_ast_c(arr, i) & 2) != 0 {
+                return PARAM_INOUT;
+            }
+            return PARAM_VAL;
         }
         i += 1;
     }
@@ -417,6 +440,45 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
                 var elp: i64 = ename + 1;
                 if tok_kind(toks, elp) == TOK_LPAREN {
                     let eafter: i64 = skip_balanced(toks, elp, TOK_LPAREN, TOK_RPAREN);
+                    var epp: i64 = elp + 1;
+                    var epidx: i64 = 0;
+                    while epp < eafter - 1 && tok_kind(toks, epp) != TOK_EOF {
+                        var eflags: i64 = 0;
+                        if tok_is_kw(toks, src, epp, "inout") {
+                            eflags = 2;
+                            epp += 1;
+                        } else if tok_is_kw(toks, src, epp, "sink") {
+                            eflags = 4;
+                            epp += 1;
+                        } else if tok_is_kw(toks, src, epp, "var") || tok_is_kw(toks, src, epp, "let") {
+                            epp += 1;
+                        }
+                        if epp < eafter - 1 && tok_kind(toks, epp) == TOK_IDENT {
+                            epp += 1;
+                        }
+                        if tok_kind(toks, epp) == TOK_COLON {
+                            epp += 1;
+                        }
+                        var etp: i64 = -1;
+                        if epp < eafter - 1 {
+                            etp = epp;
+                        }
+                        fmx_ast_push(fn_params, epidx, ename, etp, eflags);
+                        fp_count += 1;
+                        while epp < eafter - 1 && tok_kind(toks, epp) != TOK_COMMA && tok_kind(toks, epp) != TOK_EOF {
+                            if tok_kind(toks, epp) == TOK_LBRACKET {
+                                epp = skip_balanced(toks, epp, TOK_LBRACKET, TOK_RBRACKET);
+                            } else if tok_kind(toks, epp) == TOK_LPAREN {
+                                epp = skip_balanced(toks, epp, TOK_LPAREN, TOK_RPAREN);
+                            } else {
+                                epp += 1;
+                            }
+                        }
+                        if tok_kind(toks, epp) == TOK_COMMA {
+                            epp += 1;
+                        }
+                        epidx += 1;
+                    }
                     if tok_kind(toks, eafter) == TOK_ARROW {
                         fmx_ast_push(fn_rets, 1, ename, eafter + 1, 0);
                         fr_count += 1;
@@ -519,13 +581,22 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
                 gf_count += 1;
                 cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET);
             }
-            if !is_generic && tok_kind(toks, cur) == TOK_LPAREN {
+            if tok_kind(toks, cur) == TOK_LPAREN {
                 let end_par: i64 = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN);
                 var pp: i64 = cur + 1;
                 var pidx: i64 = 0;
                 while pp < end_par - 1 && tok_kind(toks, pp) != TOK_EOF {
                     var is_mut_or_sink: bool = false;
-                    if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "var") {
+                    var pflags: i64 = 0;
+                    if tok_is_kw(toks, src, pp, "inout") {
+                        is_mut_or_sink = true;
+                        pflags = pflags | 2;
+                        pp += 1;
+                    } else if tok_is_kw(toks, src, pp, "sink") {
+                        is_mut_or_sink = true;
+                        pflags = pflags | 4;
+                        pp += 1;
+                    } else if tok_is_kw(toks, src, pp, "var") {
                         is_mut_or_sink = true;
                         pp += 1;
                     } else if tok_is_kw(toks, src, pp, "let") {
@@ -537,14 +608,15 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
                     if tok_kind(toks, pp) == TOK_COLON {
                         pp += 1;
                     }
-                    if pp < end_par - 1 && tok_kind(toks, pp) == TOK_IDENT {
-                        var const_ptr_cand: i64 = 0;
-                        if !is_export && !(lib_mode && is_pub) && !is_mut_or_sink && !(tok_is_kw(toks, src, pp, "fn") && tok_kind(toks, pp + 1) == TOK_LPAREN) {
-                            const_ptr_cand = 1;
+                    var tp_pos: i64 = -1;
+                    if pp < end_par - 1 {
+                        tp_pos = pp;
+                        if !is_generic && tok_kind(toks, pp) == TOK_IDENT && !is_export && !(lib_mode && is_pub) && !is_mut_or_sink && !(tok_is_kw(toks, src, pp, "fn") && tok_kind(toks, pp + 1) == TOK_LPAREN) {
+                            pflags = pflags | 1;
                         }
-                        fmx_ast_push(fn_params, pidx, name_pos, pp, const_ptr_cand);
-                        fp_count += 1;
                     }
+                    fmx_ast_push(fn_params, pidx, name_pos, tp_pos, pflags);
+                    fp_count += 1;
                     while pp < end_par - 1 && tok_kind(toks, pp) != TOK_COMMA && tok_kind(toks, pp) != TOK_EOF {
                         if tok_kind(toks, pp) == TOK_LBRACKET {
                             pp = skip_balanced(toks, pp, TOK_LBRACKET, TOK_RBRACKET);
