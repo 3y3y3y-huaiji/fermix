@@ -23,7 +23,7 @@ Thanks for helping build Fermix. This repository follows an independent single-m
    RUSTFLAGS="-D warnings" cargo test --workspace
    python scripts/verify-governance.py
    ```
-4. Use an English Conventional Commits PR title (e.g. `feat(check): enforce definition-site generic bounds`) keep the expanded `<details open><summary>简体中文</summary>` block at the top before `## Summary`, and check only the verification items you actually ran in `.github/PULL_REQUEST_TEMPLATE.md`.
+4. Use an English Conventional Commits PR title (e.g. `feat(check): enforce definition-site generic bounds`) place a plain `## 简体中文` section at the top before `## Summary` (do not wrap it in `<details>`, which GitHub Mobile collapses), and check only the verification items you actually ran in `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## Contact
 
