@@ -3710,13 +3710,13 @@ impl<'a> FnLowerer<'a> {
                     }
                     a::PatternKind::Variant { path, .. } => {
                         let vname = path.last().map(|s| s.name.as_str()).unwrap_or("");
-                        let vdef = edef
-                            .variants
-                            .iter()
-                            .find(|v| v.name == vname)
-                            .ok_or_else(|| LowerError {
-                                message: format!("enum `{enum_name}` has no variant `{vname}`"),
-                            })?;
+                        let vdef =
+                            edef.variants
+                                .iter()
+                                .find(|v| v.name == vname)
+                                .ok_or_else(|| LowerError {
+                                    message: format!("enum `{enum_name}` has no variant `{vname}`"),
+                                })?;
                         tag_cases.push((vdef.tag, bb.clone()));
                     }
                     a::PatternKind::Ident(id) => {
@@ -3751,12 +3751,14 @@ impl<'a> FnLowerer<'a> {
                     }
                     a::PatternKind::Literal(a::Literal::Int(raw)) => {
                         let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
-                        let val = if let Some(hex) =
-                            cleaned.strip_prefix("0x").or_else(|| cleaned.strip_prefix("0X"))
+                        let val = if let Some(hex) = cleaned
+                            .strip_prefix("0x")
+                            .or_else(|| cleaned.strip_prefix("0X"))
                         {
                             i64::from_str_radix(hex, 16).unwrap_or(0)
-                        } else if let Some(bin) =
-                            cleaned.strip_prefix("0b").or_else(|| cleaned.strip_prefix("0B"))
+                        } else if let Some(bin) = cleaned
+                            .strip_prefix("0b")
+                            .or_else(|| cleaned.strip_prefix("0B"))
                         {
                             i64::from_str_radix(bin, 2).unwrap_or(0)
                         } else {

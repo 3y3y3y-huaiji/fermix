@@ -3683,8 +3683,7 @@ fn count_local_mentions<'a>(func: &'a MirFunction) -> HashMap<&'a str, usize> {
         match &bb.terminator {
             Terminator::Goto(_) | Terminator::Trap(_) | Terminator::Return(None) => {}
             Terminator::Branch { cond, .. } => count_operand_mentions(cond, &mut counts),
-            Terminator::SwitchTag { scrutinee, .. }
-            | Terminator::SwitchInt { scrutinee, .. } => {
+            Terminator::SwitchTag { scrutinee, .. } | Terminator::SwitchInt { scrutinee, .. } => {
                 count_operand_mentions(scrutinee, &mut counts)
             }
             Terminator::Return(Some(op)) => count_operand_mentions(op, &mut counts),
