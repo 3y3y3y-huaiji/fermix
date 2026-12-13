@@ -684,16 +684,15 @@ impl<'a> FnLowerer<'a> {
                     self.emit_drop_struct_fields(val_op, sname);
                 }
             }
-            m::MirType::Enum(ename) => {
+            m::MirType::Enum(ename)
                 if self
                     .impl_pairs
-                    .contains(&("Drop".to_string(), ename.clone()))
-                {
-                    self.cur_stmts.push(m::Statement::CallVoid {
-                        target: m::CallTarget::Local(format!("__impl_Drop_{ename}_drop")),
-                        args: vec![val_op],
-                    });
-                }
+                    .contains(&("Drop".to_string(), ename.clone())) =>
+            {
+                self.cur_stmts.push(m::Statement::CallVoid {
+                    target: m::CallTarget::Local(format!("__impl_Drop_{ename}_drop")),
+                    args: vec![val_op],
+                });
             }
             _ => {}
         }
