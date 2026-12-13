@@ -15,7 +15,7 @@ pub mod c_export;
 pub mod c_import;
 pub mod types;
 
-pub use c_export::{ExportError, ExportedHeader, export_c_header};
+pub use c_export::{ExportError, ExportedHeader, export_c_header, export_c_header_with_enums};
 pub use c_import::{emit_fermix_bindings, import_c_header, parse_c_header};
 pub use types::{
     CConstDecl, CConstValue, CEnumDecl, CEnumVariant, CFieldDecl, CFunctionDecl, CHeaderConfig,

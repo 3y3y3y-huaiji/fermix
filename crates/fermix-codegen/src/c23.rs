@@ -317,7 +317,12 @@ impl<'a> LoweringCtx<'a> {
         let mut local_resilient_vwts = HashMap::new();
         for r in &module.resilient_structs {
             let drop_fn_name = format!("__impl_Drop_{}_drop", r.def.name);
-            let has_destructor = module.functions.iter().any(|f| f.name == drop_fn_name);
+            let has_impl_drop = module.functions.iter().any(|f| f.name == drop_fn_name);
+            let has_field_drop = r
+                .field_mir_types
+                .iter()
+                .any(|(_, fty)| mir_type_needs_drop(fty, module));
+            let has_destructor = has_impl_drop || has_field_drop;
             let vwt = build_value_witness_table_with_destructor(
                 &r.def,
                 module.abi_version,
@@ -536,10 +541,10 @@ impl<'a> LoweringCtx<'a> {
         self.emit_slices()?;
         self.emit_results()?;
         self.emit_interfaces()?;
-        self.emit_local_resilient_structs()?;
         self.emit_extern_resilient_decls()?;
         self.emit_extern_fn_decls()?;
         self.emit_local_fn_prototypes()?;
+        self.emit_local_resilient_structs()?;
         self.emit_witness_tables()?;
         self.emit_local_fn_bodies()?;
         if self.options.test_harness {
@@ -952,6 +957,16 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
 
     fn emit_local_resilient_structs(&mut self) -> Result<(), C23Error> {
         for r in &self.module.resilient_structs {
+            if let Some(vwt) = self.local_resilient_vwts.get(&r.def.name) {
+                writeln!(
+                    self.out,
+                    "FERMIX_EXPORT const FermixValueWitnessTable *{}(void);",
+                    vwt.vwt_symbol
+                )
+                .unwrap();
+            }
+        }
+        for r in &self.module.resilient_structs {
             let vwt = self
                 .local_resilient_vwts
                 .get(&r.def.name)
@@ -1042,17 +1057,29 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
 
             let drop_fn_name = format!("__impl_Drop_{}_drop", r.def.name);
             let drop_sym = self.local_fn_symbols.get(&drop_fn_name).cloned();
-            if let Some(ref sym) = drop_sym {
-                writeln!(self.out, "static void {sym}(void *self);").unwrap();
-            }
+            let has_field_drop = r
+                .field_mir_types
+                .iter()
+                .any(|(_, fty)| mir_type_needs_drop(fty, self.module));
             writeln!(
                 self.out,
                 "FERMIX_EXPORT void {}(void *val) {{",
                 vwt.destroy_symbol
             )
             .unwrap();
+            writeln!(self.out, "    if (val == NULL) {{ return; }}").unwrap();
             if let Some(ref sym) = drop_sym {
-                writeln!(self.out, "    if (val != NULL) {{ {sym}(val); }}").unwrap();
+                writeln!(self.out, "    {sym}(val);").unwrap();
+            }
+            if has_field_drop {
+                writeln!(self.out, "    {c_impl} *self = ({c_impl} *)val;").unwrap();
+                let mut depth = 0usize;
+                for (fname, fty) in r.field_mir_types.iter().rev() {
+                    if mir_type_needs_drop(fty, self.module) {
+                        let fexpr = format!("self->{}", sanitize_c_ident(fname));
+                        self.emit_resilient_field_drop(&fexpr, fty, &mut depth)?;
+                    }
+                }
             }
             writeln!(self.out, "    memset(val, 0, sizeof({c_impl}));").unwrap();
             writeln!(self.out, "}}").unwrap();
@@ -1116,6 +1143,136 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 self.exported_symbols.push(pf.setter_symbol.clone());
             }
             self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_resilient_field_drop(
+        &mut self,
+        expr: &str,
+        ty: &MirType,
+        depth: &mut usize,
+    ) -> Result<(), C23Error> {
+        match ty {
+            MirType::FrozenStruct(sname) => {
+                let drop_fn = format!("__impl_Drop_{sname}_drop");
+                if let Some(func) = self.module.functions.iter().find(|f| f.name == drop_fn) {
+                    let sym = &self.local_fn_symbols[&drop_fn];
+                    let is_inout = func.params.first().is_some_and(|p| p.is_inout);
+                    if is_inout {
+                        writeln!(self.out, "    {sym}(&({expr}));").unwrap();
+                    } else {
+                        writeln!(self.out, "    {sym}({expr});").unwrap();
+                    }
+                } else if let Some(sdef) = self
+                    .module
+                    .frozen_structs
+                    .iter()
+                    .find(|s| s.name == *sname)
+                {
+                    let mut visited = HashSet::new();
+                    for f in sdef.fields.iter().rev() {
+                        if abi_type_needs_drop(&f.ty, self.module, &mut visited) {
+                            let fexpr = format!("{expr}.{}", sanitize_c_ident(&f.name));
+                            self.emit_abi_field_drop(&fexpr, &f.ty, depth)?;
+                        }
+                    }
+                }
+            }
+            MirType::Enum(ename) => {
+                let drop_fn = format!("__impl_Drop_{ename}_drop");
+                if let Some(func) = self.module.functions.iter().find(|f| f.name == drop_fn) {
+                    let sym = &self.local_fn_symbols[&drop_fn];
+                    let is_inout = func.params.first().is_some_and(|p| p.is_inout);
+                    if is_inout {
+                        writeln!(self.out, "    {sym}(&({expr}));").unwrap();
+                    } else {
+                        writeln!(self.out, "    {sym}({expr});").unwrap();
+                    }
+                }
+            }
+            MirType::ResilientHandle(rname) => {
+                let vwt_fn = self.lookup_vwt_symbol(rname)?;
+                writeln!(self.out, "    fermix_resilient_free({vwt_fn}(), {expr});").unwrap();
+            }
+            MirType::Array { elem, len } => {
+                if mir_type_needs_drop(elem, self.module) && *len > 0 {
+                    let idx_var = format!("_di_{}", *depth);
+                    *depth += 1;
+                    writeln!(
+                        self.out,
+                        "    for (size_t {idx_var} = {len}; {idx_var} > 0; --{idx_var}) {{"
+                    )
+                    .unwrap();
+                    let elem_expr = format!("({expr})[{idx_var} - 1]");
+                    self.emit_resilient_field_drop(&elem_expr, elem, depth)?;
+                    writeln!(self.out, "    }}").unwrap();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn emit_abi_field_drop(
+        &mut self,
+        expr: &str,
+        ty: &AbiType,
+        depth: &mut usize,
+    ) -> Result<(), C23Error> {
+        match ty {
+            AbiType::FrozenStruct(sdef) => {
+                let drop_fn = format!("__impl_Drop_{}_drop", sdef.name);
+                if let Some(func) = self.module.functions.iter().find(|f| f.name == drop_fn) {
+                    let sym = &self.local_fn_symbols[&drop_fn];
+                    let is_inout = func.params.first().is_some_and(|p| p.is_inout);
+                    if is_inout {
+                        writeln!(self.out, "    {sym}(&({expr}));").unwrap();
+                    } else {
+                        writeln!(self.out, "    {sym}({expr});").unwrap();
+                    }
+                } else {
+                    let mut visited = HashSet::new();
+                    for f in sdef.fields.iter().rev() {
+                        if abi_type_needs_drop(&f.ty, self.module, &mut visited) {
+                            let fexpr = format!("{expr}.{}", sanitize_c_ident(&f.name));
+                            self.emit_abi_field_drop(&fexpr, &f.ty, depth)?;
+                        }
+                    }
+                }
+            }
+            AbiType::Enum(edef) => {
+                let drop_fn = format!("__impl_Drop_{}_drop", edef.name);
+                if let Some(func) = self.module.functions.iter().find(|f| f.name == drop_fn) {
+                    let sym = &self.local_fn_symbols[&drop_fn];
+                    let is_inout = func.params.first().is_some_and(|p| p.is_inout);
+                    if is_inout {
+                        writeln!(self.out, "    {sym}(&({expr}));").unwrap();
+                    } else {
+                        writeln!(self.out, "    {sym}({expr});").unwrap();
+                    }
+                }
+            }
+            AbiType::ResilientRef { name, .. } => {
+                let vwt_fn = self.lookup_vwt_symbol(name)?;
+                writeln!(self.out, "    fermix_resilient_free({vwt_fn}(), {expr});").unwrap();
+            }
+            AbiType::Array { elem, len } => {
+                let mut visited = HashSet::new();
+                if abi_type_needs_drop(elem, self.module, &mut visited) && *len > 0 {
+                    let idx_var = format!("_di_{}", *depth);
+                    *depth += 1;
+                    writeln!(
+                        self.out,
+                        "    for (size_t {idx_var} = {len}; {idx_var} > 0; --{idx_var}) {{"
+                    )
+                    .unwrap();
+                    let elem_expr = format!("({expr})[{idx_var} - 1]");
+                    self.emit_abi_field_drop(&elem_expr, elem, depth)?;
+                    writeln!(self.out, "    }}").unwrap();
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -1506,6 +1663,24 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                             emit_operand(operand, inout_params)
                         )
                         .unwrap();
+                    }
+                    Rvalue::Cast { val, target_ty } => {
+                        let c_ty = mir_type_to_c(target_ty)?;
+                        let val_c = emit_operand(val, inout_params);
+                        let src_ty = operand_mir_type(val, var_types);
+                        let dst_is_ptr = is_ptr_mir_type(target_ty);
+                        let src_is_ptr = src_ty.as_ref().is_some_and(is_ptr_mir_type);
+                        let dst_is_int = is_int_mir_type(target_ty);
+                        let src_is_int = src_ty.as_ref().is_some_and(is_int_mir_type);
+                        if (dst_is_ptr && src_is_int) || (dst_is_int && src_is_ptr) {
+                            writeln!(
+                                self.out,
+                                "{pad}{dst_lval} = ({c_ty})(uintptr_t)({val_c});"
+                            )
+                            .unwrap();
+                        } else {
+                            writeln!(self.out, "{pad}{dst_lval} = ({c_ty})({val_c});").unwrap();
+                        }
                     }
                     Rvalue::MakeSlice {
                         array_local,
@@ -3188,6 +3363,7 @@ fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, u
     match rvalue {
         Rvalue::Use(op)
         | Rvalue::Unary { operand: op, .. }
+        | Rvalue::Cast { val: op, .. }
         | Rvalue::SliceLen(op)
         | Rvalue::ResultIsOk(op)
         | Rvalue::ResultUnwrapOk(op)
@@ -3385,4 +3561,114 @@ fn count_local_mentions<'a>(func: &'a MirFunction) -> HashMap<&'a str, usize> {
         }
     }
     counts
+}
+
+fn operand_mir_type(op: &Operand, var_types: &HashMap<String, MirType>) -> Option<MirType> {
+    match op {
+        Operand::Local(name) => var_types.get(name).cloned(),
+        Operand::Const(c) => Some(match c {
+            ConstValue::Bool(_) => MirType::Bool,
+            ConstValue::I8(_) => MirType::I8,
+            ConstValue::U8(_) => MirType::U8,
+            ConstValue::I16(_) => MirType::I16,
+            ConstValue::U16(_) => MirType::U16,
+            ConstValue::I32(_) => MirType::I32,
+            ConstValue::U32(_) => MirType::U32,
+            ConstValue::I64(_) => MirType::I64,
+            ConstValue::U64(_) => MirType::U64,
+            ConstValue::Usize(_) => MirType::Usize,
+            ConstValue::F32(_) => MirType::F32,
+            ConstValue::F64(_) => MirType::F64,
+            ConstValue::Str(_) => MirType::Str,
+        }),
+    }
+}
+
+fn is_ptr_mir_type(ty: &MirType) -> bool {
+    matches!(
+        ty,
+        MirType::Ptr | MirType::Str | MirType::ResilientHandle(_) | MirType::MutPtr(_)
+    )
+}
+
+fn is_int_mir_type(ty: &MirType) -> bool {
+    matches!(
+        ty,
+        MirType::Bool
+            | MirType::I8
+            | MirType::U8
+            | MirType::I16
+            | MirType::U16
+            | MirType::I32
+            | MirType::U32
+            | MirType::I64
+            | MirType::U64
+            | MirType::Isize
+            | MirType::Usize
+    )
+}
+
+fn mir_type_needs_drop(ty: &MirType, module: &MirModule) -> bool {
+    let mut visited = HashSet::new();
+    mir_type_needs_drop_inner(ty, module, &mut visited)
+}
+
+fn mir_type_needs_drop_inner(
+    ty: &MirType,
+    module: &MirModule,
+    visited: &mut HashSet<String>,
+) -> bool {
+    match ty {
+        MirType::FrozenStruct(sname) => {
+            if !visited.insert(sname.clone()) {
+                return false;
+            }
+            let drop_fn = format!("__impl_Drop_{sname}_drop");
+            if module.functions.iter().any(|f| f.name == drop_fn) {
+                return true;
+            }
+            if let Some(sdef) = module.frozen_structs.iter().find(|s| s.name == *sname) {
+                return sdef
+                    .fields
+                    .iter()
+                    .any(|f| abi_type_needs_drop(&f.ty, module, visited));
+            }
+            false
+        }
+        MirType::Enum(ename) => {
+            let drop_fn = format!("__impl_Drop_{ename}_drop");
+            module.functions.iter().any(|f| f.name == drop_fn)
+        }
+        MirType::ResilientHandle(_) => true,
+        MirType::Array { elem, .. } => mir_type_needs_drop_inner(elem, module, visited),
+        _ => false,
+    }
+}
+
+fn abi_type_needs_drop(
+    ty: &AbiType,
+    module: &MirModule,
+    visited: &mut HashSet<String>,
+) -> bool {
+    match ty {
+        AbiType::FrozenStruct(sdef) => {
+            if !visited.insert(sdef.name.clone()) {
+                return false;
+            }
+            let drop_fn = format!("__impl_Drop_{}_drop", sdef.name);
+            if module.functions.iter().any(|f| f.name == drop_fn) {
+                return true;
+            }
+            sdef.fields
+                .iter()
+                .any(|f| abi_type_needs_drop(&f.ty, module, visited))
+        }
+        AbiType::Enum(edef) => {
+            let drop_fn = format!("__impl_Drop_{}_drop", edef.name);
+            module.functions.iter().any(|f| f.name == drop_fn)
+        }
+        AbiType::ResilientRef { .. } => true,
+        AbiType::Array { elem, .. } => abi_type_needs_drop(elem, module, visited),
+        _ => false,
+    }
 }

@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use fermix_abi::{
-    AbiType, AbiVersion, FieldDef, PrimitiveType, StructDef, StructResilience, TargetAbi,
+    AbiType, EnumDef, EnumVariantDef, compute_enum_layout, AbiVersion, FieldDef, PrimitiveType, StructDef, StructResilience, TargetAbi,
     compute_frozen_layout,
 };
 use fermix_ffi_c::{
     CConstValue, CHeaderConfig, CType, DiagnosticSeverity, ExportedFn, ExportedParam,
-    export_c_header, import_c_header, parse_c_header,
+    export_c_header, export_c_header_with_enums, import_c_header, parse_c_header,
 };
 
 fn gcc_path() -> String {
@@ -1042,5 +1042,163 @@ int main(void) {{
         "C23_MOVE_OK:copies=0,destroys=2"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_8_enum_abi_c23_header_and_static_asserts() {
+    let target = TargetAbi::host();
+    let config = CHeaderConfig::new("http_codec", target);
+
+    let method_def = EnumDef {
+        module: "http_codec".to_string(),
+        name: "HttpMethod".to_string(),
+        variants: vec![
+            EnumVariantDef::unit("Get", 0),
+            EnumVariantDef::unit("Post", 1),
+            EnumVariantDef::unit("Put", 2),
+            EnumVariantDef::unit("Delete", 3),
+        ],
+    };
+    let err_def = EnumDef {
+        module: "http_codec".to_string(),
+        name: "HttpErr".to_string(),
+        variants: vec![
+            EnumVariantDef::unit("InvalidMethod", 0),
+            EnumVariantDef::tuple("BadHeader", 1, vec![AbiType::Primitive(PrimitiveType::I64)]),
+            EnumVariantDef::struct_variant(
+                "TooLarge",
+                2,
+                vec![
+                    FieldDef::public("size", AbiType::Primitive(PrimitiveType::U64)),
+                    FieldDef::public("limit", AbiType::Primitive(PrimitiveType::U64)),
+                ],
+            ),
+        ],
+    };
+
+    let method_layout = compute_enum_layout(&method_def, &target).expect("method layout");
+    let err_layout = compute_enum_layout(&err_def, &target).expect("err layout");
+    assert_eq!(method_layout.size, 8);
+    assert_eq!(method_layout.align, 4);
+    assert_eq!(method_layout.payload_offset, 4);
+    assert_eq!(err_layout.size, 24);
+    assert_eq!(err_layout.align, 8);
+    assert_eq!(err_layout.payload_offset, 8);
+
+    let req_def = StructDef {
+        module: "http_codec".to_string(),
+        name: "RequestHead".to_string(),
+        resilience: StructResilience::Frozen,
+        fields: vec![
+            FieldDef::public("method", AbiType::Enum(method_layout.clone())),
+            FieldDef::public("content_len", AbiType::Primitive(PrimitiveType::U64)),
+        ],
+    };
+    let req_layout = compute_frozen_layout(&req_def, &target).expect("req layout");
+
+    let fns = vec![ExportedFn::extern_c(
+        "http_codec",
+        "parse_head",
+        vec![ExportedParam::by_value(
+            "code",
+            AbiType::Primitive(PrimitiveType::I32),
+        )],
+        AbiType::Result {
+            ok: Box::new(AbiType::FrozenStruct(req_layout)),
+            err: Box::new(AbiType::Enum(err_layout)),
+        },
+    )];
+
+    let exported = export_c_header_with_enums(&config, &[req_def], &[method_def, err_def], &fns)
+        .expect("export_c_header_with_enums");
+    assert!(exported.header_source.contains("typedef struct HttpMethod"));
+    assert!(exported.header_source.contains("typedef struct HttpErr"));
+    assert!(exported.header_source.contains("#define HttpMethod_Post UINT32_C(1)"));
+    assert!(exported.header_source.contains("#define HttpErr_TooLarge UINT32_C(2)"));
+
+    let dir = make_temp_dir("test8_enum_c23");
+    let header_path = dir.join("http_codec.h");
+    fs::write(&header_path, &exported.header_source).expect("write header");
+
+    let c_path = dir.join("test_enum.c");
+    let bin_path = dir.join("test_enum");
+    fs::write(
+        &c_path,
+        r#"
+#include "http_codec.h"
+#include <assert.h>
+
+fermix_result_frozen_http_codec_RequestHead__enum_http_codec_HttpErr__t parse_head(int32_t code) {
+    fermix_result_frozen_http_codec_RequestHead__enum_http_codec_HttpErr__t res = {0};
+    if (code == 0) {
+        res.tag = 0;
+        res.payload.ok = (RequestHead){
+            .method = (HttpMethod){ .tag = HttpMethod_Post, .payload = { ._fermix_unit = 0 } },
+            .content_len = 512,
+        };
+    } else if (code == 1) {
+        res.tag = 1;
+        res.payload.err = (HttpErr){
+            .tag = HttpErr_BadHeader,
+            .payload = { .v_BadHeader = { .f0 = -42 } },
+        };
+    } else {
+        res.tag = 1;
+        res.payload.err = (HttpErr){
+            .tag = HttpErr_TooLarge,
+            .payload = { .v_TooLarge = { .size = 4096, .limit = 1024 } },
+        };
+    }
+    return res;
+}
+
+int main(void) {
+    auto ok = parse_head(0);
+    assert(ok.tag == 0);
+    assert(ok.payload.ok.method.tag == HttpMethod_Post);
+    assert(ok.payload.ok.content_len == 512);
+
+    auto e1 = parse_head(1);
+    assert(e1.tag == 1);
+    assert(e1.payload.err.tag == HttpErr_BadHeader);
+    assert(e1.payload.err.payload.v_BadHeader.f0 == -42);
+
+    auto e2 = parse_head(2);
+    assert(e2.tag == 1);
+    assert(e2.payload.err.tag == HttpErr_TooLarge);
+    assert(e2.payload.err.payload.v_TooLarge.size == 4096);
+    assert(e2.payload.err.payload.v_TooLarge.limit == 1024);
+    return 0;
+}
+"#,
+    )
+    .expect("write test_enum.c");
+
+    let gcc_out = compiler_cmd(gcc_path())
+        .args([
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            dir.to_str().unwrap(),
+            "-o",
+        ])
+        .arg(&bin_path)
+        .arg(&c_path)
+        .output()
+        .expect("run gcc");
+    assert!(
+        gcc_out.status.success(),
+        "gcc failed:
+stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&gcc_out.stdout),
+        String::from_utf8_lossy(&gcc_out.stderr)
+    );
+
+    let run_out = Command::new(&bin_path).output().expect("run test_enum");
+    assert!(run_out.status.success(), "test_enum failed");
     let _ = fs::remove_dir_all(&dir);
 }

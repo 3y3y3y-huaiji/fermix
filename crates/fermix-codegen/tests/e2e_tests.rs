@@ -618,6 +618,7 @@ fn build_bank_library_module(v1_1: bool) -> MirModule {
             fields,
         },
         default_inits,
+        field_mir_types: Vec::new(),
     });
 
     // Exported: account_setup(self: Account*, id: u64, initial_balance: i64, tier: u8) -> Unit
@@ -3857,5 +3858,438 @@ cb_ok=1
 "
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_c23_explicit_casts() {
+    let dir = fresh_temp_dir("explicit_casts");
+    let mut module = MirModule::new("casts_demo", AbiVersion::V1_0);
+    module.functions.push(MirFunction {
+        name: "main".to_string(),
+        linkage: Linkage::EntryMain,
+        export_c: false,
+        params: vec![],
+        ret_ty: MirType::I32,
+        locals: vec![
+            MirLocal::new("b", MirType::U8),
+            MirLocal::new("u", MirType::Usize),
+            MirLocal::new("big", MirType::I64),
+            MirLocal::new("b_to_i64", MirType::I64),
+            MirLocal::new("u_to_i64", MirType::I64),
+            MirLocal::new("big_to_u8", MirType::U8),
+            MirLocal::new("big_to_u32", MirType::U32),
+            MirLocal::new("as_ptr", MirType::Ptr),
+            MirLocal::new("roundtrip", MirType::I64),
+        ],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![
+                Statement::Assign {
+                    dst: "b".to_string(),
+                    rvalue: Rvalue::Use(Operand::Const(ConstValue::U8(200))),
+                },
+                Statement::Assign {
+                    dst: "u".to_string(),
+                    rvalue: Rvalue::Use(Operand::Const(ConstValue::Usize(42))),
+                },
+                Statement::Assign {
+                    dst: "big".to_string(),
+                    rvalue: Rvalue::Use(Operand::Const(ConstValue::I64(0x1_0000_0123))),
+                },
+                Statement::Assign {
+                    dst: "b_to_i64".to_string(),
+                    rvalue: Rvalue::Cast {
+                        val: Operand::Local("b".to_string()),
+                        target_ty: MirType::I64,
+                    },
+                },
+                Statement::Assign {
+                    dst: "u_to_i64".to_string(),
+                    rvalue: Rvalue::Cast {
+                        val: Operand::Local("u".to_string()),
+                        target_ty: MirType::I64,
+                    },
+                },
+                Statement::Assign {
+                    dst: "big_to_u8".to_string(),
+                    rvalue: Rvalue::Cast {
+                        val: Operand::Local("big".to_string()),
+                        target_ty: MirType::U8,
+                    },
+                },
+                Statement::Assign {
+                    dst: "big_to_u32".to_string(),
+                    rvalue: Rvalue::Cast {
+                        val: Operand::Local("big".to_string()),
+                        target_ty: MirType::U32,
+                    },
+                },
+                Statement::Assign {
+                    dst: "as_ptr".to_string(),
+                    rvalue: Rvalue::Cast {
+                        val: Operand::Local("u_to_i64".to_string()),
+                        target_ty: MirType::Ptr,
+                    },
+                },
+                Statement::Assign {
+                    dst: "roundtrip".to_string(),
+                    rvalue: Rvalue::Cast {
+                        val: Operand::Local("as_ptr".to_string()),
+                        target_ty: MirType::I64,
+                    },
+                },
+                Statement::PrintLine {
+                    label: "b_to_i64".to_string(),
+                    value: Operand::Local("b_to_i64".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "u_to_i64".to_string(),
+                    value: Operand::Local("u_to_i64".to_string()),
+                    ty: MirType::I64,
+                },
+                Statement::PrintLine {
+                    label: "big_to_u8".to_string(),
+                    value: Operand::Local("big_to_u8".to_string()),
+                    ty: MirType::U8,
+                },
+                Statement::PrintLine {
+                    label: "big_to_u32".to_string(),
+                    value: Operand::Local("big_to_u32".to_string()),
+                    ty: MirType::U32,
+                },
+                Statement::PrintLine {
+                    label: "roundtrip".to_string(),
+                    value: Operand::Local("roundtrip".to_string()),
+                    ty: MirType::I64,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Const(ConstValue::I32(0)))),
+        }],
+    });
+
+    let backend = C23Backend::new();
+    let unit = backend
+        .emit_module(&module, &CodegenOptions::default())
+        .expect("emit C23 for casts_demo");
+    let exe_path = dir.join("casts_demo");
+    let artifact = backend
+        .compile_artifact(&unit, &CompileOptions::executable(&exe_path))
+        .expect("compile casts_demo with -Werror");
+    let output = Command::new(&artifact.path)
+        .output()
+        .expect("run casts_demo");
+    assert!(
+        output.status.success(),
+        "casts_demo failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "b_to_i64=200\nu_to_i64=42\nbig_to_u8=35\nbig_to_u32=291\nroundtrip=42\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_c23_resilient_vwt_destroy_cascades_field_drops_asan() {
+    use fermix_abi::{
+        compute_frozen_layout, AbiType, PrimitiveType, TargetAbi,
+        StructResilience, ValueWitnessFlags,
+    };
+
+    let dir = fresh_temp_dir("resilient_vwt_cascade_drop");
+    let mut lib = MirModule::new("session_mod", AbiVersion::V1_0);
+
+    lib.extern_fns.push(MirExternFn {
+        name: "malloc".to_string(),
+        params: vec![MirParam::new("size", MirType::Usize)],
+        ret_ty: MirType::Ptr,
+    });
+    lib.extern_fns.push(MirExternFn {
+        name: "free".to_string(),
+        params: vec![MirParam::new("ptr", MirType::Ptr)],
+        ret_ty: MirType::Unit,
+    });
+
+    let safe_string_def = StructDef {
+        module: "session_mod".to_string(),
+        name: "SafeString".to_string(),
+        resilience: StructResilience::Frozen,
+        fields: vec![
+            FieldDef::public("ptr", AbiType::Ptr),
+            FieldDef::public("len", AbiType::Primitive(PrimitiveType::Usize)),
+        ],
+    };
+    let safe_string_layout = compute_frozen_layout(&safe_string_def, &TargetAbi::host()).unwrap();
+
+    let vec_i64_def = StructDef {
+        module: "session_mod".to_string(),
+        name: "VecI64".to_string(),
+        resilience: StructResilience::Frozen,
+        fields: vec![
+            FieldDef::public("data", AbiType::Ptr),
+            FieldDef::public("len", AbiType::Primitive(PrimitiveType::Usize)),
+        ],
+    };
+    let vec_i64_layout = compute_frozen_layout(&vec_i64_def, &TargetAbi::host()).unwrap();
+
+    lib.frozen_structs.push(safe_string_def);
+    lib.frozen_structs.push(vec_i64_def);
+
+    // Drop impls for SafeString and VecI64
+    lib.functions.push(MirFunction {
+        name: "__impl_Drop_SafeString_drop".to_string(),
+        linkage: Linkage::Internal,
+        export_c: false,
+        params: vec![MirParam::new("self", MirType::FrozenStruct("SafeString".to_string()))],
+        ret_ty: MirType::Unit,
+        locals: vec![MirLocal::new("p", MirType::Ptr)],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![
+                Statement::Assign {
+                    dst: "p".to_string(),
+                    rvalue: Rvalue::FrozenFieldGet {
+                        target: Operand::Local("self".to_string()),
+                        field: "ptr".to_string(),
+                    },
+                },
+                Statement::CallVoid {
+                    target: CallTarget::ExternC("free".to_string()),
+                    args: vec![Operand::Local("p".to_string())],
+                },
+            ],
+            terminator: Terminator::Return(None),
+        }],
+    });
+
+    lib.functions.push(MirFunction {
+        name: "__impl_Drop_VecI64_drop".to_string(),
+        linkage: Linkage::Internal,
+        export_c: false,
+        params: vec![MirParam::new("self", MirType::FrozenStruct("VecI64".to_string()))],
+        ret_ty: MirType::Unit,
+        locals: vec![MirLocal::new("d", MirType::Ptr)],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![
+                Statement::Assign {
+                    dst: "d".to_string(),
+                    rvalue: Rvalue::FrozenFieldGet {
+                        target: Operand::Local("self".to_string()),
+                        field: "data".to_string(),
+                    },
+                },
+                Statement::CallVoid {
+                    target: CallTarget::ExternC("free".to_string()),
+                    args: vec![Operand::Local("d".to_string())],
+                },
+            ],
+            terminator: Terminator::Return(None),
+        }],
+    });
+
+    lib.resilient_structs.push(ResilientStructMir {
+        def: StructDef {
+            module: "session_mod".to_string(),
+            name: "Session".to_string(),
+            resilience: StructResilience::Resilient,
+            fields: vec![
+                FieldDef::private("name", AbiType::FrozenStruct(safe_string_layout)),
+                FieldDef::private("items", AbiType::FrozenStruct(vec_i64_layout)),
+            ],
+        },
+        default_inits: Vec::new(),
+        field_mir_types: vec![
+            ("name".to_string(), MirType::FrozenStruct("SafeString".to_string())),
+            ("items".to_string(), MirType::FrozenStruct("VecI64".to_string())),
+        ],
+    });
+
+    // Exported helper to populate a Session* with heap-allocated SafeString + VecI64 buffers
+    lib.functions.push(MirFunction {
+        name: "session_populate".to_string(),
+        linkage: Linkage::Exported,
+        export_c: true,
+        params: vec![MirParam::new(
+            "self_ptr",
+            MirType::ResilientHandle("Session".to_string()),
+        )],
+        ret_ty: MirType::Unit,
+        locals: vec![
+            MirLocal::new("buf1", MirType::Ptr),
+            MirLocal::new("buf2", MirType::Ptr),
+            MirLocal::new("s", MirType::FrozenStruct("SafeString".to_string())),
+            MirLocal::new("v", MirType::FrozenStruct("VecI64".to_string())),
+        ],
+        blocks: vec![BasicBlock {
+            label: "entry".to_string(),
+            statements: vec![
+                Statement::Assign {
+                    dst: "buf1".to_string(),
+                    rvalue: Rvalue::Call {
+                        target: CallTarget::ExternC("malloc".to_string()),
+                        args: vec![Operand::Const(ConstValue::Usize(32))],
+                    },
+                },
+                Statement::Assign {
+                    dst: "buf2".to_string(),
+                    rvalue: Rvalue::Call {
+                        target: CallTarget::ExternC("malloc".to_string()),
+                        args: vec![Operand::Const(ConstValue::Usize(64))],
+                    },
+                },
+                Statement::Assign {
+                    dst: "s".to_string(),
+                    rvalue: Rvalue::FrozenStructInit {
+                        struct_name: "SafeString".to_string(),
+                        fields: vec![
+                            ("ptr".to_string(), Operand::Local("buf1".to_string())),
+                            ("len".to_string(), Operand::Const(ConstValue::Usize(32))),
+                        ],
+                    },
+                },
+                Statement::Assign {
+                    dst: "v".to_string(),
+                    rvalue: Rvalue::FrozenStructInit {
+                        struct_name: "VecI64".to_string(),
+                        fields: vec![
+                            ("data".to_string(), Operand::Local("buf2".to_string())),
+                            ("len".to_string(), Operand::Const(ConstValue::Usize(8))),
+                        ],
+                    },
+                },
+                Statement::ResilientLocalFieldSet {
+                    self_ptr: Operand::Local("self_ptr".to_string()),
+                    struct_name: "Session".to_string(),
+                    field: "name".to_string(),
+                    value: Operand::Local("s".to_string()),
+                },
+                Statement::ResilientLocalFieldSet {
+                    self_ptr: Operand::Local("self_ptr".to_string()),
+                    struct_name: "Session".to_string(),
+                    field: "items".to_string(),
+                    value: Operand::Local("v".to_string()),
+                },
+            ],
+            terminator: Terminator::Return(None),
+        }],
+    });
+
+    let backend = C23Backend::new();
+    let unit = backend
+        .emit_module(&lib, &CodegenOptions::default())
+        .expect("emit C23 for session_mod");
+    let so_path = dir.join("libsession_mod.so");
+    let so_c_path = dir.join("session_mod.c");
+    fs::write(&so_c_path, &unit.source_code).unwrap();
+
+    // Compile .so with ASan + UBSan
+    let cc_so = Command::new("gcc")
+        .args([
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-shared",
+            "-fPIC",
+            "-fsanitize=address,undefined",
+            "-g",
+            so_c_path.to_str().unwrap(),
+            "-o",
+            so_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile .so with asan");
+    assert!(
+        cc_so.status.success(),
+        "gcc .so failed: {}",
+        String::from_utf8_lossy(&cc_so.stderr)
+    );
+
+    let vwt_sym = fermix_abi::build_value_witness_table_with_destructor(
+        &lib.resilient_structs[0].def,
+        AbiVersion::V1_0,
+        &TargetAbi::host(),
+        true,
+    )
+    .unwrap()
+    .vwt_symbol;
+
+    let host_c = format!(
+        r#"#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct FermixValueWitnessTable {{
+    uint32_t magic;
+    uint16_t abi_major;
+    uint16_t abi_minor;
+    size_t size;
+    size_t stride;
+    size_t align;
+    uint64_t flags;
+    void (*init_default)(void *dst);
+    void (*init_with_copy)(void *dst, const void *src);
+    void (*assign_with_copy)(void *dst, const void *src);
+    void (*destroy)(void *val);
+}} FermixValueWitnessTable;
+
+extern const FermixValueWitnessTable *{vwt_sym}(void);
+extern void session_populate(void *self_ptr);
+
+int main(void) {{
+    const FermixValueWitnessTable *vwt = {vwt_sym}();
+    assert((vwt->flags & {has_dtor}ULL) != 0);
+    void *obj = aligned_alloc(vwt->align < 16 ? 16 : vwt->align, vwt->stride);
+    assert(obj != NULL);
+    vwt->init_default(obj);
+    session_populate(obj);
+    vwt->destroy(obj);
+    free(obj);
+    return 0;
+}}
+"#,
+        has_dtor = ValueWitnessFlags::HAS_DESTRUCTOR
+    );
+    let host_c_path = dir.join("host.c");
+    let host_exe = dir.join("host_asan");
+    fs::write(&host_c_path, host_c).unwrap();
+
+    let cc_host = Command::new("gcc")
+        .args([
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsanitize=address,undefined",
+            "-g",
+            host_c_path.to_str().unwrap(),
+            so_path.to_str().unwrap(),
+            "-Wl,-rpath",
+            dir.to_str().unwrap(),
+            "-o",
+            host_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile host_asan");
+    assert!(
+        cc_host.status.success(),
+        "gcc host failed: {}",
+        String::from_utf8_lossy(&cc_host.stderr)
+    );
+
+    let run = Command::new(&host_exe)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .expect("run host_asan");
+    assert!(
+        run.status.success(),
+        "ASan/LSan failed!\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
     let _ = fs::remove_dir_all(&dir);
 }

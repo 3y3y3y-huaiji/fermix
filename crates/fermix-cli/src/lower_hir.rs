@@ -2176,13 +2176,30 @@ impl<'a> HirCtx<'a> {
                 }
             }
             a::ExprKind::Block(blk) | a::ExprKind::Raw { body: blk, .. } => {
-                if let Some(tail) = &blk.tail {
-                    self.lower_expr(tail, hint)
-                } else {
-                    h::Expr::Lit {
-                        lit: h::Literal::Unit,
-                        span,
+                if blk.stmts.is_empty() {
+                    if let Some(tail) = &blk.tail {
+                        self.lower_expr(tail, hint)
+                    } else {
+                        h::Expr::Lit {
+                            lit: h::Literal::Unit,
+                            span,
+                        }
                     }
+                } else {
+                    let mut stmts = Vec::new();
+                    for s in &blk.stmts {
+                        self.lower_stmt(s, &mut stmts);
+                    }
+                    let tail = blk.tail.as_ref().map(|t| Box::new(self.lower_expr(t, hint)));
+                    h::Expr::Block { stmts, tail, span }
+                }
+            }
+            a::ExprKind::Return { value } => {
+                let hval = value.as_ref().map(|e| self.lower_return_value(e));
+                h::Expr::Block {
+                    stmts: vec![h::Stmt::Return { value: hval, span: span.clone() }],
+                    tail: None,
+                    span,
                 }
             }
             a::ExprKind::Try { expr: inner } => h::Expr::Try {
@@ -2276,7 +2293,11 @@ impl<'a> HirCtx<'a> {
                         span,
                     };
                 }
-                return self.lower_expr(inner, Some(&target_ty));
+                h::Expr::Cast {
+                    expr: Box::new(self.lower_expr(inner, Some(&target_ty))),
+                    ty: target_ty,
+                    span,
+                }
             }
             _ => h::Expr::Lit {
                 lit: h::Literal::Unit,

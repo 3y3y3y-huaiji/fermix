@@ -16,8 +16,9 @@ pub mod resilient;
 pub mod types;
 
 pub use layout::{
-    FieldLayout, FrozenStructLayout, LayoutError, ResultLayout, SliceLayout, align_up,
-    compute_frozen_layout, compute_result_layout, compute_slice_layout, compute_type_layout,
+    EnumLayout, EnumVariantLayout, FieldLayout, FrozenStructLayout, LayoutError, ResultLayout,
+    SliceLayout, align_up, compute_enum_layout, compute_frozen_layout, compute_result_layout,
+    compute_slice_layout, compute_type_layout,
 };
 pub use mangle::{
     AbiVersion, ParsedSymbol, SymbolKey, SymbolKind, mangle_symbol, parse_mangled_symbol,
@@ -32,6 +33,6 @@ pub use resilient::{
     trivial_init_with_take,
 };
 pub use types::{
-    AbiType, FieldDef, FieldVisibility, PrimitiveType, StructDef, StructResilience, TargetAbi,
-    TypeLayout,
+    AbiType, EnumDef, EnumVariantDef, FieldDef, FieldVisibility, PrimitiveType, StructDef,
+    StructResilience, TargetAbi, TypeLayout,
 };

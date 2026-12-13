@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use fermix_abi::{
-    AbiType, AbiVersion, FieldDef, FieldVisibility, FrozenStructLayout, PrimitiveType, StructDef,
-    StructResilience, TargetAbi, compute_frozen_layout,
+    AbiType, AbiVersion, EnumDef, EnumLayout, EnumVariantDef, FieldDef, FieldVisibility,
+    FrozenStructLayout, PrimitiveType, StructDef, StructResilience, TargetAbi, compute_enum_layout,
+    compute_frozen_layout,
 };
 use fermix_check::{check_extended_module_v02, check_generic_definitions};
 use fermix_codegen::{Backend, C23Backend, CodegenOptions, CompileOptions, Linkage};
@@ -21,7 +22,9 @@ use fermix_codegen_x86::X86_64Backend;
 use fermix_comptime::{
     ComptimeConfig, ComptimeEngine, expand_soa_struct_named, monomorphize_module,
 };
-use fermix_ffi_c::{CHeaderConfig, ExportedFn, ExportedParam, export_c_header, import_c_header};
+use fermix_ffi_c::{
+    CHeaderConfig, ExportedFn, ExportedParam, export_c_header_with_enums, import_c_header,
+};
 use fermix_ffi_rust::{
     FermixFunction, FermixModuleSpec, FermixParam, MvsMode, RustBindgenConfig,
     generate_rust_bindings,
@@ -781,7 +784,9 @@ fn cmd_import_c(args: &[String]) -> ExitCode {
 struct ExtractedAbiModule {
     module_name: String,
     structs: Vec<StructDef>,
+    enums: Vec<EnumDef>,
     frozen_layouts: HashMap<String, FrozenStructLayout>,
+    enum_layouts: HashMap<String, EnumLayout>,
     resilient_names: HashSet<String>,
 }
 
@@ -789,6 +794,7 @@ fn ast_type_to_abi(
     ty: &a::TypeExpr,
     module_name: &str,
     frozen_layouts: &HashMap<String, FrozenStructLayout>,
+    enum_layouts: &HashMap<String, EnumLayout>,
     resilient_names: &HashSet<String>,
 ) -> Result<AbiType, String> {
     match &ty.kind {
@@ -798,6 +804,7 @@ fn ast_type_to_abi(
             elem,
             module_name,
             frozen_layouts,
+            enum_layouts,
             resilient_names,
         )?))),
         a::TypeKind::Array { elem, len } => {
@@ -811,6 +818,7 @@ fn ast_type_to_abi(
                     elem,
                     module_name,
                     frozen_layouts,
+                    enum_layouts,
                     resilient_names,
                 )?),
                 len: n,
@@ -836,6 +844,8 @@ fn ast_type_to_abi(
                 other => {
                     if let Some(layout) = frozen_layouts.get(other) {
                         Ok(AbiType::FrozenStruct(layout.clone()))
+                    } else if let Some(elayout) = enum_layouts.get(other) {
+                        Ok(AbiType::Enum(elayout.clone()))
                     } else if resilient_names.contains(other) {
                         Ok(AbiType::ResilientRef {
                             module: module_name.to_string(),
@@ -884,46 +894,186 @@ fn extract_abi_module(
     }
 
     let mut structs = Vec::new();
+    let mut enums = Vec::new();
     let mut frozen_layouts: HashMap<String, FrozenStructLayout> = HashMap::new();
+    let mut enum_layouts: HashMap<String, EnumLayout> = HashMap::new();
 
-    for item in &module.items {
-        if let a::ItemKind::Struct(s) = &item.kind {
-            let resilience = match s.layout {
-                a::LayoutModifier::Resilient => StructResilience::Resilient,
-                a::LayoutModifier::Frozen | a::LayoutModifier::Default => StructResilience::Frozen,
-            };
-            let mut fields = Vec::with_capacity(s.fields.len());
-            for f in &s.fields {
-                let ty = ast_type_to_abi(&f.ty, &module_name, &frozen_layouts, &resilient_names)?;
-                fields.push(FieldDef {
-                    name: f.name.name.clone(),
-                    ty,
-                    visibility: if f.is_pub {
-                        FieldVisibility::Public
-                    } else {
-                        FieldVisibility::Private
-                    },
-                });
+    let mut pending: Vec<usize> = module
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| match &item.kind {
+            a::ItemKind::Struct(_) | a::ItemKind::Enum(_) => Some(idx),
+            _ => None,
+        })
+        .collect();
+
+    while !pending.is_empty() {
+        let mut next_pending = Vec::new();
+        let mut last_err: Option<String> = None;
+        let prev_len = pending.len();
+
+        for idx in pending {
+            match &module.items[idx].kind {
+                a::ItemKind::Struct(s) => {
+                    let resilience = match s.layout {
+                        a::LayoutModifier::Resilient => StructResilience::Resilient,
+                        a::LayoutModifier::Frozen | a::LayoutModifier::Default => {
+                            StructResilience::Frozen
+                        }
+                    };
+                    let mut fields = Vec::with_capacity(s.fields.len());
+                    let mut err = None;
+                    for f in &s.fields {
+                        match ast_type_to_abi(
+                            &f.ty,
+                            &module_name,
+                            &frozen_layouts,
+                            &enum_layouts,
+                            &resilient_names,
+                        ) {
+                            Ok(ty) => fields.push(FieldDef {
+                                name: f.name.name.clone(),
+                                ty,
+                                visibility: if f.is_pub {
+                                    FieldVisibility::Public
+                                } else {
+                                    FieldVisibility::Private
+                                },
+                            }),
+                            Err(e) => {
+                                err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(e) = err {
+                        last_err = Some(e);
+                        next_pending.push(idx);
+                        continue;
+                    }
+                    let def = StructDef {
+                        module: module_name.clone(),
+                        name: s.name.name.clone(),
+                        resilience,
+                        fields,
+                    };
+                    if resilience == StructResilience::Frozen {
+                        let layout = compute_frozen_layout(&def, target).map_err(|e| {
+                            format!("failed to compute layout for `{}`: {e}", s.name.name)
+                        })?;
+                        frozen_layouts.insert(s.name.name.clone(), layout);
+                    }
+                    structs.push(def);
+                }
+                a::ItemKind::Enum(e) => {
+                    if !e.generics.is_empty() {
+                        continue;
+                    }
+                    let mut variants = Vec::with_capacity(e.variants.len());
+                    let mut err = None;
+                    for (v_idx, v) in e.variants.iter().enumerate() {
+                        let tag = v
+                            .discriminant
+                            .as_ref()
+                            .and_then(|d| {
+                                if let a::ExprKind::Literal(a::Literal::Int(raw)) = &d.kind {
+                                    lower_hir::parse_int_lit(raw).map(|n| n as u32)
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(v_idx as u32);
+                        match &v.payload {
+                            a::VariantPayload::Unit => {
+                                variants.push(EnumVariantDef::unit(&v.name.name, tag));
+                            }
+                            a::VariantPayload::Tuple(tys) => {
+                                let mut abi_tys = Vec::with_capacity(tys.len());
+                                for t in tys {
+                                    match ast_type_to_abi(
+                                        t,
+                                        &module_name,
+                                        &frozen_layouts,
+                                        &enum_layouts,
+                                        &resilient_names,
+                                    ) {
+                                        Ok(ty) => abi_tys.push(ty),
+                                        Err(er) => {
+                                            err = Some(er);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if err.is_some() {
+                                    break;
+                                }
+                                variants.push(EnumVariantDef::tuple(&v.name.name, tag, abi_tys));
+                            }
+                            a::VariantPayload::Struct(fields) => {
+                                let mut fdefs = Vec::with_capacity(fields.len());
+                                for f in fields {
+                                    match ast_type_to_abi(
+                                        &f.ty,
+                                        &module_name,
+                                        &frozen_layouts,
+                                        &enum_layouts,
+                                        &resilient_names,
+                                    ) {
+                                        Ok(ty) => fdefs.push(FieldDef {
+                                            name: f.name.name.clone(),
+                                            ty,
+                                            visibility: FieldVisibility::Public,
+                                        }),
+                                        Err(er) => {
+                                            err = Some(er);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if err.is_some() {
+                                    break;
+                                }
+                                variants.push(EnumVariantDef::struct_variant(
+                                    &v.name.name,
+                                    tag,
+                                    fdefs,
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(er) = err {
+                        last_err = Some(er);
+                        next_pending.push(idx);
+                        continue;
+                    }
+                    let def = EnumDef {
+                        module: module_name.clone(),
+                        name: e.name.name.clone(),
+                        variants,
+                    };
+                    let layout = compute_enum_layout(&def, target).map_err(|er| {
+                        format!("failed to compute layout for enum `{}`: {er}", e.name.name)
+                    })?;
+                    enum_layouts.insert(e.name.name.clone(), layout);
+                    enums.push(def);
+                }
+                _ => {}
             }
-            let def = StructDef {
-                module: module_name.clone(),
-                name: s.name.name.clone(),
-                resilience,
-                fields,
-            };
-            if resilience == StructResilience::Frozen {
-                let layout = compute_frozen_layout(&def, target)
-                    .map_err(|e| format!("failed to compute layout for `{}`: {e}", s.name.name))?;
-                frozen_layouts.insert(s.name.name.clone(), layout);
-            }
-            structs.push(def);
         }
+
+        if next_pending.len() == prev_len {
+            return Err(last_err.unwrap_or_else(|| "cyclic or unresolved ABI type".to_string()));
+        }
+        pending = next_pending;
     }
 
     Ok(ExtractedAbiModule {
         module_name,
         structs,
+        enums,
         frozen_layouts,
+        enum_layouts,
         resilient_names,
     })
 }
@@ -963,6 +1113,7 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
                     &p.ty,
                     &extracted.module_name,
                     &extracted.frozen_layouts,
+                    &extracted.enum_layouts,
                     &extracted.resilient_names,
                 ) {
                     Ok(t) => t,
@@ -993,6 +1144,7 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
                     t,
                     &extracted.module_name,
                     &extracted.frozen_layouts,
+                    &extracted.enum_layouts,
                     &extracted.resilient_names,
                 ) {
                     Ok(ty) => ty,
@@ -1008,6 +1160,7 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
                     et,
                     &extracted.module_name,
                     &extracted.frozen_layouts,
+                    &extracted.enum_layouts,
                     &extracted.resilient_names,
                 ) {
                     Ok(err_abi) => AbiType::Result {
@@ -1032,7 +1185,7 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
     }
 
     let config = CHeaderConfig::new(&extracted.module_name, target);
-    let exported = match export_c_header(&config, &extracted.structs, &exported_fns) {
+    let exported = match export_c_header_with_enums(&config, &extracted.structs, &extracted.enums, &exported_fns) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("error: C header export failed: {e}");
@@ -1101,6 +1254,7 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
                     &p.ty,
                     &extracted.module_name,
                     &extracted.frozen_layouts,
+                    &extracted.enum_layouts,
                     &extracted.resilient_names,
                 ) {
                     Ok(t) => t,
@@ -1137,6 +1291,7 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
                     t,
                     &extracted.module_name,
                     &extracted.frozen_layouts,
+                    &extracted.enum_layouts,
                     &extracted.resilient_names,
                 ) {
                     Ok(ty) => ty,
@@ -1152,6 +1307,7 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
                     et,
                     &extracted.module_name,
                     &extracted.frozen_layouts,
+                    &extracted.enum_layouts,
                     &extracted.resilient_names,
                 ) {
                     Ok(err_abi) => AbiType::Result {
@@ -1184,6 +1340,7 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
         module: extracted.module_name,
         abi_version: AbiVersion::V1_0,
         structs: extracted.structs,
+        enums: extracted.enums,
         functions,
     };
     let config = RustBindgenConfig {

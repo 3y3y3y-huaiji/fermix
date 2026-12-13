@@ -9,9 +9,10 @@ use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 
 use fermix_abi::{
-    AbiType, AbiVersion, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError, PrimitiveType,
-    StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi, ValueWitnessTable,
-    build_value_witness_table, compute_frozen_layout, mangle_symbol,
+    AbiType, AbiVersion, EnumDef, EnumLayout, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError,
+    PrimitiveType, StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi,
+    ValueWitnessTable, build_value_witness_table, compute_enum_layout, compute_frozen_layout,
+    mangle_symbol,
 };
 
 /// Mutable Value Semantics (MVS) parameter passing mode from Fermix v0.1.
@@ -154,6 +155,7 @@ pub struct FermixModuleSpec {
     pub module: String,
     pub abi_version: AbiVersion,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub functions: Vec<FermixFunction>,
 }
 
@@ -217,6 +219,8 @@ pub struct GeneratedRustBindings {
     pub source: String,
     /// Computed layouts for all `frozen struct` definitions.
     pub frozen_layouts: Vec<FrozenStructLayout>,
+    /// Computed layouts for all `enum` definitions.
+    pub enum_layouts: Vec<EnumLayout>,
     /// Computed ValueWitnessTables for all `resilient struct` definitions.
     pub value_witness_tables: Vec<ValueWitnessTable>,
     /// All foreign symbols referenced in the generated `unsafe extern "C"` block.
@@ -229,6 +233,7 @@ pub fn generate_rust_bindings(
     config: &RustBindgenConfig,
 ) -> Result<GeneratedRustBindings, BindgenError> {
     let mut frozen_layouts = Vec::new();
+    let mut enum_layouts = Vec::new();
     let mut value_witness_tables = Vec::new();
     let mut uses_slice = false;
     let mut uses_result = false;
@@ -247,6 +252,16 @@ pub fn generate_rust_bindings(
                 value_witness_tables.push(vwt);
             }
         }
+    }
+
+    for def in &spec.enums {
+        let elayout = compute_enum_layout(def, &config.target)?;
+        for v in &elayout.variants {
+            for f in &v.fields {
+                scan_special_types(&f.ty, &mut uses_slice, &mut uses_result);
+            }
+        }
+        enum_layouts.push(elayout);
     }
 
     for func in &spec.functions {
@@ -291,6 +306,11 @@ pub fn generate_rust_bindings(
     // 1. Emit frozen structs + compile-time layout assertions.
     for layout in &frozen_layouts {
         emit_frozen_struct(&mut out, layout, config.emit_layout_assertions)?;
+    }
+
+    // 1b. Emit enums (safe Rust enum + #[repr(C)] Raw<Name> FFI representation).
+    for elayout in &enum_layouts {
+        emit_enum_type(&mut out, elayout, config.emit_layout_assertions)?;
     }
 
     // 2. Collect all extern "C" declarations into a private `ffi` module.
@@ -400,6 +420,16 @@ pub fn generate_rust_bindings(
         }
     }
 
+    for def in &spec.enums {
+        let elayout = compute_enum_layout(def, &config.target)?;
+        for v in &elayout.variants {
+            for f in &v.fields {
+                scan_special_types(&f.ty, &mut uses_slice, &mut uses_result);
+            }
+        }
+        enum_layouts.push(elayout);
+    }
+
     for func in &spec.functions {
         let sym = func.mangled_symbol();
         register_symbol(&mut seen_symbols, &mut referenced_symbols, &sym)?;
@@ -444,6 +474,16 @@ pub fn generate_rust_bindings(
     }
 
     // 4. Emit safe Rust function wrappers with MVS parameter mapping.
+    for def in &spec.enums {
+        let elayout = compute_enum_layout(def, &config.target)?;
+        for v in &elayout.variants {
+            for f in &v.fields {
+                scan_special_types(&f.ty, &mut uses_slice, &mut uses_result);
+            }
+        }
+        enum_layouts.push(elayout);
+    }
+
     for func in &spec.functions {
         emit_safe_function_wrapper(&mut out, func)?;
     }
@@ -451,6 +491,7 @@ pub fn generate_rust_bindings(
     Ok(GeneratedRustBindings {
         source: out,
         frozen_layouts,
+        enum_layouts,
         value_witness_tables,
         referenced_symbols,
     })
@@ -487,6 +528,13 @@ fn scan_special_types(ty: &AbiType, uses_slice: &mut bool, uses_result: &mut boo
                 scan_special_types(&f.ty, uses_slice, uses_result);
             }
         }
+        AbiType::Enum(layout) => {
+            for v in &layout.variants {
+                for f in &v.fields {
+                    scan_special_types(&f.ty, uses_slice, uses_result);
+                }
+            }
+        }
         AbiType::Primitive(_) | AbiType::Ptr | AbiType::ResilientRef { .. } => {}
     }
 }
@@ -516,6 +564,17 @@ fn emit_result_type(out: &mut String) {
     let _ = writeln!(out, "pub struct FermixResult<T: Copy, E: Copy> {{");
     let _ = writeln!(out, "    pub tag: u8,");
     let _ = writeln!(out, "    pub payload: FermixResultPayload<T, E>,");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "impl<T: Copy, E: Copy> FermixResult<T, E> {{");
+    let _ = writeln!(out, "    #[inline]");
+    let _ = writeln!(out, "    pub fn into_result(self) -> Result<T, E> {{");
+    let _ = writeln!(out, "        if self.tag == 0 {{");
+    let _ = writeln!(out, "            Ok(unsafe {{ self.payload.ok }})");
+    let _ = writeln!(out, "        }} else {{");
+    let _ = writeln!(out, "            Err(unsafe {{ self.payload.err }})");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 }
@@ -997,6 +1056,7 @@ fn rust_ffi_value_type(ty: &AbiType, context: &str) -> Result<String, BindgenErr
             Ok(format!("[{}; {len}]", rust_ffi_value_type(elem, context)?))
         }
         AbiType::FrozenStruct(layout) => Ok(layout.name.clone()),
+        AbiType::Enum(layout) => Ok(format!("Raw{}", layout.name)),
         AbiType::ResilientRef { name, .. } => Err(BindgenError::UnsupportedType {
             context: context.to_string(),
             detail: format!("resilient struct `{name}` cannot be passed inline by value"),
@@ -1090,4 +1150,257 @@ fn is_rust_primitive(ty: &str) -> bool {
             | "f32"
             | "f64"
     )
+}
+
+fn rust_safe_enum_field_type(ty: &AbiType, context: &str) -> Result<String, BindgenError> {
+    match ty {
+        AbiType::Enum(layout) => Ok(layout.name.clone()),
+        other => rust_ffi_value_type(other, context),
+    }
+}
+
+fn contains_result_type(ty: &AbiType) -> bool {
+    match ty {
+        AbiType::Result { .. } => true,
+        AbiType::Slice(elem) | AbiType::Array { elem, .. } => contains_result_type(elem),
+        AbiType::FrozenStruct(layout) => layout.fields.iter().any(|f| contains_result_type(&f.ty)),
+        AbiType::Enum(layout) => layout
+            .variants
+            .iter()
+            .any(|v| v.fields.iter().any(|f| contains_result_type(&f.ty))),
+        AbiType::Primitive(_) | AbiType::Ptr | AbiType::ResilientRef { .. } => false,
+    }
+}
+
+fn emit_enum_type(
+    out: &mut String,
+    layout: &EnumLayout,
+    emit_layout_assertions: bool,
+) -> Result<(), BindgenError> {
+    let name = &layout.name;
+    let raw_name = format!("Raw{name}");
+    let has_result_field = layout
+        .variants
+        .iter()
+        .any(|v| v.fields.iter().any(|f| contains_result_type(&f.ty)));
+
+    let _ = writeln!(out, "/// Safe Rust representation of Fermix enum `{name}`.");
+    if has_result_field {
+        let _ = writeln!(out, "#[derive(Clone, Copy)]");
+    } else {
+        let _ = writeln!(out, "#[derive(Debug, Clone, Copy, PartialEq)]");
+    }
+    let _ = writeln!(out, "pub enum {name} {{");
+    for v in &layout.variants {
+        if v.fields.is_empty() {
+            let _ = writeln!(out, "    {},", v.name);
+        } else if v.is_tuple {
+            let mut tys = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                tys.push(rust_safe_enum_field_type(&f.ty, &format!("{name}::{}", v.name))?);
+            }
+            let _ = writeln!(out, "    {}({}),", v.name, tys.join(", "));
+        } else {
+            let mut fields = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                let fty = rust_safe_enum_field_type(&f.ty, &format!("{name}::{}.{}", v.name, f.name))?;
+                fields.push(format!("{}: {fty}", f.name));
+            }
+            let _ = writeln!(out, "    {} {{ {} }},", v.name, fields.join(", "));
+        }
+    }
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    for v in &layout.variants {
+        if !v.fields.is_empty() {
+            let v_struct = format!("{raw_name}_{}", v.name);
+            let _ = writeln!(out, "#[repr(C)]");
+            let _ = writeln!(out, "#[derive(Clone, Copy)]");
+            let _ = writeln!(out, "pub struct {v_struct} {{");
+            for f in &v.fields {
+                let fty = rust_ffi_value_type(&f.ty, &format!("{name}::{}.{}", v.name, f.name))?;
+                let _ = writeln!(out, "    pub {}: {fty},", f.name);
+            }
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out);
+        }
+    }
+
+    let _ = writeln!(out, "#[repr(C)]");
+    let _ = writeln!(out, "#[derive(Clone, Copy)]");
+    let _ = writeln!(out, "pub union {raw_name}Payload {{");
+    let _ = writeln!(out, "    pub _fermix_unit: u8,");
+    for v in &layout.variants {
+        if !v.fields.is_empty() {
+            let _ = writeln!(out, "    pub v_{}: {raw_name}_{},", v.name, v.name);
+        }
+    }
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "/// C23-ABI-compatible tagged representation of `{name}`.");
+    let _ = writeln!(out, "#[repr(C)]");
+    let _ = writeln!(out, "#[derive(Clone, Copy)]");
+    let _ = writeln!(out, "pub struct {raw_name} {{");
+    let _ = writeln!(out, "    pub tag: u32,");
+    let _ = writeln!(out, "    pub payload: {raw_name}Payload,");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    if emit_layout_assertions {
+        let _ = writeln!(out, "const _: () = {{");
+        let _ = writeln!(
+            out,
+            "    assert!(core::mem::size_of::<{raw_name}>() == {});",
+            layout.size
+        );
+        let _ = writeln!(
+            out,
+            "    assert!(core::mem::align_of::<{raw_name}>() == {});",
+            layout.align
+        );
+        let _ = writeln!(
+            out,
+            "    assert!(core::mem::offset_of!({raw_name}, tag) == {});",
+            layout.tag_offset
+        );
+        let _ = writeln!(
+            out,
+            "    assert!(core::mem::offset_of!({raw_name}, payload) == {});",
+            layout.payload_offset
+        );
+        let _ = writeln!(out, "}};");
+        let _ = writeln!(out);
+    }
+
+    let _ = writeln!(out, "impl {raw_name} {{");
+    let _ = writeln!(out, "    #[inline]");
+    let _ = writeln!(out, "    pub fn into_enum(self) -> {name} {{");
+    let _ = writeln!(out, "        match self.tag {{");
+    for v in &layout.variants {
+        if v.fields.is_empty() {
+            let _ = writeln!(out, "            {} => {name}::{},", v.tag, v.name);
+        } else if v.is_tuple {
+            let _ = writeln!(out, "            {} => {{", v.tag);
+            let _ = writeln!(out, "                let v = unsafe {{ self.payload.v_{} }};", v.name);
+            let args: Vec<String> = v
+                .fields
+                .iter()
+                .map(|f| {
+                    if matches!(f.ty, AbiType::Enum(_)) {
+                        format!("v.{}.into_enum()", f.name)
+                    } else {
+                        format!("v.{}", f.name)
+                    }
+                })
+                .collect();
+            let _ = writeln!(out, "                {name}::{}({})", v.name, args.join(", "));
+            let _ = writeln!(out, "            }}");
+        } else {
+            let _ = writeln!(out, "            {} => {{", v.tag);
+            let _ = writeln!(out, "                let v = unsafe {{ self.payload.v_{} }};", v.name);
+            let args: Vec<String> = v
+                .fields
+                .iter()
+                .map(|f| {
+                    if matches!(f.ty, AbiType::Enum(_)) {
+                        format!("{}: v.{}.into_enum()", f.name, f.name)
+                    } else {
+                        format!("{}: v.{}", f.name, f.name)
+                    }
+                })
+                .collect();
+            let _ = writeln!(out, "                {name}::{} {{ {} }}", v.name, args.join(", "));
+            let _ = writeln!(out, "            }}");
+        }
+    }
+    let _ = writeln!(
+        out,
+        "            other => panic!(\"invalid {name} tag: {{other}}\"),"
+    );
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "    #[inline]");
+    let _ = writeln!(out, "    pub fn from_enum(value: {name}) -> Self {{");
+    let _ = writeln!(out, "        match value {{");
+    for v in &layout.variants {
+        if v.fields.is_empty() {
+            let _ = writeln!(
+                out,
+                "            {name}::{} => Self {{ tag: {}, payload: {raw_name}Payload {{ _fermix_unit: 0 }} }},",
+                v.name, v.tag
+            );
+        } else if v.is_tuple {
+            let pat_vars: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
+            let inits: Vec<String> = v
+                .fields
+                .iter()
+                .map(|f| {
+                    if let AbiType::Enum(inner) = &f.ty {
+                        format!("{}: Raw{}::from_enum({})", f.name, inner.name, f.name)
+                    } else {
+                        f.name.clone()
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                out,
+                "            {name}::{}({}) => Self {{ tag: {}, payload: {raw_name}Payload {{ v_{}: {raw_name}_{} {{ {} }} }} }},",
+                v.name,
+                pat_vars.join(", "),
+                v.tag,
+                v.name,
+                v.name,
+                inits.join(", ")
+            );
+        } else {
+            let pat_vars: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
+            let inits: Vec<String> = v
+                .fields
+                .iter()
+                .map(|f| {
+                    if let AbiType::Enum(inner) = &f.ty {
+                        format!("{}: Raw{}::from_enum({})", f.name, inner.name, f.name)
+                    } else {
+                        f.name.clone()
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                out,
+                "            {name}::{} {{ {} }} => Self {{ tag: {}, payload: {raw_name}Payload {{ v_{}: {raw_name}_{} {{ {} }} }} }},",
+                v.name,
+                pat_vars.join(", "),
+                v.tag,
+                v.name,
+                v.name,
+                inits.join(", ")
+            );
+        }
+    }
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "impl From<{raw_name}> for {name} {{");
+    let _ = writeln!(out, "    #[inline]");
+    let _ = writeln!(out, "    fn from(raw: {raw_name}) -> Self {{");
+    let _ = writeln!(out, "        raw.into_enum()");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "impl From<{name}> for {raw_name} {{");
+    let _ = writeln!(out, "    #[inline]");
+    let _ = writeln!(out, "    fn from(val: {name}) -> Self {{");
+    let _ = writeln!(out, "        Self::from_enum(val)");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    Ok(())
 }

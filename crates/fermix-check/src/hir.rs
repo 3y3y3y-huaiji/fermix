@@ -196,8 +196,15 @@ impl fmt::Display for Capability {
 pub enum Type {
     Unit,
     Bool,
+    I8,
+    I16,
     I32,
     I64,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
     Usize,
     F32,
     F64,
@@ -242,12 +249,44 @@ pub enum Type {
 impl Type {
     /// Returns true if this type is an integer type eligible for interval reasoning.
     pub fn is_int(&self) -> bool {
-        matches!(self, Type::I32 | Type::I64 | Type::Usize)
+        matches!(
+            self,
+            Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::Isize
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+                | Type::Usize
+        )
     }
 
     /// Returns true if this type is a floating-point type.
     pub fn is_float(&self) -> bool {
         matches!(self, Type::F32 | Type::F64)
+    }
+
+    /// Returns true if this type is a primitive scalar type valid for `as` casts.
+    pub fn is_primitive_scalar(&self) -> bool {
+        matches!(
+            self,
+            Type::Bool
+                | Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::Isize
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+                | Type::Usize
+                | Type::F32
+                | Type::F64
+        )
     }
 
     /// Returns true if values of this type are trivially copyable (no move invalidation on `let`).
@@ -256,8 +295,15 @@ impl Type {
             self,
             Type::Unit
                 | Type::Bool
+                | Type::I8
+                | Type::I16
                 | Type::I32
                 | Type::I64
+                | Type::Isize
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
                 | Type::Usize
                 | Type::F32
                 | Type::F64
@@ -288,8 +334,15 @@ impl fmt::Display for Type {
         match self {
             Type::Unit => write!(f, "()"),
             Type::Bool => write!(f, "bool"),
+            Type::I8 => write!(f, "i8"),
+            Type::I16 => write!(f, "i16"),
             Type::I32 => write!(f, "i32"),
             Type::I64 => write!(f, "i64"),
+            Type::Isize => write!(f, "isize"),
+            Type::U8 => write!(f, "u8"),
+            Type::U16 => write!(f, "u16"),
+            Type::U32 => write!(f, "u32"),
+            Type::U64 => write!(f, "u64"),
             Type::Usize => write!(f, "usize"),
             Type::F32 => write!(f, "f32"),
             Type::F64 => write!(f, "f64"),
@@ -788,6 +841,30 @@ pub enum Expr {
         arms: Vec<MatchArm>,
         span: Span,
     },
+    /// Block expression `{ stmts...; [tail] }`.
+    Block {
+        stmts: Vec<Stmt>,
+        tail: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// Conditional expression `if cond { then_branch } [else { else_branch }]`.
+    If {
+        cond: Box<Expr>,
+        then_branch: Box<Expr>,
+        else_branch: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// Early-exit error return `fail expr`.
+    Fail {
+        expr: Box<Expr>,
+        span: Span,
+    },
+    /// Explicit primitive cast `expr as ty`.
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+        span: Span,
+    },
 }
 
 impl Expr {
@@ -813,7 +890,11 @@ impl Expr {
             | Expr::Index { span, .. }
             | Expr::SliceLen { span, .. }
             | Expr::EnumConstruct { span, .. }
-            | Expr::Match { span, .. } => span,
+            | Expr::Match { span, .. }
+            | Expr::Block { span, .. }
+            | Expr::If { span, .. }
+            | Expr::Fail { span, .. }
+            | Expr::Cast { span, .. } => span,
             Expr::Place(p) => &p.span,
         }
     }

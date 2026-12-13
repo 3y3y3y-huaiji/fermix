@@ -201,6 +201,11 @@ pub enum Rvalue {
         op: UnaryOp,
         operand: Operand,
     },
+    /// Explicit scalar / pointer cast `(target_ty)(val)`.
+    Cast {
+        val: Operand,
+        target_ty: MirType,
+    },
     /// Creates a `(ptr, len)` slice referencing an array local.
     MakeSlice {
         array_local: String,
@@ -658,6 +663,8 @@ pub struct ResilientStructMir {
     pub def: StructDef,
     /// Optional default field initializers applied inside `init_default`.
     pub default_inits: Vec<(String, ConstValue)>,
+    /// Original MIR types for each field (used to cascade `Drop` in VWT `destroy`).
+    pub field_mir_types: Vec<(String, MirType)>,
 }
 
 /// Opaque declaration of a `resilient struct` imported from an external `.so`.
