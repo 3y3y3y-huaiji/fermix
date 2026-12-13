@@ -22,8 +22,6 @@ REQUIRED_FILES: tuple[str, ...] = (
     "CONTRIBUTING.en.md",
     "docs/DECISIONS.md",
     "docs/DECISIONS.en.md",
-    "docs/ROADMAP.md",
-    "docs/ROADMAP.en.md",
     "docs/STAGE0_FREEZE.md",
     "docs/STAGE0_FREEZE.zh-CN.md",
     ".gitattributes",

@@ -8,7 +8,7 @@
 **Fermix**（源自费米子 *Fermion* 与泡利不相容原理，精准呼应局部可变值语义中独占 `inout` 引用禁止别名重叠的核心保证）是一门面向人类与 AI 协同设计的系统编程语言：零 UB 默认、无 `'a` 生命周期标注的局部可变值语义（`let` / `inout` / `sink`）、确定性自动 `Drop` + `defer` + `@must_use`、非逃逸 `subscript`/`yield` 借用投影、定义点泛型接口检查、显式能力（`using`）、零开销寄存器错误返回（`! E`）、双轨 `where` 静态/运行时契约（`requires` / `static requires`）、带燃料上限的 `comptime` 元编程、双轨 `frozen` / `resilient` 稳定 ABI，以及双向 C23 / Rust FFI。
 
 - **语言规范**：[SPEC.md](SPEC.md)
-- **演进路线图与自研 OS 终极狗粮计划**：[docs/ROADMAP.md](docs/ROADMAP.md)（[English](docs/ROADMAP.en.md)）
+- **项目路线图与公开待办**：[Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **架构决策记录（ADR）**：[docs/DECISIONS.md](docs/DECISIONS.md)（[English](docs/DECISIONS.en.md)）
 - **Stage-0 冻结与零 Rust 自举**：[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）
 - **贡献、Agent 协作与安全政策**：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
