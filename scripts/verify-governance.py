@@ -46,7 +46,7 @@ FORBIDDEN_HARDCODED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 USES_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
-SHA_PIN_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+SHA_PIN_RE = re.compile(r"^[^@]+@(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 CONVENTIONAL_TITLE_RE = re.compile(
     r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+"
 )
@@ -112,14 +112,14 @@ def check_crates_hygiene() -> list[str]:
     return errors
 
 
-def check_actions_sha_pinning() -> list[str]:
+def check_actions_sha_pinning(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    wf_dir = ROOT / ".github" / "workflows"
+    wf_dir = root / ".github" / "workflows"
     if not wf_dir.is_dir():
         return ["Missing .github/workflows/ directory."]
 
     for yml in sorted(wf_dir.glob("*.yml")):
-        rel = yml.relative_to(ROOT).as_posix()
+        rel = yml.relative_to(root).as_posix()
         text = yml.read_text(encoding="utf-8")
         if "permissions:" not in text:
             errors.append(f"{rel}: missing explicit top-level `permissions:` block")
@@ -131,7 +131,10 @@ def check_actions_sha_pinning() -> list[str]:
             if target.startswith("./"):
                 continue
             if not SHA_PIN_RE.match(target):
-                errors.append(f"{rel}:{lineno}: GitHub Action `{target}` must be pinned to a 40-char commit SHA")
+                errors.append(
+                    f"{rel}:{lineno}: GitHub Action `{target}` must be pinned to a "
+                    "40-char (SHA-1) or 64-char (SHA-256) commit SHA"
+                )
     return errors
 
 
