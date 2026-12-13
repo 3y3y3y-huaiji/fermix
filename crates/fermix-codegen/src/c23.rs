@@ -1166,6 +1166,28 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     .push(self.local_fn_symbols[&func.name].clone());
             }
             writeln!(self.out, "{sig} {{").unwrap();
+            if func.linkage == Linkage::EntryMain && !self.options.test_harness {
+                writeln!(self.out, "    (void)argc;").unwrap();
+                writeln!(self.out, "    (void)argv;").unwrap();
+                let uses_os_args = self
+                    .module
+                    .extern_fns
+                    .iter()
+                    .any(|e| e.name == "fermix_os_argc" || e.name == "fermix_os_argv")
+                    || self
+                        .module
+                        .extern_functions
+                        .iter()
+                        .any(|e| e.name == "fermix_os_argc" || e.name == "fermix_os_argv");
+                if uses_os_args {
+                    writeln!(
+                        self.out,
+                        "    extern void fermix_os_init_args(int argc, char **argv);"
+                    )
+                    .unwrap();
+                    writeln!(self.out, "    fermix_os_init_args(argc, argv);").unwrap();
+                }
+            }
 
             // Declare locals (64-byte aligned heap allocation when `heap_aligned: true`,
             // or stack allocation omitting blind `= {0}` zero-init when `uninit: true`)
@@ -1262,7 +1284,7 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
             if self.options.test_harness {
                 return Ok("FERMIX_MAYBE_UNUSED static int fermix_user_main(void)".to_string());
             }
-            return Ok("int main(void)".to_string());
+            return Ok("int main(int argc, char **argv)".to_string());
         }
         let sym = &self.local_fn_symbols[&func.name];
         let ret_c = mir_type_to_c(&func.ret_ty)?;

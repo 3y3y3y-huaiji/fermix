@@ -677,3 +677,109 @@ fn global_content_addressed_cache_hit_and_cli_commands() {
 
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
+
+#[test]
+fn stage1_self_hosting_fixed_point_bootstrap() {
+    let work = std::env::temp_dir().join(format!("fermix_stage1_boot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("create bootstrap work dir");
+
+    let exe_ext = if cfg!(target_os = "windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    let stage1_src = workspace_root()
+        .join("bootstrap")
+        .join("stage1")
+        .join("fermix1.fmx");
+    let cache_dir = work.join("cache");
+    let stage1_bin = work.join(format!("stage1{exe_ext}"));
+    let stage2_c = work.join("stage2.c");
+    let stage2_bin = work.join(format!("stage2{exe_ext}"));
+    let stage3_c = work.join("stage3.c");
+
+    // Step 1: Stage-0 (Rust) compiles fermix1.fmx -> stage1
+    let b1 = fermix_cmd()
+        .env("FERMIX_CACHE_DIR", &cache_dir)
+        .args([
+            "build",
+            "--std",
+            stage1_src.to_str().unwrap(),
+            "-o",
+            stage1_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("stage0 build stage1");
+    assert!(
+        b1.status.success(),
+        "stage0 failed to build stage1: {}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+
+    // Step 2: Stage-1 compiles fermix1.fmx -> stage2.c
+    let s1 = Command::new(&stage1_bin)
+        .args([stage1_src.to_str().unwrap(), stage2_c.to_str().unwrap()])
+        .output()
+        .expect("run stage1");
+    assert!(
+        s1.status.success(),
+        "stage1 failed: {}",
+        String::from_utf8_lossy(&s1.stderr)
+    );
+
+    // Step 3: Compile stage2.c + libfermix_std.a -> stage2
+    let mut std_lib = None;
+    let runtime_root = cache_dir.join("runtime");
+    if let Ok(entries) = std::fs::read_dir(&runtime_root) {
+        for entry in entries.flatten() {
+            let cand = entry.path().join("libfermix_std.a");
+            if cand.is_file() {
+                std_lib = Some(cand);
+                break;
+            }
+        }
+    }
+    let std_lib = std_lib.expect("cached libfermix_std.a not found");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "gcc".to_string());
+    let b2 = Command::new(&cc)
+        .args([
+            "-std=c23",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            stage2_c.to_str().unwrap(),
+            std_lib.to_str().unwrap(),
+            "-o",
+            stage2_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile stage2.c");
+    assert!(
+        b2.status.success(),
+        "C compiler failed on stage2.c: {}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+
+    // Step 4: Stage-2 compiles fermix1.fmx -> stage3.c
+    let s2 = Command::new(&stage2_bin)
+        .args([stage1_src.to_str().unwrap(), stage3_c.to_str().unwrap()])
+        .output()
+        .expect("run stage2");
+    assert!(
+        s2.status.success(),
+        "stage2 failed: {}",
+        String::from_utf8_lossy(&s2.stderr)
+    );
+
+    // Step 5: Fixed-point proof: stage2.c == stage3.c byte-for-byte!
+    let bytes2 = std::fs::read(&stage2_c).expect("read stage2.c");
+    let bytes3 = std::fs::read(&stage3_c).expect("read stage3.c");
+    assert!(!bytes2.is_empty(), "stage2.c must not be empty");
+    assert_eq!(
+        bytes2, bytes3,
+        "self-hosting fixed point violated: stage2.c != stage3.c"
+    );
+
+    let _ = std::fs::remove_dir_all(&work);
+}
