@@ -1,0 +1,46 @@
+module interface_dispatch;
+
+interface Area {
+    fn area(self: Self) -> i64;
+}
+
+frozen struct Square {
+    pub side: i64,
+}
+
+frozen struct Rect {
+    pub width: i64,
+    pub height: i64,
+}
+
+impl Area for Square {
+    fn area(self: Square) -> i64 {
+        return self.side * self.side;
+    }
+}
+
+impl Area for Rect {
+    fn area(self: Rect) -> i64 {
+        return self.width * self.height;
+    }
+}
+
+fn measure_scaled(shape: Area, factor: i64) -> i64 {
+    return shape.area() * factor;
+}
+
+fn test_dispatch() -> bool {
+    let sq: Square = Square { side: 6 };
+    let rc: Rect = Rect { width: 4, height: 9 };
+    let a1: i64 = measure_scaled(sq, 2);
+    let a2: i64 = measure_scaled(rc, 3);
+    return a1 == 72 && a2 == 108;
+}
+
+fn main() -> i32 {
+    let sq: Square = Square { side: 6 };
+    let rc: Rect = Rect { width: 4, height: 9 };
+    @print("square_area_x2", measure_scaled(sq, 2));
+    @print("rect_area_x3", measure_scaled(rc, 3));
+    return 0;
+}

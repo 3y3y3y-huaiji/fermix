@@ -1,0 +1,2156 @@
+//! Lowers `fermix-syntax` AST into `fermix-codegen` low-level MIR for native M1 compilation.
+
+use std::collections::{HashMap, HashSet};
+
+use fermix_abi::{
+    AbiType, AbiVersion, FieldDef, FieldVisibility, FrozenStructLayout, StructDef,
+    StructResilience, TargetAbi, compute_frozen_layout,
+};
+use fermix_check::CheckReport;
+use fermix_check::span::Span as HSpan;
+use fermix_codegen::mir as m;
+use fermix_syntax::ast as a;
+use fermix_syntax::span::SourceFile;
+
+use crate::lower_hir::parse_int_lit;
+
+#[derive(Debug)]
+pub struct LowerError {
+    pub message: String,
+}
+
+impl std::fmt::Display for LowerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+struct TypeCatalog {
+    enum_names: HashSet<String>,
+    interface_names: HashSet<String>,
+    resilient_names: HashSet<String>,
+}
+
+pub fn lower_module_to_mir(
+    source: &SourceFile,
+    file: &a::ModuleFile,
+    report: &CheckReport,
+) -> Result<m::MirModule, LowerError> {
+    let mod_name = file
+        .module_decl
+        .as_ref()
+        .map(|d| {
+            d.path
+                .iter()
+                .map(|id| id.name.as_str())
+                .collect::<Vec<_>>()
+                .join("_")
+        })
+        .unwrap_or_else(|| "main".to_string());
+
+    // Pre-pass: collect enum, interface, and resilient struct names for accurate type lowering.
+    let mut catalog = TypeCatalog {
+        enum_names: HashSet::new(),
+        interface_names: HashSet::new(),
+        resilient_names: HashSet::new(),
+    };
+    for item in &file.items {
+        match &item.kind {
+            a::ItemKind::Enum(e) => {
+                catalog.enum_names.insert(e.name.name.clone());
+            }
+            a::ItemKind::Interface(i) => {
+                catalog.interface_names.insert(i.name.name.clone());
+            }
+            a::ItemKind::Struct(s) if s.layout == a::LayoutModifier::Resilient => {
+                catalog.resilient_names.insert(s.name.name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let mut mir_mod = m::MirModule::new(mod_name, AbiVersion::new(1, 0));
+    let mut struct_fields: HashMap<String, Vec<(String, m::MirType)>> = HashMap::new();
+    let mut frozen_layouts: HashMap<String, FrozenStructLayout> = HashMap::new();
+    let mut enum_defs: HashMap<String, m::MirEnumDef> = HashMap::new();
+    let mut interface_defs: HashMap<String, m::MirInterfaceDef> = HashMap::new();
+    let mut impl_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut fn_sigs: HashMap<String, m::MirType> = HashMap::new();
+    let mut fn_param_types: HashMap<String, Vec<m::MirType>> = HashMap::new();
+    let mut extern_c_fns: HashSet<String> = HashSet::new();
+    let target = TargetAbi::host();
+
+    // Pass 1: collect structs, enums, interfaces, impls, and function signatures.
+    for item in &file.items {
+        match &item.kind {
+            a::ItemKind::Struct(s) => {
+                let mut abi_fields = Vec::new();
+                let mut mir_fields = Vec::new();
+                for f in &s.fields {
+                    let mty = lower_mir_type(&f.ty, &catalog)?;
+                    let aty = mir_type_to_abi(&mty, &frozen_layouts).ok_or_else(|| LowerError {
+                        message: format!(
+                            "unsupported nested/non-ABI field type `{}` in struct `{}`",
+                            f.name.name, s.name.name
+                        ),
+                    })?;
+                    abi_fields.push(FieldDef {
+                        name: f.name.name.clone(),
+                        ty: aty,
+                        visibility: if f.is_pub {
+                            FieldVisibility::Public
+                        } else {
+                            FieldVisibility::Private
+                        },
+                    });
+                    mir_fields.push((f.name.name.clone(), mty));
+                }
+                struct_fields.insert(s.name.name.clone(), mir_fields);
+                let resilience = match s.layout {
+                    a::LayoutModifier::Resilient => StructResilience::Resilient,
+                    a::LayoutModifier::Frozen | a::LayoutModifier::Default => {
+                        StructResilience::Frozen
+                    }
+                };
+                if resilience == StructResilience::Frozen {
+                    let sdef = StructDef {
+                        module: mir_mod.name.clone(),
+                        name: s.name.name.clone(),
+                        resilience: StructResilience::Frozen,
+                        fields: abi_fields,
+                    };
+                    if let Ok(layout) = compute_frozen_layout(&sdef, &target) {
+                        frozen_layouts.insert(s.name.name.clone(), layout);
+                    }
+                    mir_mod.frozen_structs.push(sdef);
+                } else {
+                    mir_mod.resilient_structs.push(m::ResilientStructMir {
+                        def: StructDef {
+                            module: mir_mod.name.clone(),
+                            name: s.name.name.clone(),
+                            resilience: StructResilience::Resilient,
+                            fields: abi_fields,
+                        },
+                        default_inits: Vec::new(),
+                    });
+                }
+            }
+            a::ItemKind::Enum(e) => {
+                let mut variants = Vec::with_capacity(e.variants.len());
+                for (idx, v) in e.variants.iter().enumerate() {
+                    let tag = v
+                        .discriminant
+                        .as_ref()
+                        .and_then(|d| {
+                            if let a::ExprKind::Literal(a::Literal::Int(raw)) = &d.kind {
+                                parse_int_lit(raw).map(|n| n as u32)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(idx as u32);
+                    let payload = match &v.payload {
+                        a::VariantPayload::Unit => Vec::new(),
+                        a::VariantPayload::Tuple(tys) => {
+                            let mut out = Vec::with_capacity(tys.len());
+                            for (pi, t) in tys.iter().enumerate() {
+                                out.push((format!("f{pi}"), lower_mir_type(t, &catalog)?));
+                            }
+                            out
+                        }
+                        a::VariantPayload::Struct(fields) => {
+                            let mut out = Vec::with_capacity(fields.len());
+                            for f in fields {
+                                out.push((f.name.name.clone(), lower_mir_type(&f.ty, &catalog)?));
+                            }
+                            out
+                        }
+                    };
+                    variants.push(m::MirEnumVariant {
+                        name: v.name.name.clone(),
+                        tag,
+                        payload,
+                    });
+                }
+                let def = m::MirEnumDef {
+                    name: e.name.name.clone(),
+                    variants,
+                };
+                enum_defs.insert(e.name.name.clone(), def.clone());
+                mir_mod.enums.push(def);
+            }
+            a::ItemKind::Interface(iface) => {
+                let mut methods = Vec::new();
+                for sub in &iface.items {
+                    if let a::ItemKind::Fn(f) = &sub.kind {
+                        // Skip the first `self` parameter (implicit `void *self` in C23 vtable).
+                        let mut non_self_params = Vec::new();
+                        for (idx, p) in f.params.iter().enumerate() {
+                            if idx == 0 && p.name.name == "self" {
+                                continue;
+                            }
+                            non_self_params.push(lower_mir_type(&p.ty, &catalog)?);
+                        }
+                        let ret_ty = lower_fn_ret_mir_type(f, &catalog, false)?;
+                        methods.push(m::MirInterfaceMethod {
+                            name: f.name.name.clone(),
+                            params: non_self_params,
+                            ret_ty,
+                        });
+                    }
+                }
+                let def = m::MirInterfaceDef {
+                    name: iface.name.name.clone(),
+                    methods,
+                };
+                interface_defs.insert(iface.name.name.clone(), def.clone());
+                mir_mod.interfaces.push(def);
+            }
+            a::ItemKind::Impl(imp) => {
+                if let Some(iface_ty) = &imp.interface {
+                    let iface_name = type_expr_last_ident(iface_ty);
+                    let target_name = type_expr_last_ident(&imp.target);
+                    impl_pairs.insert((iface_name, target_name));
+                }
+            }
+            a::ItemKind::Fn(f) => {
+                let ret_ty = lower_fn_ret_mir_type(f, &catalog, false)?;
+                let mut param_tys = Vec::with_capacity(f.params.len());
+                let mut mir_params = Vec::with_capacity(f.params.len());
+                for p in &f.params {
+                    let mty = lower_mir_type(&p.ty, &catalog)?;
+                    let is_resilient = matches!(mty, m::MirType::ResilientHandle(_));
+                    param_tys.push(mty.clone());
+                    mir_params.push(if p.mode == a::ParamMode::Inout && !is_resilient {
+                        m::MirParam::inout(p.name.name.clone(), mty)
+                    } else {
+                        m::MirParam::new(p.name.name.clone(), mty)
+                    });
+                }
+                fn_param_types.insert(f.name.name.clone(), param_tys);
+                fn_sigs.insert(f.name.name.clone(), ret_ty.clone());
+                if item.is_extern_c() && f.body.is_none() {
+                    extern_c_fns.insert(f.name.name.clone());
+                    mir_mod.extern_fns.push(m::MirExternFn {
+                        name: f.name.name.clone(),
+                        params: mir_params,
+                        ret_ty,
+                    });
+                }
+            }
+            a::ItemKind::Subscript(s) if s.yield_mode == a::ParamMode::Let => {
+                let ret_ty = lower_mir_type(&s.yield_type, &catalog)?;
+                let mut param_tys = Vec::with_capacity(s.params.len());
+                for p in &s.params {
+                    param_tys.push(lower_mir_type(&p.ty, &catalog)?);
+                }
+                fn_param_types.insert(s.name.name.clone(), param_tys);
+                fn_sigs.insert(s.name.name.clone(), ret_ty);
+            }
+            _ => {}
+        }
+    }
+
+    // Pass 2: lower function bodies and interface impl witness methods.
+    for item in &file.items {
+        match &item.kind {
+            a::ItemKind::Fn(f) if f.body.is_some() => {
+                let body = f.body.as_ref().expect("checked is_some");
+                let export_c = item.is_export_c();
+                let linkage = if f.name.name == "main" {
+                    m::Linkage::EntryMain
+                } else if export_c || matches!(item.vis, a::Visibility::Export { .. }) {
+                    m::Linkage::Exported
+                } else {
+                    m::Linkage::Internal
+                };
+                let mir_fn = lower_fn(
+                    source,
+                    f,
+                    body,
+                    f.name.name.clone(),
+                    linkage,
+                    export_c,
+                    None,
+                    &catalog,
+                    &struct_fields,
+                    &enum_defs,
+                    &interface_defs,
+                    &impl_pairs,
+                    &fn_sigs,
+                    &fn_param_types,
+                    &extern_c_fns,
+                    report,
+                )?;
+                mir_mod.functions.push(mir_fn);
+            }
+            a::ItemKind::Subscript(s) if s.yield_mode == a::ParamMode::Let && s.body.is_some() => {
+                let body = s.body.as_ref().expect("checked is_some");
+                let synth_fn = a::FnDecl {
+                    is_comptime: false,
+                    is_unsafe: false,
+                    name: s.name.clone(),
+                    generics: s.generics.clone(),
+                    params: s.params.clone(),
+                    ret_type: Some(s.yield_type.clone()),
+                    error_type: None,
+                    using_clause: s.using_clause.clone(),
+                    where_clause: s.where_clause.clone(),
+                    body: s.body.clone(),
+                    span: s.span,
+                };
+                let mir_fn = lower_fn(
+                    source,
+                    &synth_fn,
+                    body,
+                    s.name.name.clone(),
+                    m::Linkage::Internal,
+                    false,
+                    None,
+                    &catalog,
+                    &struct_fields,
+                    &enum_defs,
+                    &interface_defs,
+                    &impl_pairs,
+                    &fn_sigs,
+                    &fn_param_types,
+                    &extern_c_fns,
+                    report,
+                )?;
+                mir_mod.functions.push(mir_fn);
+            }
+            a::ItemKind::Impl(imp) => {
+                if let Some(iface_ty) = &imp.interface {
+                    let iface_name = type_expr_last_ident(iface_ty);
+                    let concrete_type = type_expr_last_ident(&imp.target);
+                    let is_drop_impl = iface_name == "Drop";
+                    let mut method_impls = Vec::new();
+                    for sub in &imp.items {
+                        if let a::ItemKind::Fn(f) = &sub.kind
+                            && let Some(body) = &f.body
+                        {
+                            let mir_fn_name =
+                                format!("__impl_{iface_name}_{concrete_type}_{}", f.name.name);
+                            let mir_fn = lower_fn(
+                                source,
+                                f,
+                                body,
+                                mir_fn_name.clone(),
+                                m::Linkage::Internal,
+                                false,
+                                if is_drop_impl {
+                                    None
+                                } else {
+                                    Some(&concrete_type)
+                                },
+                                &catalog,
+                                &struct_fields,
+                                &enum_defs,
+                                &interface_defs,
+                                &impl_pairs,
+                                &fn_sigs,
+                                &fn_param_types,
+                                &extern_c_fns,
+                                report,
+                            )?;
+                            mir_mod.functions.push(mir_fn);
+                            method_impls.push((f.name.name.clone(), mir_fn_name));
+                        }
+                    }
+                    if interface_defs.contains_key(&iface_name) {
+                        mir_mod.witness_tables.push(m::MirWitnessTable {
+                            interface_name: iface_name,
+                            concrete_type,
+                            method_impls,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(mir_mod)
+}
+
+fn type_expr_last_ident(ty: &a::TypeExpr) -> String {
+    match &ty.kind {
+        a::TypeKind::Path(p) => p
+            .segments
+            .last()
+            .map(|s| s.name.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn mir_type_to_abi(
+    mty: &m::MirType,
+    frozen_layouts: &HashMap<String, FrozenStructLayout>,
+) -> Option<AbiType> {
+    if let Some(abi) = mty.to_abi_type() {
+        return Some(abi);
+    }
+    if let m::MirType::FrozenStruct(name) = mty
+        && let Some(layout) = frozen_layouts.get(name)
+    {
+        return Some(AbiType::FrozenStruct(layout.clone()));
+    }
+    None
+}
+
+fn lower_fn_ret_mir_type(
+    f: &a::FnDecl,
+    catalog: &TypeCatalog,
+    is_entry_main: bool,
+) -> Result<m::MirType, LowerError> {
+    let ok_ty = match &f.ret_type {
+        Some(t) => lower_mir_type(t, catalog)?,
+        None => {
+            if is_entry_main {
+                m::MirType::I32
+            } else {
+                m::MirType::Unit
+            }
+        }
+    };
+    match &f.error_type {
+        Some(err_t) => Ok(m::MirType::result(ok_ty, lower_mir_type(err_t, catalog)?)),
+        None => Ok(ok_ty),
+    }
+}
+
+fn lower_mir_type(ty: &a::TypeExpr, catalog: &TypeCatalog) -> Result<m::MirType, LowerError> {
+    match &ty.kind {
+        a::TypeKind::Unit => Ok(m::MirType::Unit),
+        a::TypeKind::Slice { elem } => {
+            Ok(m::MirType::Slice(Box::new(lower_mir_type(elem, catalog)?)))
+        }
+        a::TypeKind::Array { elem, len } => {
+            let n = if let a::ExprKind::Literal(a::Literal::Int(raw)) = &len.kind {
+                parse_int_lit(raw).unwrap_or(0) as usize
+            } else {
+                0
+            };
+            Ok(m::MirType::Array {
+                elem: Box::new(lower_mir_type(elem, catalog)?),
+                len: n,
+            })
+        }
+        a::TypeKind::RawPtr { .. } => Ok(m::MirType::Ptr),
+        a::TypeKind::Path(path) => {
+            let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
+            match last {
+                "bool" => Ok(m::MirType::Bool),
+                "i8" => Ok(m::MirType::I8),
+                "u8" => Ok(m::MirType::U8),
+                "i16" => Ok(m::MirType::I16),
+                "u16" => Ok(m::MirType::U16),
+                "i32" => Ok(m::MirType::I32),
+                "u32" => Ok(m::MirType::U32),
+                "i64" => Ok(m::MirType::I64),
+                "u64" => Ok(m::MirType::U64),
+                "isize" => Ok(m::MirType::Isize),
+                "usize" => Ok(m::MirType::Usize),
+                "f32" => Ok(m::MirType::F32),
+                "f64" => Ok(m::MirType::F64),
+                other => {
+                    if catalog.enum_names.contains(other) {
+                        Ok(m::MirType::Enum(other.to_string()))
+                    } else if catalog.interface_names.contains(other) {
+                        Ok(m::MirType::DynInterface(other.to_string()))
+                    } else if catalog.resilient_names.contains(other) {
+                        Ok(m::MirType::ResilientHandle(other.to_string()))
+                    } else {
+                        Ok(m::MirType::FrozenStruct(other.to_string()))
+                    }
+                }
+            }
+        }
+        other => Err(LowerError {
+            message: format!("MIR lowering does not yet support type `{other:?}`"),
+        }),
+    }
+}
+
+struct FnLowerer<'a> {
+    locals: Vec<m::MirLocal>,
+    var_types: HashMap<String, m::MirType>,
+    local_aliases: HashMap<String, String>,
+    witness_self_struct: Option<String>,
+    catalog: &'a TypeCatalog,
+    struct_fields: &'a HashMap<String, Vec<(String, m::MirType)>>,
+    enum_defs: &'a HashMap<String, m::MirEnumDef>,
+    interface_defs: &'a HashMap<String, m::MirInterfaceDef>,
+    impl_pairs: &'a HashSet<(String, String)>,
+    fn_sigs: &'a HashMap<String, m::MirType>,
+    fn_param_types: &'a HashMap<String, Vec<m::MirType>>,
+    extern_c_fns: &'a HashSet<String>,
+    blocks: Vec<m::BasicBlock>,
+    cur_label: String,
+    cur_stmts: Vec<m::Statement>,
+    next_tmp: usize,
+    next_bb: usize,
+    ret_ty: m::MirType,
+    drop_schedule: Vec<(String, String)>,
+}
+
+impl<'a> FnLowerer<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        params: &[m::MirParam],
+        ret_ty: m::MirType,
+        witness_self_struct: Option<&str>,
+        catalog: &'a TypeCatalog,
+        struct_fields: &'a HashMap<String, Vec<(String, m::MirType)>>,
+        enum_defs: &'a HashMap<String, m::MirEnumDef>,
+        interface_defs: &'a HashMap<String, m::MirInterfaceDef>,
+        impl_pairs: &'a HashSet<(String, String)>,
+        fn_sigs: &'a HashMap<String, m::MirType>,
+        fn_param_types: &'a HashMap<String, Vec<m::MirType>>,
+        extern_c_fns: &'a HashSet<String>,
+        drop_schedule: Vec<(String, String)>,
+    ) -> Self {
+        let mut var_types = HashMap::new();
+        for p in params {
+            var_types.insert(p.name.clone(), p.ty.clone());
+        }
+        Self {
+            locals: Vec::new(),
+            var_types,
+            local_aliases: HashMap::new(),
+            witness_self_struct: witness_self_struct.map(ToString::to_string),
+            catalog,
+            struct_fields,
+            enum_defs,
+            interface_defs,
+            impl_pairs,
+            fn_sigs,
+            fn_param_types,
+            extern_c_fns,
+            blocks: Vec::new(),
+            cur_label: "entry".to_string(),
+            cur_stmts: Vec::new(),
+            next_tmp: 0,
+            next_bb: 0,
+            ret_ty,
+            drop_schedule,
+        }
+    }
+
+    fn emit_scheduled_drops(&mut self, skip_var: Option<&str>) {
+        let schedule = self.drop_schedule.clone();
+        for (var_name, ty_name) in schedule {
+            if skip_var == Some(var_name.as_str()) {
+                continue;
+            }
+            let resolved = self.resolve_var_name(&var_name);
+            if !self.var_types.contains_key(&resolved) {
+                continue;
+            }
+            if self
+                .impl_pairs
+                .contains(&("Drop".to_string(), ty_name.clone()))
+            {
+                self.cur_stmts.push(m::Statement::CallVoid {
+                    target: m::CallTarget::Local(format!("__impl_Drop_{ty_name}_drop")),
+                    args: vec![m::Operand::Local(resolved)],
+                });
+            }
+        }
+    }
+
+    fn resolve_var_name(&self, name: &str) -> String {
+        self.local_aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    fn call_target_for(&self, callee_name: String) -> m::CallTarget {
+        if self.extern_c_fns.contains(&callee_name) {
+            m::CallTarget::ExternC(callee_name)
+        } else {
+            m::CallTarget::Local(callee_name)
+        }
+    }
+
+    fn fresh_tmp(&mut self, ty: m::MirType) -> String {
+        let name = format!("_t{}", self.next_tmp);
+        self.next_tmp += 1;
+        self.locals.push(m::MirLocal::new(name.clone(), ty.clone()));
+        self.var_types.insert(name.clone(), ty);
+        name
+    }
+
+    fn fresh_bb(&mut self, prefix: &str) -> String {
+        let label = format!("{prefix}_{}", self.next_bb);
+        self.next_bb += 1;
+        label
+    }
+
+    fn finish_block(&mut self, term: m::Terminator, next_label: String) {
+        let label = std::mem::replace(&mut self.cur_label, next_label);
+        let statements = std::mem::take(&mut self.cur_stmts);
+        self.blocks.push(m::BasicBlock {
+            label,
+            statements,
+            terminator: term,
+        });
+    }
+
+    fn estimate_bytes(&self, ty: &m::MirType) -> usize {
+        match ty {
+            m::MirType::Array { elem, len } => self.estimate_bytes(elem).saturating_mul(*len),
+            m::MirType::FrozenStruct(sname) => self
+                .struct_fields
+                .get(sname)
+                .map(|fs| fs.iter().map(|(_, ft)| self.estimate_bytes(ft)).sum())
+                .unwrap_or(8),
+            m::MirType::I64
+            | m::MirType::U64
+            | m::MirType::F64
+            | m::MirType::Isize
+            | m::MirType::Usize
+            | m::MirType::Ptr => 8,
+            m::MirType::I32 | m::MirType::U32 | m::MirType::F32 => 4,
+            _ => 8,
+        }
+    }
+
+    fn declare_local(&mut self, name: &str, ty: m::MirType) -> String {
+        if let Some(existing) = self.var_types.get(name) {
+            if existing == &ty {
+                return name.to_string();
+            }
+            let fresh = format!("{name}__{}", self.next_tmp);
+            self.next_tmp += 1;
+            self.locals
+                .push(m::MirLocal::new(fresh.clone(), ty.clone()));
+            self.var_types.insert(fresh.clone(), ty);
+            self.local_aliases.insert(name.to_string(), fresh.clone());
+            return fresh;
+        }
+        let local = if self.estimate_bytes(&ty) > 65_536 {
+            m::MirLocal::heap_aligned(name.to_string(), ty.clone())
+        } else {
+            m::MirLocal::new(name.to_string(), ty.clone())
+        };
+        self.locals.push(local);
+        self.var_types.insert(name.to_string(), ty);
+        name.to_string()
+    }
+
+    fn emit_return_expr(&mut self, expr: &a::Expr) -> Result<(), LowerError> {
+        if let a::ExprKind::Fail { error } = &expr.kind {
+            return self.emit_fail(error);
+        }
+        let returned_local = match &expr.kind {
+            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                Some(segments[0].name.as_str())
+            }
+            _ => None,
+        };
+        let ret_ty = self.ret_ty.clone();
+        if let m::MirType::Result { ok, err } = ret_ty {
+            let (val_op, val_ty) = self.lower_expr(expr, Some(ok.as_ref()))?;
+            let final_op = if val_ty == self.ret_ty {
+                val_op
+            } else {
+                let res_tmp = self.fresh_tmp(self.ret_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: res_tmp.clone(),
+                    rvalue: m::Rvalue::ResultOk {
+                        ok_ty: *ok,
+                        err_ty: *err,
+                        value: val_op,
+                    },
+                });
+                m::Operand::Local(res_tmp)
+            };
+            self.emit_scheduled_drops(returned_local);
+            let dead = self.fresh_bb("after_ret");
+            self.finish_block(m::Terminator::Return(Some(final_op)), dead);
+        } else {
+            let (op, _) = self.lower_expr(expr, Some(&ret_ty))?;
+            self.emit_scheduled_drops(returned_local);
+            let dead = self.fresh_bb("after_ret");
+            self.finish_block(m::Terminator::Return(Some(op)), dead);
+        }
+        Ok(())
+    }
+
+    fn emit_fail(&mut self, error_expr: &a::Expr) -> Result<(), LowerError> {
+        let (ok_ty, err_ty) = match self.ret_ty.clone() {
+            m::MirType::Result { ok, err } => (*ok, *err),
+            other => {
+                return Err(LowerError {
+                    message: format!("`fail` used in non-fallible function returning `{other:?}`"),
+                });
+            }
+        };
+        let (err_op, _) = self.lower_expr(error_expr, Some(&err_ty))?;
+        let res_tmp = self.fresh_tmp(self.ret_ty.clone());
+        self.cur_stmts.push(m::Statement::Assign {
+            dst: res_tmp.clone(),
+            rvalue: m::Rvalue::ResultErr {
+                ok_ty,
+                err_ty,
+                value: err_op,
+            },
+        });
+        self.emit_scheduled_drops(None);
+        let dead = self.fresh_bb("after_fail");
+        self.finish_block(
+            m::Terminator::Return(Some(m::Operand::Local(res_tmp))),
+            dead,
+        );
+        Ok(())
+    }
+
+    fn lower_block(&mut self, blk: &a::Block) -> Result<(), LowerError> {
+        for stmt in &blk.stmts {
+            self.lower_stmt(stmt)?;
+        }
+        if let Some(tail) = &blk.tail {
+            if matches!(tail.kind, a::ExprKind::Fail { .. }) {
+                if let a::ExprKind::Fail { error } = &tail.kind {
+                    self.emit_fail(error)?;
+                }
+            } else if self.ret_ty == m::MirType::Unit
+                || matches!(
+                    tail.kind,
+                    a::ExprKind::For { .. }
+                        | a::ExprKind::While { .. }
+                        | a::ExprKind::Assign { .. }
+                )
+            {
+                let wrapped = a::Stmt::new(
+                    a::StmtKind::Expr {
+                        expr: (**tail).clone(),
+                        has_semi: true,
+                    },
+                    tail.span,
+                );
+                self.lower_stmt(&wrapped)?;
+            } else {
+                self.emit_return_expr(tail)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_stmt(&mut self, stmt: &a::Stmt) -> Result<(), LowerError> {
+        match &stmt.kind {
+            a::StmtKind::Let { pattern, ty, value } => {
+                let name = match &pattern.kind {
+                    a::PatternKind::Ident(id) => id.name.clone(),
+                    _ => return Ok(()),
+                };
+                let hint = match ty {
+                    Some(t) => Some(lower_mir_type(t, self.catalog)?),
+                    None => None,
+                };
+                let (op, inferred_ty) = self.lower_expr(value, hint.as_ref())?;
+                let final_ty = hint.unwrap_or(inferred_ty);
+                let dst = self.declare_local(&name, final_ty);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst,
+                    rvalue: m::Rvalue::Use(op),
+                });
+            }
+            a::StmtKind::Var { name, ty, value } => {
+                let hint = match ty {
+                    Some(t) => Some(lower_mir_type(t, self.catalog)?),
+                    None => None,
+                };
+                if let a::ExprKind::BuiltinCall { name: bname, .. } = &value.kind
+                    && bname.name == "zeroed"
+                    && let Some(final_ty) = hint
+                {
+                    let _ = self.declare_local(&name.name, final_ty);
+                } else {
+                    let (op, inferred_ty) = self.lower_expr(value, hint.as_ref())?;
+                    let final_ty = hint.unwrap_or(inferred_ty);
+                    let dst = self.declare_local(&name.name, final_ty);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst,
+                        rvalue: m::Rvalue::Use(op),
+                    });
+                }
+            }
+            a::StmtKind::Expr { expr, .. } => match &expr.kind {
+                a::ExprKind::Return { value } => match value {
+                    Some(v) => self.emit_return_expr(v)?,
+                    None => {
+                        self.emit_scheduled_drops(None);
+                        let dead = self.fresh_bb("after_ret");
+                        self.finish_block(m::Terminator::Return(None), dead);
+                    }
+                },
+                a::ExprKind::Yield { value, .. } => {
+                    self.emit_return_expr(value)?;
+                }
+                a::ExprKind::Fail { error } => {
+                    self.emit_fail(error)?;
+                }
+                a::ExprKind::Assign { op, target, value } => {
+                    self.lower_assign(*op, target, value)?;
+                }
+                a::ExprKind::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    let (cond_op, _) = self.lower_expr(cond, Some(&m::MirType::Bool))?;
+                    let then_bb = self.fresh_bb("then");
+                    let else_bb = self.fresh_bb("else");
+                    let join_bb = self.fresh_bb("join");
+
+                    self.finish_block(
+                        m::Terminator::Branch {
+                            cond: cond_op,
+                            then_bb: then_bb.clone(),
+                            else_bb: else_bb.clone(),
+                        },
+                        then_bb,
+                    );
+                    self.lower_block(then_branch)?;
+                    self.finish_block(m::Terminator::Goto(join_bb.clone()), else_bb);
+                    if let Some(eb) = else_branch {
+                        match &eb.kind {
+                            a::ExprKind::Block(b) => self.lower_block(b)?,
+                            _ => {
+                                let wrapped = a::Stmt::new(
+                                    a::StmtKind::Expr {
+                                        expr: (**eb).clone(),
+                                        has_semi: true,
+                                    },
+                                    eb.span,
+                                );
+                                self.lower_stmt(&wrapped)?;
+                            }
+                        }
+                    }
+                    self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
+                }
+                a::ExprKind::For {
+                    binding,
+                    iter,
+                    body,
+                    ..
+                } => {
+                    if let a::PatternKind::Ident(var_id) = &binding.kind
+                        && let a::ExprKind::Range {
+                            start: Some(s),
+                            end: Some(e),
+                            ..
+                        } = &iter.kind
+                    {
+                        let (s_op, _) = self.lower_expr(s, Some(&m::MirType::I64))?;
+                        let (e_op, _) = self.lower_expr(e, Some(&m::MirType::I64))?;
+                        self.var_types.insert(var_id.name.clone(), m::MirType::I64);
+                        let saved_stmts = std::mem::take(&mut self.cur_stmts);
+                        for bs in &body.stmts {
+                            self.lower_stmt(bs)?;
+                        }
+                        let loop_stmts = std::mem::replace(&mut self.cur_stmts, saved_stmts);
+                        self.cur_stmts.push(m::Statement::ForRange {
+                            var: var_id.name.clone(),
+                            start: s_op,
+                            end: e_op,
+                            body: loop_stmts,
+                        });
+                    }
+                }
+                a::ExprKind::While { cond, body } => {
+                    let head_bb = self.fresh_bb("while_head");
+                    let body_bb = self.fresh_bb("while_body");
+                    let exit_bb = self.fresh_bb("while_exit");
+
+                    self.finish_block(m::Terminator::Goto(head_bb.clone()), head_bb.clone());
+                    let (cond_op, _) = self.lower_expr(cond, Some(&m::MirType::Bool))?;
+                    self.finish_block(
+                        m::Terminator::Branch {
+                            cond: cond_op,
+                            then_bb: body_bb.clone(),
+                            else_bb: exit_bb.clone(),
+                        },
+                        body_bb,
+                    );
+                    self.lower_block(body)?;
+                    self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
+                }
+                a::ExprKind::BuiltinCall { name, args, .. } if name.name == "print" => {
+                    if args.len() != 2 {
+                        return Err(LowerError {
+                            message: "@print expects 2 arguments: @print(\"label\", value)"
+                                .to_string(),
+                        });
+                    }
+                    let label = match &args[0].expr.kind {
+                        a::ExprKind::Literal(a::Literal::String(s)) => s.clone(),
+                        _ => "val".to_string(),
+                    };
+                    let (val_op, val_ty) = self.lower_expr(&args[1].expr, None)?;
+                    self.cur_stmts.push(m::Statement::PrintLine {
+                        label,
+                        value: val_op,
+                        ty: val_ty,
+                    });
+                }
+                a::ExprKind::Call { callee, args } => {
+                    let callee_name = match &callee.kind {
+                        a::ExprKind::Path { segments, .. } => {
+                            segments.last().map(|s| s.name.clone()).unwrap_or_default()
+                        }
+                        _ => {
+                            return Err(LowerError {
+                                message: "indirect calls not supported in M1 MIR".to_string(),
+                            });
+                        }
+                    };
+                    let param_hints = self.fn_param_types.get(&callee_name).cloned();
+                    let mut margs = Vec::new();
+                    for (idx, arg) in args.iter().enumerate() {
+                        let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
+                        margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                    }
+                    let target = self.call_target_for(callee_name);
+                    self.cur_stmts.push(m::Statement::CallVoid {
+                        target,
+                        args: margs,
+                    });
+                }
+                a::ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => {
+                    let (recv_op, recv_ty) = self.lower_expr(receiver, None)?;
+                    if let m::MirType::DynInterface(iface_name) = recv_ty {
+                        let param_hints = self
+                            .interface_defs
+                            .get(&iface_name)
+                            .and_then(|d| d.methods.iter().find(|m| m.name == method.name))
+                            .map(|m| m.params.clone());
+                        let mut margs = Vec::with_capacity(args.len());
+                        for (idx, arg) in args.iter().enumerate() {
+                            let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
+                            margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                        }
+                        self.cur_stmts.push(m::Statement::DynCallVoid {
+                            receiver: recv_op,
+                            interface_name: iface_name,
+                            method: method.name.clone(),
+                            args: margs,
+                        });
+                    } else {
+                        let _ = self.lower_expr(expr, None)?;
+                    }
+                }
+                _ => {
+                    let _ = self.lower_expr(expr, None)?;
+                }
+            },
+            a::StmtKind::Empty | a::StmtKind::Defer { .. } | a::StmtKind::Item(_) => {}
+        }
+        Ok(())
+    }
+
+    fn lower_assign(
+        &mut self,
+        op: a::AssignOp,
+        target: &a::Expr,
+        value: &a::Expr,
+    ) -> Result<(), LowerError> {
+        match &target.kind {
+            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                let name = self.resolve_var_name(&segments[0].name);
+                let target_ty = self.var_types.get(&name).cloned();
+                let (rhs_op, rhs_ty) = self.lower_expr(value, target_ty.as_ref())?;
+                let ty = target_ty.unwrap_or(rhs_ty);
+                let final_rval = match op {
+                    a::AssignOp::Assign => m::Rvalue::Use(rhs_op),
+                    a::AssignOp::AddAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Add,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::SubAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Sub,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::MulAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Mul,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::DivAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Div,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    a::AssignOp::RemAssign => m::Rvalue::Binary {
+                        op: m::BinOp::Rem,
+                        lhs: m::Operand::Local(name.clone()),
+                        rhs: rhs_op,
+                    },
+                    _ => m::Rvalue::Use(rhs_op),
+                };
+                let dst = self.declare_local(&name, ty);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst,
+                    rvalue: final_rval,
+                });
+                Ok(())
+            }
+            a::ExprKind::Field { receiver, field } => {
+                let struct_var = match &receiver.kind {
+                    a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                        self.resolve_var_name(&segments[0].name)
+                    }
+                    _ => {
+                        return Err(LowerError {
+                            message: "nested field assignment not supported in M1 MIR".to_string(),
+                        });
+                    }
+                };
+                if let Some(m::MirType::ResilientHandle(sname)) =
+                    self.var_types.get(&struct_var).cloned()
+                {
+                    let fhint = self
+                        .struct_fields
+                        .get(&sname)
+                        .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                        .map(|(_, t)| t.clone());
+                    let (rhs_op, _) = self.lower_expr(value, fhint.as_ref())?;
+                    self.cur_stmts.push(m::Statement::ResilientLocalFieldSet {
+                        self_ptr: m::Operand::Local(struct_var),
+                        struct_name: sname,
+                        field: field.name.clone(),
+                        value: rhs_op,
+                    });
+                    return Ok(());
+                }
+                let (rhs_op, _) = self.lower_expr(value, None)?;
+                self.cur_stmts.push(m::Statement::FrozenFieldSet {
+                    dst_struct: struct_var,
+                    field: field.name.clone(),
+                    value: rhs_op,
+                });
+                Ok(())
+            }
+            a::ExprKind::Index { receiver, index } => {
+                if let a::ExprKind::Field {
+                    receiver: srecv,
+                    field,
+                } = &receiver.kind
+                    && let a::ExprKind::Path { segments, .. } = &srecv.kind
+                    && segments.len() == 1
+                {
+                    let struct_var = self.resolve_var_name(&segments[0].name);
+                    let elem_ty = match self.var_types.get(&struct_var) {
+                        Some(m::MirType::FrozenStruct(sname)) => self
+                            .struct_fields
+                            .get(sname)
+                            .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                            .and_then(|(_, ft)| match ft {
+                                m::MirType::Array { elem, .. } => Some((**elem).clone()),
+                                _ => None,
+                            }),
+                        _ => None,
+                    };
+                    let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+                    let (rhs_op, _) = self.lower_expr(value, elem_ty.as_ref())?;
+                    let final_val = if op == a::AssignOp::Assign {
+                        rhs_op
+                    } else {
+                        let ety = elem_ty.unwrap_or(m::MirType::F32);
+                        let cur_tmp = self.fresh_tmp(ety.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: cur_tmp.clone(),
+                            rvalue: m::Rvalue::FrozenFieldIndexGet {
+                                target: m::Operand::Local(struct_var.clone()),
+                                field: field.name.clone(),
+                                index: idx_op.clone(),
+                            },
+                        });
+                        let mop = match op {
+                            a::AssignOp::AddAssign => m::BinOp::Add,
+                            a::AssignOp::SubAssign => m::BinOp::Sub,
+                            a::AssignOp::MulAssign => m::BinOp::Mul,
+                            a::AssignOp::DivAssign => m::BinOp::Div,
+                            _ => m::BinOp::Add,
+                        };
+                        let res_tmp = self.fresh_tmp(ety);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: res_tmp.clone(),
+                            rvalue: m::Rvalue::Binary {
+                                op: mop,
+                                lhs: m::Operand::Local(cur_tmp),
+                                rhs: rhs_op,
+                            },
+                        });
+                        m::Operand::Local(res_tmp)
+                    };
+                    self.cur_stmts.push(m::Statement::FrozenFieldIndexSet {
+                        dst_struct: struct_var,
+                        field: field.name.clone(),
+                        index: idx_op,
+                        value: final_val,
+                    });
+                    Ok(())
+                } else {
+                    Err(LowerError {
+                        message: "unsupported indexed assignment target in M1 MIR".to_string(),
+                    })
+                }
+            }
+            _ => Err(LowerError {
+                message: "unsupported assignment target in M1 MIR".to_string(),
+            }),
+        }
+    }
+
+    fn maybe_coerce_dyn(
+        &mut self,
+        op: m::Operand,
+        ty: m::MirType,
+        hint: Option<&m::MirType>,
+    ) -> (m::Operand, m::MirType) {
+        if let Some(m::MirType::DynInterface(iface_name)) = hint {
+            let conc_name = match &ty {
+                m::MirType::FrozenStruct(s)
+                | m::MirType::Enum(s)
+                | m::MirType::ResilientHandle(s) => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(concrete_type) = conc_name
+                && self
+                    .impl_pairs
+                    .contains(&(iface_name.clone(), concrete_type.clone()))
+            {
+                let data_local = match op {
+                    m::Operand::Local(l) => l,
+                    other => {
+                        let tmp = self.fresh_tmp(ty);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: tmp.clone(),
+                            rvalue: m::Rvalue::Use(other),
+                        });
+                        tmp
+                    }
+                };
+                let dyn_ty = m::MirType::DynInterface(iface_name.clone());
+                let dst = self.fresh_tmp(dyn_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::MakeDynObject {
+                        interface_name: iface_name.clone(),
+                        concrete_type,
+                        data_local,
+                    },
+                });
+                return (m::Operand::Local(dst), dyn_ty);
+            }
+        }
+        (op, ty)
+    }
+
+    fn lower_expr(
+        &mut self,
+        expr: &a::Expr,
+        hint: Option<&m::MirType>,
+    ) -> Result<(m::Operand, m::MirType), LowerError> {
+        let (op, ty) = self.lower_expr_inner(expr, hint)?;
+        Ok(self.maybe_coerce_dyn(op, ty, hint))
+    }
+
+    fn lower_expr_inner(
+        &mut self,
+        expr: &a::Expr,
+        hint: Option<&m::MirType>,
+    ) -> Result<(m::Operand, m::MirType), LowerError> {
+        match &expr.kind {
+            a::ExprKind::Literal(lit) => match lit {
+                a::Literal::Bool(b) => {
+                    Ok((m::Operand::Const(m::ConstValue::Bool(*b)), m::MirType::Bool))
+                }
+                a::Literal::Int(raw) => {
+                    let v = parse_int_lit(raw).unwrap_or(0);
+                    let ty = hint.cloned().unwrap_or(m::MirType::I64);
+                    let cv = match ty {
+                        m::MirType::I8 => m::ConstValue::I8(v as i8),
+                        m::MirType::U8 => m::ConstValue::U8(v as u8),
+                        m::MirType::I16 => m::ConstValue::I16(v as i16),
+                        m::MirType::U16 => m::ConstValue::U16(v as u16),
+                        m::MirType::I32 => m::ConstValue::I32(v as i32),
+                        m::MirType::U32 => m::ConstValue::U32(v as u32),
+                        m::MirType::U64 => m::ConstValue::U64(v as u64),
+                        m::MirType::Usize => m::ConstValue::Usize(v as usize),
+                        _ => m::ConstValue::I64(v as i64),
+                    };
+                    let final_ty = match cv {
+                        m::ConstValue::I8(_) => m::MirType::I8,
+                        m::ConstValue::U8(_) => m::MirType::U8,
+                        m::ConstValue::I16(_) => m::MirType::I16,
+                        m::ConstValue::U16(_) => m::MirType::U16,
+                        m::ConstValue::I32(_) => m::MirType::I32,
+                        m::ConstValue::U32(_) => m::MirType::U32,
+                        m::ConstValue::U64(_) => m::MirType::U64,
+                        m::ConstValue::Usize(_) => m::MirType::Usize,
+                        _ => m::MirType::I64,
+                    };
+                    Ok((m::Operand::Const(cv), final_ty))
+                }
+                a::Literal::Float(raw) => {
+                    let f: f64 = raw.replace('_', "").parse().unwrap_or(0.0);
+                    if matches!(hint, Some(m::MirType::F32)) {
+                        Ok((
+                            m::Operand::Const(m::ConstValue::F32(f as f32)),
+                            m::MirType::F32,
+                        ))
+                    } else {
+                        Ok((m::Operand::Const(m::ConstValue::F64(f)), m::MirType::F64))
+                    }
+                }
+                _ => Err(LowerError {
+                    message: format!("unsupported literal `{lit:?}` in M1 MIR"),
+                }),
+            },
+            a::ExprKind::Path { segments, .. } if segments.len() == 2 => {
+                let enum_name = &segments[0].name;
+                let variant_name = &segments[1].name;
+                if let Some(edef) = self.enum_defs.get(enum_name)
+                    && let Some(vdef) = edef.variants.iter().find(|v| &v.name == variant_name)
+                {
+                    let ety = m::MirType::Enum(enum_name.clone());
+                    let dst = self.fresh_tmp(ety.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::EnumConstruct {
+                            enum_name: enum_name.clone(),
+                            variant: variant_name.clone(),
+                            tag: vdef.tag,
+                            payload: Vec::new(),
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), ety));
+                }
+                Err(LowerError {
+                    message: format!("unresolved qualified path `{enum_name}::{variant_name}`"),
+                })
+            }
+            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                let name = self.resolve_var_name(&segments[0].name);
+                let ty = self
+                    .var_types
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or(m::MirType::I64);
+                Ok((m::Operand::Local(name), ty))
+            }
+            a::ExprKind::Unary { op, expr: inner } => {
+                let (inner_op, inner_ty) = self.lower_expr(inner, hint)?;
+                let mop = match op {
+                    a::UnaryOp::Neg => m::UnaryOp::Neg,
+                    a::UnaryOp::Not | a::UnaryOp::BitNot => m::UnaryOp::Not,
+                    a::UnaryOp::Deref => return Ok((inner_op, inner_ty)),
+                };
+                let dst = self.fresh_tmp(inner_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::Unary {
+                        op: mop,
+                        operand: inner_op,
+                    },
+                });
+                Ok((m::Operand::Local(dst), inner_ty))
+            }
+            a::ExprKind::Binary { op, lhs, rhs } => {
+                let is_cmp = matches!(
+                    op,
+                    a::BinaryOp::Eq
+                        | a::BinaryOp::Ne
+                        | a::BinaryOp::Lt
+                        | a::BinaryOp::Le
+                        | a::BinaryOp::Gt
+                        | a::BinaryOp::Ge
+                );
+                let operand_hint = if is_cmp { None } else { hint };
+                let (lhs_op, lhs_ty) = self.lower_expr(lhs, operand_hint)?;
+                let (rhs_op, _) = self.lower_expr(rhs, Some(&lhs_ty))?;
+                let mop = match op {
+                    a::BinaryOp::Add => m::BinOp::Add,
+                    a::BinaryOp::Sub => m::BinOp::Sub,
+                    a::BinaryOp::Mul => m::BinOp::Mul,
+                    a::BinaryOp::Div => m::BinOp::Div,
+                    a::BinaryOp::Rem => m::BinOp::Rem,
+                    a::BinaryOp::Eq => m::BinOp::Eq,
+                    a::BinaryOp::Ne => m::BinOp::Ne,
+                    a::BinaryOp::Lt => m::BinOp::Lt,
+                    a::BinaryOp::Le => m::BinOp::Le,
+                    a::BinaryOp::Gt => m::BinOp::Gt,
+                    a::BinaryOp::Ge => m::BinOp::Ge,
+                    a::BinaryOp::And => m::BinOp::And,
+                    a::BinaryOp::Or => m::BinOp::Or,
+                    other => {
+                        return Err(LowerError {
+                            message: format!("binary op `{other:?}` not yet supported in M1 MIR"),
+                        });
+                    }
+                };
+                let res_ty = if is_cmp || matches!(op, a::BinaryOp::And | a::BinaryOp::Or) {
+                    m::MirType::Bool
+                } else {
+                    lhs_ty
+                };
+                let dst = self.fresh_tmp(res_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::Binary {
+                        op: mop,
+                        lhs: lhs_op,
+                        rhs: rhs_op,
+                    },
+                });
+                Ok((m::Operand::Local(dst), res_ty))
+            }
+            a::ExprKind::StructLit { path, fields, .. } => {
+                if path.len() == 2 && self.enum_defs.contains_key(&path[0].name) {
+                    let enum_name = path[0].name.clone();
+                    let variant_name = path[1].name.clone();
+                    let vdef = self.enum_defs[&enum_name]
+                        .variants
+                        .iter()
+                        .find(|v| v.name == variant_name)
+                        .cloned()
+                        .ok_or_else(|| LowerError {
+                            message: format!("unknown variant `{enum_name}::{variant_name}`"),
+                        })?;
+                    let mut payload = Vec::with_capacity(fields.len());
+                    for fi in fields {
+                        let fhint = vdef
+                            .payload
+                            .iter()
+                            .find(|(n, _)| n == &fi.name.name)
+                            .map(|(_, t)| t.clone());
+                        let val_op = match &fi.value {
+                            Some(v) => self.lower_expr(v, fhint.as_ref())?.0,
+                            None => m::Operand::Local(self.resolve_var_name(&fi.name.name)),
+                        };
+                        payload.push((fi.name.name.clone(), val_op));
+                    }
+                    let ety = m::MirType::Enum(enum_name.clone());
+                    let dst = self.fresh_tmp(ety.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::EnumConstruct {
+                            enum_name,
+                            variant: variant_name,
+                            tag: vdef.tag,
+                            payload,
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), ety));
+                }
+                let sname = path.last().map(|s| s.name.clone()).unwrap_or_default();
+                let mut mfields = Vec::new();
+                for fi in fields {
+                    let fhint = self
+                        .struct_fields
+                        .get(&sname)
+                        .and_then(|fs| fs.iter().find(|(n, _)| n == &fi.name.name))
+                        .map(|(_, t)| t.clone());
+                    let val_op = match &fi.value {
+                        Some(v) => self.lower_expr(v, fhint.as_ref())?.0,
+                        None => m::Operand::Local(self.resolve_var_name(&fi.name.name)),
+                    };
+                    mfields.push((fi.name.name.clone(), val_op));
+                }
+                let ty = m::MirType::FrozenStruct(sname.clone());
+                let dst = self.fresh_tmp(ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::FrozenStructInit {
+                        struct_name: sname,
+                        fields: mfields,
+                    },
+                });
+                Ok((m::Operand::Local(dst), ty))
+            }
+            a::ExprKind::Index { receiver, index } => {
+                if let a::ExprKind::Field {
+                    receiver: srecv,
+                    field,
+                } = &receiver.kind
+                {
+                    let (recv_op, recv_ty) = self.lower_expr(srecv, None)?;
+                    let elem_ty = match &recv_ty {
+                        m::MirType::FrozenStruct(sname) => self
+                            .struct_fields
+                            .get(sname)
+                            .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                            .and_then(|(_, ft)| match ft {
+                                m::MirType::Array { elem, .. } => Some((**elem).clone()),
+                                _ => None,
+                            })
+                            .unwrap_or(m::MirType::F32),
+                        _ => m::MirType::F32,
+                    };
+                    let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+                    let dst = self.fresh_tmp(elem_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::FrozenFieldIndexGet {
+                            target: recv_op,
+                            field: field.name.clone(),
+                            index: idx_op,
+                        },
+                    });
+                    Ok((m::Operand::Local(dst), elem_ty))
+                } else {
+                    let (arr_op, arr_ty) = self.lower_expr(receiver, None)?;
+                    let elem_ty = match arr_ty {
+                        m::MirType::Array { elem, .. } => *elem,
+                        _ => m::MirType::I64,
+                    };
+                    let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
+                    let dst = self.fresh_tmp(elem_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::ArrayGet {
+                            array: arr_op,
+                            index: idx_op,
+                        },
+                    });
+                    Ok((m::Operand::Local(dst), elem_ty))
+                }
+            }
+            a::ExprKind::Field { receiver, field } => {
+                // Inside an `impl Interface for Concrete` witness method, `self` is `void *` (`Ptr`).
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && segments[0].name == "self"
+                    && let Some(conc_struct) = self.witness_self_struct.clone()
+                {
+                    let field_ty = self
+                        .struct_fields
+                        .get(&conc_struct)
+                        .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                        .map(|(_, t)| t.clone())
+                        .unwrap_or(m::MirType::I64);
+                    let dst = self.fresh_tmp(field_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::PtrDerefFrozenField {
+                            ptr: m::Operand::Local("self".to_string()),
+                            struct_name: conc_struct,
+                            field: field.name.clone(),
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), field_ty));
+                }
+
+                let (recv_op, recv_ty) = self.lower_expr(receiver, None)?;
+                if let m::MirType::ResilientHandle(sname) = &recv_ty {
+                    let field_ty = self
+                        .struct_fields
+                        .get(sname)
+                        .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                        .map(|(_, t)| t.clone())
+                        .unwrap_or(m::MirType::I64);
+                    let dst = self.fresh_tmp(field_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::ResilientLocalFieldGet {
+                            self_ptr: recv_op,
+                            struct_name: sname.clone(),
+                            field: field.name.clone(),
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), field_ty));
+                }
+                let field_ty = match &recv_ty {
+                    m::MirType::FrozenStruct(sname) => self
+                        .struct_fields
+                        .get(sname)
+                        .and_then(|fs| fs.iter().find(|(n, _)| n == &field.name))
+                        .map(|(_, t)| t.clone())
+                        .unwrap_or(m::MirType::I64),
+                    _ => m::MirType::I64,
+                };
+                let dst = self.fresh_tmp(field_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::FrozenFieldGet {
+                        target: recv_op,
+                        field: field.name.clone(),
+                    },
+                });
+                Ok((m::Operand::Local(dst), field_ty))
+            }
+            a::ExprKind::Call { callee, args } => {
+                // Enum tuple variant construction: `EnumName::Variant(a0, a1, ...)`
+                if let a::ExprKind::Path { segments, .. } = &callee.kind
+                    && segments.len() == 2
+                    && self.enum_defs.contains_key(&segments[0].name)
+                {
+                    let enum_name = segments[0].name.clone();
+                    let variant_name = segments[1].name.clone();
+                    let vdef = self.enum_defs[&enum_name]
+                        .variants
+                        .iter()
+                        .find(|v| v.name == variant_name)
+                        .cloned()
+                        .ok_or_else(|| LowerError {
+                            message: format!("unknown variant `{enum_name}::{variant_name}`"),
+                        })?;
+                    let mut payload = Vec::with_capacity(args.len());
+                    for (idx, arg) in args.iter().enumerate() {
+                        let (fname, fty) =
+                            vdef.payload.get(idx).cloned().ok_or_else(|| LowerError {
+                                message: format!(
+                                    "too many payload arguments for `{enum_name}::{variant_name}`"
+                                ),
+                            })?;
+                        let (op, _) = self.lower_expr(&arg.expr, Some(&fty))?;
+                        payload.push((fname, op));
+                    }
+                    let ety = m::MirType::Enum(enum_name.clone());
+                    let dst = self.fresh_tmp(ety.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::EnumConstruct {
+                            enum_name,
+                            variant: variant_name,
+                            tag: vdef.tag,
+                            payload,
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), ety));
+                }
+
+                let callee_name = match &callee.kind {
+                    a::ExprKind::Path { segments, .. } => {
+                        segments.last().map(|s| s.name.clone()).unwrap_or_default()
+                    }
+                    _ => {
+                        return Err(LowerError {
+                            message: "indirect call not supported in M1 MIR".to_string(),
+                        });
+                    }
+                };
+                let param_hints = self.fn_param_types.get(&callee_name).cloned();
+                let mut margs = Vec::new();
+                for (idx, arg) in args.iter().enumerate() {
+                    let phint = param_hints.as_ref().and_then(|ps| ps.get(idx));
+                    margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                }
+                let ret_ty = self
+                    .fn_sigs
+                    .get(&callee_name)
+                    .cloned()
+                    .unwrap_or(m::MirType::I64);
+                let dst = self.fresh_tmp(ret_ty.clone());
+                let target = self.call_target_for(callee_name);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: dst.clone(),
+                    rvalue: m::Rvalue::Call {
+                        target,
+                        args: margs,
+                    },
+                });
+                Ok((m::Operand::Local(dst), ret_ty))
+            }
+            a::ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let (mut recv_op, mut recv_ty) = self.lower_expr(receiver, None)?;
+                // If called on a concrete type that implements an interface with this method,
+                // coerce to a dynamic witness object and dispatch through it.
+                if let m::MirType::FrozenStruct(ref conc) | m::MirType::Enum(ref conc) = recv_ty
+                    && let Some((iface_name, _)) = self
+                        .impl_pairs
+                        .iter()
+                        .find(|(iname, cname)| {
+                            cname == conc
+                                && self.interface_defs.get(iname).is_some_and(|d| {
+                                    d.methods.iter().any(|m| m.name == method.name)
+                                })
+                        })
+                        .cloned()
+                {
+                    let dyn_hint = m::MirType::DynInterface(iface_name);
+                    let coerced = self.maybe_coerce_dyn(recv_op, recv_ty, Some(&dyn_hint));
+                    recv_op = coerced.0;
+                    recv_ty = coerced.1;
+                }
+
+                if let m::MirType::DynInterface(iface_name) = recv_ty {
+                    let mdef = self
+                        .interface_defs
+                        .get(&iface_name)
+                        .and_then(|d| d.methods.iter().find(|m| m.name == method.name))
+                        .cloned()
+                        .ok_or_else(|| LowerError {
+                            message: format!(
+                                "interface `{iface_name}` has no method `{}`",
+                                method.name
+                            ),
+                        })?;
+                    let mut margs = Vec::with_capacity(args.len());
+                    for (idx, arg) in args.iter().enumerate() {
+                        let phint = mdef.params.get(idx);
+                        margs.push(self.lower_expr(&arg.expr, phint)?.0);
+                    }
+                    if mdef.ret_ty == m::MirType::Unit {
+                        self.cur_stmts.push(m::Statement::DynCallVoid {
+                            receiver: recv_op,
+                            interface_name: iface_name,
+                            method: method.name.clone(),
+                            args: margs,
+                        });
+                        return Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit));
+                    }
+                    let dst = self.fresh_tmp(mdef.ret_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::DynCall {
+                            receiver: recv_op,
+                            interface_name: iface_name,
+                            method: method.name.clone(),
+                            args: margs,
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), mdef.ret_ty));
+                }
+                Err(LowerError {
+                    message: format!(
+                        "method call `.{}()` on `{recv_ty:?}` not supported in M1 MIR",
+                        method.name
+                    ),
+                })
+            }
+            a::ExprKind::Match { scrutinee, arms } => self.lower_match_expr(scrutinee, arms, hint),
+            a::ExprKind::Try { expr: inner } => {
+                let (res_op, res_ty) = self.lower_expr(inner, None)?;
+                let (inner_ok, inner_err) = match res_ty {
+                    m::MirType::Result { ok, err } => (*ok, *err),
+                    other => {
+                        return Err(LowerError {
+                            message: format!("`?` requires a Result type, found `{other:?}`"),
+                        });
+                    }
+                };
+                let (fn_ok, fn_err) = match self.ret_ty.clone() {
+                    m::MirType::Result { ok, err } => (*ok, *err),
+                    other => {
+                        return Err(LowerError {
+                            message: format!(
+                                "`?` used inside non-fallible function returning `{other:?}`"
+                            ),
+                        });
+                    }
+                };
+                let is_ok = self.fresh_tmp(m::MirType::Bool);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: is_ok.clone(),
+                    rvalue: m::Rvalue::ResultIsOk(res_op.clone()),
+                });
+                let ok_bb = self.fresh_bb("try_ok");
+                let err_bb = self.fresh_bb("try_err");
+                self.finish_block(
+                    m::Terminator::Branch {
+                        cond: m::Operand::Local(is_ok),
+                        then_bb: ok_bb.clone(),
+                        else_bb: err_bb.clone(),
+                    },
+                    err_bb,
+                );
+                // Early return on Err.
+                let err_val = self.fresh_tmp(inner_err);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: err_val.clone(),
+                    rvalue: m::Rvalue::ResultUnwrapErr(res_op.clone()),
+                });
+                let ret_err = self.fresh_tmp(self.ret_ty.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: ret_err.clone(),
+                    rvalue: m::Rvalue::ResultErr {
+                        ok_ty: fn_ok,
+                        err_ty: fn_err,
+                        value: m::Operand::Local(err_val),
+                    },
+                });
+                self.finish_block(
+                    m::Terminator::Return(Some(m::Operand::Local(ret_err))),
+                    ok_bb,
+                );
+                // Unwrap Ok.
+                let ok_val = self.fresh_tmp(inner_ok.clone());
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: ok_val.clone(),
+                    rvalue: m::Rvalue::ResultUnwrapOk(res_op),
+                });
+                Ok((m::Operand::Local(ok_val), inner_ok))
+            }
+            a::ExprKind::Catch {
+                expr: inner,
+                err_binding,
+                handler,
+            } => {
+                let (res_op, res_ty) = self.lower_expr(inner, None)?;
+                let (inner_ok, inner_err) = match res_ty {
+                    m::MirType::Result { ok, err } => (*ok, *err),
+                    other => {
+                        return Err(LowerError {
+                            message: format!("`catch` requires a Result type, found `{other:?}`"),
+                        });
+                    }
+                };
+                let out_tmp = self.fresh_tmp(inner_ok.clone());
+                let is_ok = self.fresh_tmp(m::MirType::Bool);
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: is_ok.clone(),
+                    rvalue: m::Rvalue::ResultIsOk(res_op.clone()),
+                });
+                let ok_bb = self.fresh_bb("catch_ok");
+                let err_bb = self.fresh_bb("catch_err");
+                let join_bb = self.fresh_bb("catch_join");
+                self.finish_block(
+                    m::Terminator::Branch {
+                        cond: m::Operand::Local(is_ok),
+                        then_bb: ok_bb.clone(),
+                        else_bb: err_bb.clone(),
+                    },
+                    ok_bb,
+                );
+                // Ok branch.
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: out_tmp.clone(),
+                    rvalue: m::Rvalue::ResultUnwrapOk(res_op.clone()),
+                });
+                self.finish_block(m::Terminator::Goto(join_bb.clone()), err_bb);
+                // Err branch.
+                let saved_aliases = self.local_aliases.clone();
+                if let Some(eb) = err_binding
+                    && eb.name != "_"
+                    && expr_references_var(handler, &eb.name)
+                {
+                    let eb_dst = self.declare_local(&eb.name, inner_err);
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: eb_dst,
+                        rvalue: m::Rvalue::ResultUnwrapErr(res_op),
+                    });
+                }
+                let (fb_op, _) = self.lower_expr(handler, Some(&inner_ok))?;
+                self.local_aliases = saved_aliases;
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: out_tmp.clone(),
+                    rvalue: m::Rvalue::Use(fb_op),
+                });
+                self.finish_block(m::Terminator::Goto(join_bb.clone()), join_bb);
+                Ok((m::Operand::Local(out_tmp), inner_ok))
+            }
+            a::ExprKind::Cast { expr: inner, ty } => {
+                let target_ty = lower_mir_type(ty, self.catalog)?;
+                self.lower_expr(inner, Some(&target_ty))
+            }
+            a::ExprKind::Block(blk) => {
+                for s in &blk.stmts {
+                    self.lower_stmt(s)?;
+                }
+                if let Some(tail) = &blk.tail {
+                    self.lower_expr(tail, hint)
+                } else {
+                    Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
+                }
+            }
+            other => Err(LowerError {
+                message: format!("expression `{other:?}` not yet supported in M1 MIR lowering"),
+            }),
+        }
+    }
+
+    fn lower_match_expr(
+        &mut self,
+        scrutinee: &a::Expr,
+        arms: &[a::MatchArm],
+        hint: Option<&m::MirType>,
+    ) -> Result<(m::Operand, m::MirType), LowerError> {
+        let (scrut_op, scrut_ty) = self.lower_expr(scrutinee, None)?;
+        let enum_name = match scrut_ty {
+            m::MirType::Enum(en) => en,
+            other => {
+                return Err(LowerError {
+                    message: format!("`match` scrutinee must be an enum, found `{other:?}`"),
+                });
+            }
+        };
+        let edef = self
+            .enum_defs
+            .get(&enum_name)
+            .cloned()
+            .ok_or_else(|| LowerError {
+                message: format!("unknown enum `{enum_name}` in `match`"),
+            })?;
+
+        let join_bb = self.fresh_bb("match_join");
+        let res_dst = format!("_m{}", self.next_tmp);
+        self.next_tmp += 1;
+
+        let mut arm_bbs = Vec::with_capacity(arms.len());
+        let mut cases: Vec<(u32, String)> = Vec::new();
+        let mut default_bb: Option<String> = None;
+
+        for arm in arms {
+            let bb = self.fresh_bb("match_arm");
+            match &arm.pattern.kind {
+                a::PatternKind::Wildcard => {
+                    default_bb = Some(bb.clone());
+                }
+                a::PatternKind::Variant { path, .. } => {
+                    let vname = path.last().map(|s| s.name.as_str()).unwrap_or("");
+                    let vdef = edef
+                        .variants
+                        .iter()
+                        .find(|v| v.name == vname)
+                        .ok_or_else(|| LowerError {
+                            message: format!("enum `{enum_name}` has no variant `{vname}`"),
+                        })?;
+                    cases.push((vdef.tag, bb.clone()));
+                }
+                a::PatternKind::Ident(id) => {
+                    if let Some(vdef) = edef.variants.iter().find(|v| v.name == id.name) {
+                        cases.push((vdef.tag, bb.clone()));
+                    } else {
+                        default_bb = Some(bb.clone());
+                    }
+                }
+                _ => {
+                    default_bb = Some(bb.clone());
+                }
+            }
+            arm_bbs.push(bb);
+        }
+
+        let need_trap = default_bb.is_none();
+        let switch_default = default_bb.unwrap_or_else(|| self.fresh_bb("match_unreachable"));
+        let first_next = arm_bbs.first().cloned().unwrap_or_else(|| join_bb.clone());
+        self.finish_block(
+            m::Terminator::SwitchTag {
+                scrutinee: scrut_op.clone(),
+                cases,
+                default_bb: switch_default.clone(),
+            },
+            first_next,
+        );
+
+        let mut inferred_res_ty: Option<m::MirType> = hint.cloned();
+
+        for (idx, arm) in arms.iter().enumerate() {
+            self.cur_label = arm_bbs[idx].clone();
+            self.cur_stmts.clear();
+            let saved_aliases = self.local_aliases.clone();
+
+            // Extract payload bindings for variant patterns.
+            if let a::PatternKind::Variant { path, args } = &arm.pattern.kind {
+                let vname = path.last().map(|s| s.name.as_str()).unwrap_or("");
+                if let Some(vdef) = edef.variants.iter().find(|v| v.name == vname) {
+                    for (pidx, pat) in args.iter().enumerate() {
+                        if let a::PatternKind::Ident(id) = &pat.kind
+                            && id.name != "_"
+                            && expr_references_var(&arm.body, &id.name)
+                            && let Some((fname, fty)) = vdef.payload.get(pidx)
+                        {
+                            let dst = self.declare_local(&id.name, fty.clone());
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst,
+                                rvalue: m::Rvalue::EnumPayload {
+                                    scrutinee: scrut_op.clone(),
+                                    variant: vdef.name.clone(),
+                                    field: fname.clone(),
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+
+            let (arm_op, arm_ty) = self.lower_expr(&arm.body, inferred_res_ty.as_ref())?;
+            self.local_aliases = saved_aliases;
+
+            if arm_ty != m::MirType::Unit {
+                if inferred_res_ty.is_none() {
+                    inferred_res_ty = Some(arm_ty);
+                }
+                self.cur_stmts.push(m::Statement::Assign {
+                    dst: res_dst.clone(),
+                    rvalue: m::Rvalue::Use(arm_op),
+                });
+            }
+
+            let next_lbl = arm_bbs
+                .get(idx + 1)
+                .cloned()
+                .unwrap_or_else(|| join_bb.clone());
+            self.finish_block(m::Terminator::Goto(join_bb.clone()), next_lbl);
+        }
+
+        if need_trap {
+            self.blocks.push(m::BasicBlock {
+                label: switch_default,
+                statements: Vec::new(),
+                terminator: m::Terminator::Trap(format!(
+                    "non-exhaustive match on enum `{enum_name}`"
+                )),
+            });
+        }
+
+        self.cur_label = join_bb;
+        self.cur_stmts.clear();
+
+        let final_ty = inferred_res_ty.unwrap_or(m::MirType::Unit);
+        if final_ty != m::MirType::Unit {
+            self.locals
+                .push(m::MirLocal::new(res_dst.clone(), final_ty.clone()));
+            self.var_types.insert(res_dst.clone(), final_ty.clone());
+            Ok((m::Operand::Local(res_dst), final_ty))
+        } else {
+            Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_fn(
+    source: &SourceFile,
+    f: &a::FnDecl,
+    body: &a::Block,
+    mir_name: String,
+    linkage: m::Linkage,
+    export_c: bool,
+    witness_self_struct: Option<&str>,
+    catalog: &TypeCatalog,
+    struct_fields: &HashMap<String, Vec<(String, m::MirType)>>,
+    enum_defs: &HashMap<String, m::MirEnumDef>,
+    interface_defs: &HashMap<String, m::MirInterfaceDef>,
+    impl_pairs: &HashSet<(String, String)>,
+    fn_sigs: &HashMap<String, m::MirType>,
+    fn_param_types: &HashMap<String, Vec<m::MirType>>,
+    extern_c_fns: &HashSet<String>,
+    report: &CheckReport,
+) -> Result<m::MirFunction, LowerError> {
+    let mut params = Vec::new();
+    for (idx, p) in f.params.iter().enumerate() {
+        if witness_self_struct.is_some() && idx == 0 && p.name.name == "self" {
+            // Witness vtable methods always receive erased `void *self`.
+            params.push(m::MirParam::new("self", m::MirType::Ptr));
+            continue;
+        }
+        let mty = lower_mir_type(&p.ty, catalog)?;
+        let is_resilient = matches!(mty, m::MirType::ResilientHandle(_));
+        params.push(if p.mode == a::ParamMode::Inout && !is_resilient {
+            m::MirParam::inout(p.name.name.clone(), mty)
+        } else {
+            m::MirParam::new(p.name.name.clone(), mty)
+        });
+    }
+    let ret_ty = lower_fn_ret_mir_type(f, catalog, linkage == m::Linkage::EntryMain)?;
+
+    let mut lowerer = FnLowerer::new(
+        &params,
+        ret_ty.clone(),
+        witness_self_struct,
+        catalog,
+        struct_fields,
+        enum_defs,
+        interface_defs,
+        impl_pairs,
+        fn_sigs,
+        fn_param_types,
+        extern_c_fns,
+        report
+            .drop_schedule
+            .get(&f.name.name)
+            .cloned()
+            .unwrap_or_default(),
+    );
+
+    // Lower `where` clauses: omit runtime trap when `fermix-check` statically proved the contract!
+    // `where static requires` is guaranteed statically proven by `E3007` and emits zero trap.
+    for wp in &f.where_clause {
+        let cond_and_span = match wp {
+            a::WherePredicate::Requires { expr, span } | a::WherePredicate::Expr { expr, span } => {
+                Some((expr, *span))
+            }
+            a::WherePredicate::StaticRequires { .. }
+            | a::WherePredicate::StaticEnsures { .. }
+            | a::WherePredicate::Ensures { .. }
+            | a::WherePredicate::Invariant { .. }
+            | a::WherePredicate::TypeBound { .. } => None,
+        };
+        if let Some((expr, span)) = cond_and_span {
+            let lc = source.line_col(span.start);
+            let hspan = HSpan::new(source.name(), span.start, span.end, lc.line, lc.column);
+            if !report.is_contract_statically_proven(&hspan) {
+                let (cond_op, _) = lowerer.lower_expr(expr, Some(&m::MirType::Bool))?;
+                lowerer.cur_stmts.push(m::Statement::WhereTrap {
+                    condition: cond_op,
+                    message: format!("where clause violated in `{}`", f.name.name),
+                });
+            }
+        }
+    }
+
+    lowerer.lower_block(body)?;
+
+    // Ensure the trailing block emits deterministic LIFO drops and terminates cleanly.
+    if ret_ty == m::MirType::Unit || (linkage == m::Linkage::EntryMain && ret_ty == m::MirType::I32)
+    {
+        lowerer.emit_scheduled_drops(None);
+    }
+
+    // Ensure the trailing block terminates cleanly.
+    let default_ret = if linkage == m::Linkage::EntryMain && ret_ty == m::MirType::I32 {
+        m::Terminator::Return(Some(m::Operand::Const(m::ConstValue::I32(0))))
+    } else if ret_ty == m::MirType::Unit {
+        m::Terminator::Return(None)
+    } else {
+        m::Terminator::Trap(format!("missing return in `{}`", f.name.name))
+    };
+    lowerer.blocks.push(m::BasicBlock {
+        label: lowerer.cur_label,
+        statements: lowerer.cur_stmts,
+        terminator: default_ret,
+    });
+
+    Ok(m::MirFunction {
+        name: mir_name,
+        linkage,
+        export_c,
+        params,
+        ret_ty,
+        locals: lowerer.locals,
+        blocks: lowerer.blocks,
+    })
+}
+
+fn block_references_var(block: &a::Block, name: &str) -> bool {
+    for stmt in &block.stmts {
+        let hit = match &stmt.kind {
+            a::StmtKind::Let { value, .. } | a::StmtKind::Var { value, .. } => {
+                expr_references_var(value, name)
+            }
+            a::StmtKind::Defer { body } => expr_references_var(body, name),
+            a::StmtKind::Expr { expr, .. } => expr_references_var(expr, name),
+            a::StmtKind::Item(_) | a::StmtKind::Empty => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    block
+        .tail
+        .as_ref()
+        .is_some_and(|t| expr_references_var(t, name))
+}
+
+fn expr_references_var(expr: &a::Expr, name: &str) -> bool {
+    match &expr.kind {
+        a::ExprKind::Literal(_) | a::ExprKind::Continue | a::ExprKind::Error => false,
+        a::ExprKind::Path { segments, .. } => segments.len() == 1 && segments[0].name == name,
+        a::ExprKind::Unary { expr, .. }
+        | a::ExprKind::Cast { expr, .. }
+        | a::ExprKind::Try { expr } => expr_references_var(expr, name),
+        a::ExprKind::Binary { lhs, rhs, .. } => {
+            expr_references_var(lhs, name) || expr_references_var(rhs, name)
+        }
+        a::ExprKind::Assign { target, value, .. } => {
+            expr_references_var(target, name) || expr_references_var(value, name)
+        }
+        a::ExprKind::Range { start, end, .. } => {
+            start
+                .as_deref()
+                .is_some_and(|e| expr_references_var(e, name))
+                || end.as_deref().is_some_and(|e| expr_references_var(e, name))
+        }
+        a::ExprKind::Field { receiver, .. } => expr_references_var(receiver, name),
+        a::ExprKind::Index { receiver, index } => {
+            expr_references_var(receiver, name) || expr_references_var(index, name)
+        }
+        a::ExprKind::Call { callee, args } => {
+            expr_references_var(callee, name)
+                || args.iter().any(|arg| expr_references_var(&arg.expr, name))
+        }
+        a::ExprKind::MethodCall { receiver, args, .. } => {
+            expr_references_var(receiver, name)
+                || args.iter().any(|arg| expr_references_var(&arg.expr, name))
+        }
+        a::ExprKind::BuiltinCall { args, .. } => {
+            args.iter().any(|arg| expr_references_var(&arg.expr, name))
+        }
+        a::ExprKind::StructLit { fields, .. } => fields.iter().any(|f| {
+            f.value
+                .as_ref()
+                .map_or(f.name.name == name, |v| expr_references_var(v, name))
+        }),
+        a::ExprKind::ArrayLit(elems) | a::ExprKind::TupleLit(elems) => {
+            elems.iter().any(|e| expr_references_var(e, name))
+        }
+        a::ExprKind::ArrayRepeat { value, count } => {
+            expr_references_var(value, name) || expr_references_var(count, name)
+        }
+        a::ExprKind::Block(blk)
+        | a::ExprKind::Loop { body: blk }
+        | a::ExprKind::Comptime { body: blk }
+        | a::ExprKind::Unsafe { body: blk } => block_references_var(blk, name),
+        a::ExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            expr_references_var(cond, name)
+                || block_references_var(then_branch, name)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_references_var(e, name))
+        }
+        a::ExprKind::While { cond, body } => {
+            expr_references_var(cond, name) || block_references_var(body, name)
+        }
+        a::ExprKind::For { iter, body, .. } => {
+            expr_references_var(iter, name) || block_references_var(body, name)
+        }
+        a::ExprKind::Match { scrutinee, arms } => {
+            expr_references_var(scrutinee, name)
+                || arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|g| expr_references_var(g, name))
+                        || expr_references_var(&arm.body, name)
+                })
+        }
+        a::ExprKind::With { bindings, body } => {
+            bindings.iter().any(|b| expr_references_var(&b.value, name))
+                || block_references_var(body, name)
+        }
+        a::ExprKind::Catch { expr, handler, .. } => {
+            expr_references_var(expr, name) || expr_references_var(handler, name)
+        }
+        a::ExprKind::Return { value } | a::ExprKind::Break { value } => value
+            .as_deref()
+            .is_some_and(|e| expr_references_var(e, name)),
+        a::ExprKind::Yield { value, .. } => expr_references_var(value, name),
+        a::ExprKind::Fail { error } => expr_references_var(error, name),
+    }
+}

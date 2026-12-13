@@ -1,0 +1,55 @@
+[English](README.md) | 简体中文
+
+# Fermix 编程语言（v0.2 Stage-0 编译器）
+
+**Fermix**（源自费米子 *Fermion* 与泡利不相容原理，精准呼应局部可变值语义中独占 `inout` 引用禁止别名重叠的核心保证）是一门面向人类与 AI 协同设计的系统编程语言：零 UB 默认、无 `'a` 生命周期标注的局部可变值语义（`let` / `inout` / `sink`）、确定性自动 `Drop` + `defer` + `@must_use`、非逃逸 `subscript`/`yield` 借用投影、定义点泛型接口检查、显式能力（`using`）、零开销寄存器错误返回（`! E`）、双轨 `where` 静态/运行时契约（`requires` / `static requires`）、带燃料上限的 `comptime` 元编程、双轨 `frozen` / `resilient` 稳定 ABI，以及双向 C23 / Rust FFI。
+
+- **语言规范**：[SPEC.md](SPEC.md)
+- **架构决策记录（ADR）**：[docs/DECISIONS.md](docs/DECISIONS.md)（[English](docs/DECISIONS.en.md)）
+- **贡献、Agent 协作与安全政策**：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
+
+## 仓库架构（11 个零外部依赖 Rust Crate）
+
+- `crates/fermix-syntax` — 严格上下文无关 UTF-8 词法分析器、递归下降 + Pratt 解析器（支持 `subscript`/`yield`、`static requires`、`@must_use`）与人类/JSON 双轨诊断。
+- `crates/fermix-comptime` — 带燃料上限的 `comptime` 求值器、`SoA` 自动展开、泛型单态化。
+- `crates/fermix-check` — 定义点泛型约束检查、局部 MVS 借用/独占检查、确定性 `Drop` 与 `@must_use` 分析、非逃逸 `subscript`/`yield` 投影校验、显式能力（`Alloc`/`IO`/`FFI`）检查、双轨 `where` 区间契约验证、穷尽 `match`（`E3005`）与 `interface`（`E3006`）检查。
+- `crates/fermix-abi` — 确定性 `frozen` 布局引擎、带 `HAS_DESTRUCTOR` 析构挂钩的 `resilient` `"FMX1"`（`0x464D_5831`）Value Witness Table、SHA-256 `fermix_v1__` 符号修饰器。
+- `crates/fermix-codegen` — 结构化 MIR 与跨平台一等 ISO C23 后端（自动探测 `CC` / `gcc` / `clang` / `zig cc`）。
+- `crates/fermix-codegen-x86` — **实验性** `x86_64-linux-sysv` 原生汇编后端（含 DWARF `.debug_line`）。
+- `crates/fermix-ffi-c` — 双向 C11/C23 头文件导入与 C23/C++23 头文件导出。
+- `crates/fermix-ffi-rust` — 零 `unsafe` 调用侧 Rust 绑定生成器与声明式 `fermix_export!` 宏。
+- `crates/fermix-std` — 精简标准库与跨平台 C23 静态运行时（`Vec`、`Str`、`HashMap`、代际 `Arena` + `compact()`、`UninitBuf`）。
+- `crates/fermix-pkg` — `fermix.toml` 清单解析、多文件 `import` 拓扑解析、幂等格式化器 `fmt` 与 JSON-RPC LSP。
+- `crates/fermix-cli` — 统一 `fermix` 命令行（`check`、`build`、`run`、`test`、`fmt`、`import-c`、`export-h`、`bindgen-rust`、`lsp`）。
+- `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举原型。
+- `examples/` — 可检查/可运行的 `.fmx` 示例（涵盖 `Drop`、`subscript`/`yield`、`static requires`、定义点泛型约束、枚举匹配、错误处理、接口分发、弹性 ABI 与 C FFI）。
+
+## 快速开始
+
+需要 Rust（Edition 2024）以及 `PATH`（或 `CC` 环境变量）下支持 C23 的编译器（`gcc`、`clang` 或 `zig cc`）。
+
+```bash
+# 本地完整静态门禁与治理校验
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+RUSTFLAGS="-D warnings" cargo test --workspace
+python scripts/verify-governance.py
+
+# 构建 release 版 fermix CLI
+cargo build --release --bin fermix
+
+# 检查与运行示例
+./target/release/fermix check examples/drop_raii.fmx
+./target/release/fermix check examples/subscript_yield.fmx
+./target/release/fermix check examples/static_contracts.fmx
+./target/release/fermix check examples/generic_bounds.fmx
+./target/release/fermix test examples/enum_match.fmx
+./target/release/fermix test bootstrap
+```
+
+## 开源协议
+
+本项目采用双协议发布，使用者可任选其一遵守：
+
+- Apache License, Version 2.0（[LICENSE](LICENSE)）
+- 木兰宽松许可证第 2 版（[LICENSE-MULAN](LICENSE-MULAN)）

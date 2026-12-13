@@ -1,0 +1,317 @@
+module main;
+
+import lexer;
+import compiler;
+
+frozen struct RunSummary {
+    pub tokens: i64,
+    pub instructions: i64,
+    pub result: i64,
+    pub errors: i64,
+}
+
+fn build_case1(inout s: SourceBuf) {
+    // "let x = 14 + 28 * 2;"
+    src_push(inout s, 108);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 32);
+    src_push(inout s, 120);
+    src_push(inout s, 32);
+    src_push(inout s, 61);
+    src_push(inout s, 32);
+    src_push(inout s, 49);
+    src_push(inout s, 52);
+    src_push(inout s, 32);
+    src_push(inout s, 43);
+    src_push(inout s, 32);
+    src_push(inout s, 50);
+    src_push(inout s, 56);
+    src_push(inout s, 32);
+    src_push(inout s, 42);
+    src_push(inout s, 32);
+    src_push(inout s, 50);
+    src_push(inout s, 59);
+}
+
+fn build_case2(inout s: SourceBuf) {
+    // "fn f() { return (10 + 5) * 3 - 3; }"
+    src_push(inout s, 102);
+    src_push(inout s, 110);
+    src_push(inout s, 32);
+    src_push(inout s, 102);
+    src_push(inout s, 40);
+    src_push(inout s, 41);
+    src_push(inout s, 32);
+    src_push(inout s, 123);
+    src_push(inout s, 32);
+    src_push(inout s, 114);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 117);
+    src_push(inout s, 114);
+    src_push(inout s, 110);
+    src_push(inout s, 32);
+    src_push(inout s, 40);
+    src_push(inout s, 49);
+    src_push(inout s, 48);
+    src_push(inout s, 32);
+    src_push(inout s, 43);
+    src_push(inout s, 32);
+    src_push(inout s, 53);
+    src_push(inout s, 41);
+    src_push(inout s, 32);
+    src_push(inout s, 42);
+    src_push(inout s, 32);
+    src_push(inout s, 51);
+    src_push(inout s, 32);
+    src_push(inout s, 45);
+    src_push(inout s, 32);
+    src_push(inout s, 51);
+    src_push(inout s, 59);
+    src_push(inout s, 32);
+    src_push(inout s, 125);
+}
+
+fn build_case3(inout s: SourceBuf) {
+    // "let a = 120; let b = 15; (a / b + 7) * (b - 5);"
+    src_push(inout s, 108);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 32);
+    src_push(inout s, 97);
+    src_push(inout s, 32);
+    src_push(inout s, 61);
+    src_push(inout s, 32);
+    src_push(inout s, 49);
+    src_push(inout s, 50);
+    src_push(inout s, 48);
+    src_push(inout s, 59);
+    src_push(inout s, 32);
+    src_push(inout s, 108);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 32);
+    src_push(inout s, 98);
+    src_push(inout s, 32);
+    src_push(inout s, 61);
+    src_push(inout s, 32);
+    src_push(inout s, 49);
+    src_push(inout s, 53);
+    src_push(inout s, 59);
+    src_push(inout s, 32);
+    src_push(inout s, 40);
+    src_push(inout s, 97);
+    src_push(inout s, 32);
+    src_push(inout s, 47);
+    src_push(inout s, 32);
+    src_push(inout s, 98);
+    src_push(inout s, 32);
+    src_push(inout s, 43);
+    src_push(inout s, 32);
+    src_push(inout s, 55);
+    src_push(inout s, 41);
+    src_push(inout s, 32);
+    src_push(inout s, 42);
+    src_push(inout s, 32);
+    src_push(inout s, 40);
+    src_push(inout s, 98);
+    src_push(inout s, 32);
+    src_push(inout s, 45);
+    src_push(inout s, 32);
+    src_push(inout s, 53);
+    src_push(inout s, 41);
+    src_push(inout s, 59);
+}
+
+fn build_case4(inout s: SourceBuf) {
+    // "((100 - 25) * 4 + 50) / 5 - (12 + 8);"
+    src_push(inout s, 40);
+    src_push(inout s, 40);
+    src_push(inout s, 49);
+    src_push(inout s, 48);
+    src_push(inout s, 48);
+    src_push(inout s, 32);
+    src_push(inout s, 45);
+    src_push(inout s, 32);
+    src_push(inout s, 50);
+    src_push(inout s, 53);
+    src_push(inout s, 41);
+    src_push(inout s, 32);
+    src_push(inout s, 42);
+    src_push(inout s, 32);
+    src_push(inout s, 52);
+    src_push(inout s, 32);
+    src_push(inout s, 43);
+    src_push(inout s, 32);
+    src_push(inout s, 53);
+    src_push(inout s, 48);
+    src_push(inout s, 41);
+    src_push(inout s, 32);
+    src_push(inout s, 47);
+    src_push(inout s, 32);
+    src_push(inout s, 53);
+    src_push(inout s, 32);
+    src_push(inout s, 45);
+    src_push(inout s, 32);
+    src_push(inout s, 40);
+    src_push(inout s, 49);
+    src_push(inout s, 50);
+    src_push(inout s, 32);
+    src_push(inout s, 43);
+    src_push(inout s, 32);
+    src_push(inout s, 56);
+    src_push(inout s, 41);
+    src_push(inout s, 59);
+}
+
+fn build_case5(inout s: SourceBuf) {
+    // "let x = 25; let y = x * 4 - 10; return y + (-30);"
+    src_push(inout s, 108);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 32);
+    src_push(inout s, 120);
+    src_push(inout s, 32);
+    src_push(inout s, 61);
+    src_push(inout s, 32);
+    src_push(inout s, 50);
+    src_push(inout s, 53);
+    src_push(inout s, 59);
+    src_push(inout s, 32);
+    src_push(inout s, 108);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 32);
+    src_push(inout s, 121);
+    src_push(inout s, 32);
+    src_push(inout s, 61);
+    src_push(inout s, 32);
+    src_push(inout s, 120);
+    src_push(inout s, 32);
+    src_push(inout s, 42);
+    src_push(inout s, 32);
+    src_push(inout s, 52);
+    src_push(inout s, 32);
+    src_push(inout s, 45);
+    src_push(inout s, 32);
+    src_push(inout s, 49);
+    src_push(inout s, 48);
+    src_push(inout s, 59);
+    src_push(inout s, 32);
+    src_push(inout s, 114);
+    src_push(inout s, 101);
+    src_push(inout s, 116);
+    src_push(inout s, 117);
+    src_push(inout s, 114);
+    src_push(inout s, 110);
+    src_push(inout s, 32);
+    src_push(inout s, 121);
+    src_push(inout s, 32);
+    src_push(inout s, 43);
+    src_push(inout s, 32);
+    src_push(inout s, 40);
+    src_push(inout s, 45);
+    src_push(inout s, 51);
+    src_push(inout s, 48);
+    src_push(inout s, 41);
+    src_push(inout s, 59);
+}
+
+fn compile_and_run(inout src: SourceBuf, inout summary: RunSummary) {
+    var ts: TokenStream = @zeroed();
+    var bc: BytecodeBuf = @zeroed();
+    let tok_count: i64 = lex_source(inout src, inout ts);
+    let ins_count: i64 = compile_tokens(inout ts, inout bc);
+    let vm_res: i64 = vm_exec(inout bc);
+    summary.tokens = tok_count;
+    summary.instructions = ins_count;
+    summary.result = vm_res;
+    summary.errors = ts.errors + bc.errors;
+}
+
+fn test_case1_let_precedence() -> bool {
+    var s: SourceBuf = @zeroed();
+    var sum: RunSummary = @zeroed();
+    build_case1(inout s);
+    compile_and_run(inout s, inout sum);
+    return sum.errors == 0 && sum.tokens == 9 && sum.instructions == 8 && sum.result == 70;
+}
+
+fn test_case2_fn_return_parens() -> bool {
+    var s: SourceBuf = @zeroed();
+    var sum: RunSummary = @zeroed();
+    build_case2(inout s);
+    compile_and_run(inout s, inout sum);
+    return sum.errors == 0 && sum.tokens == 17 && sum.instructions == 8 && sum.result == 42;
+}
+
+fn test_case3_multi_let_div() -> bool {
+    var s: SourceBuf = @zeroed();
+    var sum: RunSummary = @zeroed();
+    build_case3(inout s);
+    compile_and_run(inout s, inout sum);
+    return sum.errors == 0 && sum.tokens == 24 && sum.instructions == 14 && sum.result == 150;
+}
+
+fn test_case4_nested_parens_multidigit() -> bool {
+    var s: SourceBuf = @zeroed();
+    var sum: RunSummary = @zeroed();
+    build_case4(inout s);
+    compile_and_run(inout s, inout sum);
+    return sum.errors == 0 && sum.tokens == 20 && sum.instructions == 14 && sum.result == 50;
+}
+
+fn test_case5_unary_neg_and_chain() -> bool {
+    var s: SourceBuf = @zeroed();
+    var sum: RunSummary = @zeroed();
+    build_case5(inout s);
+    compile_and_run(inout s, inout sum);
+    return sum.errors == 0 && sum.tokens == 22 && sum.instructions == 13 && sum.result == 60;
+}
+
+fn main() -> i32 {
+    var s1: SourceBuf = @zeroed();
+    var r1: RunSummary = @zeroed();
+    build_case1(inout s1);
+    compile_and_run(inout s1, inout r1);
+    @print("case1_tokens", r1.tokens);
+    @print("case1_instructions", r1.instructions);
+    @print("case1_vm_result", r1.result);
+
+    var s2: SourceBuf = @zeroed();
+    var r2: RunSummary = @zeroed();
+    build_case2(inout s2);
+    compile_and_run(inout s2, inout r2);
+    @print("case2_tokens", r2.tokens);
+    @print("case2_instructions", r2.instructions);
+    @print("case2_vm_result", r2.result);
+
+    var s3: SourceBuf = @zeroed();
+    var r3: RunSummary = @zeroed();
+    build_case3(inout s3);
+    compile_and_run(inout s3, inout r3);
+    @print("case3_tokens", r3.tokens);
+    @print("case3_instructions", r3.instructions);
+    @print("case3_vm_result", r3.result);
+
+    var s4: SourceBuf = @zeroed();
+    var r4: RunSummary = @zeroed();
+    build_case4(inout s4);
+    compile_and_run(inout s4, inout r4);
+    @print("case4_tokens", r4.tokens);
+    @print("case4_instructions", r4.instructions);
+    @print("case4_vm_result", r4.result);
+
+    var s5: SourceBuf = @zeroed();
+    var r5: RunSummary = @zeroed();
+    build_case5(inout s5);
+    compile_and_run(inout s5, inout r5);
+    @print("case5_tokens", r5.tokens);
+    @print("case5_instructions", r5.instructions);
+    @print("case5_vm_result", r5.result);
+
+    let total_errors: i64 = r1.errors + r2.errors + r3.errors + r4.errors + r5.errors;
+    @print("total_errors", total_errors);
+    return 0;
+}

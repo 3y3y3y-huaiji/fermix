@@ -1,0 +1,461 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn fermix_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_fermix")
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn fermix_cmd() -> Command {
+    let mut cmd = Command::new(fermix_bin());
+    cmd.current_dir(workspace_root());
+    cmd
+}
+
+#[test]
+fn enum_match_check_run_test() {
+    let chk = fermix_cmd()
+        .args(["check", "examples/enum_match.fmx"])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", "examples/enum_match.fmx"])
+        .output()
+        .expect("run fermix run");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("circle_area=75"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("rect_area=42"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("point_area=0"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("curved=true"),
+        "unexpected stdout: {stdout}"
+    );
+
+    let tst = fermix_cmd()
+        .args(["test", "examples/enum_match.fmx"])
+        .output()
+        .expect("run fermix test");
+    assert!(
+        tst.status.success(),
+        "test failed: {}",
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    let t_stdout = String::from_utf8_lossy(&tst.stdout);
+    assert!(
+        t_stdout.contains("[PASS] test_shapes"),
+        "unexpected test stdout: {t_stdout}"
+    );
+}
+
+#[test]
+fn error_handling_check_run_test() {
+    let chk = fermix_cmd()
+        .args(["check", "examples/error_handling.fmx"])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", "examples/error_handling.fmx"])
+        .output()
+        .expect("run fermix run");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("ok_val=50"), "unexpected stdout: {stdout}");
+    assert!(
+        stdout.contains("err_val=-99"),
+        "unexpected stdout: {stdout}"
+    );
+
+    let tst = fermix_cmd()
+        .args(["test", "examples/error_handling.fmx"])
+        .output()
+        .expect("run fermix test");
+    assert!(
+        tst.status.success(),
+        "test failed: {}",
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    let t_stdout = String::from_utf8_lossy(&tst.stdout);
+    assert!(
+        t_stdout.contains("[PASS] test_errors"),
+        "unexpected test stdout: {t_stdout}"
+    );
+}
+
+#[test]
+fn interface_dispatch_check_run_test() {
+    let chk = fermix_cmd()
+        .args(["check", "examples/interface_dispatch.fmx"])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", "examples/interface_dispatch.fmx"])
+        .output()
+        .expect("run fermix run");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("square_area_x2=72"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("rect_area_x3=108"),
+        "unexpected stdout: {stdout}"
+    );
+
+    let tst = fermix_cmd()
+        .args(["test", "examples/interface_dispatch.fmx"])
+        .output()
+        .expect("run fermix test");
+    assert!(
+        tst.status.success(),
+        "test failed: {}",
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    let t_stdout = String::from_utf8_lossy(&tst.stdout);
+    assert!(
+        t_stdout.contains("[PASS] test_dispatch"),
+        "unexpected test stdout: {t_stdout}"
+    );
+}
+
+#[test]
+fn non_exhaustive_match_fails_with_e3005() {
+    let tmp = std::env::temp_dir().join("fermix_cli_test_e3005.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+fn code(c: Color) -> i32 {
+    return match c {
+        Color::Red => 1,
+        Color::Green => 2,
+    };
+}
+"#,
+    )
+    .expect("write temp fermix");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(
+        !chk.status.success(),
+        "expected non-exhaustive match to fail"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        combined.contains("E3005"),
+        "expected E3005 diagnostic, got: {combined}"
+    );
+}
+
+#[test]
+fn missing_interface_method_fails_with_e3006() {
+    let tmp = std::env::temp_dir().join("fermix_cli_test_e3006.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+interface Measurable {
+    fn area(self: Self) -> i64;
+    fn perimeter(self: Self) -> i64;
+}
+
+frozen struct Box2D {
+    w: i64,
+    h: i64,
+}
+
+impl Measurable for Box2D {
+    fn area(self: Box2D) -> i64 {
+        return self.w * self.h;
+    }
+}
+"#,
+    )
+    .expect("write temp fermix");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(
+        !chk.status.success(),
+        "expected missing interface method to fail"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        combined.contains("E3006"),
+        "expected E3006 diagnostic, got: {combined}"
+    );
+}
+
+#[test]
+fn resilient_export_h_and_bindgen_rust() {
+    let chk = fermix_cmd()
+        .args(["check", "examples/resilient_export.fmx"])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let out_h = fermix_cmd()
+        .args(["export-h", "examples/resilient_export.fmx"])
+        .output()
+        .expect("run fermix export-h");
+    assert!(
+        out_h.status.success(),
+        "export-h failed: {}",
+        String::from_utf8_lossy(&out_h.stderr)
+    );
+    let header = String::from_utf8_lossy(&out_h.stdout);
+    assert!(header.contains("Money"), "header missing Money: {header}");
+    assert!(
+        header.contains("Account"),
+        "header missing Account: {header}"
+    );
+    assert!(
+        header.contains("money_add"),
+        "header missing money_add: {header}"
+    );
+    assert!(
+        header.contains("account_deposit"),
+        "header missing account_deposit: {header}"
+    );
+
+    let out_rs = fermix_cmd()
+        .args(["bindgen-rust", "examples/resilient_export.fmx"])
+        .output()
+        .expect("run fermix bindgen-rust");
+    assert!(
+        out_rs.status.success(),
+        "bindgen-rust failed: {}",
+        String::from_utf8_lossy(&out_rs.stderr)
+    );
+    let rs = String::from_utf8_lossy(&out_rs.stdout);
+    assert!(rs.contains("pub struct Money"), "rs missing Money: {rs}");
+    assert!(
+        rs.contains("pub struct Account"),
+        "rs missing Account: {rs}"
+    );
+    assert!(
+        rs.contains("pub fn money_add"),
+        "rs missing money_add: {rs}"
+    );
+    assert!(
+        rs.contains("pub fn account_deposit"),
+        "rs missing account_deposit: {rs}"
+    );
+}
+
+#[test]
+fn v02_examples_check_and_emit_c_drop_schedule() {
+    for ex in [
+        "examples/drop_raii.fmx",
+        "examples/subscript_yield.fmx",
+        "examples/static_contracts.fmx",
+        "examples/generic_bounds.fmx",
+    ] {
+        let chk = fermix_cmd()
+            .args(["check", ex])
+            .output()
+            .expect("run fermix check");
+        assert!(
+            chk.status.success(),
+            "fermix check {ex} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&chk.stdout),
+            String::from_utf8_lossy(&chk.stderr)
+        );
+    }
+
+    let emit = fermix_cmd()
+        .args(["build", "--emit-c", "examples/drop_raii.fmx"])
+        .output()
+        .expect("run fermix build --emit-c");
+    assert!(
+        emit.status.success(),
+        "emit-c failed: {}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_src = String::from_utf8_lossy(&emit.stdout);
+    let main_src = c_src
+        .split("int main(")
+        .nth(1)
+        .expect("generated C23 should contain main");
+    assert!(
+        main_src.contains("fermix_local___impl_Drop_Guard_drop(g2);")
+            && main_src.contains("fermix_local___impl_Drop_Guard_drop(g1);"),
+        "expected deterministic LIFO Drop calls in generated C23 main:\n{main_src}"
+    );
+    let idx_g2 = main_src
+        .find("fermix_local___impl_Drop_Guard_drop(g2);")
+        .unwrap();
+    let idx_g1 = main_src
+        .find("fermix_local___impl_Drop_Guard_drop(g1);")
+        .unwrap();
+    assert!(
+        idx_g2 < idx_g1,
+        "expected LIFO drop order (g2 before g1) in main"
+    );
+}
+
+#[test]
+fn v02_cli_rejects_uninstantiated_generic_bound_violation_with_e3008() {
+    let tmp = std::env::temp_dir().join("fermix_cli_v02_e3008.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+module bad_generic;
+
+interface Measurable {
+    fn measure(self: Self) -> i64;
+}
+
+fn broken_uninstantiated[T](item: T) -> i64
+    where T: Measurable
+{
+    return item.missing_method();
+}
+
+fn main() -> i32 {
+    return 0;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(!chk.status.success(), "expected E3008 failure");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        combined.contains("E3008"),
+        "expected E3008 diagnostic before monomorphization, got: {combined}"
+    );
+}
+
+#[test]
+fn v02_cli_rejects_unproven_static_requires_must_use_and_bad_yield() {
+    let tmp = std::env::temp_dir().join("fermix_cli_v02_negatives.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+module bad_v02;
+
+@must_use
+fn pos_only(x: i64) -> i64
+    where static requires x > 0
+{
+    return x;
+}
+
+fn caller(n: i64) -> i64 {
+    pos_only(n);
+    yield n;
+    return n;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(!chk.status.success(), "expected v0.2 checks to fail");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        combined.contains("E3007"),
+        "expected E3007 for unproven static requires, got: {combined}"
+    );
+    assert!(
+        combined.contains("E2005"),
+        "expected E2005 for discarded @must_use call, got: {combined}"
+    );
+    assert!(
+        combined.contains("E1009"),
+        "expected E1009 for yield outside subscript, got: {combined}"
+    );
+}

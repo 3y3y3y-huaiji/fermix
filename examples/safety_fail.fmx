@@ -1,0 +1,27 @@
+module safety_fail;
+
+frozen struct Boxed {
+    pub val: i32,
+}
+
+fn consume(sink b: Boxed) -> i32 {
+    return b.val;
+}
+
+fn swap(inout a: i32, inout b: i32) {
+    let tmp: i32 = a;
+    a = b;
+    b = tmp;
+}
+
+fn bad() -> i32 {
+    let item: Boxed = Boxed { val: 42 };
+    let first: i32 = consume(sink item);
+    // Use-after-move: `item` was already moved via `sink` above!
+    let second: i32 = consume(sink item);
+
+    var x: i32 = 10;
+    // Aliasing violation: passing `x` twice as `inout`!
+    swap(inout x, inout x);
+    return first + second + x;
+}

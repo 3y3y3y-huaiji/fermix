@@ -1,0 +1,352 @@
+# Fermix v0.2 Language Specification
+
+**Status:** Active Specification (v0.2.0 — Supersedes v0.1.0 Draft; see [docs/DECISIONS.md](docs/DECISIONS.md))  
+**Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, and canonical diagnostic codes.
+
+---
+
+## 1. Design Principles
+
+1. **Strict Context-Free Grammar (LL(k) + Pratt Expressions):** Every syntactic form is unambiguous without symbol-table feedback. Type parameters and generic arguments use `[T, U]` in declaration/type positions and `::[T, U]` in expression positions, eliminating `< >` shift/comparison ambiguity.
+2. **No Black-Box Macros:** Fermix has no C preprocessor, token-tree macros, or procedural macros. Metaprogramming is expressed solely through fuel-bounded typed `comptime` functions, `comptime` blocks/control flow, and lexical built-in intrinsics (`@name(...)`).
+3. **Zero Lifetime Annotations (`'a`-free) with Complete Resource Safety:** Memory safety is enforced through **Mutable Value Semantics (MVS)**, non-escaping `inout` projections, non-escaping `subscript`/`yield` borrowed views (ADR-03), explicit `sink` ownership transfer, deterministic LIFO `Drop` + `defer` + `@must_use` (ADR-01), and scoped capability arenas.
+4. **Definition-Site Generic Verification:** Generic functions, structs, and enums are type-checked against their declared `where T: Interface` bounds **before** monomorphization (ADR-02), ensuring library code is independently checkable without instantiation-site template noise.
+5. **Explicit Effects, Zero-Overhead Errors & Dual-Track Contracts:** Side-effectful resources (allocators, I/O rings, FFI contexts) are passed explicitly via `using(...)`. Recoverable failures use register-carried error returns (`! ErrorType`) with zero heap allocation and zero stack unwinding. `where` contracts explicitly distinguish prove-or-trap (`requires`) from compile-time-mandatory (`static requires`) (ADR-04).
+6. **ABI-Aware Data Layouts & Portable First-Class C23 Backend:** Memory layout stability (`struct`, `frozen struct`, `resilient struct`) is a first-class type property enforced at `export module ... abi("1.0")` and `export "C"` / `extern "C"` boundaries (ADR-05).
+
+---
+
+## 2. Lexical Structure
+
+Source files are valid UTF-8. Byte offsets (`Span { start, end }`) are 0-based UTF-8 byte indices; line and column numbers in diagnostics are 1-based (columns count Unicode scalar values).
+
+### 2.1 Whitespace & Comments
+- Whitespace: ` `, `\t`, `\r`, `\n`.
+- Line comments: `//` to end of line.
+- Block comments: `/* ... */`, supporting arbitrary nesting (`/* outer /* inner */ outer */`).
+
+### 2.2 Keywords
+**Reserved keywords:**
+`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `mut`, `pub`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `unsafe`, `using`, `var`, `where`, `while`, `with`, `yield`
+
+**Primitive type keywords / predeclared identifiers:**
+`bool`, `char`, `str`, `unit`, `Never`, `Type`, `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `u8`, `u16`, `u32`, `u64`, `u128`, `usize`, `f32`, `f64`
+
+### 2.3 Literals & Identifiers
+- **Identifier:** `[A-Za-z_][A-Za-z0-9_]*` (excluding reserved keywords).
+- **Built-in Intrinsic / Attribute:** `@` followed immediately by an identifier (e.g., `@must_use`, `@size_of`, `@fields`, `@align`, `@repr`, `@compile_error`, `@print`).
+- **Integer Literal:** Decimal (`42`, `1_000_000`), hex (`0xFF_u32`), binary (`0b1010_0101`), octal (`0o755`), with optional numeric type suffix (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`).
+- **Float Literal:** `3.14`, `1e-9`, `2.5e+4f64` (dot must be followed by an ASCII digit so `0..10` and `1.to_f64()` remain unambiguous).
+- **Character Literal:** `'a'`, `'\n'`, `'\x7F'`, `'\u{1F600}'`.
+- **String Literal:** `"..."` with escapes `\\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\xNN`, `\u{...}`.
+
+---
+
+## 3. Core Semantics
+
+### 3.1 Value Semantics & Parameter Passing Modes
+Every parameter in a function, method, or `subscript` signature has an explicit or default passing mode:
+
+| Mode | Syntax | Semantics | Call-Site Annotation |
+| :--- | :--- | :--- | :--- |
+| **Read-only borrow (default)** | `x: T` or `let x: T` | Immutable view of caller's value. No copy required; callee cannot mutate or store a reference. | `f(x)` |
+| **Exclusive mutable borrow** | `inout x: T` | Exclusive in-place mutable projection. Strictly **non-escaping**: cannot be returned, stored in a struct, or captured by an escaping closure. Law of Exclusivity forbids overlapping aliases at the call site. | `f(inout x)` |
+| **Ownership transfer** | `sink x: T` | Moves ownership of `x` into callee. Caller's binding becomes uninitialized after the call and is excluded from scope-exit `Drop`. | `f(sink x)` |
+| **Compile-time parameter** | `comptime N: usize` / `comptime T: Type` | Must be known at compile time; specialized/evaluated prior to codegen. | `f(64)` |
+
+Local bindings:
+- `let x: T = expr;` — immutable local value binding (type annotation optional if inferable).
+- `var x: T = expr;` — mutable local value binding (eligible for `inout x` projections and assignments). Note: Fermix uses `var`, never `let mut`.
+
+### 3.2 Deterministic `Drop`, `defer`, and `@must_use` (ADR-01)
+- **Built-in `Drop` interface:**
+  ```fermix
+  interface Drop {
+      fn drop(sink self: Self);
+  }
+  ```
+- Any local binding whose type implements `Drop` (directly or transitively) and has not been moved out via `sink` or returned has its `drop` invoked deterministically in **LIFO (reverse declaration) order** on every scope exit (`return`, `fail`, `break`, or block end).
+- `defer { ... }` / `defer expr;` executes in LIFO order interleaved with local `Drop` cleanups for untyped resources (file descriptors, locks, C handles).
+- `@must_use` on a function or struct marks return values that must be bound, returned, or explicitly consumed; discarding a `@must_use` call result as a bare statement produces `E2005`.
+- When a `resilient struct` implements `Drop`, `fermix-abi` sets `ValueWitnessFlags::HAS_DESTRUCTOR` and wires its `ValueWitnessTable.destroy_symbol` to invoke the concrete `Drop::drop` implementation.
+
+### 3.3 Non-Escaping Borrowed Projections (`subscript` / `yield`, ADR-03)
+Instead of `'a` lifetime annotations on return types, containers and views expose zero-copy borrowed projections via `subscript`:
+
+```fermix
+subscript at(self: RingBuf, idx: usize) -> i64
+    where requires idx < self.len
+{
+    yield self.data[idx];
+}
+
+subscript at_mut(inout self: RingBuf, idx: usize) -> inout i64
+    where requires idx < self.len
+{
+    yield inout self.data[idx];
+}
+```
+
+- `yield expr` (immutable projection) and `yield inout place` (exclusive mutable projection) are valid **only** inside a `subscript` body (`E1009` if used elsewhere).
+- `yield inout` requires the `subscript` to declare `-> inout T` and to target a mutable/projected place (`E1008` / `E1009`).
+- A `subscript` projection is strictly non-escaping: its projected reference lives solely for the enclosing caller expression or statement and cannot be returned or stored in a struct (`E1004`).
+
+### 3.4 Definition-Site Generic Verification & Interface Dispatch (ADR-02)
+- **Definition-site checking:** Generic functions (`fn f[T](x: T) where T: Area`) are statically verified against their declared `where T: Interface` bounds **prior to monomorphization**. Calling a method on `T` that is not declared in any bound interface emits `E3008` even if `f` is never instantiated.
+- **Existential dynamic dispatch:** An `interface` name may appear directly as a parameter type (`fn measure(shape: Area) -> i64`). At call sites, concrete types implementing `Area` coerce into a two-word witness fat pointer `{ data_ptr, vtable_ptr }` lowered to static vtables in MIR/C23.
+
+### 3.5 Explicit Capabilities (`using`)
+Functions requiring ambient resources declare them in a `using(...)` clause:
+
+```fermix
+fn submit_read(
+    fd: i32,
+    inout buf: Slice[u8],
+) -> u64 ! IoError
+    using(inout ring: IoRing, alloc: Allocator)
+{
+    ...
+}
+```
+
+- Capability parameters support `let` (default) and `inout` modes, and may be named (`ring: IoRing`) or anonymous (`Allocator`, `FFI`).
+- Callers provide capabilities either implicitly from an enclosing `using(...)` scope or explicitly via a `with(...)` block.
+- Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
+
+### 3.6 Register Error Returns (`! ErrorType`)
+Functions that can fail declare `! ErrorType` immediately after the return type (or after the parameter list when returning `unit`):
+- **ABI:** Lowered to a tagged multi-register return value, never heap-allocated and never unwound.
+- **Returning errors:** `fail err_expr;` exits on the error path; `return val;` exits on the success path.
+- **Propagation & handling:** Postfix `?` propagates errors; `expr catch |err| { ... }` or `expr catch fallback` handles errors inline. Unhandled fallible values produce `E2002`.
+
+### 3.7 Dual-Track Contracts (`where`, ADR-04)
+`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks:
+
+- `T: InterfaceA + InterfaceB` — interface bound on type parameter `T` (checked at definition site and instantiation site).
+- `requires <bool_expr>` / bare `<bool_expr>` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
+- `static requires <bool_expr>` — **compile-time-mandatory** precondition: **must** be statically proven (`Proven`); if `Unknown` emits `E3007`, if `Violated` emits `E3004`. Never silently degrades to a runtime check.
+- `ensures <bool_expr>` / `static ensures <bool_expr>` — postconditions checked on normal return (same dual-track semantics).
+- `invariant <bool_expr>` — data-type invariant maintained across public operations.
+
+### 3.8 Memory Layouts, FFI & ABI Boundaries
+- `struct Foo { ... }` — **Internal layout:** compiler may reorder fields, pad, or scalar-replace freely; cannot cross an `export module ... abi(...)` public boundary by value.
+- `frozen struct Foo { ... }` — **ABI-frozen layout:** exact C-compatible field order, size, and alignment are locked into the ABI contract and verified via C23 `static_assert`.
+- `resilient struct Foo { ... }` — **ABI-resilient layout:** fields may be added or reordered in future minor ABI revisions; cross-module callers access size/offsets/destructors through `"FMX1"` `ValueWitnessTable` symbols. Passing a `resilient struct` by value across `extern "C"` / `export "C"` emits `E4001`.
+- `enum` / `frozen enum` / `resilient enum` — algebraic sum types with exhaustive `match` (`E3005`).
+- `export module pkg.path abi("1.0");` — versioned Fermix ABI module boundary.
+- `export "C" fn ...` / `export abi("1.0") fn ...` — exported symbol linkage (`"C"` = unmangled C ABI; `abi("1.0")` = versioned SHA-256 mangled Fermix ABI).
+- `extern "C" fn ...;` — foreign C ABI declaration (must terminate with `;`, no body).
+
+### 3.9 Compile-Time Evaluation (`comptime`)
+- `comptime fn`, `comptime const`, `comptime { ... }`, `comptime if`, `comptime for` execute deterministically under explicit fuel and recursion limits.
+
+---
+
+## 4. Formal Context-Free Grammar (EBNF)
+
+```ebnf
+SourceFile     = [ ModuleDecl ] { ImportDecl } { Item } EOF ;
+
+ModuleDecl     = [ "export" ] "module" Ident { "." Ident } [ "abi" "(" StringLit ")" ] ";" ;
+
+ImportDecl     = "import" Ident { "." Ident } [ "." "{" ImportItem { "," ImportItem } [ "," ] "}" ] ";" ;
+ImportItem     = Ident [ "as" Ident ] ;
+
+Item           = { Attribute } [ Visibility ] ItemBody ;
+Attribute      = "@" Ident [ "(" [ Expr { "," Expr } [ "," ] ] ")" ] ;
+Visibility     = "pub" | "export" [ "abi" "(" StringLit ")" | StringLit ] ;
+
+ItemBody       = ExternFnDecl
+               | FnDecl
+               | SubscriptDecl
+               | StructDecl
+               | EnumDecl
+               | InterfaceDecl
+               | ImplDecl
+               | TypeAliasDecl
+               | ConstDecl
+               | "comptime" Block ;
+
+(* Declarations *)
+ExternFnDecl   = "extern" StringLit FnDecl ;
+
+FnDecl         = [ "comptime" ] [ "unsafe" ] "fn" Ident [ GenericParams ]
+                 "(" [ ParamList ] ")"
+                 [ "->" TypeExpr ]
+                 [ "!" TypeExpr ]
+                 [ UsingClause ]
+                 [ WhereClause ]
+                 ( Block | ";" ) ;
+
+SubscriptDecl  = "subscript" Ident [ GenericParams ]
+                 "(" [ ParamList ] ")"
+                 "->" [ "let" | "inout" ] TypeExpr
+                 [ UsingClause ]
+                 [ WhereClause ]
+                 ( Block | ";" ) ;
+
+GenericParams  = "[" GenericParam { "," GenericParam } [ "," ] "]" ;
+GenericParam   = [ "comptime" ] Ident [ ":" TypeExpr ] ;
+
+ParamList      = Param { "," Param } [ "," ] ;
+Param          = [ ParamMode ] Ident ":" TypeExpr ;
+ParamMode      = "let" | "inout" | "sink" | "comptime" ;
+
+UsingClause    = "using" "(" [ CapParam { "," CapParam } [ "," ] ] ")" ;
+CapParam       = [ "let" | "inout" ] ( Ident ":" TypeExpr | TypeExpr ) ;
+
+WhereClause    = "where" WherePred { "," WherePred } [ "," ] ;
+WherePred      = "static" ( "requires" | "ensures" ) Expr
+               | "requires" Expr
+               | "ensures" Expr
+               | "invariant" Expr
+               | TypePath ":" TypeBound { "+" TypeBound }
+               | Expr ;
+TypeBound      = TypePath ;
+
+LayoutMod      = "frozen" | "resilient" ;
+
+StructDecl     = [ LayoutMod ] "struct" Ident [ GenericParams ] [ WhereClause ]
+                 "{" { FieldDecl } "}" ;
+FieldDecl      = { Attribute } [ "pub" ] Ident ":" TypeExpr [ "," | ";" ] ;
+
+EnumDecl       = [ LayoutMod ] "enum" Ident [ GenericParams ] [ WhereClause ]
+                 "{" { VariantDecl } "}" ;
+VariantDecl    = { Attribute } Ident [ VariantPayload ] [ "=" Expr ] [ "," ] ;
+VariantPayload = "(" [ TypeExpr { "," TypeExpr } [ "," ] ] ")"
+               | "{" { FieldDecl } "}" ;
+
+InterfaceDecl  = "interface" Ident [ GenericParams ]
+                 [ ":" TypeBound { "+" TypeBound } ]
+                 [ WhereClause ]
+                 "{" { Item } "}" ;
+
+ImplDecl       = "impl" [ GenericParams ] [ TypeExpr "for" ] TypeExpr [ WhereClause ]
+                 "{" { Item } "}" ;
+
+TypeAliasDecl  = [ "comptime" ] "type" Ident [ GenericParams ] [ "=" TypeExpr ] ";" ;
+ConstDecl      = [ "comptime" ] "const" Ident ":" TypeExpr "=" Expr ";" ;
+
+(* Types *)
+TypeExpr       = "*" ( "const" | "mut" ) TypeExpr
+               | "[" TypeExpr [ ";" Expr ] "]"
+               | "(" [ TypeExpr { "," TypeExpr } [ "," ] ] ")"
+               | "fn" "(" [ FnTypeParam { "," FnTypeParam } [ "," ] ] ")"
+                 [ "->" TypeExpr ] [ "!" TypeExpr ] [ UsingClause ]
+               | "Type"
+               | "Never"
+               | TypePath ;
+
+FnTypeParam    = [ ParamMode ] TypeExpr ;
+TypePath       = Ident { ( "::" | "." ) Ident } [ "[" TypeArg { "," TypeArg } [ "," ] "]" ] ;
+TypeArg        = TypeExpr | Expr ;
+
+(* Statements *)
+Block          = "{" { Stmt } [ Expr ] "}" ;
+Stmt           = LetStmt
+               | VarStmt
+               | ConstDecl
+               | DeferStmt
+               | Item
+               | ExprStmt
+               | ";" ;
+
+LetStmt        = "let" Pattern [ ":" TypeExpr ] "=" Expr ";" ;
+VarStmt        = "var" Ident [ ":" TypeExpr ] "=" Expr ";" ;
+DeferStmt      = "defer" ( Block | Expr ";" ) ;
+ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolon *) ) ;
+
+(* Expressions: Pratt Precedence Hierarchy *)
+(* Precedence (low -> high):
+   1. Assignment:       =  +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=   (right-assoc)
+   2. Range:            ..  ..=                                       (non-assoc)
+   3. Logical OR:       ||                                            (left-assoc)
+   4. Logical AND:      &&                                            (left-assoc)
+   5. Equality/Rel:     ==  !=  <  <=  >  >=                          (left-assoc)
+   6. Bitwise OR:       |                                             (left-assoc)
+   7. Bitwise XOR:      ^                                             (left-assoc)
+   8. Bitwise AND:      &                                             (left-assoc)
+   9. Shift:            <<  >>                                        (left-assoc)
+  10. Additive:         +  -                                          (left-assoc)
+  11. Multiplicative:   *  /  %                                       (left-assoc)
+  12. Cast:             expr as TypeExpr                              (left-assoc)
+  13. Catch:            expr catch [ "|" Ident "|" ] Expr             (left-assoc)
+  14. Prefix Unary:     -  !  ~  *                                    (right-assoc)
+  15. Postfix:          .field  .method[..](args)  [idx]  (args)  ?   (left-assoc)
+  16. Primary:          literals, paths, ::[TypeArgs], StructLit, ArrayLit,
+                        TupleLit, Block, If, While, For, Loop, Match,
+                        With, Comptime, Unsafe, Return, Yield, Fail, Break,
+                        Continue, @builtin(args)
+*)
+
+YieldExpr      = "yield" [ "inout" ] Expr ;
+CallArg        = [ "inout" | "sink" ] Expr ;
+WithExpr       = "with" "(" WithBinding { "," WithBinding } [ "," ] ")" Block ;
+WithBinding    = [ "inout" ] Ident "=" Expr ;
+
+(* Patterns *)
+Pattern        = SinglePat { "|" SinglePat } ;
+SinglePat      = "_"
+               | Literal [ ( ".." | "..=" ) Literal ]
+               | "(" [ Pattern { "," Pattern } [ "," ] ] ")"
+               | Ident { "::" Ident } [ "(" [ Pattern { "," Pattern } [ "," ] ] ")"
+                                      | "{" [ PatField { "," PatField } [ "," ] ] "}" ] ;
+PatField       = Ident [ ":" Pattern ] | ".." ;
+```
+
+---
+
+## 5. Diagnostic Format & Canonical Code Registry
+
+All Fermix frontend tools emit diagnostics in both human-readable form and deterministic JSON:
+
+```json
+{
+  "file": "memory.fmx",
+  "diagnostics": [
+    {
+      "code": "E0101",
+      "severity": "error",
+      "message": "expected `;` after statement",
+      "span": {
+        "start": 42,
+        "end": 43,
+        "start_line": 3,
+        "start_col": 15,
+        "end_line": 3,
+        "end_col": 16
+      },
+      "labels": [],
+      "help": null
+    }
+  ]
+}
+```
+
+### Static Checker Codes (`fermix-check`)
+
+| Code | Category | Meaning |
+| :--- | :--- | :--- |
+| `E1001` | MVS / Ownership | Struct field stores a bare reference |
+| `E1002` | MVS / Ownership | Use of a value after `sink` move |
+| `E1003` | MVS / Ownership | Simultaneous mutable/shared aliasing violation |
+| `E1004` | MVS / Ownership | `inout` reference or `subscript` projection escapes local scope |
+| `E1005` | Name Resolution | Undefined symbol (variable, function, struct, field) |
+| `E1006` | Type System | Type mismatch in expression, binding, call, or return |
+| `E1007` | Type System | Call arity or parameter mode (`let`/`inout`/`sink`) mismatch |
+| `E1008` | MVS / Ownership | Attempt to mutate or `inout`-borrow an immutable binding (`let` instead of `var`) |
+| `E1009` | Projection | Invalid `yield` placement or mode mismatch with `subscript` signature |
+| `E2001` | Effects | Missing required `using(...)` capability |
+| `E2002` | Errors | Unhandled fallible value (`! E`) discarded |
+| `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function |
+| `E2004` | Effects | Calling `extern "C"` without `using(FFI)` capability |
+| `E2005` | Resource Safety | Discarded `@must_use` return value |
+| `E3001` | Initialization | Reading uninitialized or partially initialized `UninitBuf` |
+| `E3002` | Initialization | Freezing uninitialized `UninitBuf` |
+| `E3003` | Bounds | Invalid buffer operation or static out-of-bounds index |
+| `E3004` | Contracts | `where` contract statically proven `Violated` |
+| `E3005` | Exhaustiveness | Non-exhaustive `match` on enum or `bool` |
+| `E3006` | Interfaces | `impl Interface for Type` missing required method or mismatched signature |
+| `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) |
+| `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) |
+| `E4001` | ABI Boundary | Passing or returning a `resilient struct` by value across C ABI |

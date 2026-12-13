@@ -1,0 +1,29 @@
+module static_contracts;
+
+fn safe_scale(x: i64, factor: i64) -> i64
+    where static requires factor > 0
+{
+    return x * factor;
+}
+
+fn runtime_checked_scale(x: i64, factor: i64) -> i64
+    where requires factor > 0
+{
+    return x * factor;
+}
+
+fn compute(n: i64) -> i64 {
+    let guaranteed: i64 = safe_scale(n, 4);
+    var guarded: i64 = 0;
+    if n > 0 {
+        guarded = safe_scale(10, n);
+    } else {
+        guarded = runtime_checked_scale(10, 2);
+    }
+    return guaranteed + guarded;
+}
+
+fn main() -> i32 {
+    @print("compute", compute(5));
+    return 0;
+}

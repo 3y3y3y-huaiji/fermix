@@ -1,0 +1,49 @@
+**何时读我**：需要理解「为什么 Fermix 编译器与语言语义这样设计」或准备改动所有权、泛型、契约、后端与治理基线前阅读。
+**单一事实来源**：工程红线见 [AGENTS.md](../AGENTS.md)，语言文法与语义契约见 [SPEC.md](../SPEC.md)。
+**维护边界**：每条 ADR 严格用三句话写清「决定 / 原因 / 禁止回退的替代方案」；新增重大决策追加编号，不随意删除旧 ADR。
+
+简体中文 | [English](DECISIONS.en.md)
+
+# 架构决策记录（ADR）
+
+## ADR-01：采用确定性自动 `Drop` + `defer` + `@must_use` 并打通 `ValueWitnessTable.destroy` {#adr-01}
+
+- **决定**：在局部可变值语义（MVS）之上引入 `interface Drop { fn drop(sink self: Self); }` 确定性作用域逆序析构（LIFO）、保留 `defer` 用于非类型化资源，并支持 `@must_use` 防止返回值静默丢弃；当 `resilient struct` 实现 `Drop` 时，自动置位 `ValueWitnessFlags::HAS_DESTRUCTOR` 并在 `destroy_symbol` 中调用其析构函数。
+- **原因**：仅靠 `inout`/`sink` 能消灭悬垂引用但无法阻止嵌套堆资源（如 `Vec[Str]`）泄漏，而纯线性类型在日常泛型组合中过于繁琐，确定性 `Drop` 同时闭合了安全模型与动态库 ABI 生命周期见证表。
+- **禁止回退的方案**：禁止在缺乏自动析构的情况下仅依赖手写 `*_free` 充当语言级内存管理方案，或让 `resilient struct` 的 `ValueWitnessTable` 忽略用户定义的 `Drop` 实现。
+
+## ADR-02：将定义点泛型类型检查前移至单态化之前 {#adr-02}
+
+- **决定**：编译器前端在调用 `monomorphize_module` 之前，必须先对所有泛型函数、结构体与枚举执行基于 `where T: Interface` 约束的定义点检查（验证泛型体内的方法调用、类型与约束完备性），随后再进行有燃料上限的单态化与具体 HIR 所有权检查。
+- **原因**：先单态化再检查（C++ 模板模型）会导致未实例化的泛型库体完全跳过类型检查、错误延迟且暴露实例化点噪声，违背 Fermix“独立检查、对人类和 AI 友好”的核心原则。
+- **禁止回退的方案**：禁止在 `fermix check` 或 `fermix build` 管线中跳过定义点泛型检查，直接以单态化后的结果掩盖泛型定义本身的契约错误。
+
+## ADR-03：用非逃逸借用投影（`subscript` / `yield`）替代生命周期标注 `'a` {#adr-03}
+
+- **决定**：保留无 `'a` 生命周期标注与禁止结构体存引用的底线，同时引入类 Hylo 的 `subscript` / `yield` 非逃逸借用投影，使容器与视图可通过 `yield`（只读）或 `yield inout`（独占可变）向调用方局部作用域安全投影内部元素，且严禁逃逸或重叠别名。
+- **原因**：纯靠代际 `Arena` + `Handle` 无法零开销、人体工程学地表达切片投影与容器索引访问，`subscript`/`yield` 在不引入 `'a` 传播污染的前提下补齐了零拷贝局部访问能力。
+- **禁止回退的方案**：禁止为了解决切片/容器访问而重新引入显式生命周期参数 `'a` 或允许裸引用存进结构体字段。
+
+## ADR-04：实行双轨 `where` 契约（`requires` 证明或 trap vs `static requires` 强静态证明） {#adr-04}
+
+- **决定**：将 `where` 值契约明确划分为两轨——普通 `requires` / `ensures` 在静态区间域证明成立时零开销消除、判定为 `Unknown` 时自动插入运行时 trap 并记录诊断统计；`static requires` / `static ensures` 要求编译器必须在编译期静态证明成立，若为 `Unknown` 或 `Violated` 一律报编译错误（`E3007` / `E3004`）。
+- **原因**：区间抽象解释面对非线性算术或复杂循环归纳不可避免会返回 `Unknown`，显式双轨契约既保留了日常开发的可用性，又为性能关键与安全关键代码提供确定性的零运行时检查承诺。
+- **禁止回退的方案**：禁止让 `static requires` 在无法静态证明时静默降级为运行时检查，或在不记录判定结果的情况下隐式丢弃 `requires` 检查。
+
+## ADR-05：坚持零外部依赖，跨平台 C23 后端为一等后端，`x86_64` 为实验性 Linux 后端 {#adr-05}
+
+- **决定**：保持 Stage-0 编译器 11 个 Rust crate 零外部依赖基线，将 ISO C23 后端升级为跨平台一等后端（按 `CC` → `gcc` → `clang` → `zig cc` 动态探测，彻底移除 `/tmp/tools/gcc15` 与 `/usr/bin/as` 硬编码）；将手写 `fermix-codegen-x86` 明确标注为实验性 `x86_64-linux-sysv` 后端，在非 Linux/x86_64 宿主上返回清晰的平台诊断。
+- **原因**：在语言核心语义尚未完全冻结前引入重型原生后端依赖（如 Cranelift/LLVM）会显著拖慢迭代与构建，而跨平台 C23 后端能以零外部 Rust 依赖覆盖 Linux/Windows/macOS 并借助成熟 C 编译器完成优化。
+- **禁止回退的方案**：禁止在源码或测试中重新硬编码宿主机绝对路径（如 `/tmp/tools/...`），也禁止在未新增 ADR 的情况下私自向 `crates/*` 引入第三方 Rust crate 依赖。
+
+## ADR-06：建立 Fermix 独立机械门禁、双协议与 SPEC 单一事实来源 {#adr-06}
+
+- **决定**：仓库正式纳入 Apache-2.0（`LICENSE`）与木兰宽松许可证 v2（`LICENSE-MULAN`）双协议、双语顶层文档、`AGENTS.md`、全 SHA 锁定 CI 与 PR 治理门禁（`scripts/verify-governance.py`），并将 `SPEC.md` 作为语法、诊断码与 ABI 规则的单一事实来源。
+- **原因**：语言与编译器演进极易出现“文档、实现、报错文案与跨平台行为四处漂移”的问题，必须用独立、确定性的机械门禁而非口头约定锁定质量底线。
+- **禁止回退的方案**：禁止在未同步更新 `SPEC.md` 与测试的情况下改动语言文法/诊断码，禁止使用未锁定 40 位 SHA 的 GitHub Actions，禁止在根目录创建 `TODO.md`。
+
+## ADR-07：正式定名为 Fermix，统一源码后缀 `.fmx`、清单 `fermix.toml` 与 `"FMX1"` ABI 标识 {#adr-07}
+
+- **决定**：将本语言正式定名为 **Fermix**（源自费米子 *Fermion* 与泡利不相容原理），统一工具链与符号命名：CLI 为 `fermix`、源码后缀为 `.fmx`、包清单为 `fermix.toml`、11 个工作区 crate 前缀为 `fermix-*`、弹性 ABI `ValueWitnessTable` 魔数为 `"FMX1"`（`0x464D_5831`）、符号修饰前缀为 `fermix_v1__`。
+- **原因**：原有原型名称与通用数学缩写及第三方商标存在明显冲突；“Fermix”既具备高辨识度与独立品牌定位，又精准映射了局部可变值语义中独占 `inout` 禁止别名重叠的核心定律。
+- **禁止回退的方案**：禁止在公开 ABI、CLI、文档或 crate 命名中回退或混用历史原型前缀，确保全仓命名空间单一一致。

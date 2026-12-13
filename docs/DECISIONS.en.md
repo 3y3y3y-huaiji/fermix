@@ -1,0 +1,49 @@
+**When to read**: Read before modifying Fermix's ownership semantics, generics pipeline, contract verification, backend architecture, or repository governance baseline.
+**Single source of truth**: Operational red lines live in [AGENTS.md](../AGENTS.md); language grammar and semantics live in [SPEC.md](../SPEC.md).
+**Maintenance boundary**: Every ADR strictly uses three sentences (**Decision / Rationale / Forbidden rollback**); append numbered entries for major decisions and never delete historical ADRs.
+
+[简体中文](DECISIONS.md) | English
+
+# Architecture Decision Records (ADR)
+
+## ADR-01: Deterministic Automatic `Drop` + `defer` + `@must_use` Wired to `ValueWitnessTable.destroy` {#adr-01}
+
+- **Decision**: Layer deterministic LIFO scope-exit destruction (`interface Drop { fn drop(sink self: Self); }`) on top of local Mutable Value Semantics (MVS), retain `defer` for untyped cleanup, enforce `@must_use` on annotated return values, and automatically set `ValueWitnessFlags::HAS_DESTRUCTOR` (wired to `destroy_symbol`) for `resilient struct` types implementing `Drop`.
+- **Rationale**: `inout`/`sink` eliminates dangling references but cannot prevent nested heap resource leaks (such as `Vec[Str]`), whereas pure linear types make generic composition overly verbose; deterministic `Drop` closes both memory-management safety and resilient dynamic-library lifecycles.
+- **Forbidden rollback**: Never rely solely on manual `*_free` calls as the language-level resource story, and never let `resilient struct` `ValueWitnessTable` generation ignore user `Drop` implementations.
+
+## ADR-02: Definition-Site Generic Type Checking Before Monomorphization {#adr-02}
+
+- **Decision**: The compiler frontend must run definition-site generic checking against declared `where T: Interface` bounds before invoking `monomorphize_module`, followed by fuel-bounded monomorphization and concrete HIR ownership/capability/contract verification.
+- **Rationale**: Checking only after monomorphization (the C++ template model) leaves uninstantiated generic bodies unverified and produces delayed, instantiation-site diagnostics that undermine Fermix's human- and AI-friendly local reasoning goals.
+- **Forbidden rollback**: Never skip definition-site generic checking in `fermix check` or `fermix build` and rely exclusively on post-monomorphization diagnostics.
+
+## ADR-03: Non-Escaping Borrowed Projections (`subscript` / `yield`) Instead of `'a` Lifetimes {#adr-03}
+
+- **Decision**: Preserve `'a`-free value semantics and the ban on bare references in struct fields, while adding Hylo-style `subscript` / `yield` non-escaping borrowed projections (`yield` for immutable access, `yield inout` for exclusive mutable access) enforced strictly within the caller's scope.
+- **Rationale**: Generational arenas and handles alone cannot express zero-copy slice views or ergonomic container indexing; `subscript`/`yield` provides safe, zero-copy local projections without introducing viral lifetime annotations.
+- **Forbidden rollback**: Never reintroduce explicit `'a` lifetime annotations or permit bare references inside struct fields to work around container access.
+
+## ADR-04: Dual-Track `where` Contracts (`requires` Prove-or-Trap vs `static requires`) {#adr-04}
+
+- **Decision**: Split `where` value contracts into two explicit tracks: standard `requires` / `ensures` are eliminated when statically proven and lowered to runtime traps when `Unknown` (recorded in the check report), while `static requires` / `static ensures` fail compilation (`E3007` / `E3004`) whenever static proof is `Unknown` or `Violated`.
+- **Rationale**: Interval abstract interpretation inevitably yields `Unknown` on non-linear arithmetic or complex loop invariants; explicit dual tracks balance everyday ergonomics with deterministic zero-overhead proof guarantees for hot or safety-critical paths.
+- **Forbidden rollback**: Never silently downgrade `static requires` to a runtime check when unproven, and never drop unproven `requires` checks without emitting a runtime trap.
+
+## ADR-05: Zero External Rust Dependencies, Cross-Platform C23 First-Class Backend, Experimental `x86_64` Linux Backend {#adr-05}
+
+- **Decision**: Keep all 11 Stage-0 compiler crates strictly free of external Rust dependencies, elevate the ISO C23 backend into a cross-platform first-class backend (auto-detecting `CC` -> `gcc` -> `clang` -> `zig cc` with zero hardcoded Linux paths), and explicitly designate `fermix-codegen-x86` as an experimental `x86_64-linux-sysv` backend with clear host-platform diagnostics.
+- **Rationale**: Pulling in heavy native backend crates (e.g. Cranelift/LLVM) before v0.2 semantics stabilize slows iteration, whereas a portable C23 backend delivers cross-OS optimization with zero external Rust dependencies.
+- **Forbidden rollback**: Never hardcode host paths such as `/tmp/tools/gcc15` or `/usr/bin/as` in source or tests, and never add external Cargo dependencies to `crates/*` without a new ADR.
+
+## ADR-06: Independent Mechanical Governance, Dual Licensing, and SPEC-as-SSOT {#adr-06}
+
+- **Decision**: Adopt official dual licensing (`LICENSE` Apache-2.0 + `LICENSE-MULAN` MulanPSL-2.0), bilingual top-level documentation, `AGENTS.md`, SHA-pinned CI and PR governance checks (`scripts/verify-governance.py`), and enforce `SPEC.md` as the single source of truth for syntax, diagnostic codes, and ABI rules.
+- **Rationale**: Rapid compiler iteration easily drifts across spec, diagnostics, and cross-platform builds unless guarded by independent, deterministic mechanical gates rather than prose promises.
+- **Forbidden rollback**: Never modify grammar or diagnostic codes without updating `SPEC.md` and tests in the same change, never use unpinned GitHub Actions tags, and never add a root `TODO.md`.
+
+## ADR-07: Official Brand Identity as Fermix (`.fmx`, `fermix.toml`, `"FMX1"` ABI Magic) {#adr-07}
+
+- **Decision**: Formally name the language **Fermix** (derived from *Fermions* and the Pauli exclusion principle) and standardize all tooling and binary identifiers: `fermix` CLI, `.fmx` source extension, `fermix.toml` manifest, `fermix-*` workspace crates, `"FMX1"` (`0x464D_5831`) resilient `ValueWitnessTable` magic, and `fermix_v1__` symbol mangling prefix.
+- **Rationale**: The earlier prototype name collided with generic mathematical notation and existing trademarks; Fermix establishes an unambiguous independent identity that directly echoes MVS exclusive `inout` non-aliasing semantics.
+- **Forbidden rollback**: Never reintroduce or mix legacy prototype naming prefixes in public ABI symbols, CLI surfaces, crates, or documentation.

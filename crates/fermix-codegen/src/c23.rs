@@ -1,0 +1,2497 @@
+//! Strict C23 backend lowerer for Fermix M1 native code generation.
+//!
+//! Lowers Fermix MIR (including `(ptr, len)` slices, register-friendly `Result<T, E>`,
+//! `frozen struct` layouts with compile-time `static_assert` verification,
+//! `resilient struct` `ValueWitnessTable`s, exclusive `inout` `T *restrict`
+//! references, structured `ForRange` vectorizable loops, `uninit` buffers,
+//! and `where` trap assertions) into strict C23 and invokes the system C compiler
+//! (`cc`/`gcc`) to produce real native executables and `.so` shared libraries.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::{self, Write as _};
+use std::fs;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use fermix_abi::{
+    AbiType, AbiVersion, FrozenStructLayout, LayoutError, PrimitiveType, SymbolKey, SymbolKind,
+    ValueWitnessTable, build_value_witness_table_with_destructor, compute_frozen_layout,
+    compute_result_layout, compute_slice_layout, mangle_symbol,
+};
+
+use crate::backend::{
+    ArtifactKind, Backend, CodegenOptions, CompileOptions, CompiledArtifact, EmittedUnit,
+};
+use crate::mir::{
+    BinOp, CallTarget, ConstValue, ExternResilientDecl, Linkage, MirFunction, MirModule, MirType,
+    Operand, Rvalue, Statement, Terminator, UnaryOp,
+};
+
+/// Errors produced by [`C23Backend`].
+#[derive(Debug)]
+pub enum C23Error {
+    Layout(LayoutError),
+    Codegen(String),
+    Io(std::io::Error),
+    CompileFailed {
+        compiler: String,
+        status: Option<i32>,
+        stderr: String,
+    },
+}
+
+impl fmt::Display for C23Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Layout(e) => write!(f, "ABI layout error: {e}"),
+            Self::Codegen(msg) => write!(f, "C23 codegen error: {msg}"),
+            Self::Io(e) => write!(f, "I/O error: {e}"),
+            Self::CompileFailed {
+                compiler,
+                status,
+                stderr,
+            } => write!(
+                f,
+                "C compiler `{compiler}` failed (exit {:?}):\n{stderr}",
+                status
+            ),
+        }
+    }
+}
+
+impl std::error::Error for C23Error {}
+
+impl From<LayoutError> for C23Error {
+    fn from(e: LayoutError) -> Self {
+        Self::Layout(e)
+    }
+}
+
+impl From<std::io::Error> for C23Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Zero-external-dependency, offline-reliable strict C23 backend for Fermix.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct C23Backend;
+
+/// Cross-platform detected C23 compiler invocation (supports `gcc`, `clang`, `cc`, and `zig cc`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedCompiler {
+    pub program: String,
+    pub prefix_args: Vec<String>,
+    pub std_flag: String,
+}
+
+impl DetectedCompiler {
+    pub fn display_name(&self) -> String {
+        if self.prefix_args.is_empty() {
+            self.program.clone()
+        } else {
+            format!("{} {}", self.program, self.prefix_args.join(" "))
+        }
+    }
+}
+
+impl C23Backend {
+    pub const fn new() -> Self {
+        Self
+    }
+
+    /// Detects an available C23/C2x compiler across Linux, macOS, and Windows:
+    /// `compiler_override` > `CC` > `gcc` > `clang` > `cc` > `zig cc`.
+    pub fn detect_compiler_spec(
+        compiler_override: Option<&str>,
+    ) -> Result<DetectedCompiler, C23Error> {
+        let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
+        let push_spec = |raw: &str, out: &mut Vec<(String, Vec<String>)>| {
+            let parts: Vec<String> = raw.split_whitespace().map(ToString::to_string).collect();
+            if let Some((first, rest)) = parts.split_first() {
+                out.push((first.clone(), rest.to_vec()));
+            }
+        };
+        if let Some(c) = compiler_override
+            && !c.trim().is_empty()
+        {
+            push_spec(c, &mut candidates);
+        }
+        if let Ok(cc_env) = std::env::var("CC")
+            && !cc_env.trim().is_empty()
+        {
+            push_spec(&cc_env, &mut candidates);
+        }
+        candidates.push(("gcc".to_string(), Vec::new()));
+        candidates.push(("clang".to_string(), Vec::new()));
+        candidates.push(("cc".to_string(), Vec::new()));
+        candidates.push(("zig".to_string(), vec!["cc".to_string()]));
+
+        for (program, prefix_args) in candidates {
+            for std_flag in ["-std=c23", "-std=c2x"] {
+                if let Ok(mut child) = Command::new(&program)
+                    .args(&prefix_args)
+                    .args([std_flag, "-x", "c", "-", "-fsyntax-only"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(b"int fermix_probe(void) { return 0; }\n");
+                    }
+                    if let Ok(status) = child.wait()
+                        && status.success()
+                    {
+                        return Ok(DetectedCompiler {
+                            program,
+                            prefix_args,
+                            std_flag: std_flag.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Err(C23Error::Codegen(
+            "no C23/C2x-capable C compiler found (`CC`, `gcc`, `clang`, `cc`, or `zig cc`)"
+                .to_string(),
+        ))
+    }
+
+    /// Detects an available C compiler and returns `(compiler_display, std_flag)`.
+    pub fn detect_compiler(compiler_override: Option<&str>) -> Result<(String, String), C23Error> {
+        let detected = Self::detect_compiler_spec(compiler_override)?;
+        Ok((detected.display_name(), detected.std_flag))
+    }
+}
+
+impl Backend for C23Backend {
+    type Error = C23Error;
+
+    fn name(&self) -> &'static str {
+        "c23"
+    }
+
+    fn emit_module(
+        &self,
+        module: &MirModule,
+        options: &CodegenOptions,
+    ) -> Result<EmittedUnit, Self::Error> {
+        let mut ctx = LoweringCtx::new(module, options)?;
+        ctx.emit_all()
+    }
+
+    fn compile_artifact(
+        &self,
+        unit: &EmittedUnit,
+        options: &CompileOptions,
+    ) -> Result<CompiledArtifact, Self::Error> {
+        let detected = Self::detect_compiler_spec(options.compiler_override.as_deref())?;
+        let compiler_display = detected.display_name();
+
+        if let Some(parent) = options.output_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut c_path = PathBuf::from(&options.output_path);
+        let c_file_name = format!(
+            "{}.fmx.c",
+            options
+                .output_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("module")
+        );
+        c_path.set_file_name(c_file_name);
+        fs::write(&c_path, &unit.source_code)?;
+
+        let mut cmd = Command::new(&detected.program);
+        cmd.args(&detected.prefix_args)
+            .arg(&detected.std_flag)
+            .arg(format!("-O{}", options.opt_level.min(3)))
+            .args(["-Wall", "-Wextra", "-Wpedantic", "-Werror"]);
+
+        if options.native_cpu {
+            cmd.arg("-march=native");
+        }
+        if options.lto {
+            cmd.arg("-flto");
+        }
+
+        match options.kind {
+            ArtifactKind::Executable => {}
+            ArtifactKind::SharedLibrary => {
+                if !cfg!(windows) {
+                    cmd.arg("-fPIC");
+                }
+                cmd.arg("-shared");
+            }
+            ArtifactKind::ObjectFile => {
+                if !cfg!(windows) {
+                    cmd.arg("-fPIC");
+                }
+                cmd.arg("-c");
+            }
+        }
+
+        cmd.arg(&c_path).arg("-o").arg(&options.output_path);
+
+        for lib_dir in options
+            .library_search_paths
+            .iter()
+            .chain(options.link_search.iter())
+        {
+            cmd.arg(format!("-L{}", lib_dir.display()));
+        }
+        if !cfg!(windows) {
+            for rpath in options.rpaths.iter().chain(options.link_search.iter()) {
+                cmd.arg(format!("-Wl,-rpath,{}", rpath.display()));
+            }
+        }
+        for lib in options
+            .link_libraries
+            .iter()
+            .chain(options.link_libs.iter())
+        {
+            cmd.arg(format!("-l{lib}"));
+        }
+
+        let output = cmd.output()?;
+        if !output.status.success() {
+            return Err(C23Error::CompileFailed {
+                compiler: compiler_display,
+                status: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+
+        Ok(CompiledArtifact {
+            path: options.output_path.clone(),
+            kind: options.kind,
+            compiler_used: compiler_display,
+            standard_flag: detected.std_flag,
+            exported_symbols: unit.exported_symbols.clone(),
+        })
+    }
+}
+
+struct ExternResilientSymbols {
+    vwt_symbol: String,
+    fields: HashMap<String, (MirType, String, String)>, // field -> (ty, getter, setter)
+}
+
+struct LoweringCtx<'a> {
+    module: &'a MirModule,
+    options: &'a CodegenOptions,
+    out: String,
+    exported_symbols: Vec<String>,
+    frozen_layouts: HashMap<String, FrozenStructLayout>,
+    local_resilient_vwts: HashMap<String, ValueWitnessTable>,
+    extern_resilient_syms: HashMap<String, ExternResilientSymbols>,
+    local_fn_symbols: HashMap<String, String>,
+    local_fn_inout_params: HashMap<String, Vec<bool>>,
+    extern_fn_symbols: HashMap<(String, String), String>,
+    extern_c_fn_inout_params: HashMap<String, Vec<bool>>,
+    slice_types: BTreeMap<String, MirType>,
+    result_types: BTreeMap<String, (MirType, MirType)>,
+    loop_counter: usize,
+}
+
+impl<'a> LoweringCtx<'a> {
+    fn new(module: &'a MirModule, options: &'a CodegenOptions) -> Result<Self, C23Error> {
+        let mut frozen_layouts = HashMap::new();
+        for def in &module.frozen_structs {
+            let layout = compute_frozen_layout(def, &options.target)?;
+            frozen_layouts.insert(def.name.clone(), layout);
+        }
+
+        let mut local_resilient_vwts = HashMap::new();
+        for r in &module.resilient_structs {
+            let drop_fn_name = format!("__impl_Drop_{}_drop", r.def.name);
+            let has_destructor = module.functions.iter().any(|f| f.name == drop_fn_name);
+            let vwt = build_value_witness_table_with_destructor(
+                &r.def,
+                module.abi_version,
+                &options.target,
+                has_destructor,
+            )?;
+            local_resilient_vwts.insert(r.def.name.clone(), vwt);
+        }
+
+        let mut extern_resilient_syms = HashMap::new();
+        for ext in &module.extern_resilient_structs {
+            let syms = compute_extern_resilient_symbols(ext)?;
+            extern_resilient_syms.insert(ext.name.clone(), syms);
+        }
+
+        let mut local_fn_symbols = HashMap::new();
+        let mut local_fn_inout_params = HashMap::new();
+        for func in &module.functions {
+            let sym = if func.export_c && func.linkage != Linkage::EntryMain {
+                sanitize_c_ident(&func.name)
+            } else {
+                match func.linkage {
+                    Linkage::EntryMain => {
+                        if options.test_harness {
+                            "fermix_user_main".to_string()
+                        } else {
+                            "main".to_string()
+                        }
+                    }
+                    Linkage::Internal => format!("fermix_local_{}", sanitize_c_ident(&func.name)),
+                    Linkage::Test => format!("fermix_test_{}", sanitize_c_ident(&func.name)),
+                    Linkage::Exported => {
+                        let param_fps: Vec<String> = func
+                            .params
+                            .iter()
+                            .map(|p| {
+                                if p.is_inout {
+                                    format!("inout<{}>", p.ty.abi_fingerprint())
+                                } else {
+                                    p.ty.abi_fingerprint()
+                                }
+                            })
+                            .collect();
+                        mangle_function_symbol_from_fps(
+                            &module.name,
+                            &func.name,
+                            module.abi_version,
+                            &param_fps,
+                            &func.ret_ty,
+                        )
+                    }
+                }
+            };
+            local_fn_symbols.insert(func.name.clone(), sym);
+            local_fn_inout_params.insert(
+                func.name.clone(),
+                func.params.iter().map(|p| p.is_inout).collect(),
+            );
+        }
+
+        let mut extern_fn_symbols = HashMap::new();
+        for ext_fn in &module.extern_functions {
+            let param_fps: Vec<String> =
+                ext_fn.params.iter().map(MirType::abi_fingerprint).collect();
+            let sym = mangle_function_symbol_from_fps(
+                &ext_fn.module,
+                &ext_fn.name,
+                ext_fn.abi_version,
+                &param_fps,
+                &ext_fn.ret_ty,
+            );
+            extern_fn_symbols.insert((ext_fn.module.clone(), ext_fn.name.clone()), sym);
+        }
+
+        let mut extern_c_fn_inout_params = HashMap::new();
+        for ext_c in &module.extern_fns {
+            extern_c_fn_inout_params.insert(
+                ext_c.name.clone(),
+                ext_c.params.iter().map(|p| p.is_inout).collect(),
+            );
+        }
+
+        let mut ctx = Self {
+            module,
+            options,
+            out: String::with_capacity(8192),
+            exported_symbols: Vec::new(),
+            frozen_layouts,
+            local_resilient_vwts,
+            extern_resilient_syms,
+            local_fn_symbols,
+            local_fn_inout_params,
+            extern_fn_symbols,
+            extern_c_fn_inout_params,
+            slice_types: BTreeMap::new(),
+            result_types: BTreeMap::new(),
+            loop_counter: 0,
+        };
+        ctx.collect_compound_types();
+        Ok(ctx)
+    }
+
+    fn collect_compound_types(&mut self) {
+        for e in &self.module.enums {
+            for v in &e.variants {
+                for (_, pty) in &v.payload {
+                    self.register_type(pty);
+                }
+            }
+        }
+        for iface in &self.module.interfaces {
+            for m in &iface.methods {
+                for pty in &m.params {
+                    self.register_type(pty);
+                }
+                self.register_type(&m.ret_ty);
+            }
+        }
+        for ext_fn in &self.module.extern_functions {
+            for p in &ext_fn.params {
+                self.register_type(p);
+            }
+            self.register_type(&ext_fn.ret_ty);
+        }
+        for ext_c in &self.module.extern_fns {
+            for p in &ext_c.params {
+                self.register_type(&p.ty);
+            }
+            self.register_type(&ext_c.ret_ty);
+        }
+        for ext_r in &self.module.extern_resilient_structs {
+            for (_, ty) in &ext_r.public_fields {
+                self.register_type(ty);
+            }
+        }
+        for func in &self.module.functions {
+            for p in &func.params {
+                self.register_type(&p.ty);
+            }
+            self.register_type(&func.ret_ty);
+            for l in &func.locals {
+                self.register_type(&l.ty);
+            }
+            for bb in &func.blocks {
+                for stmt in &bb.statements {
+                    self.collect_stmt_types(stmt);
+                }
+            }
+        }
+    }
+
+    fn collect_stmt_types(&mut self, stmt: &Statement) {
+        match stmt {
+            Statement::Assign { rvalue, .. } => match rvalue {
+                Rvalue::MakeSlice { elem_ty, .. } => {
+                    self.register_type(&MirType::Slice(Box::new(elem_ty.clone())));
+                }
+                Rvalue::MakeResultOk { ok_ty, err_ty, .. }
+                | Rvalue::MakeResultErr { ok_ty, err_ty, .. }
+                | Rvalue::ResultOk { ok_ty, err_ty, .. }
+                | Rvalue::ResultErr { ok_ty, err_ty, .. } => {
+                    self.register_type(&MirType::Result {
+                        ok: Box::new(ok_ty.clone()),
+                        err: Box::new(err_ty.clone()),
+                    });
+                }
+                _ => {}
+            },
+            Statement::ForRange { body, .. } => {
+                for inner in body {
+                    self.collect_stmt_types(inner);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn register_type(&mut self, ty: &MirType) {
+        match ty {
+            MirType::Slice(elem) => {
+                self.register_type(elem);
+                let name = slice_c_name(elem);
+                self.slice_types
+                    .entry(name)
+                    .or_insert_with(|| (**elem).clone());
+            }
+            MirType::Result { ok, err } => {
+                self.register_type(ok);
+                self.register_type(err);
+                let name = result_c_name(ok, err);
+                self.result_types
+                    .entry(name)
+                    .or_insert_with(|| ((**ok).clone(), (**err).clone()));
+            }
+            MirType::Array { elem, .. } => self.register_type(elem),
+            _ => {}
+        }
+    }
+
+    fn emit_all(&mut self) -> Result<EmittedUnit, C23Error> {
+        self.emit_preamble();
+        self.emit_frozen_structs()?;
+        self.emit_enums()?;
+        self.emit_slices()?;
+        self.emit_results()?;
+        self.emit_interfaces()?;
+        self.emit_local_resilient_structs()?;
+        self.emit_extern_resilient_decls()?;
+        self.emit_extern_fn_decls()?;
+        self.emit_local_fn_prototypes()?;
+        self.emit_witness_tables()?;
+        self.emit_local_fn_bodies()?;
+        if self.options.test_harness {
+            self.emit_test_harness()?;
+        }
+
+        Ok(EmittedUnit {
+            module_name: self.module.name.clone(),
+            source_code: std::mem::take(&mut self.out),
+            exported_symbols: std::mem::take(&mut self.exported_symbols),
+        })
+    }
+
+    fn emit_preamble(&mut self) {
+        self.out.push_str(
+            r#"/* Generated by Fermix M1 Strict C23 Backend */
+#include <assert.h>
+#include <inttypes.h>
+#include <stdalign.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FERMIX_EXPORT __attribute__((visibility("default")))
+#else
+#define FERMIX_EXPORT
+#endif
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define FERMIX_NORETURN [[noreturn]]
+#define FERMIX_MAYBE_UNUSED [[maybe_unused]]
+#else
+#define FERMIX_NORETURN _Noreturn
+#if defined(__GNUC__) || defined(__clang__)
+#define FERMIX_MAYBE_UNUSED __attribute__((unused))
+#else
+#define FERMIX_MAYBE_UNUSED
+#endif
+#endif
+
+#if defined(__clang__)
+#define FERMIX_LOOP_VECTORIZE _Pragma("clang loop vectorize(enable)")
+#elif defined(__GNUC__)
+#define FERMIX_LOOP_VECTORIZE _Pragma("GCC ivdep")
+#else
+#define FERMIX_LOOP_VECTORIZE
+#endif
+
+FERMIX_NORETURN static inline void fermix_trap(const char *msg) {
+    fprintf(stderr, "FERMIX TRAP: %s\n", msg);
+    fflush(stderr);
+    abort();
+}
+
+typedef struct FermixValueWitnessTable {
+    uint32_t magic;
+    uint16_t abi_major;
+    uint16_t abi_minor;
+    size_t size;
+    size_t stride;
+    size_t align;
+    uint32_t flags;
+    void (*init_default)(void *dst);
+    void (*init_with_copy)(void *dst, const void *src);
+    void (*assign_with_copy)(void *dst, const void *src);
+    void (*destroy)(void *val);
+} FermixValueWitnessTable;
+
+static inline void *fermix_resilient_alloc(const FermixValueWitnessTable *vwt) {
+    if (vwt == NULL || vwt->magic != 0x464D5831u) {
+        fermix_trap("invalid ValueWitnessTable magic");
+    }
+    size_t align = vwt->align < sizeof(void *) ? sizeof(void *) : vwt->align;
+    size_t size = vwt->size == 0 ? align : vwt->size;
+    size_t rem = size % align;
+    if (rem != 0) {
+        size += (align - rem);
+    }
+    void *ptr =
+#if defined(_WIN32)
+        _aligned_malloc(size, align);
+#else
+        aligned_alloc(align, size);
+#endif
+    if (ptr == NULL) {
+        fermix_trap("out of memory allocating resilient value");
+    }
+    return ptr;
+}
+
+static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, void *ptr) {
+    if (ptr == NULL) {
+        return;
+    }
+    if (vwt != NULL && vwt->destroy != NULL) {
+        vwt->destroy(ptr);
+    }
+#if defined(_WIN32)
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
+"#,
+        );
+    }
+
+    fn emit_frozen_structs(&mut self) -> Result<(), C23Error> {
+        for def in &self.module.frozen_structs {
+            let layout = self
+                .frozen_layouts
+                .get(&def.name)
+                .ok_or_else(|| C23Error::Codegen(format!("missing frozen layout {}", def.name)))?;
+            let c_name = format!("fermix_frozen_{}", sanitize_c_ident(&def.name));
+            writeln!(self.out, "typedef struct {c_name} {{").unwrap();
+            if layout.fields.is_empty() {
+                writeln!(self.out, "    uint8_t _fermix_empty;").unwrap();
+            } else {
+                for field in &layout.fields {
+                    let decl = abi_type_to_c_decl(&field.ty, &sanitize_c_ident(&field.name))?;
+                    writeln!(self.out, "    {decl};").unwrap();
+                }
+            }
+            writeln!(self.out, "}} {c_name};").unwrap();
+
+            if self.options.emit_abi_assertions {
+                writeln!(
+                    self.out,
+                    "static_assert(sizeof({c_name}) == {}, \"frozen struct {} size mismatch\");",
+                    layout.c_storage_size(),
+                    def.name
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static_assert(alignof({c_name}) == {}, \"frozen struct {} align mismatch\");",
+                    layout.align, def.name
+                )
+                .unwrap();
+                for field in &layout.fields {
+                    writeln!(
+                        self.out,
+                        "static_assert(offsetof({c_name}, {}) == {}, \"frozen struct {}.{} offset mismatch\");",
+                        sanitize_c_ident(&field.name),
+                        field.offset,
+                        def.name,
+                        field.name
+                    )
+                    .unwrap();
+                }
+            }
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_enums(&mut self) -> Result<(), C23Error> {
+        for def in &self.module.enums {
+            let c_name = format!("fermix_enum_{}", sanitize_c_ident(&def.name));
+            writeln!(self.out, "typedef struct {c_name} {{").unwrap();
+            writeln!(self.out, "    uint32_t tag;").unwrap();
+            writeln!(self.out, "    union {{").unwrap();
+            writeln!(self.out, "        uint8_t _fermix_unit;").unwrap();
+            for variant in &def.variants {
+                if !variant.payload.is_empty() {
+                    let v_ident = format!("v_{}", sanitize_c_ident(&variant.name));
+                    writeln!(self.out, "        struct {{").unwrap();
+                    for (fname, fty) in &variant.payload {
+                        let decl = mir_var_decl(fty, &sanitize_c_ident(fname))?;
+                        writeln!(self.out, "            {decl};").unwrap();
+                    }
+                    writeln!(self.out, "        }} {v_ident};").unwrap();
+                }
+            }
+            writeln!(self.out, "    }} payload;").unwrap();
+            writeln!(self.out, "}} {c_name};\n").unwrap();
+        }
+        Ok(())
+    }
+
+    fn emit_interfaces(&mut self) -> Result<(), C23Error> {
+        for iface in &self.module.interfaces {
+            let iface_id = sanitize_c_ident(&iface.name);
+            let vt_name = format!("fermix_vtable_{iface_id}");
+            let dyn_name = format!("fermix_dyn_{iface_id}");
+            writeln!(self.out, "typedef struct {vt_name} {{").unwrap();
+            if iface.methods.is_empty() {
+                writeln!(self.out, "    uint8_t _fermix_empty;").unwrap();
+            } else {
+                for m in &iface.methods {
+                    let ret_c = mir_type_to_c(&m.ret_ty)?;
+                    let m_id = sanitize_c_ident(&m.name);
+                    let mut param_parts = vec!["void *self".to_string()];
+                    for (i, pty) in m.params.iter().enumerate() {
+                        param_parts.push(format!("{} p{i}", mir_type_to_c(pty)?));
+                    }
+                    writeln!(
+                        self.out,
+                        "    {ret_c} (*{m_id})({});",
+                        param_parts.join(", ")
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(self.out, "}} {vt_name};").unwrap();
+            writeln!(self.out, "typedef struct {dyn_name} {{").unwrap();
+            writeln!(self.out, "    void *data;").unwrap();
+            writeln!(self.out, "    const {vt_name} *vtable;").unwrap();
+            writeln!(self.out, "}} {dyn_name};\n").unwrap();
+        }
+        Ok(())
+    }
+
+    fn emit_witness_tables(&mut self) -> Result<(), C23Error> {
+        for wt in &self.module.witness_tables {
+            let iface_id = sanitize_c_ident(&wt.interface_name);
+            let conc_id = sanitize_c_ident(&wt.concrete_type);
+            let vt_name = format!("fermix_vtable_{iface_id}");
+            let wt_sym = format!("fermix_witness_{iface_id}__{conc_id}");
+            writeln!(
+                self.out,
+                "FERMIX_MAYBE_UNUSED static const {vt_name} {wt_sym} = {{"
+            )
+            .unwrap();
+            if wt.method_impls.is_empty() {
+                writeln!(self.out, "    ._fermix_empty = 0u,").unwrap();
+            } else {
+                for (m_name, fn_name) in &wt.method_impls {
+                    let fn_sym = self.local_fn_symbols.get(fn_name).ok_or_else(|| {
+                        C23Error::Codegen(format!(
+                            "witness table `{} for {}` references unknown function `{fn_name}`",
+                            wt.interface_name, wt.concrete_type
+                        ))
+                    })?;
+                    writeln!(self.out, "    .{} = {fn_sym},", sanitize_c_ident(m_name)).unwrap();
+                }
+            }
+            writeln!(self.out, "}};\n").unwrap();
+        }
+        Ok(())
+    }
+
+    fn emit_test_harness(&mut self) -> Result<(), C23Error> {
+        let test_fns: Vec<&MirFunction> = self
+            .module
+            .functions
+            .iter()
+            .filter(|f| f.is_test() || self.module.test_functions.contains(&f.name))
+            .collect();
+
+        writeln!(self.out, "int main(void) {{").unwrap();
+        writeln!(self.out, "    size_t _fermix_passed = 0;").unwrap();
+        writeln!(self.out, "    size_t _fermix_failed = 0;").unwrap();
+        for func in &test_fns {
+            let sym = &self.local_fn_symbols[&func.name];
+            let esc = escape_c_str(&func.name);
+            match func.ret_ty {
+                MirType::Bool => {
+                    writeln!(self.out, "    if ({sym}()) {{").unwrap();
+                    writeln!(self.out, "        printf(\"[PASS] {esc}\\n\");").unwrap();
+                    writeln!(self.out, "        _fermix_passed += 1;").unwrap();
+                    writeln!(self.out, "    }} else {{").unwrap();
+                    writeln!(self.out, "        printf(\"[FAIL] {esc}\\n\");").unwrap();
+                    writeln!(self.out, "        _fermix_failed += 1;").unwrap();
+                    writeln!(self.out, "    }}").unwrap();
+                }
+                MirType::Unit => {
+                    writeln!(self.out, "    {sym}();").unwrap();
+                    writeln!(self.out, "    printf(\"[PASS] {esc}\\n\");").unwrap();
+                    writeln!(self.out, "    _fermix_passed += 1;").unwrap();
+                }
+                _ => {
+                    writeln!(self.out, "    if ({sym}() == 0) {{").unwrap();
+                    writeln!(self.out, "        printf(\"[PASS] {esc}\\n\");").unwrap();
+                    writeln!(self.out, "        _fermix_passed += 1;").unwrap();
+                    writeln!(self.out, "    }} else {{").unwrap();
+                    writeln!(self.out, "        printf(\"[FAIL] {esc}\\n\");").unwrap();
+                    writeln!(self.out, "        _fermix_failed += 1;").unwrap();
+                    writeln!(self.out, "    }}").unwrap();
+                }
+            }
+        }
+        writeln!(
+            self.out,
+            "    printf(\"test result: %zu/%zu passed, %zu failed\\n\", _fermix_passed, _fermix_passed + _fermix_failed, _fermix_failed);"
+        )
+        .unwrap();
+        writeln!(self.out, "    return _fermix_failed == 0 ? 0 : 1;").unwrap();
+        writeln!(self.out, "}}\n").unwrap();
+        Ok(())
+    }
+
+    fn emit_slices(&mut self) -> Result<(), C23Error> {
+        let slice_abi = compute_slice_layout(&self.options.target);
+        for (c_name, elem_ty) in &self.slice_types {
+            let elem_c = mir_type_to_c(elem_ty)?;
+            writeln!(self.out, "typedef struct {c_name} {{").unwrap();
+            writeln!(self.out, "    {elem_c} *ptr;").unwrap();
+            writeln!(self.out, "    size_t len;").unwrap();
+            writeln!(self.out, "}} {c_name};").unwrap();
+            if self.options.emit_abi_assertions {
+                writeln!(
+                    self.out,
+                    "static_assert(sizeof({c_name}) == {}, \"slice ABI size mismatch\");",
+                    slice_abi.size
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static_assert(offsetof({c_name}, ptr) == {}, \"slice ptr offset mismatch\");",
+                    slice_abi.ptr_offset
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static_assert(offsetof({c_name}, len) == {}, \"slice len offset mismatch\");",
+                    slice_abi.len_offset
+                )
+                .unwrap();
+            }
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_results(&mut self) -> Result<(), C23Error> {
+        for (c_name, (ok_ty, err_ty)) in &self.result_types {
+            let ok_c = mir_type_to_c(ok_ty)?;
+            let err_c = mir_type_to_c(err_ty)?;
+            writeln!(self.out, "typedef struct {c_name} {{").unwrap();
+            writeln!(self.out, "    uint8_t tag;").unwrap();
+            writeln!(self.out, "    union {{").unwrap();
+            if *ok_ty == MirType::Unit {
+                writeln!(self.out, "        uint8_t ok;").unwrap();
+            } else {
+                writeln!(self.out, "        {ok_c} ok;").unwrap();
+            }
+            if *err_ty == MirType::Unit {
+                writeln!(self.out, "        uint8_t err;").unwrap();
+            } else {
+                writeln!(self.out, "        {err_c} err;").unwrap();
+            }
+            writeln!(self.out, "    }} payload;").unwrap();
+            writeln!(self.out, "}} {c_name};").unwrap();
+
+            if self.options.emit_abi_assertions
+                && let (Some(ok_abi), Some(err_abi)) = (ok_ty.to_abi_type(), err_ty.to_abi_type())
+            {
+                let res_abi = compute_result_layout(&ok_abi, &err_abi, &self.options.target)?;
+                if *ok_ty != MirType::Unit && *err_ty != MirType::Unit {
+                    writeln!(
+                        self.out,
+                        "static_assert(sizeof({c_name}) == {}, \"Result ABI size mismatch\");",
+                        res_abi.size
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "static_assert(alignof({c_name}) == {}, \"Result ABI align mismatch\");",
+                        res_abi.align
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "static_assert(offsetof({c_name}, payload) == {}, \"Result payload offset mismatch\");",
+                        res_abi.payload_offset
+                    )
+                    .unwrap();
+                    if res_abi.is_register_friendly {
+                        writeln!(
+                            self.out,
+                            "static_assert(sizeof({c_name}) <= {}, \"Result must fit in two registers\");",
+                            self.options.target.two_register_return_limit
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_local_resilient_structs(&mut self) -> Result<(), C23Error> {
+        for r in &self.module.resilient_structs {
+            let vwt = self
+                .local_resilient_vwts
+                .get(&r.def.name)
+                .ok_or_else(|| C23Error::Codegen(format!("missing VWT for {}", r.def.name)))?
+                .clone();
+            let c_impl = format!("fermix_resilient_impl_{}", sanitize_c_ident(&r.def.name));
+
+            // 1. Concrete private struct definition (hidden inside the .so)
+            writeln!(self.out, "typedef struct {c_impl} {{").unwrap();
+            if vwt.concrete_layout.fields.is_empty() {
+                writeln!(self.out, "    uint8_t _fermix_empty;").unwrap();
+            } else {
+                for field in &vwt.concrete_layout.fields {
+                    let decl = abi_type_to_c_decl(&field.ty, &sanitize_c_ident(&field.name))?;
+                    writeln!(self.out, "    {decl};").unwrap();
+                }
+            }
+            writeln!(self.out, "}} {c_impl};").unwrap();
+
+            if self.options.emit_abi_assertions {
+                writeln!(
+                    self.out,
+                    "static_assert(sizeof({c_impl}) == {}, \"resilient concrete size mismatch\");",
+                    vwt.size
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static_assert(alignof({c_impl}) == {}, \"resilient concrete align mismatch\");",
+                    vwt.align
+                )
+                .unwrap();
+                for field in &vwt.concrete_layout.fields {
+                    writeln!(
+                        self.out,
+                        "static_assert(offsetof({c_impl}, {}) == {}, \"resilient field offset mismatch\");",
+                        sanitize_c_ident(&field.name),
+                        field.offset
+                    )
+                    .unwrap();
+                }
+            }
+
+            // 2. Witness lifecycle functions
+            writeln!(
+                self.out,
+                "FERMIX_EXPORT void {}(void *dst) {{",
+                vwt.init_default_symbol
+            )
+            .unwrap();
+            writeln!(self.out, "    memset(dst, 0, sizeof({c_impl}));").unwrap();
+            if !r.default_inits.is_empty() {
+                writeln!(self.out, "    {c_impl} *self = ({c_impl} *)dst;").unwrap();
+                for (field_name, const_val) in &r.default_inits {
+                    writeln!(
+                        self.out,
+                        "    self->{} = {};",
+                        sanitize_c_ident(field_name),
+                        emit_const(const_val)
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(self.out, "}}").unwrap();
+            self.exported_symbols.push(vwt.init_default_symbol.clone());
+
+            writeln!(
+                self.out,
+                "FERMIX_EXPORT void {}(void *dst, const void *src) {{",
+                vwt.init_with_copy_symbol
+            )
+            .unwrap();
+            writeln!(self.out, "    memcpy(dst, src, sizeof({c_impl}));").unwrap();
+            writeln!(self.out, "}}").unwrap();
+            self.exported_symbols
+                .push(vwt.init_with_copy_symbol.clone());
+
+            writeln!(
+                self.out,
+                "FERMIX_EXPORT void {}(void *dst, const void *src) {{",
+                vwt.assign_with_copy_symbol
+            )
+            .unwrap();
+            writeln!(self.out, "    memmove(dst, src, sizeof({c_impl}));").unwrap();
+            writeln!(self.out, "}}").unwrap();
+            self.exported_symbols
+                .push(vwt.assign_with_copy_symbol.clone());
+
+            let drop_fn_name = format!("__impl_Drop_{}_drop", r.def.name);
+            let drop_sym = self.local_fn_symbols.get(&drop_fn_name).cloned();
+            if let Some(ref sym) = drop_sym {
+                writeln!(self.out, "static void {sym}(void *self);").unwrap();
+            }
+            writeln!(
+                self.out,
+                "FERMIX_EXPORT void {}(void *val) {{",
+                vwt.destroy_symbol
+            )
+            .unwrap();
+            if let Some(ref sym) = drop_sym {
+                writeln!(self.out, "    if (val != NULL) {{ {sym}(val); }}").unwrap();
+            }
+            writeln!(self.out, "    memset(val, 0, sizeof({c_impl}));").unwrap();
+            writeln!(self.out, "}}").unwrap();
+            self.exported_symbols.push(vwt.destroy_symbol.clone());
+
+            // 3. Static ValueWitnessTable instance and exported accessor
+            let vwt_static_name = format!("fermix_vwt_data_{}", sanitize_c_ident(&r.def.name));
+            writeln!(
+                self.out,
+                "static const FermixValueWitnessTable {vwt_static_name} = {{"
+            )
+            .unwrap();
+            writeln!(self.out, "    .magic = 0x{:08x}u,", vwt.magic).unwrap();
+            writeln!(self.out, "    .abi_major = {}u,", vwt.abi_version.major).unwrap();
+            writeln!(self.out, "    .abi_minor = {}u,", vwt.abi_version.minor).unwrap();
+            writeln!(self.out, "    .size = sizeof({c_impl}),").unwrap();
+            writeln!(self.out, "    .stride = {}u,", vwt.stride).unwrap();
+            writeln!(self.out, "    .align = alignof({c_impl}),").unwrap();
+            writeln!(self.out, "    .flags = {}u,", vwt.flags.0).unwrap();
+            writeln!(self.out, "    .init_default = {},", vwt.init_default_symbol).unwrap();
+            writeln!(
+                self.out,
+                "    .init_with_copy = {},",
+                vwt.init_with_copy_symbol
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "    .assign_with_copy = {},",
+                vwt.assign_with_copy_symbol
+            )
+            .unwrap();
+            writeln!(self.out, "    .destroy = {},", vwt.destroy_symbol).unwrap();
+            writeln!(self.out, "}};").unwrap();
+
+            writeln!(
+                self.out,
+                "FERMIX_EXPORT const FermixValueWitnessTable *{}(void) {{ return &{vwt_static_name}; }}",
+                vwt.vwt_symbol
+            )
+            .unwrap();
+            self.exported_symbols.push(vwt.vwt_symbol.clone());
+
+            // 4. Exported public field getters & setters
+            for pf in &vwt.public_fields {
+                let c_ty = abi_type_to_c_type(&pf.ty)?;
+                let c_field = sanitize_c_ident(&pf.name);
+                writeln!(
+                    self.out,
+                    "FERMIX_EXPORT {c_ty} {}(const void *self) {{ return ((const {c_impl} *)self)->{c_field}; }}",
+                    pf.getter_symbol
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "FERMIX_EXPORT void {}(void *self, {c_ty} value) {{ (({c_impl} *)self)->{c_field} = value; }}",
+                    pf.setter_symbol
+                )
+                .unwrap();
+                self.exported_symbols.push(pf.getter_symbol.clone());
+                self.exported_symbols.push(pf.setter_symbol.clone());
+            }
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_extern_resilient_decls(&mut self) -> Result<(), C23Error> {
+        for ext in &self.module.extern_resilient_structs {
+            let syms = &self.extern_resilient_syms[&ext.name];
+            writeln!(
+                self.out,
+                "extern const FermixValueWitnessTable *{}(void);",
+                syms.vwt_symbol
+            )
+            .unwrap();
+            for (field_name, field_ty) in &ext.public_fields {
+                let (_, getter, setter) = &syms.fields[field_name];
+                let c_ty = mir_type_to_c(field_ty)?;
+                writeln!(self.out, "extern {c_ty} {getter}(const void *self);").unwrap();
+                writeln!(self.out, "extern void {setter}(void *self, {c_ty} value);").unwrap();
+            }
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_extern_fn_decls(&mut self) -> Result<(), C23Error> {
+        for ext_fn in &self.module.extern_functions {
+            let sym = &self.extern_fn_symbols[&(ext_fn.module.clone(), ext_fn.name.clone())];
+            let ret_c = mir_type_to_c(&ext_fn.ret_ty)?;
+            let params_c = if ext_fn.params.is_empty() {
+                "void".to_string()
+            } else {
+                let mut parts = Vec::with_capacity(ext_fn.params.len());
+                for (i, p) in ext_fn.params.iter().enumerate() {
+                    parts.push(format!("{} p{i}", mir_type_to_c(p)?));
+                }
+                parts.join(", ")
+            };
+            writeln!(self.out, "extern {ret_c} {sym}({params_c});").unwrap();
+        }
+        for ext_c in &self.module.extern_fns {
+            let sym = sanitize_c_ident(&ext_c.name);
+            let ret_c = mir_type_to_c(&ext_c.ret_ty)?;
+            let params_c = if ext_c.params.is_empty() {
+                "void".to_string()
+            } else {
+                let mut parts = Vec::with_capacity(ext_c.params.len());
+                for p in &ext_c.params {
+                    let c_name = sanitize_c_ident(&p.name);
+                    if p.is_inout {
+                        parts.push(mir_inout_param_decl(&p.ty, &c_name)?);
+                    } else {
+                        parts.push(mir_var_decl(&p.ty, &c_name)?);
+                    }
+                }
+                parts.join(", ")
+            };
+            writeln!(self.out, "extern {ret_c} {sym}({params_c});").unwrap();
+        }
+        if !self.module.extern_functions.is_empty() || !self.module.extern_fns.is_empty() {
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_local_fn_prototypes(&mut self) -> Result<(), C23Error> {
+        for func in &self.module.functions {
+            if func.linkage == Linkage::EntryMain && !self.options.test_harness {
+                continue;
+            }
+            let sig = self.format_fn_signature(func)?;
+            writeln!(self.out, "{sig};").unwrap();
+        }
+        if !self.module.functions.is_empty() {
+            self.out.push('\n');
+        }
+        Ok(())
+    }
+
+    fn emit_local_fn_bodies(&mut self) -> Result<(), C23Error> {
+        for func in &self.module.functions {
+            let sig = self.format_fn_signature(func)?;
+            if func.linkage == Linkage::Exported || func.export_c {
+                self.exported_symbols
+                    .push(self.local_fn_symbols[&func.name].clone());
+            }
+            writeln!(self.out, "{sig} {{").unwrap();
+
+            // Declare locals (64-byte aligned heap allocation when `heap_aligned: true`,
+            // or stack allocation omitting blind `= {0}` zero-init when `uninit: true`)
+            let mut heap_locals: Vec<&str> = Vec::new();
+            for local in &func.locals {
+                let c_name = sanitize_c_ident(&local.name);
+                if local.heap_aligned {
+                    heap_locals.push(local.name.as_str());
+                    let ptr_decl = mir_heap_ptr_decl(&local.ty, &c_name)?;
+                    let ptr_cast = mir_heap_ptr_cast(&local.ty)?;
+                    let sizeof_ty = mir_sizeof_type(&local.ty)?;
+                    writeln!(
+                        self.out,
+                        "    {ptr_decl} = ({ptr_cast})aligned_alloc(64, ((sizeof({sizeof_ty}) + 63) / 64) * 64);"
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "    if ({c_name} == NULL) {{ fermix_trap(\"out of memory in 64-byte aligned heap allocation\"); }}"
+                    )
+                    .unwrap();
+                    if !local.uninit {
+                        writeln!(self.out, "    memset({c_name}, 0, sizeof({sizeof_ty}));")
+                            .unwrap();
+                    }
+                } else {
+                    let decl = mir_var_decl(&local.ty, &c_name)?;
+                    if local.uninit {
+                        writeln!(self.out, "    {decl};").unwrap();
+                    } else {
+                        writeln!(self.out, "    {decl} = {{0}};").unwrap();
+                    }
+                }
+            }
+
+            // Build local/param type lookup and track pointer-backed variables
+            // (`inout` parameters and `heap_aligned` locals).
+            let mut var_types: HashMap<String, MirType> = HashMap::new();
+            let mut ptr_vars: HashSet<&str> = HashSet::new();
+            for p in &func.params {
+                var_types.insert(p.name.clone(), p.ty.clone());
+                if p.is_inout {
+                    ptr_vars.insert(p.name.as_str());
+                }
+            }
+            for l in &func.locals {
+                var_types.insert(l.name.clone(), l.ty.clone());
+                if l.heap_aligned {
+                    ptr_vars.insert(l.name.as_str());
+                }
+            }
+
+            let mut referenced_labels = HashSet::new();
+            for bb in &func.blocks {
+                match &bb.terminator {
+                    Terminator::Goto(lbl) => {
+                        referenced_labels.insert(lbl.as_str());
+                    }
+                    Terminator::Branch {
+                        then_bb, else_bb, ..
+                    } => {
+                        referenced_labels.insert(then_bb.as_str());
+                        referenced_labels.insert(else_bb.as_str());
+                    }
+                    Terminator::SwitchTag {
+                        cases, default_bb, ..
+                    } => {
+                        for (_, target_bb) in cases {
+                            referenced_labels.insert(target_bb.as_str());
+                        }
+                        referenced_labels.insert(default_bb.as_str());
+                    }
+                    Terminator::Return(_) | Terminator::Trap(_) => {}
+                }
+            }
+
+            for bb in &func.blocks {
+                if referenced_labels.contains(bb.label.as_str()) {
+                    writeln!(self.out, "bb_{}:", sanitize_c_ident(&bb.label)).unwrap();
+                }
+                for stmt in &bb.statements {
+                    self.emit_statement(stmt, &mut var_types, &ptr_vars, 1)?;
+                }
+                self.emit_terminator(&bb.terminator, func, &ptr_vars, &heap_locals)?;
+            }
+
+            writeln!(self.out, "}}\n").unwrap();
+        }
+        Ok(())
+    }
+
+    fn format_fn_signature(&self, func: &MirFunction) -> Result<String, C23Error> {
+        if func.linkage == Linkage::EntryMain {
+            if self.options.test_harness {
+                return Ok("FERMIX_MAYBE_UNUSED static int fermix_user_main(void)".to_string());
+            }
+            return Ok("int main(void)".to_string());
+        }
+        let sym = &self.local_fn_symbols[&func.name];
+        let ret_c = mir_type_to_c(&func.ret_ty)?;
+        let qualifier = if func.export_c {
+            "FERMIX_EXPORT "
+        } else {
+            match func.linkage {
+                Linkage::Internal => "FERMIX_MAYBE_UNUSED static ",
+                Linkage::Test => "FERMIX_MAYBE_UNUSED static ",
+                Linkage::Exported => "FERMIX_EXPORT ",
+                Linkage::EntryMain => "",
+            }
+        };
+        let params_c = if func.params.is_empty() {
+            "void".to_string()
+        } else {
+            let mut parts = Vec::with_capacity(func.params.len());
+            for p in &func.params {
+                let c_name = sanitize_c_ident(&p.name);
+                if p.is_inout {
+                    parts.push(mir_inout_param_decl(&p.ty, &c_name)?);
+                } else {
+                    parts.push(mir_var_decl(&p.ty, &c_name)?);
+                }
+            }
+            parts.join(", ")
+        };
+        Ok(format!("{qualifier}{ret_c} {sym}({params_c})"))
+    }
+
+    fn emit_call_args(
+        &self,
+        target: &CallTarget,
+        args: &[Operand],
+        inout_params: &HashSet<&str>,
+    ) -> Result<String, C23Error> {
+        let callee_inout: Option<&[bool]> = match target {
+            CallTarget::Local(name) => self.local_fn_inout_params.get(name).map(Vec::as_slice),
+            CallTarget::Extern { .. } => None,
+            CallTarget::ExternC(name) => self.extern_c_fn_inout_params.get(name).map(Vec::as_slice),
+        };
+        let mut parts = Vec::with_capacity(args.len());
+        for (idx, arg) in args.iter().enumerate() {
+            let expects_inout = callee_inout
+                .and_then(|flags| flags.get(idx).copied())
+                .unwrap_or(false);
+            if expects_inout {
+                match arg {
+                    Operand::Local(local_name) => {
+                        let c_name = sanitize_c_ident(local_name);
+                        if inout_params.contains(local_name.as_str()) {
+                            // Forwarding an `inout` pointer directly preserves `T *restrict`.
+                            parts.push(c_name);
+                        } else {
+                            parts.push(format!("&{c_name}"));
+                        }
+                    }
+                    Operand::Const(_) => {
+                        return Err(C23Error::Codegen(format!(
+                            "cannot pass constant literal to inout parameter #{idx} of {target:?}"
+                        )));
+                    }
+                }
+            } else {
+                parts.push(emit_operand(arg, inout_params));
+            }
+        }
+        Ok(parts.join(", "))
+    }
+
+    fn emit_statement(
+        &mut self,
+        stmt: &Statement,
+        var_types: &mut HashMap<String, MirType>,
+        inout_params: &HashSet<&str>,
+        indent: usize,
+    ) -> Result<(), C23Error> {
+        let pad = "    ".repeat(indent);
+        match stmt {
+            Statement::Assign { dst, rvalue } => {
+                let dst_c = sanitize_c_ident(dst);
+                let dst_lval = if inout_params.contains(dst.as_str()) {
+                    format!("(*{dst_c})")
+                } else {
+                    dst_c
+                };
+                match rvalue {
+                    Rvalue::Use(op) => {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = {};",
+                            emit_operand(op, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::Binary { op, lhs, rhs } => {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({} {} {});",
+                            emit_operand(lhs, inout_params),
+                            binop_to_c(*op),
+                            emit_operand(rhs, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::Unary { op, operand } => {
+                        let prefix = match op {
+                            UnaryOp::Neg => "-",
+                            UnaryOp::Not => "!",
+                        };
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({prefix}{});",
+                            emit_operand(operand, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::MakeSlice {
+                        array_local,
+                        elem_ty,
+                        len,
+                    } => {
+                        let slice_ty = slice_c_name(elem_ty);
+                        let arr_expr = if inout_params.contains(array_local.as_str()) {
+                            format!("(*{})", sanitize_c_ident(array_local))
+                        } else {
+                            sanitize_c_ident(array_local)
+                        };
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({slice_ty}){{ .ptr = {arr_expr}, .len = (size_t)({}) }};",
+                            emit_operand(len, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::SliceLen(slice_op) => {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({}).len;",
+                            emit_operand(slice_op, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::SliceIndex { slice, index } => {
+                        let slice_expr = emit_operand(slice, inout_params);
+                        let idx_expr = emit_operand(index, inout_params);
+                        writeln!(
+                            self.out,
+                            "{pad}if ((size_t)({idx_expr}) >= ({slice_expr}).len) {{ fermix_trap(\"slice index out of bounds\"); }}"
+                        )
+                        .unwrap();
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({slice_expr}).ptr[(size_t)({idx_expr})];"
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::ArrayGet { array, index } => {
+                        let idx_expr = emit_operand(index, inout_params);
+                        match array {
+                            Operand::Local(name) => {
+                                let arr_c = sanitize_c_ident(name);
+                                if inout_params.contains(name.as_str()) {
+                                    writeln!(
+                                        self.out,
+                                        "{pad}{dst_lval} = (*{arr_c})[(size_t)({idx_expr})];"
+                                    )
+                                    .unwrap();
+                                } else {
+                                    writeln!(
+                                        self.out,
+                                        "{pad}{dst_lval} = {arr_c}[(size_t)({idx_expr})];"
+                                    )
+                                    .unwrap();
+                                }
+                            }
+                            other => {
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = ({})[(size_t)({idx_expr})];",
+                                    emit_operand(other, inout_params)
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                    Rvalue::MakeResultOk {
+                        ok_ty,
+                        err_ty,
+                        value,
+                    }
+                    | Rvalue::ResultOk {
+                        ok_ty,
+                        err_ty,
+                        value,
+                    } => {
+                        let res_ty = result_c_name(ok_ty, err_ty);
+                        let val_c = if *ok_ty == MirType::Unit {
+                            "0u".to_string()
+                        } else {
+                            emit_operand(value, inout_params)
+                        };
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({res_ty}){{ .tag = 0u, .payload = {{ .ok = {val_c} }} }};"
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::MakeResultErr {
+                        ok_ty,
+                        err_ty,
+                        value,
+                    }
+                    | Rvalue::ResultErr {
+                        ok_ty,
+                        err_ty,
+                        value,
+                    } => {
+                        let res_ty = result_c_name(ok_ty, err_ty);
+                        let val_c = if *err_ty == MirType::Unit {
+                            "0u".to_string()
+                        } else {
+                            emit_operand(value, inout_params)
+                        };
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({res_ty}){{ .tag = 1u, .payload = {{ .err = {val_c} }} }};"
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::ResultIsOk(res_op) => {
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = (({}).tag == 0u);",
+                            emit_operand(res_op, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::ResultUnwrapOk(res_op) => {
+                        let expr = emit_operand(res_op, inout_params);
+                        writeln!(
+                            self.out,
+                            "{pad}if (({expr}).tag != 0u) {{ fermix_trap(\"called unwrap_ok on Err Result\"); }}"
+                        )
+                        .unwrap();
+                        writeln!(self.out, "{pad}{dst_lval} = ({expr}).payload.ok;").unwrap();
+                    }
+                    Rvalue::ResultUnwrapErr(res_op) => {
+                        let expr = emit_operand(res_op, inout_params);
+                        writeln!(
+                            self.out,
+                            "{pad}if (({expr}).tag != 1u) {{ fermix_trap(\"called unwrap_err on Ok Result\"); }}"
+                        )
+                        .unwrap();
+                        writeln!(self.out, "{pad}{dst_lval} = ({expr}).payload.err;").unwrap();
+                    }
+                    Rvalue::FrozenStructInit {
+                        struct_name,
+                        fields,
+                    } => {
+                        let c_struct = format!("fermix_frozen_{}", sanitize_c_ident(struct_name));
+                        let inits = fields
+                            .iter()
+                            .map(|(f, op)| {
+                                format!(
+                                    ".{} = {}",
+                                    sanitize_c_ident(f),
+                                    emit_operand(op, inout_params)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        writeln!(self.out, "{pad}{dst_lval} = ({c_struct}){{ {inits} }};").unwrap();
+                    }
+                    Rvalue::FrozenFieldGet { target, field } => {
+                        let field_c = sanitize_c_ident(field);
+                        match target {
+                            Operand::Local(name) if inout_params.contains(name.as_str()) => {
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = {}->{field_c};",
+                                    sanitize_c_ident(name)
+                                )
+                                .unwrap();
+                            }
+                            _ => {
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = ({}).{field_c};",
+                                    emit_operand(target, inout_params)
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                    Rvalue::PtrDerefFrozenField {
+                        ptr,
+                        struct_name,
+                        field,
+                    } => {
+                        let c_struct = format!("fermix_frozen_{}", sanitize_c_ident(struct_name));
+                        let field_c = sanitize_c_ident(field);
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ((const {c_struct} *)({}))->{field_c};",
+                            emit_operand(ptr, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::FrozenFieldIndexGet {
+                        target,
+                        field,
+                        index,
+                    } => {
+                        let field_c = sanitize_c_ident(field);
+                        let idx_expr = emit_operand(index, inout_params);
+                        match target {
+                            Operand::Local(name) if inout_params.contains(name.as_str()) => {
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = {}->{field_c}[(size_t)({idx_expr})];",
+                                    sanitize_c_ident(name)
+                                )
+                                .unwrap();
+                            }
+                            Operand::Local(name) => {
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = {}.{field_c}[(size_t)({idx_expr})];",
+                                    sanitize_c_ident(name)
+                                )
+                                .unwrap();
+                            }
+                            _ => {
+                                writeln!(
+                                    self.out,
+                                    "{pad}{dst_lval} = ({}).{field_c}[(size_t)({idx_expr})];",
+                                    emit_operand(target, inout_params)
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                    Rvalue::ResilientAllocDefault { struct_name } => {
+                        let vwt_fn = self.lookup_vwt_symbol(struct_name)?;
+                        writeln!(self.out, "{pad}{{").unwrap();
+                        writeln!(
+                            self.out,
+                            "{pad}    const FermixValueWitnessTable *_vwt = {vwt_fn}();"
+                        )
+                        .unwrap();
+                        writeln!(
+                            self.out,
+                            "{pad}    void *_ptr = fermix_resilient_alloc(_vwt);"
+                        )
+                        .unwrap();
+                        writeln!(self.out, "{pad}    _vwt->init_default(_ptr);").unwrap();
+                        writeln!(self.out, "{pad}    {dst_lval} = _ptr;").unwrap();
+                        writeln!(self.out, "{pad}}}").unwrap();
+                    }
+                    Rvalue::ResilientClone { struct_name, src } => {
+                        let vwt_fn = self.lookup_vwt_symbol(struct_name)?;
+                        let src_expr = emit_operand(src, inout_params);
+                        writeln!(self.out, "{pad}{{").unwrap();
+                        writeln!(
+                            self.out,
+                            "{pad}    const FermixValueWitnessTable *_vwt = {vwt_fn}();"
+                        )
+                        .unwrap();
+                        writeln!(
+                            self.out,
+                            "{pad}    void *_ptr = fermix_resilient_alloc(_vwt);"
+                        )
+                        .unwrap();
+                        writeln!(self.out, "{pad}    _vwt->init_with_copy(_ptr, {src_expr});")
+                            .unwrap();
+                        writeln!(self.out, "{pad}    {dst_lval} = _ptr;").unwrap();
+                        writeln!(self.out, "{pad}}}").unwrap();
+                    }
+                    Rvalue::ResilientRuntimeSize { struct_name } => {
+                        let vwt_fn = self.lookup_vwt_symbol(struct_name)?;
+                        writeln!(self.out, "{pad}{dst_lval} = {vwt_fn}()->size;").unwrap();
+                    }
+                    Rvalue::ResilientRuntimeAlign { struct_name } => {
+                        let vwt_fn = self.lookup_vwt_symbol(struct_name)?;
+                        writeln!(self.out, "{pad}{dst_lval} = {vwt_fn}()->align;").unwrap();
+                    }
+                    Rvalue::ResilientLocalFieldGet {
+                        self_ptr,
+                        struct_name,
+                        field,
+                    } => {
+                        let c_impl =
+                            format!("fermix_resilient_impl_{}", sanitize_c_ident(struct_name));
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ((const {c_impl} *)({}))->{};",
+                            emit_operand(self_ptr, inout_params),
+                            sanitize_c_ident(field)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::ResilientExternFieldGet {
+                        handle,
+                        struct_name,
+                        field,
+                    } => {
+                        let getter = self.lookup_resilient_getter(struct_name, field)?;
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = {getter}({});",
+                            emit_operand(handle, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::EnumConstruct {
+                        enum_name,
+                        variant,
+                        tag,
+                        payload,
+                    } => {
+                        let c_enum = format!("fermix_enum_{}", sanitize_c_ident(enum_name));
+                        if payload.is_empty() {
+                            writeln!(
+                                self.out,
+                                "{pad}{dst_lval} = ({c_enum}){{ .tag = {tag}u, .payload = {{ ._fermix_unit = 0u }} }};"
+                            )
+                            .unwrap();
+                        } else {
+                            let v_ident = format!("v_{}", sanitize_c_ident(variant));
+                            let inits = payload
+                                .iter()
+                                .map(|(f, op)| {
+                                    format!(
+                                        ".{} = {}",
+                                        sanitize_c_ident(f),
+                                        emit_operand(op, inout_params)
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            writeln!(
+                                self.out,
+                                "{pad}{dst_lval} = ({c_enum}){{ .tag = {tag}u, .payload = {{ .{v_ident} = {{ {inits} }} }} }};"
+                            )
+                            .unwrap();
+                        }
+                    }
+                    Rvalue::EnumPayload {
+                        scrutinee,
+                        variant,
+                        field,
+                    } => {
+                        let v_ident = format!("v_{}", sanitize_c_ident(variant));
+                        let f_ident = sanitize_c_ident(field);
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({}).payload.{v_ident}.{f_ident};",
+                            emit_operand(scrutinee, inout_params)
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::MakeDynObject {
+                        interface_name,
+                        concrete_type,
+                        data_local,
+                    } => {
+                        let iface_id = sanitize_c_ident(interface_name);
+                        let conc_id = sanitize_c_ident(concrete_type);
+                        let dyn_ty = format!("fermix_dyn_{iface_id}");
+                        let wt_sym = format!("fermix_witness_{iface_id}__{conc_id}");
+                        let data_c = sanitize_c_ident(data_local);
+                        let is_already_ptr = inout_params.contains(data_local.as_str())
+                            || matches!(
+                                var_types.get(data_local),
+                                Some(MirType::Ptr | MirType::ResilientHandle(_))
+                            );
+                        let data_expr = if is_already_ptr {
+                            format!("(void *){data_c}")
+                        } else {
+                            format!("(void *)&{data_c}")
+                        };
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({dyn_ty}){{ .data = {data_expr}, .vtable = &{wt_sym} }};"
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::DynCall {
+                        receiver,
+                        interface_name: _,
+                        method,
+                        args,
+                    } => {
+                        let recv_expr = emit_operand(receiver, inout_params);
+                        let m_id = sanitize_c_ident(method);
+                        let mut call_args = vec![format!("({recv_expr}).data")];
+                        for a in args {
+                            call_args.push(emit_operand(a, inout_params));
+                        }
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({recv_expr}).vtable->{m_id}({});",
+                            call_args.join(", ")
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::Call { target, args } => {
+                        let callee = self.resolve_call_target(target)?;
+                        let args_c = self.emit_call_args(target, args, inout_params)?;
+                        writeln!(self.out, "{pad}{dst_lval} = {callee}({args_c});").unwrap();
+                    }
+                }
+            }
+            Statement::FrozenFieldSet {
+                dst_struct,
+                field,
+                value,
+            } => {
+                let dst_c = sanitize_c_ident(dst_struct);
+                let field_c = sanitize_c_ident(field);
+                let val_expr = emit_operand(value, inout_params);
+                if inout_params.contains(dst_struct.as_str()) {
+                    writeln!(self.out, "{pad}{dst_c}->{field_c} = {val_expr};").unwrap();
+                } else {
+                    writeln!(self.out, "{pad}{dst_c}.{field_c} = {val_expr};").unwrap();
+                }
+            }
+            Statement::FrozenFieldIndexSet {
+                dst_struct,
+                field,
+                index,
+                value,
+            } => {
+                let dst_c = sanitize_c_ident(dst_struct);
+                let field_c = sanitize_c_ident(field);
+                let idx_expr = emit_operand(index, inout_params);
+                let val_expr = emit_operand(value, inout_params);
+                if inout_params.contains(dst_struct.as_str()) {
+                    writeln!(
+                        self.out,
+                        "{pad}{dst_c}->{field_c}[(size_t)({idx_expr})] = {val_expr};"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        self.out,
+                        "{pad}{dst_c}.{field_c}[(size_t)({idx_expr})] = {val_expr};"
+                    )
+                    .unwrap();
+                }
+            }
+            Statement::ArraySet {
+                dst_array,
+                index,
+                value,
+            } => {
+                let arr_c = sanitize_c_ident(dst_array);
+                let idx_expr = emit_operand(index, inout_params);
+                let val_expr = emit_operand(value, inout_params);
+                if inout_params.contains(dst_array.as_str()) {
+                    writeln!(
+                        self.out,
+                        "{pad}(*{arr_c})[(size_t)({idx_expr})] = {val_expr};"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(self.out, "{pad}{arr_c}[(size_t)({idx_expr})] = {val_expr};").unwrap();
+                }
+            }
+            Statement::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let loop_id = self.loop_counter;
+                self.loop_counter += 1;
+                let var_c = sanitize_c_ident(var);
+                let start_expr = emit_operand(start, inout_params);
+                let end_expr = emit_operand(end, inout_params);
+                let existing_ty = var_types.get(var).cloned();
+                let counter_ty = existing_ty
+                    .clone()
+                    .or_else(|| infer_operand_type(start, var_types))
+                    .or_else(|| infer_operand_type(end, var_types))
+                    .unwrap_or(MirType::Usize);
+                let counter_c_ty = mir_type_to_c(&counter_ty)?;
+                let end_var = format!("_fermix_end_{loop_id}");
+
+                writeln!(self.out, "{pad}{{").unwrap();
+                writeln!(
+                    self.out,
+                    "{pad}    const {counter_c_ty} {end_var} = ({end_expr});"
+                )
+                .unwrap();
+                if is_vectorizable_loop_body(body) {
+                    writeln!(self.out, "{pad}    FERMIX_LOOP_VECTORIZE").unwrap();
+                }
+                if existing_ty.is_some() {
+                    writeln!(
+                        self.out,
+                        "{pad}    for ({var_c} = ({start_expr}); {var_c} < {end_var}; ++{var_c}) {{"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        self.out,
+                        "{pad}    for ({counter_c_ty} {var_c} = ({start_expr}); {var_c} < {end_var}; ++{var_c}) {{"
+                    )
+                    .unwrap();
+                    var_types.insert(var.clone(), counter_ty);
+                }
+
+                for inner in body {
+                    self.emit_statement(inner, var_types, inout_params, indent + 2)?;
+                }
+
+                if existing_ty.is_none() {
+                    var_types.remove(var);
+                }
+                writeln!(self.out, "{pad}    }}").unwrap();
+                writeln!(self.out, "{pad}}}").unwrap();
+            }
+            Statement::ResilientLocalFieldSet {
+                self_ptr,
+                struct_name,
+                field,
+                value,
+            } => {
+                let c_impl = format!("fermix_resilient_impl_{}", sanitize_c_ident(struct_name));
+                writeln!(
+                    self.out,
+                    "{pad}(({c_impl} *)({}))->{} = {};",
+                    emit_operand(self_ptr, inout_params),
+                    sanitize_c_ident(field),
+                    emit_operand(value, inout_params)
+                )
+                .unwrap();
+            }
+            Statement::ResilientExternFieldSet {
+                handle,
+                struct_name,
+                field,
+                value,
+            } => {
+                let setter = self.lookup_resilient_setter(struct_name, field)?;
+                writeln!(
+                    self.out,
+                    "{pad}{setter}({}, {});",
+                    emit_operand(handle, inout_params),
+                    emit_operand(value, inout_params)
+                )
+                .unwrap();
+            }
+            Statement::ResilientDestroy {
+                handle,
+                struct_name,
+            } => {
+                let vwt_fn = self.lookup_vwt_symbol(struct_name)?;
+                writeln!(
+                    self.out,
+                    "{pad}fermix_resilient_free({vwt_fn}(), {});",
+                    emit_operand(handle, inout_params)
+                )
+                .unwrap();
+            }
+            Statement::WhereTrap { condition, message } => {
+                writeln!(
+                    self.out,
+                    "{pad}if (!({})) {{ fermix_trap(\"{}\"); }}",
+                    emit_operand(condition, inout_params),
+                    escape_c_str(message)
+                )
+                .unwrap();
+            }
+            Statement::CallVoid { target, args } => {
+                let callee = self.resolve_call_target(target)?;
+                let args_c = self.emit_call_args(target, args, inout_params)?;
+                writeln!(self.out, "{pad}{callee}({args_c});").unwrap();
+            }
+            Statement::DynCallVoid {
+                receiver,
+                interface_name: _,
+                method,
+                args,
+            } => {
+                let recv_expr = emit_operand(receiver, inout_params);
+                let m_id = sanitize_c_ident(method);
+                let mut call_args = vec![format!("({recv_expr}).data")];
+                for a in args {
+                    call_args.push(emit_operand(a, inout_params));
+                }
+                writeln!(
+                    self.out,
+                    "{pad}({recv_expr}).vtable->{m_id}({});",
+                    call_args.join(", ")
+                )
+                .unwrap();
+            }
+            Statement::PrintLine { label, value, ty } => {
+                let expr = emit_operand(value, inout_params);
+                let label_esc = escape_c_str(label);
+                match ty {
+                    MirType::I64 => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%\" PRId64 \"\\n\", (int64_t)({expr}));"
+                    )
+                    .unwrap(),
+                    MirType::U64 => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%\" PRIu64 \"\\n\", (uint64_t)({expr}));"
+                    )
+                    .unwrap(),
+                    MirType::Usize => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%zu\\n\", (size_t)({expr}));"
+                    )
+                    .unwrap(),
+                    MirType::I32 | MirType::I16 | MirType::I8 => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%d\\n\", (int)({expr}));"
+                    )
+                    .unwrap(),
+                    MirType::U32 | MirType::U16 | MirType::U8 => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%u\\n\", (unsigned)({expr}));"
+                    )
+                    .unwrap(),
+                    MirType::Bool => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%s\\n\", ({expr}) ? \"true\" : \"false\");"
+                    )
+                    .unwrap(),
+                    MirType::F32 | MirType::F64 => writeln!(
+                        self.out,
+                        "{pad}printf(\"{label_esc}=%.6f\\n\", (double)({expr}));"
+                    )
+                    .unwrap(),
+                    _ => {
+                        return Err(C23Error::Codegen(format!(
+                            "unsupported PrintLine type: {ty:?}"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_terminator(
+        &mut self,
+        term: &Terminator,
+        func: &MirFunction,
+        ptr_vars: &HashSet<&str>,
+        heap_locals: &[&str],
+    ) -> Result<(), C23Error> {
+        match term {
+            Terminator::Goto(label) => {
+                writeln!(self.out, "    goto bb_{};", sanitize_c_ident(label)).unwrap();
+            }
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } => {
+                writeln!(
+                    self.out,
+                    "    if ({}) {{ goto bb_{}; }} else {{ goto bb_{}; }}",
+                    emit_operand(cond, ptr_vars),
+                    sanitize_c_ident(then_bb),
+                    sanitize_c_ident(else_bb)
+                )
+                .unwrap();
+            }
+            Terminator::Return(Some(op)) => {
+                let ret_expr = emit_operand(op, ptr_vars);
+                if heap_locals.is_empty() {
+                    if func.linkage == Linkage::EntryMain {
+                        writeln!(self.out, "    return (int)({ret_expr});").unwrap();
+                    } else {
+                        writeln!(self.out, "    return {ret_expr};").unwrap();
+                    }
+                } else {
+                    writeln!(self.out, "    {{").unwrap();
+                    if func.linkage == Linkage::EntryMain {
+                        writeln!(self.out, "        int _fermix_ret = (int)({ret_expr});").unwrap();
+                    } else {
+                        let ret_c = mir_type_to_c(&func.ret_ty)?;
+                        writeln!(self.out, "        {ret_c} _fermix_ret = {ret_expr};").unwrap();
+                    }
+                    for var in heap_locals.iter().rev() {
+                        writeln!(self.out, "        free({});", sanitize_c_ident(var)).unwrap();
+                    }
+                    writeln!(self.out, "        return _fermix_ret;").unwrap();
+                    writeln!(self.out, "    }}").unwrap();
+                }
+            }
+            Terminator::Return(None) => {
+                for var in heap_locals.iter().rev() {
+                    writeln!(self.out, "    free({});", sanitize_c_ident(var)).unwrap();
+                }
+                if func.linkage == Linkage::EntryMain {
+                    writeln!(self.out, "    return 0;").unwrap();
+                } else {
+                    writeln!(self.out, "    return;").unwrap();
+                }
+            }
+            Terminator::SwitchTag {
+                scrutinee,
+                cases,
+                default_bb,
+            } => {
+                let scrut_expr = emit_operand(scrutinee, ptr_vars);
+                writeln!(self.out, "    switch (({scrut_expr}).tag) {{").unwrap();
+                for (tag, target_bb) in cases {
+                    writeln!(
+                        self.out,
+                        "        case {tag}u: goto bb_{};",
+                        sanitize_c_ident(target_bb)
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    self.out,
+                    "        default: goto bb_{};",
+                    sanitize_c_ident(default_bb)
+                )
+                .unwrap();
+                writeln!(self.out, "    }}").unwrap();
+            }
+            Terminator::Trap(msg) => {
+                writeln!(self.out, "    fermix_trap(\"{}\");", escape_c_str(msg)).unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    fn lookup_vwt_symbol(&self, struct_name: &str) -> Result<String, C23Error> {
+        if let Some(vwt) = self.local_resilient_vwts.get(struct_name) {
+            return Ok(vwt.vwt_symbol.clone());
+        }
+        if let Some(ext) = self.extern_resilient_syms.get(struct_name) {
+            return Ok(ext.vwt_symbol.clone());
+        }
+        Err(C23Error::Codegen(format!(
+            "unknown resilient struct `{struct_name}`"
+        )))
+    }
+
+    fn lookup_resilient_getter(&self, struct_name: &str, field: &str) -> Result<String, C23Error> {
+        if let Some(ext) = self.extern_resilient_syms.get(struct_name)
+            && let Some((_, getter, _)) = ext.fields.get(field)
+        {
+            return Ok(getter.clone());
+        }
+        if let Some(vwt) = self.local_resilient_vwts.get(struct_name)
+            && let Some(pf) = vwt.public_fields.iter().find(|f| f.name == field)
+        {
+            return Ok(pf.getter_symbol.clone());
+        }
+        Err(C23Error::Codegen(format!(
+            "unknown resilient public field `{struct_name}.{field}`"
+        )))
+    }
+
+    fn lookup_resilient_setter(&self, struct_name: &str, field: &str) -> Result<String, C23Error> {
+        if let Some(ext) = self.extern_resilient_syms.get(struct_name)
+            && let Some((_, _, setter)) = ext.fields.get(field)
+        {
+            return Ok(setter.clone());
+        }
+        if let Some(vwt) = self.local_resilient_vwts.get(struct_name)
+            && let Some(pf) = vwt.public_fields.iter().find(|f| f.name == field)
+        {
+            return Ok(pf.setter_symbol.clone());
+        }
+        Err(C23Error::Codegen(format!(
+            "unknown resilient public field `{struct_name}.{field}`"
+        )))
+    }
+
+    fn resolve_call_target(&self, target: &CallTarget) -> Result<String, C23Error> {
+        match target {
+            CallTarget::Local(name) => self
+                .local_fn_symbols
+                .get(name)
+                .cloned()
+                .ok_or_else(|| C23Error::Codegen(format!("unknown local function `{name}`"))),
+            CallTarget::Extern { module, name } => self
+                .extern_fn_symbols
+                .get(&(module.clone(), name.clone()))
+                .cloned()
+                .ok_or_else(|| {
+                    C23Error::Codegen(format!("unknown extern function `{module}::{name}`"))
+                }),
+            CallTarget::ExternC(name) => {
+                if self.extern_c_fn_inout_params.contains_key(name) {
+                    Ok(sanitize_c_ident(name))
+                } else {
+                    Err(C23Error::Codegen(format!(
+                        "unknown extern \"C\" function `{name}`"
+                    )))
+                }
+            }
+        }
+    }
+}
+
+fn infer_operand_type(op: &Operand, var_types: &HashMap<String, MirType>) -> Option<MirType> {
+    match op {
+        Operand::Local(name) => var_types.get(name).cloned(),
+        Operand::Const(c) => Some(match c {
+            ConstValue::Bool(_) => MirType::Bool,
+            ConstValue::I8(_) => MirType::I8,
+            ConstValue::U8(_) => MirType::U8,
+            ConstValue::I16(_) => MirType::I16,
+            ConstValue::U16(_) => MirType::U16,
+            ConstValue::I32(_) => MirType::I32,
+            ConstValue::U32(_) => MirType::U32,
+            ConstValue::I64(_) => MirType::I64,
+            ConstValue::U64(_) => MirType::U64,
+            ConstValue::Usize(_) => MirType::Usize,
+            ConstValue::F32(_) => MirType::F32,
+            ConstValue::F64(_) => MirType::F64,
+        }),
+    }
+}
+
+/// Checks whether a `ForRange` loop body is free of opaque calls, traps, or I/O
+/// so emitting `FERMIX_LOOP_VECTORIZE` (`GCC ivdep` / `clang loop vectorize(enable)`) is safe.
+fn is_vectorizable_loop_body(body: &[Statement]) -> bool {
+    if body.is_empty() {
+        return false;
+    }
+    body.iter().all(|stmt| match stmt {
+        Statement::Assign { rvalue, .. } => !matches!(
+            rvalue,
+            Rvalue::Call { .. }
+                | Rvalue::DynCall { .. }
+                | Rvalue::ResilientAllocDefault { .. }
+                | Rvalue::ResilientClone { .. }
+                | Rvalue::ResilientExternFieldGet { .. }
+        ),
+        Statement::FrozenFieldSet { .. }
+        | Statement::FrozenFieldIndexSet { .. }
+        | Statement::ArraySet { .. } => true,
+        Statement::ForRange { body: inner, .. } => is_vectorizable_loop_body(inner),
+        Statement::CallVoid { .. }
+        | Statement::DynCallVoid { .. }
+        | Statement::PrintLine { .. }
+        | Statement::WhereTrap { .. }
+        | Statement::ResilientLocalFieldSet { .. }
+        | Statement::ResilientExternFieldSet { .. }
+        | Statement::ResilientDestroy { .. } => false,
+    })
+}
+
+fn compute_extern_resilient_symbols(
+    ext: &ExternResilientDecl,
+) -> Result<ExternResilientSymbols, C23Error> {
+    let module_segments: Vec<String> = ext
+        .module
+        .split("::")
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    let make_key = |sym_name: String, sig: String, kind: SymbolKind| SymbolKey {
+        module_path: module_segments.clone(),
+        name: sym_name,
+        abi_version: ext.abi_version,
+        pin_minor_version: false,
+        signature: sig,
+        kind,
+    };
+
+    let vwt_symbol = mangle_symbol(&make_key(
+        format!("{}_vwt", ext.name),
+        format!("()->ptr<vwt:{}>", ext.name),
+        SymbolKind::ValueWitnessTable,
+    ));
+
+    let mut fields = HashMap::new();
+    for (field_name, field_ty) in &ext.public_fields {
+        let abi_ty = field_ty.to_abi_type().ok_or_else(|| {
+            C23Error::Codegen(format!(
+                "unsupported extern resilient public field type `{field_ty:?}`"
+            ))
+        })?;
+        let ty_fp = abi_ty.fingerprint();
+        let getter = mangle_symbol(&make_key(
+            format!("{}_get_{field_name}", ext.name),
+            format!("(ptr<{}>)->{ty_fp}", ext.name),
+            SymbolKind::ResilientFieldGetter,
+        ));
+        let setter = mangle_symbol(&make_key(
+            format!("{}_set_{field_name}", ext.name),
+            format!("(ptr<{}>,{ty_fp})->unit", ext.name),
+            SymbolKind::ResilientFieldSetter,
+        ));
+        fields.insert(field_name.clone(), (field_ty.clone(), getter, setter));
+    }
+
+    Ok(ExternResilientSymbols { vwt_symbol, fields })
+}
+
+fn mangle_function_symbol_from_fps(
+    module: &str,
+    name: &str,
+    abi_version: AbiVersion,
+    param_fps: &[String],
+    ret_ty: &MirType,
+) -> String {
+    let module_segments: Vec<String> = module
+        .split("::")
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    let param_sig = param_fps.join(",");
+    let sig = format!("({param_sig})->{}", ret_ty.abi_fingerprint());
+    mangle_symbol(&SymbolKey {
+        module_path: module_segments,
+        name: name.to_string(),
+        abi_version,
+        pin_minor_version: false,
+        signature: sig,
+        kind: SymbolKind::Function,
+    })
+}
+
+fn sanitize_c_ident(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        format!("q_{out}")
+    } else {
+        out
+    }
+}
+
+fn escape_c_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn slice_c_name(elem: &MirType) -> String {
+    format!("fermix_slice_{}", sanitize_c_ident(&elem.abi_fingerprint()))
+}
+
+fn result_c_name(ok: &MirType, err: &MirType) -> String {
+    format!(
+        "fermix_result_{}__{}",
+        sanitize_c_ident(&ok.abi_fingerprint()),
+        sanitize_c_ident(&err.abi_fingerprint())
+    )
+}
+
+fn mir_type_to_c(ty: &MirType) -> Result<String, C23Error> {
+    Ok(match ty {
+        MirType::Unit => "void".to_string(),
+        MirType::Bool => "bool".to_string(),
+        MirType::I8 => "int8_t".to_string(),
+        MirType::U8 => "uint8_t".to_string(),
+        MirType::I16 => "int16_t".to_string(),
+        MirType::U16 => "uint16_t".to_string(),
+        MirType::I32 => "int32_t".to_string(),
+        MirType::U32 => "uint32_t".to_string(),
+        MirType::I64 => "int64_t".to_string(),
+        MirType::U64 => "uint64_t".to_string(),
+        MirType::Isize => "ptrdiff_t".to_string(),
+        MirType::Usize => "size_t".to_string(),
+        MirType::F32 => "float".to_string(),
+        MirType::F64 => "double".to_string(),
+        MirType::Ptr | MirType::ResilientHandle(_) => "void *".to_string(),
+        MirType::Slice(elem) => slice_c_name(elem),
+        MirType::Result { ok, err } => result_c_name(ok, err),
+        MirType::FrozenStruct(name) => format!("fermix_frozen_{}", sanitize_c_ident(name)),
+        MirType::Enum(name) => format!("fermix_enum_{}", sanitize_c_ident(name)),
+        MirType::DynInterface(name) => format!("fermix_dyn_{}", sanitize_c_ident(name)),
+        MirType::Array { .. } => {
+            return Err(C23Error::Codegen(
+                "array types must be declared via mir_var_decl".to_string(),
+            ));
+        }
+    })
+}
+
+fn mir_var_decl(ty: &MirType, name: &str) -> Result<String, C23Error> {
+    match ty {
+        MirType::Array { elem, len } => Ok(format!("{} {name}[{len}]", mir_type_to_c(elem)?)),
+        _ => Ok(format!("{} {name}", mir_type_to_c(ty)?)),
+    }
+}
+
+fn mir_inout_param_decl(ty: &MirType, name: &str) -> Result<String, C23Error> {
+    match ty {
+        MirType::Array { elem, len } => Ok(format!(
+            "{} (*restrict {name})[{len}]",
+            mir_type_to_c(elem)?
+        )),
+        _ => Ok(format!("{} *restrict {name}", mir_type_to_c(ty)?)),
+    }
+}
+
+fn mir_heap_ptr_decl(ty: &MirType, name: &str) -> Result<String, C23Error> {
+    match ty {
+        MirType::Array { elem, len } => Ok(format!("{} (*{name})[{len}]", mir_type_to_c(elem)?)),
+        _ => Ok(format!("{} *{name}", mir_type_to_c(ty)?)),
+    }
+}
+
+fn mir_heap_ptr_cast(ty: &MirType) -> Result<String, C23Error> {
+    match ty {
+        MirType::Array { elem, len } => Ok(format!("{} (*)[{len}]", mir_type_to_c(elem)?)),
+        _ => Ok(format!("{} *", mir_type_to_c(ty)?)),
+    }
+}
+
+fn mir_sizeof_type(ty: &MirType) -> Result<String, C23Error> {
+    match ty {
+        MirType::Array { elem, len } => Ok(format!("{}[{len}]", mir_type_to_c(elem)?)),
+        _ => mir_type_to_c(ty),
+    }
+}
+
+fn abi_type_to_c_type(ty: &AbiType) -> Result<String, C23Error> {
+    Ok(match ty {
+        AbiType::Primitive(p) => match p {
+            PrimitiveType::Unit => "uint8_t".to_string(),
+            PrimitiveType::Bool => "bool".to_string(),
+            PrimitiveType::I8 => "int8_t".to_string(),
+            PrimitiveType::U8 => "uint8_t".to_string(),
+            PrimitiveType::I16 => "int16_t".to_string(),
+            PrimitiveType::U16 => "uint16_t".to_string(),
+            PrimitiveType::I32 => "int32_t".to_string(),
+            PrimitiveType::U32 => "uint32_t".to_string(),
+            PrimitiveType::I64 => "int64_t".to_string(),
+            PrimitiveType::U64 => "uint64_t".to_string(),
+            PrimitiveType::Isize => "ptrdiff_t".to_string(),
+            PrimitiveType::Usize => "size_t".to_string(),
+            PrimitiveType::F32 => "float".to_string(),
+            PrimitiveType::F64 => "double".to_string(),
+        },
+        AbiType::Ptr => "void *".to_string(),
+        AbiType::FrozenStruct(layout) => {
+            format!("fermix_frozen_{}", sanitize_c_ident(&layout.name))
+        }
+        other => {
+            return Err(C23Error::Codegen(format!(
+                "unsupported AbiType in C23 field position: {other:?}"
+            )));
+        }
+    })
+}
+
+fn abi_type_to_c_decl(ty: &AbiType, field_name: &str) -> Result<String, C23Error> {
+    match ty {
+        AbiType::Array { elem, len } => {
+            Ok(format!("{} {field_name}[{len}]", abi_type_to_c_type(elem)?))
+        }
+        _ => Ok(format!("{} {field_name}", abi_type_to_c_type(ty)?)),
+    }
+}
+
+fn emit_operand(op: &Operand, inout_params: &HashSet<&str>) -> String {
+    match op {
+        Operand::Local(name) => {
+            let c_name = sanitize_c_ident(name);
+            if inout_params.contains(name.as_str()) {
+                format!("(*{c_name})")
+            } else {
+                c_name
+            }
+        }
+        Operand::Const(c) => emit_const(c),
+    }
+}
+
+fn emit_const(c: &ConstValue) -> String {
+    match c {
+        ConstValue::Bool(b) => {
+            if *b {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            }
+        }
+        ConstValue::I8(v) => format!("((int8_t){v})"),
+        ConstValue::U8(v) => format!("((uint8_t){v}u)"),
+        ConstValue::I16(v) => format!("((int16_t){v})"),
+        ConstValue::U16(v) => format!("((uint16_t){v}u)"),
+        ConstValue::I32(v) => format!("INT32_C({v})"),
+        ConstValue::U32(v) => format!("UINT32_C({v})"),
+        ConstValue::I64(v) => format!("INT64_C({v})"),
+        ConstValue::U64(v) => format!("UINT64_C({v})"),
+        ConstValue::Usize(v) => format!("((size_t){v}u)"),
+        ConstValue::F32(v) => format!("{v:.6}f"),
+        ConstValue::F64(v) => format!("{v:.6}"),
+    }
+}
+
+fn binop_to_c(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+    }
+}

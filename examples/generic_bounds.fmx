@@ -1,0 +1,28 @@
+module generic_bounds;
+
+interface Measurable {
+    fn measure(self: Self) -> i64;
+}
+
+frozen struct Segment {
+    pub len: i64,
+}
+
+impl Measurable for Segment {
+    fn measure(self: Segment) -> i64 {
+        return self.len;
+    }
+}
+
+fn double_measure[T](item: T) -> i64
+    where T: Measurable
+{
+    return item.measure() * 2;
+}
+
+fn main() -> i32 {
+    let s: Segment = Segment { len: 21 };
+    let total: i64 = double_measure::[Segment](s);
+    @print("double_measure", total);
+    return 0;
+}

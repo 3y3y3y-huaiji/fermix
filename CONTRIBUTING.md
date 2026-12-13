@@ -1,0 +1,29 @@
+简体中文 | [English](CONTRIBUTING.en.md)
+
+# 为 Fermix 编程语言贡献
+
+欢迎参与 Fermix 编译器与语言规范建设。本项目采用 **核心维护者（BDFL）+ 确定性机械门禁 + AI Agent 规范协作** 的独立项目治理模式（详见 [AGENTS.md](AGENTS.md) 与 [docs/DECISIONS.md](docs/DECISIONS.md)）。
+
+## 基本原则
+
+- **机械门禁优于口头承诺**：所有语法、类型检查、ABI、跨平台工具链与治理规则必须由自动化测试和 `scripts/verify-governance.py` 强制校验。
+- **SPEC 单一事实来源**：任何语言语法、诊断码或 ABI 语义变更，必须在同一 PR 中同步更新 [SPEC.md](SPEC.md) 与单元测试。
+- **先 ADR 后大改**：涉及语言语义、编译管线或后端架构的重大调整，须先在 [docs/DECISIONS.md](docs/DECISIONS.md)（及 `.en.md`）记录三句式 ADR。
+- **工具链中性与零外部依赖**：`crates/*` 维持零外部 Rust crate 依赖，严禁硬编码宿主机编译器绝对路径。
+
+## 标准提交流程
+
+1. 从最新 `main` 拉取特性分支（如 `feat/*`、`fix/*`、`agent/*`），禁止直推 `main`。
+2. 保持改动范围聚焦、可审阅，不顺手混入无关重构。
+3. 提交前在本地运行完整门禁：
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   RUSTFLAGS="-D warnings" cargo test --workspace
+   python scripts/verify-governance.py
+   ```
+4. 使用英文 Conventional Commits 填写 PR 标题（如 `feat(check): enforce definition-site generic bounds`），按 `.github/PULL_REQUEST_TEMPLATE.md` 如实勾选实跑验证项。
+
+## 联系方式
+
+如有问题请在 [3y3y3y-huaiji/fermix](https://github.com/3y3y3y-huaiji/fermix) 提交 Issue / Discussion，或邮件联系 <sumingkai1@outlook.com>。

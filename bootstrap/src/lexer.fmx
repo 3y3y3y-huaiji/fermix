@@ -1,0 +1,223 @@
+module lexer;
+
+frozen struct SourceBuf {
+    pub data: [i64; 128],
+    pub len: i64,
+}
+
+frozen struct TokenStream {
+    pub kinds: [i64; 64],
+    pub values: [i64; 64],
+    pub count: i64,
+    pub errors: i64,
+}
+
+fn tk_eof() -> i64 {
+    return 0;
+}
+
+fn tk_int() -> i64 {
+    return 1;
+}
+
+fn tk_ident() -> i64 {
+    return 2;
+}
+
+fn tk_kw_let() -> i64 {
+    return 3;
+}
+
+fn tk_kw_fn() -> i64 {
+    return 4;
+}
+
+fn tk_kw_return() -> i64 {
+    return 5;
+}
+
+fn tk_plus() -> i64 {
+    return 6;
+}
+
+fn tk_minus() -> i64 {
+    return 7;
+}
+
+fn tk_star() -> i64 {
+    return 8;
+}
+
+fn tk_slash() -> i64 {
+    return 9;
+}
+
+fn tk_eq() -> i64 {
+    return 10;
+}
+
+fn tk_lparen() -> i64 {
+    return 11;
+}
+
+fn tk_rparen() -> i64 {
+    return 12;
+}
+
+fn tk_lbrace() -> i64 {
+    return 13;
+}
+
+fn tk_rbrace() -> i64 {
+    return 14;
+}
+
+fn tk_semi() -> i64 {
+    return 15;
+}
+
+fn tk_unknown() -> i64 {
+    return 99;
+}
+
+fn src_push(inout buf: SourceBuf, ch: i64) {
+    if buf.len < 128 {
+        let idx: i64 = buf.len;
+        buf.data[idx] = ch;
+        buf.len = idx + 1;
+    }
+}
+
+fn is_space(ch: i64) -> bool {
+    return ch == 32 || ch == 9 || ch == 10 || ch == 13;
+}
+
+fn is_digit(ch: i64) -> bool {
+    return ch >= 48 && ch <= 57;
+}
+
+fn is_alpha(ch: i64) -> bool {
+    let is_lower: bool = ch >= 97 && ch <= 122;
+    let is_upper: bool = ch >= 65 && ch <= 90;
+    return is_lower || is_upper || ch == 95;
+}
+
+fn is_alnum(ch: i64) -> bool {
+    return is_alpha(ch) || is_digit(ch);
+}
+
+fn emit_token(inout out: TokenStream, kind: i64, val: i64) {
+    if out.count < 63 {
+        let idx: i64 = out.count;
+        out.kinds[idx] = kind;
+        out.values[idx] = val;
+        out.count = idx + 1;
+    } else {
+        out.errors = out.errors + 1;
+    }
+}
+
+fn lex_source_impl(inout src: SourceBuf, inout out: TokenStream) {
+    out.count = 0;
+    out.errors = 0;
+    var i: i64 = 0;
+    let n: i64 = src.len;
+
+    while i < n {
+        let ch: i64 = src.data[i];
+        if is_space(ch) {
+            i = i + 1;
+        } else if is_digit(ch) {
+            var val: i64 = 0;
+            var scanning_num: i64 = 1;
+            while i < n && scanning_num == 1 {
+                let d: i64 = src.data[i];
+                if is_digit(d) {
+                    val = val * 10 + (d - 48);
+                    i = i + 1;
+                } else {
+                    scanning_num = 0;
+                }
+            }
+            emit_token(inout out, tk_int(), val);
+        } else if is_alpha(ch) {
+            let start: i64 = i;
+            var hash: i64 = 0;
+            var scanning_id: i64 = 1;
+            while i < n && scanning_id == 1 {
+                let c: i64 = src.data[i];
+                if is_alnum(c) {
+                    hash = hash * 31 + c;
+                    i = i + 1;
+                } else {
+                    scanning_id = 0;
+                }
+            }
+            let id_len: i64 = i - start;
+            let c0: i64 = src.data[start];
+            if id_len == 3 && c0 == 108 && src.data[start + 1] == 101 && src.data[start + 2] == 116 {
+                emit_token(inout out, tk_kw_let(), 0);
+            } else if id_len == 2 && c0 == 102 && src.data[start + 1] == 110 {
+                emit_token(inout out, tk_kw_fn(), 0);
+            } else if id_len == 6 && c0 == 114 && src.data[start + 1] == 101 && src.data[start + 2] == 116 && src.data[start + 3] == 117 && src.data[start + 4] == 114 && src.data[start + 5] == 110 {
+                emit_token(inout out, tk_kw_return(), 0);
+            } else {
+                var slot: i64 = 0;
+                if id_len == 1 && c0 >= 97 && c0 <= 122 {
+                    slot = c0 - 97;
+                } else {
+                    var rem: i64 = hash % 6;
+                    if rem < 0 {
+                        rem = -rem;
+                    }
+                    slot = 26 + rem;
+                }
+                emit_token(inout out, tk_ident(), slot);
+            }
+        } else if ch == 43 {
+            emit_token(inout out, tk_plus(), 0);
+            i = i + 1;
+        } else if ch == 45 {
+            emit_token(inout out, tk_minus(), 0);
+            i = i + 1;
+        } else if ch == 42 {
+            emit_token(inout out, tk_star(), 0);
+            i = i + 1;
+        } else if ch == 47 {
+            emit_token(inout out, tk_slash(), 0);
+            i = i + 1;
+        } else if ch == 61 {
+            emit_token(inout out, tk_eq(), 0);
+            i = i + 1;
+        } else if ch == 40 {
+            emit_token(inout out, tk_lparen(), 0);
+            i = i + 1;
+        } else if ch == 41 {
+            emit_token(inout out, tk_rparen(), 0);
+            i = i + 1;
+        } else if ch == 123 {
+            emit_token(inout out, tk_lbrace(), 0);
+            i = i + 1;
+        } else if ch == 125 {
+            emit_token(inout out, tk_rbrace(), 0);
+            i = i + 1;
+        } else if ch == 59 {
+            emit_token(inout out, tk_semi(), 0);
+            i = i + 1;
+        } else {
+            emit_token(inout out, tk_unknown(), ch);
+            out.errors = out.errors + 1;
+            i = i + 1;
+        }
+    }
+
+    let end_idx: i64 = out.count;
+    out.kinds[end_idx] = tk_eof();
+    out.values[end_idx] = 0;
+}
+
+fn lex_source(inout src: SourceBuf, inout out: TokenStream) -> i64 {
+    lex_source_impl(inout src, inout out);
+    let total_tokens: i64 = out.count;
+    return total_tokens;
+}

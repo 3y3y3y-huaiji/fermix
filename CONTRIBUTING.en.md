@@ -1,0 +1,29 @@
+[简体中文](CONTRIBUTING.md) | English
+
+# Contributing to the Fermix Programming Language
+
+Thanks for helping build Fermix. This repository follows an independent single-maintainer (BDFL) governance model backed by deterministic mechanical gates and disciplined AI-agent workflows (see [AGENTS.md](AGENTS.md) and [docs/DECISIONS.en.md](docs/DECISIONS.en.md)).
+
+## Ground Rules
+
+- **Mechanical gates over prose**: Grammar, ownership/type checks, ABI layouts, cross-platform toolchain discovery, and repo hygiene are enforced by automated tests and `scripts/verify-governance.py`.
+- **SPEC as SSOT**: Any change to language syntax, diagnostic codes, or ABI guarantees must update [SPEC.md](SPEC.md) and unit tests in the same pull request.
+- **ADR before architectural shifts**: Major semantic, pipeline, or backend decisions must be recorded in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DECISIONS.en.md](docs/DECISIONS.en.md) first.
+- **Toolchain-neutral & zero external dependencies**: Keep `crates/*` free of external Cargo dependencies and never hardcode host compiler paths.
+
+## Typical Workflow
+
+1. Branch off the latest `main` (`feat/*`, `fix/*`, `agent/*`); never push directly to `main`.
+2. Keep changes focused and reviewable; avoid unrelated refactors.
+3. Run the local verification gates before opening a PR:
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   RUSTFLAGS="-D warnings" cargo test --workspace
+   python scripts/verify-governance.py
+   ```
+4. Use an English Conventional Commits PR title (e.g. `feat(check): enforce definition-site generic bounds`) and check only the verification items you actually ran in `.github/PULL_REQUEST_TEMPLATE.md`.
+
+## Contact
+
+Open an Issue or Discussion on [3y3y3y-huaiji/fermix](https://github.com/3y3y3y-huaiji/fermix), or email <sumingkai1@outlook.com>.

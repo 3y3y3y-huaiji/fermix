@@ -1,0 +1,14 @@
+/target/
+**/*.rs.bk
+*.o
+*.so
+*.a
+*.s
+*.out
+*.exe
+*.dll
+*.lib
+*.pdb
+__pycache__/
+.venv/
+.DS_Store

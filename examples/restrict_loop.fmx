@@ -1,0 +1,37 @@
+module restrict_loop;
+
+frozen struct Pair {
+    pub a: i64,
+    pub b: i64,
+}
+
+fn swap(inout x: i64, inout y: i64) {
+    let t: i64 = x;
+    x = y;
+    y = t;
+}
+
+fn bump_pair(inout p: Pair, delta: i64) {
+    p.a = p.a + delta;
+    p.b = p.b + delta * 2;
+}
+
+fn main() -> i32 {
+    var u: i64 = 11;
+    var v: i64 = 99;
+    swap(inout u, inout v);
+    @print("u_after_swap", u);
+    @print("v_after_swap", v);
+
+    var p: Pair = Pair { a: 3, b: 5 };
+    bump_pair(inout p, 10);
+    @print("pair_a", p.a);
+    @print("pair_b", p.b);
+
+    var total: i64 = 0;
+    for i in 0..1000 {
+        total += i * 3 + 1;
+    }
+    @print("for_total", total);
+    return 0;
+}

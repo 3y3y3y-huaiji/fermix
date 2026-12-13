@@ -1,0 +1,373 @@
+module compiler;
+
+import lexer;
+
+frozen struct BytecodeBuf {
+    pub ops: [i64; 128],
+    pub args: [i64; 128],
+    pub count: i64,
+    pub errors: i64,
+}
+
+frozen struct ParserState {
+    pub pos: i64,
+    pub errors: i64,
+    pub last_slot: i64,
+    pub has_value: i64,
+    pub halted: i64,
+}
+
+frozen struct VmState {
+    pub stack: [i64; 64],
+    pub vars: [i64; 32],
+    pub sp: i64,
+    pub ip: i64,
+    pub halted: i64,
+    pub errors: i64,
+}
+
+fn op_halt() -> i64 {
+    return 0;
+}
+
+fn op_push() -> i64 {
+    return 1;
+}
+
+fn op_add() -> i64 {
+    return 2;
+}
+
+fn op_sub() -> i64 {
+    return 3;
+}
+
+fn op_mul() -> i64 {
+    return 4;
+}
+
+fn op_div() -> i64 {
+    return 5;
+}
+
+fn op_load() -> i64 {
+    return 6;
+}
+
+fn op_store() -> i64 {
+    return 7;
+}
+
+fn op_neg() -> i64 {
+    return 8;
+}
+
+fn emit_op(inout bc: BytecodeBuf, op: i64, arg: i64) {
+    if bc.count < 128 {
+        let idx: i64 = bc.count;
+        bc.ops[idx] = op;
+        bc.args[idx] = arg;
+        bc.count = idx + 1;
+    } else {
+        bc.errors = bc.errors + 1;
+    }
+}
+
+fn peek_kind(inout ts: TokenStream, inout ps: ParserState) -> i64 {
+    let p: i64 = ps.pos;
+    if p < ts.count {
+        return ts.kinds[p];
+    }
+    return tk_eof();
+}
+
+fn peek_val(inout ts: TokenStream, inout ps: ParserState) -> i64 {
+    let p: i64 = ps.pos;
+    if p < ts.count {
+        return ts.values[p];
+    }
+    return 0;
+}
+
+fn parse_primary(inout ts: TokenStream, inout ps: ParserState, inout bc: BytecodeBuf) {
+    let k: i64 = peek_kind(inout ts, inout ps);
+    if k == tk_int() {
+        let v: i64 = peek_val(inout ts, inout ps);
+        ps.pos = ps.pos + 1;
+        emit_op(inout bc, op_push(), v);
+    } else if k == tk_ident() {
+        let slot: i64 = peek_val(inout ts, inout ps);
+        ps.pos = ps.pos + 1;
+        emit_op(inout bc, op_load(), slot);
+    } else if k == tk_lparen() {
+        ps.pos = ps.pos + 1;
+        parse_expr(inout ts, inout ps, inout bc);
+        if peek_kind(inout ts, inout ps) == tk_rparen() {
+            ps.pos = ps.pos + 1;
+        } else {
+            ps.errors = ps.errors + 1;
+        }
+    } else {
+        ps.errors = ps.errors + 1;
+        if ps.pos < ts.count {
+            ps.pos = ps.pos + 1;
+        }
+    }
+}
+
+fn parse_unary(inout ts: TokenStream, inout ps: ParserState, inout bc: BytecodeBuf) {
+    let k: i64 = peek_kind(inout ts, inout ps);
+    if k == tk_minus() {
+        ps.pos = ps.pos + 1;
+        parse_unary(inout ts, inout ps, inout bc);
+        emit_op(inout bc, op_neg(), 0);
+    } else {
+        parse_primary(inout ts, inout ps, inout bc);
+    }
+}
+
+fn parse_mul_div(inout ts: TokenStream, inout ps: ParserState, inout bc: BytecodeBuf) {
+    parse_unary(inout ts, inout ps, inout bc);
+    var looping: i64 = 1;
+    while looping == 1 {
+        let k: i64 = peek_kind(inout ts, inout ps);
+        if k == tk_star() {
+            ps.pos = ps.pos + 1;
+            parse_unary(inout ts, inout ps, inout bc);
+            emit_op(inout bc, op_mul(), 0);
+        } else if k == tk_slash() {
+            ps.pos = ps.pos + 1;
+            parse_unary(inout ts, inout ps, inout bc);
+            emit_op(inout bc, op_div(), 0);
+        } else {
+            looping = 0;
+        }
+    }
+}
+
+fn parse_expr(inout ts: TokenStream, inout ps: ParserState, inout bc: BytecodeBuf) {
+    parse_mul_div(inout ts, inout ps, inout bc);
+    var looping: i64 = 1;
+    while looping == 1 {
+        let k: i64 = peek_kind(inout ts, inout ps);
+        if k == tk_plus() {
+            ps.pos = ps.pos + 1;
+            parse_mul_div(inout ts, inout ps, inout bc);
+            emit_op(inout bc, op_add(), 0);
+        } else if k == tk_minus() {
+            ps.pos = ps.pos + 1;
+            parse_mul_div(inout ts, inout ps, inout bc);
+            emit_op(inout bc, op_sub(), 0);
+        } else {
+            looping = 0;
+        }
+    }
+}
+
+fn parse_stmt(inout ts: TokenStream, inout ps: ParserState, inout bc: BytecodeBuf) {
+    let k: i64 = peek_kind(inout ts, inout ps);
+    if k == tk_kw_let() {
+        ps.pos = ps.pos + 1;
+        if peek_kind(inout ts, inout ps) == tk_ident() {
+            let slot: i64 = peek_val(inout ts, inout ps);
+            ps.pos = ps.pos + 1;
+            if peek_kind(inout ts, inout ps) == tk_eq() {
+                ps.pos = ps.pos + 1;
+                parse_expr(inout ts, inout ps, inout bc);
+                emit_op(inout bc, op_store(), slot);
+                ps.last_slot = slot;
+                ps.has_value = 0;
+            } else {
+                ps.errors = ps.errors + 1;
+            }
+        } else {
+            ps.errors = ps.errors + 1;
+        }
+        if peek_kind(inout ts, inout ps) == tk_semi() {
+            ps.pos = ps.pos + 1;
+        }
+    } else if k == tk_kw_return() {
+        ps.pos = ps.pos + 1;
+        parse_expr(inout ts, inout ps, inout bc);
+        emit_op(inout bc, op_halt(), 0);
+        ps.has_value = 1;
+        ps.halted = 1;
+        if peek_kind(inout ts, inout ps) == tk_semi() {
+            ps.pos = ps.pos + 1;
+        }
+    } else {
+        parse_expr(inout ts, inout ps, inout bc);
+        ps.has_value = 1;
+        if peek_kind(inout ts, inout ps) == tk_semi() {
+            ps.pos = ps.pos + 1;
+        }
+    }
+}
+
+fn compile_tokens_impl(inout ts: TokenStream, inout bc: BytecodeBuf) {
+    bc.count = 0;
+    bc.errors = 0;
+
+    var ps: ParserState = @zeroed();
+    ps.pos = 0;
+    ps.errors = 0;
+    ps.last_slot = -1;
+    ps.has_value = 0;
+    ps.halted = 0;
+
+    var in_fn: i64 = 0;
+    if peek_kind(inout ts, inout ps) == tk_kw_fn() {
+        in_fn = 1;
+        ps.pos = ps.pos + 1;
+        if peek_kind(inout ts, inout ps) == tk_ident() {
+            ps.pos = ps.pos + 1;
+        } else {
+            ps.errors = ps.errors + 1;
+        }
+        if peek_kind(inout ts, inout ps) == tk_lparen() {
+            ps.pos = ps.pos + 1;
+        } else {
+            ps.errors = ps.errors + 1;
+        }
+        if peek_kind(inout ts, inout ps) == tk_rparen() {
+            ps.pos = ps.pos + 1;
+        } else {
+            ps.errors = ps.errors + 1;
+        }
+        if peek_kind(inout ts, inout ps) == tk_lbrace() {
+            ps.pos = ps.pos + 1;
+        } else {
+            ps.errors = ps.errors + 1;
+        }
+    }
+
+    var running: i64 = 1;
+    while running == 1 {
+        let k: i64 = peek_kind(inout ts, inout ps);
+        if k == tk_eof() || k == tk_rbrace() || ps.halted == 1 || ps.errors > 0 {
+            running = 0;
+        } else {
+            parse_stmt(inout ts, inout ps, inout bc);
+        }
+    }
+
+    if in_fn == 1 && peek_kind(inout ts, inout ps) == tk_rbrace() {
+        ps.pos = ps.pos + 1;
+    }
+
+    if ps.halted == 0 {
+        if ps.has_value == 0 && ps.last_slot >= 0 {
+            emit_op(inout bc, op_load(), ps.last_slot);
+        }
+        emit_op(inout bc, op_halt(), 0);
+    }
+
+    bc.errors = bc.errors + ps.errors;
+}
+
+fn compile_tokens(inout ts: TokenStream, inout bc: BytecodeBuf) -> i64 {
+    compile_tokens_impl(inout ts, inout bc);
+    let total_ops: i64 = bc.count;
+    return total_ops;
+}
+
+fn vm_exec_impl(inout bc: BytecodeBuf, inout vm: VmState) {
+    vm.sp = 0;
+    vm.ip = 0;
+    vm.halted = 0;
+    vm.errors = 0;
+
+    while vm.halted == 0 && vm.ip < bc.count && vm.errors == 0 {
+        let ip: i64 = vm.ip;
+        let op: i64 = bc.ops[ip];
+        let arg: i64 = bc.args[ip];
+        vm.ip = ip + 1;
+
+        if op == op_halt() {
+            vm.halted = 1;
+        } else if op == op_push() {
+            if vm.sp < 64 {
+                let sp: i64 = vm.sp;
+                vm.stack[sp] = arg;
+                vm.sp = sp + 1;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_add() {
+            if vm.sp >= 2 {
+                let rhs: i64 = vm.stack[vm.sp - 1];
+                let lhs: i64 = vm.stack[vm.sp - 2];
+                vm.stack[vm.sp - 2] = lhs + rhs;
+                vm.sp = vm.sp - 1;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_sub() {
+            if vm.sp >= 2 {
+                let rhs: i64 = vm.stack[vm.sp - 1];
+                let lhs: i64 = vm.stack[vm.sp - 2];
+                vm.stack[vm.sp - 2] = lhs - rhs;
+                vm.sp = vm.sp - 1;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_mul() {
+            if vm.sp >= 2 {
+                let rhs: i64 = vm.stack[vm.sp - 1];
+                let lhs: i64 = vm.stack[vm.sp - 2];
+                vm.stack[vm.sp - 2] = lhs * rhs;
+                vm.sp = vm.sp - 1;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_div() {
+            if vm.sp >= 2 {
+                let rhs: i64 = vm.stack[vm.sp - 1];
+                let lhs: i64 = vm.stack[vm.sp - 2];
+                if rhs == 0 {
+                    vm.errors = vm.errors + 1;
+                } else {
+                    vm.stack[vm.sp - 2] = lhs / rhs;
+                    vm.sp = vm.sp - 1;
+                }
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_load() {
+            if arg >= 0 && arg < 32 && vm.sp < 64 {
+                let sp: i64 = vm.sp;
+                vm.stack[sp] = vm.vars[arg];
+                vm.sp = sp + 1;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_store() {
+            if arg >= 0 && arg < 32 && vm.sp >= 1 {
+                let val: i64 = vm.stack[vm.sp - 1];
+                vm.sp = vm.sp - 1;
+                vm.vars[arg] = val;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else if op == op_neg() {
+            if vm.sp >= 1 {
+                let top: i64 = vm.stack[vm.sp - 1];
+                vm.stack[vm.sp - 1] = -top;
+            } else {
+                vm.errors = vm.errors + 1;
+            }
+        } else {
+            vm.errors = vm.errors + 1;
+        }
+    }
+}
+
+fn vm_exec(inout bc: BytecodeBuf) -> i64 {
+    var vm: VmState = @zeroed();
+    vm_exec_impl(inout bc, inout vm);
+    if vm.sp >= 1 && vm.errors == 0 {
+        let ans: i64 = vm.stack[vm.sp - 1];
+        return ans;
+    }
+    return 0;
+}

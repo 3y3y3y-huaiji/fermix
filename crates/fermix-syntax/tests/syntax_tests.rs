@@ -1,0 +1,687 @@
+use fermix_syntax::ast::*;
+use fermix_syntax::{LineCol, SourceFile, TokenKind, lex, parse, parse_named};
+
+#[test]
+fn lexer_spans_and_line_columns_with_utf8() {
+    let src = "let s = \"你好\";\n// comment\nlet x = 0xFF_u32 + 3.14f64;\nlet r = 0..10;";
+    let sf = SourceFile::new("utf8.fmx", src);
+    let lexed = lex(src);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "unexpected lex errors: {:?}",
+        lexed.diagnostics
+    );
+
+    // Check `0xFF_u32` token span & line/col
+    let hex_tok = lexed
+        .tokens
+        .iter()
+        .find(|t| matches!(&t.kind, TokenKind::IntLit(v) if v == "0xFF_u32"))
+        .expect("hex token");
+    assert_eq!(sf.slice(hex_tok.span), "0xFF_u32");
+    assert_eq!(
+        sf.line_col(hex_tok.span.start),
+        LineCol { line: 3, column: 9 }
+    );
+
+    // Check `0..10` is lexed as IntLit("0"), DotDot, IntLit("10"), not FloatLit
+    let kinds: Vec<&TokenKind> = lexed.tokens.iter().map(|t| &t.kind).collect();
+    let dotdot_pos = kinds
+        .iter()
+        .position(|k| matches!(k, TokenKind::DotDot))
+        .expect("DotDot token");
+    assert_eq!(kinds[dotdot_pos - 1], &TokenKind::IntLit("0".to_owned()));
+    assert_eq!(kinds[dotdot_pos + 1], &TokenKind::IntLit("10".to_owned()));
+}
+
+#[test]
+fn lexer_nested_comments_and_errors() {
+    let src = "/* outer /* inner */ still outer */ let a = 1; /* unclosed";
+    let lexed = lex(src);
+    assert_eq!(lexed.diagnostics.len(), 1);
+    assert_eq!(lexed.diagnostics[0].code, "E0001");
+    assert!(matches!(lexed.tokens[0].kind, TokenKind::KwLet));
+}
+
+#[test]
+fn parse_memory_fermix_style() {
+    let src = r#"
+module std.memory;
+
+import std.core.{Slice, Option};
+
+pub enum AllocError {
+    OutOfMemory,
+    InvalidAlignment,
+}
+
+pub interface Allocator {
+    fn alloc(inout self: Self, size: usize, align: usize) -> *mut u8 ! AllocError
+        where requires align > 0, requires (align & (align - 1)) == 0;
+    fn dealloc(inout self: Self, ptr: *mut u8, size: usize) -> unit;
+}
+
+@align(64)
+pub frozen struct Arena {
+    pub base: *mut u8,
+    pub cap: usize,
+    pub offset: usize,
+}
+
+impl Allocator for Arena {
+    fn alloc(inout self: Arena, size: usize, align: usize) -> *mut u8 ! AllocError
+        where requires align > 0
+    {
+        let mask = align - 1;
+        let aligned = (self.offset + mask) & ~mask;
+        if aligned + size > self.cap {
+            fail AllocError::OutOfMemory;
+        }
+        self.offset = aligned + size;
+        unsafe {
+            return self.base;
+        }
+    }
+
+    fn dealloc(inout self: Arena, ptr: *mut u8, size: usize) -> unit {
+        let _ = (ptr, size);
+    }
+}
+
+pub fn transfer_buffer(sink buf: Slice[u8], inout dst: Arena) -> usize ! AllocError
+    using(inout alloc: Arena)
+    where requires buf.len > 0, ensures result >= 0
+{
+    defer {
+        dst.offset = 0;
+    }
+    let raw = alloc.alloc(buf.len, 16)?;
+    let _ = raw;
+    return buf.len;
+}
+"#;
+
+    let res = parse_named("memory.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    let m = res.module.module_decl.as_ref().expect("module decl");
+    assert!(!m.is_export);
+    assert_eq!(m.path.len(), 2);
+    assert_eq!(res.module.imports.len(), 1);
+    assert_eq!(res.module.items.len(), 5);
+
+    // Verify frozen struct layout modifier
+    match &res.module.items[2].kind {
+        ItemKind::Struct(s) => {
+            assert_eq!(s.layout, LayoutModifier::Frozen);
+            assert_eq!(s.name.name, "Arena");
+            assert_eq!(s.fields.len(), 3);
+        }
+        other => panic!("expected Struct, got {other:?}"),
+    }
+
+    // Verify transfer_buffer modes, error type, using, where
+    match &res.module.items[4].kind {
+        ItemKind::Fn(f) => {
+            assert_eq!(f.params[0].mode, ParamMode::Sink);
+            assert_eq!(f.params[1].mode, ParamMode::Inout);
+            assert!(f.error_type.is_some());
+            assert_eq!(f.using_clause.len(), 1);
+            assert_eq!(f.using_clause[0].mode, ParamMode::Inout);
+            assert_eq!(f.where_clause.len(), 2);
+        }
+        other => panic!("expected Fn, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_io_ring_fermix_style() {
+    let src = r#"
+module sys.io_ring;
+
+import std.memory.{Allocator, Arena};
+
+pub frozen enum IoError {
+    WouldBlock = 11,
+    Interrupted = 4,
+    Closed,
+}
+
+@repr(C)
+@align(64)
+pub frozen struct SubmissionEntry {
+    pub opcode: u8,
+    pub flags: u8,
+    pub fd: i32,
+    pub addr: u64,
+    pub len: u32,
+    pub user_data: u64,
+}
+
+pub resilient struct IoRing {
+    sq_head: u32,
+    sq_tail: u32,
+    capacity: u32,
+}
+
+pub fn submit_read(
+    fd: i32,
+    inout buf: [u8],
+) -> u64 ! IoError
+    using(inout ring: IoRing, alloc: Allocator)
+    where requires fd >= 0
+{
+    let sqe = SubmissionEntry {
+        opcode: 1u8,
+        flags: 0u8,
+        fd: fd,
+        addr: 0u64,
+        len: buf.len as u32,
+        user_data: 42u64,
+    };
+    let res = ring.enqueue(sink sqe) catch |err| {
+        match err {
+            IoError::WouldBlock => return 0u64,
+            IoError::Interrupted | IoError::Closed => fail err,
+        }
+    };
+    return res;
+}
+
+pub fn run_loop(inout ring: IoRing, arena: Arena, fd: i32, inout buf: [u8]) -> u64 ! IoError {
+    with(inout ring = ring, alloc = arena) {
+        let n = submit_read(fd, inout buf)?;
+        return n;
+    }
+}
+"#;
+
+    let res = parse_named("io_ring.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 5);
+
+    match &res.module.items[2].kind {
+        ItemKind::Struct(s) => {
+            assert_eq!(s.layout, LayoutModifier::Resilient);
+            assert_eq!(s.name.name, "IoRing");
+        }
+        other => panic!("expected resilient struct, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_comptime_dod_fermix_style() {
+    let src = r#"
+module game.comptime_dod;
+
+pub frozen struct Particle {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+}
+
+pub comptime const MAX_PARTICLES: usize = 1024;
+
+pub comptime fn soa_stride(comptime T: Type, comptime count: usize) -> usize {
+    var total: usize = 0;
+    comptime for field in @fields(T) {
+        comptime if field.size > 0 {
+            total += field.size * count;
+        }
+    }
+    return total;
+}
+
+pub comptime type ParticlePool = SoA[Particle, 1024];
+
+comptime {
+    let bytes = soa_stride(Particle, MAX_PARTICLES);
+    let _ = @size_of::[Particle]();
+    let _ = bytes;
+}
+
+pub fn step_particles(inout pool: ParticlePool, dt: f32) -> unit {
+    for i in 0..MAX_PARTICLES {
+        pool.x[i] += pool.vx[i] * dt;
+        pool.y[i] += pool.vy[i] * dt;
+    }
+}
+"#;
+
+    let res = parse_named("comptime_dod.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 6);
+
+    match &res.module.items[2].kind {
+        ItemKind::Fn(f) => {
+            assert!(f.is_comptime);
+            assert_eq!(f.params[0].mode, ParamMode::Comptime);
+            assert_eq!(f.params[1].mode, ParamMode::Comptime);
+        }
+        other => panic!("expected comptime fn, got {other:?}"),
+    }
+    assert!(matches!(
+        res.module.items[4].kind,
+        ItemKind::ComptimeBlock(_)
+    ));
+}
+
+#[test]
+fn parse_abi_boundary_fermix_style() {
+    let src = r#"
+export module fermix.net.v1 abi("1.0");
+
+import std.io.{IoError};
+
+@repr(C)
+pub frozen struct PacketHeader {
+    pub version: u16,
+    pub flags: u16,
+    pub payload_len: u32,
+}
+
+pub resilient struct ConnectionConfig {
+    pub timeout_ms: u32,
+    pub keepalive: bool,
+}
+
+pub interface Transport {
+    type Handle;
+    fn send(inout self: Self, header: PacketHeader, payload: [u8]) -> usize ! IoError;
+}
+
+export abi("1.0") fn init_connection(cfg: ConnectionConfig) -> u64 ! IoError
+    where requires cfg.timeout_ms > 0
+{
+    let hdr = PacketHeader {
+        version: 1u16,
+        flags: 0u16,
+        payload_len: 0u32,
+    };
+    return hdr.version as u64;
+}
+"#;
+
+    let res = parse_named("abi_boundary.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    let m = res.module.module_decl.as_ref().expect("export module decl");
+    assert!(m.is_export);
+    assert_eq!(m.abi.as_ref().expect("abi").value, "1.0");
+    assert_eq!(res.module.items.len(), 4);
+
+    match &res.module.items[3].vis {
+        Visibility::Export { abi, .. } => {
+            assert_eq!(abi.as_ref().expect("fn abi").value, "1.0");
+        }
+        other => panic!("expected Export visibility, got {other:?}"),
+    }
+}
+
+#[test]
+fn parser_error_recovery_and_diagnostics() {
+    let src = r#"
+fn broken(x: i32) -> i32 {
+    let a = 1 + 2
+    let b = a * 3;
+    return b;
+}
+
+fn intact(inout v: i32) -> unit {
+    v += 1;
+}
+"#;
+
+    let res = parse_named("broken.fmx", src);
+    assert!(res.has_errors(), "expected missing semicolon error");
+    assert_eq!(res.diagnostics.len(), 1);
+    assert_eq!(res.diagnostics[0].code, "E0101");
+
+    // Both functions should still be recovered in the AST
+    assert_eq!(res.module.items.len(), 2);
+    match &res.module.items[1].kind {
+        ItemKind::Fn(f) => assert_eq!(f.name.name, "intact"),
+        other => panic!("expected intact fn, got {other:?}"),
+    }
+
+    // Human-readable output includes file:line:col and caret
+    let human = res.render_diagnostics_human();
+    assert!(human.contains("error[E0101]"));
+    assert!(human.contains("broken.fmx:4:5"));
+    assert!(human.contains('^'));
+
+    // Deterministic JSON output is valid and reproducible
+    let json1 = res.render_diagnostics_json();
+    let json2 = res.render_diagnostics_json();
+    assert_eq!(json1, json2);
+    assert!(json1.starts_with(
+        "{\"file\":\"broken.fmx\",\"diagnostics\":[{\"code\":\"E0101\",\"severity\":\"error\""
+    ));
+    assert!(json1.contains("\"start_line\":4,\"start_col\":5"));
+}
+
+#[test]
+fn parser_recovers_from_multiple_top_level_errors() {
+    let src = r#"
+frozen fn bad_layout() {}
+
+struct OkStruct {
+    x: i32,
+}
+
+resilient type BadResilient = i32;
+
+fn after_errors() -> unit {
+    return;
+}
+"#;
+
+    let res = parse(src);
+    assert!(
+        res.diagnostics.len() >= 2,
+        "expected at least 2 errors, got {:?}",
+        res.diagnostics
+    );
+
+    // Ensure valid items between and after errors are still parsed
+    let fn_names: Vec<&str> = res
+        .module
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Fn(f) => Some(f.name.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(fn_names.contains(&"after_errors"), "got fns: {fn_names:?}");
+
+    let struct_names: Vec<&str> = res
+        .module
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Struct(s) => Some(s.name.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        struct_names.contains(&"OkStruct"),
+        "got structs: {struct_names:?}"
+    );
+}
+
+#[test]
+fn parse_operator_precedence_and_ranges() {
+    let src = r#"
+fn math(a: i32, b: i32, c: i32) -> bool {
+    let x = a + b * c;
+    let y = (a + b) * c;
+    let slice_head = arr[..10];
+    let slice_tail = arr[1..];
+    let slice_inc = 0..=10;
+    let _ = (y, slice_head, slice_tail, slice_inc);
+    return x == 10 && a < b || c != 0;
+}
+"#;
+    let res = parse(src);
+    assert!(
+        !res.has_errors(),
+        "unexpected errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    let ItemKind::Fn(f) = &res.module.items[0].kind else {
+        panic!("expected fn");
+    };
+    let body = f.body.as_ref().expect("body");
+    let StmtKind::Let { value, .. } = &body.stmts[0].kind else {
+        panic!("expected let");
+    };
+    // `a + b * c` must parse as `a + (b * c)`
+    match &value.kind {
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            rhs,
+            ..
+        } => {
+            assert!(matches!(
+                rhs.kind,
+                ExprKind::Binary {
+                    op: BinaryOp::Mul,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected Add(_, Mul(..)), got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_fn_types_where_bounds_and_match_patterns() {
+    let src = r#"
+pub type Handler = fn(inout [u8], sink u64) -> usize ! IoError using(Allocator);
+
+pub fn process[T, comptime N: usize](items: [T; N], cb: Handler) -> usize
+    where T: Copy + Eq, requires N > 0
+{
+    match N {
+        0 => 0,
+        1..=8 => 1,
+        n if n > 8 => n,
+        _ => 0,
+    }
+}
+"#;
+    let res = parse(src);
+    assert!(
+        !res.has_errors(),
+        "unexpected errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 2);
+
+    let ItemKind::TypeAlias(ta) = &res.module.items[0].kind else {
+        panic!("expected type alias");
+    };
+    let Some(ty) = &ta.ty else {
+        panic!("expected aliased type");
+    };
+    match &ty.kind {
+        TypeKind::Fn {
+            params,
+            ret_type,
+            error_type,
+            using_clause,
+        } => {
+            assert_eq!(params.len(), 2);
+            assert_eq!(params[0].mode, ParamMode::Inout);
+            assert_eq!(params[1].mode, ParamMode::Sink);
+            assert!(ret_type.is_some());
+            assert!(error_type.is_some());
+            assert_eq!(using_clause.len(), 1);
+        }
+        other => panic!("expected Fn type, got {other:?}"),
+    }
+
+    let ItemKind::Fn(f) = &res.module.items[1].kind else {
+        panic!("expected fn");
+    };
+    assert_eq!(f.where_clause.len(), 2);
+    assert!(matches!(
+        f.where_clause[0],
+        WherePredicate::TypeBound { .. }
+    ));
+    assert!(matches!(f.where_clause[1], WherePredicate::Requires { .. }));
+}
+
+#[test]
+fn json_diagnostics_escape_special_characters() {
+    let src = "let s = \"unterminated\nlet x = 1;";
+    let res = parse_named("dir\\file\"name.fmx", src);
+    assert!(res.has_errors());
+    let json = res.render_diagnostics_json();
+    assert!(json.contains("\"file\":\"dir\\\\file\\\"name.fmx\""));
+    assert!(json.contains("\"code\":\"E0002\""));
+}
+
+#[test]
+fn parse_extern_c_and_export_c_functions() {
+    let src = r#"
+module ffi.demo;
+
+extern "C" fn hypot(x: f64, y: f64) -> f64;
+pub extern "C" fn c_swap(inout a: i64, inout b: i64) using (FFI);
+
+export "C" fn fermix_add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+"#;
+    let res = parse_named("ffi_demo.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 3);
+
+    // 1. extern "C" fn hypot
+    let item0 = &res.module.items[0];
+    assert!(item0.is_extern_c());
+    assert_eq!(item0.extern_abi(), Some("C"));
+    assert!(!item0.is_export_c());
+    match &item0.kind {
+        ItemKind::Fn(f) => {
+            assert_eq!(f.name.name, "hypot");
+            assert_eq!(f.params.len(), 2);
+            assert!(f.ret_type.is_some());
+            assert!(f.body.is_none());
+            assert!(f.using_clause.is_empty());
+        }
+        other => panic!("expected Fn, got {other:?}"),
+    }
+
+    // 2. pub extern "C" fn c_swap with inout and using (FFI)
+    let item1 = &res.module.items[1];
+    assert!(matches!(item1.vis, Visibility::Pub(_)));
+    assert!(item1.is_extern_c());
+    match &item1.kind {
+        ItemKind::Fn(f) => {
+            assert_eq!(f.name.name, "c_swap");
+            assert_eq!(f.params.len(), 2);
+            assert_eq!(f.params[0].mode, ParamMode::Inout);
+            assert_eq!(f.params[1].mode, ParamMode::Inout);
+            assert_eq!(f.using_clause.len(), 1);
+            assert!(f.body.is_none());
+        }
+        other => panic!("expected Fn, got {other:?}"),
+    }
+
+    // 3. export "C" fn fermix_add
+    let item2 = &res.module.items[2];
+    assert!(item2.is_export_c());
+    assert_eq!(item2.export_abi(), Some("C"));
+    assert!(!item2.is_extern_c());
+    match &item2.kind {
+        ItemKind::Fn(f) => {
+            assert_eq!(f.name.name, "fermix_add");
+            assert!(f.body.is_some());
+        }
+        other => panic!("expected Fn, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_extern_c_rejects_function_body() {
+    let src = r#"
+extern "C" fn bad_extern(x: i32) -> i32 {
+    return x;
+}
+
+extern "C" fn ok_extern(x: i32) -> i32;
+"#;
+    let res = parse_named("bad_extern.fmx", src);
+    assert!(res.has_errors(), "expected error for extern fn with body");
+    assert!(res.diagnostics.iter().any(|d| d.code == "E0113"));
+    assert_eq!(res.module.items.len(), 2);
+    assert!(res.module.items[1].is_extern_c());
+}
+
+#[test]
+fn parse_v02_subscript_yield_static_contracts_and_must_use() {
+    let src = r#"
+module v02_syntax;
+
+@must_use
+fn alloc_token(n: i64) -> i64
+    where static requires n > 0, static ensures result >= 0
+{
+    return n;
+}
+
+subscript read_elem(buf: [i64; 4], idx: usize) -> i64
+    where static requires idx < 4
+{
+    yield buf[idx];
+}
+
+subscript write_elem(inout buf: [i64; 4], idx: usize) -> inout i64
+    where requires idx < 4
+{
+    yield inout buf[idx];
+}
+"#;
+    let res = parse_named("v02_syntax.fmx", src);
+    assert!(
+        !res.has_errors(),
+        "unexpected parse errors:\n{}",
+        res.render_diagnostics_human()
+    );
+    assert_eq!(res.module.items.len(), 3);
+    assert!(res.module.items[0].is_must_use());
+    match &res.module.items[0].kind {
+        ItemKind::Fn(f) => {
+            assert_eq!(f.where_clause.len(), 2);
+            assert!(matches!(
+                f.where_clause[0],
+                WherePredicate::StaticRequires { .. }
+            ));
+            assert!(matches!(
+                f.where_clause[1],
+                WherePredicate::StaticEnsures { .. }
+            ));
+        }
+        other => panic!("expected Fn, got {other:?}"),
+    }
+    match &res.module.items[1].kind {
+        ItemKind::Subscript(s) => {
+            assert_eq!(s.name.name, "read_elem");
+            assert_eq!(s.yield_mode, ParamMode::Let);
+            assert!(matches!(
+                s.where_clause[0],
+                WherePredicate::StaticRequires { .. }
+            ));
+        }
+        other => panic!("expected Subscript, got {other:?}"),
+    }
+    match &res.module.items[2].kind {
+        ItemKind::Subscript(s) => {
+            assert_eq!(s.name.name, "write_elem");
+            assert_eq!(s.yield_mode, ParamMode::Inout);
+        }
+        other => panic!("expected Subscript, got {other:?}"),
+    }
+}

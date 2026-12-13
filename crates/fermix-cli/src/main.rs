@@ -1,0 +1,1149 @@
+//! Unified compiler driver and CLI (`fermix`) for the Fermix systems programming language.
+
+mod lower_hir;
+mod lower_mir;
+
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use fermix_abi::{
+    AbiType, AbiVersion, FieldDef, FieldVisibility, FrozenStructLayout, PrimitiveType, StructDef,
+    StructResilience, TargetAbi, compute_frozen_layout,
+};
+use fermix_check::{check_extended_module_v02, check_generic_definitions};
+use fermix_codegen::{Backend, C23Backend, CodegenOptions, CompileOptions, Linkage};
+use fermix_codegen_x86::X86_64Backend;
+use fermix_comptime::{
+    ComptimeConfig, ComptimeEngine, expand_soa_struct_named, monomorphize_module,
+};
+use fermix_ffi_c::{CHeaderConfig, ExportedFn, ExportedParam, export_c_header, import_c_header};
+use fermix_ffi_rust::{
+    FermixFunction, FermixModuleSpec, FermixParam, MvsMode, RustBindgenConfig,
+    generate_rust_bindings,
+};
+use fermix_pkg::{LspServer, Manifest, format_fermix_source, resolve_entry};
+use fermix_std::build_static_runtime;
+use fermix_syntax::ast as a;
+use fermix_syntax::parse_named;
+
+const VERSION: &str = "fermix 0.2.0 (Stage-0 Rust bootstrap)";
+
+fn usage() -> &'static str {
+    "Usage:
+  fermix check [--json] <file.fmx|fermix.toml>    Parse and run ownership/capability/contract checks
+  fermix build <file.fmx|fermix.toml> [-o <out>] [--release] [--lib] [--std] [--emit-c] [-L <dir>] [-l <lib>]
+                                            Compile a .fmx file or project to a native binary or .so
+  fermix run [--release] [--std] <file.fmx|fermix.toml> [-L <dir>] [-l <lib>]
+                                            Compile and immediately execute a .fmx file or project
+  fermix test <file.fmx|fermix.toml> [--std] [-L <dir>] [-l <lib>]
+                                            Compile and run all `test_*` functions via built-in test runner
+  fermix fmt [--check] <file.fmx>              Format a .fmx source file deterministically
+  fermix import-c <header.h> [-o <out.fmx>]    Import a C11/C23 header into Fermix `extern \"C\"` bindings
+  fermix export-h <file.fmx> [-o <out.h>]      Export frozen/resilient structs and `export \"C\"` fns to C23/C++23 .h
+  fermix bindgen-rust <file.fmx> [-o <out.rs>] Generate zero-`unsafe` caller Rust bindings for a .fmx module
+  fermix lsp                                   Start the Fermix LSP server over stdio
+  fermix --version                             Show compiler version"
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("{}", usage());
+        return ExitCode::from(2);
+    }
+
+    match args[0].as_str() {
+        "--version" | "-V" => {
+            println!("{VERSION}");
+            ExitCode::SUCCESS
+        }
+        "--help" | "-h" => {
+            println!("{}", usage());
+            ExitCode::SUCCESS
+        }
+        "check" => cmd_check(&args[1..]),
+        "build" => cmd_build(&args[1..], false, false),
+        "run" => cmd_build(&args[1..], true, false),
+        "test" => cmd_build(&args[1..], true, true),
+        "fmt" => cmd_fmt(&args[1..]),
+        "import-c" => cmd_import_c(&args[1..]),
+        "export-h" => cmd_export_h(&args[1..]),
+        "bindgen-rust" => cmd_bindgen_rust(&args[1..]),
+        "lsp" => cmd_lsp(),
+        other => {
+            eprintln!("error: unknown subcommand `{other}`\n\n{}", usage());
+            ExitCode::from(2)
+        }
+    }
+}
+
+struct ResolvedInput {
+    entry_path: PathBuf,
+    manifest: Option<Manifest>,
+}
+
+fn resolve_cli_input(raw: &str) -> Result<ResolvedInput, String> {
+    let path = PathBuf::from(raw);
+    if path.is_dir() {
+        let manifest_path = path.join("fermix.toml");
+        if manifest_path.exists() {
+            let manifest = Manifest::from_file(&manifest_path)
+                .map_err(|e| format!("failed to load `{}`: {e}", manifest_path.display()))?;
+            let entry_path = path.join(&manifest.package.entry);
+            return Ok(ResolvedInput {
+                entry_path,
+                manifest: Some(manifest),
+            });
+        }
+        return Err(format!("directory `{raw}` does not contain `fermix.toml`"));
+    }
+
+    if path.file_name().and_then(|s| s.to_str()) == Some("fermix.toml") {
+        let manifest = Manifest::from_file(&path)
+            .map_err(|e| format!("failed to load `{}`: {e}", path.display()))?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let entry_path = base_dir.join(&manifest.package.entry);
+        return Ok(ResolvedInput {
+            entry_path,
+            manifest: Some(manifest),
+        });
+    }
+
+    Ok(ResolvedInput {
+        entry_path: path,
+        manifest: None,
+    })
+}
+
+fn load_and_resolve_module(
+    entry_path: &Path,
+    json_mode: bool,
+) -> Result<(fermix_syntax::SourceFile, String, a::ModuleFile), ExitCode> {
+    let path_str = entry_path.to_string_lossy().to_string();
+    let source = match fs::read_to_string(entry_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read `{path_str}`: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+
+    let parsed = parse_named(&path_str, &source);
+    if parsed.has_errors() {
+        if json_mode {
+            println!("{}", parsed.render_diagnostics_json());
+        } else {
+            eprint!("{}", parsed.render_diagnostics_human());
+        }
+        return Err(ExitCode::FAILURE);
+    }
+
+    if parsed.module.imports.is_empty() {
+        return Ok((parsed.source, source, parsed.module));
+    }
+
+    match resolve_entry(entry_path) {
+        Ok(program) => Ok((parsed.source, source, program.unified_module)),
+        Err(e) => {
+            eprintln!("error: module resolution failed: {e}");
+            Err(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn cmd_check(args: &[String]) -> ExitCode {
+    let mut json_mode = false;
+    let mut input: Option<&str> = None;
+
+    for arg in args {
+        if arg == "--json" {
+            json_mode = true;
+        } else if input.is_none() {
+            input = Some(arg.as_str());
+        } else {
+            eprintln!("error: unexpected argument `{arg}`");
+            return ExitCode::from(2);
+        }
+    }
+
+    let Some(raw) = input else {
+        eprintln!(
+            "error: missing input `.fmx` file or `fermix.toml`\n\n{}",
+            usage()
+        );
+        return ExitCode::from(2);
+    };
+
+    let resolved = match resolve_cli_input(raw) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let (source_file, source, mut module_ast) =
+        match load_and_resolve_module(&resolved.entry_path, json_mode) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+    // ADR-02: Definition-site generic bound verification BEFORE monomorphization.
+    let generic_input = lower_hir::lower_generic_check_input(&source_file, &module_ast);
+    let generic_report = check_generic_definitions(&generic_input);
+    if !generic_report.is_ok() {
+        if json_mode {
+            println!("{}", generic_report.render_json());
+        } else {
+            eprint!("{}", generic_report.render_human(Some(&source)));
+        }
+        return ExitCode::FAILURE;
+    }
+
+    if let Ok(mono) = monomorphize_module(&module_ast) {
+        module_ast = mono;
+    }
+
+    let (ext_mod, v02_meta) =
+        lower_hir::lower_module_to_extended_hir_v02(&source_file, &module_ast);
+    let report = check_extended_module_v02(&ext_mod, &v02_meta);
+    if json_mode {
+        println!("{}", report.render_json());
+    } else {
+        print!("{}", report.render_human(Some(&source)));
+    }
+
+    if report.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
+    let mut input: Option<String> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut emit_c = false;
+    let mut release = false;
+    let mut shared_lib = false;
+    let mut link_std = false;
+    let mut backend_name = "c23".to_string();
+    let mut link_libs: Vec<String> = Vec::new();
+    let mut link_search: Vec<PathBuf> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `-o` requires an output path");
+                    return ExitCode::from(2);
+                }
+                output = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--emit-c" => {
+                emit_c = true;
+                i += 1;
+            }
+            "--release" => {
+                release = true;
+                i += 1;
+            }
+            "--lib" => {
+                shared_lib = true;
+                i += 1;
+            }
+            "--std" => {
+                link_std = true;
+                i += 1;
+            }
+            "--backend" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `--backend` requires `c23` or `x86_64`");
+                    return ExitCode::from(2);
+                }
+                backend_name = args[i + 1].clone();
+                i += 2;
+            }
+            "-l" | "--link" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `{}` requires a library name", args[i]);
+                    return ExitCode::from(2);
+                }
+                link_libs.push(args[i + 1].clone());
+                i += 2;
+            }
+            "-L" | "--lib-path" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `{}` requires a directory path", args[i]);
+                    return ExitCode::from(2);
+                }
+                link_search.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            arg if arg.starts_with("-l") && arg.len() > 2 => {
+                link_libs.push(arg[2..].to_string());
+                i += 1;
+            }
+            arg if arg.starts_with("-L") && arg.len() > 2 => {
+                link_search.push(PathBuf::from(&arg[2..]));
+                i += 1;
+            }
+            arg => {
+                if input.is_none() {
+                    input = Some(arg.to_string());
+                } else {
+                    eprintln!("error: unexpected argument `{arg}`");
+                    return ExitCode::from(2);
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(raw) = input else {
+        eprintln!(
+            "error: missing input `.fmx` file or `fermix.toml`\n\n{}",
+            usage()
+        );
+        return ExitCode::from(2);
+    };
+
+    let resolved = match resolve_cli_input(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(ref manifest) = resolved.manifest {
+        if manifest.build.release {
+            release = true;
+        }
+        if manifest.build.lib && !test_mode {
+            shared_lib = true;
+        }
+        let manifest_dir = resolved
+            .entry_path
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap_or_else(|| Path::new("."));
+        for dir in &manifest.ffi.link_search {
+            let p = PathBuf::from(dir);
+            if p.is_absolute() {
+                link_search.push(p);
+            } else {
+                link_search.push(manifest_dir.join(p));
+            }
+        }
+        for lib in &manifest.ffi.link_libs {
+            if !link_libs.contains(lib) {
+                link_libs.push(lib.clone());
+            }
+        }
+    }
+
+    let path = resolved.entry_path.to_string_lossy().to_string();
+    let (source_file, source, mut module_ast) =
+        match load_and_resolve_module(&resolved.entry_path, false) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+    // ADR-02: Definition-site generic bound verification BEFORE monomorphization.
+    let generic_input = lower_hir::lower_generic_check_input(&source_file, &module_ast);
+    let generic_report = check_generic_definitions(&generic_input);
+    if !generic_report.is_ok() {
+        eprint!("{}", generic_report.render_human(Some(&source)));
+        return ExitCode::FAILURE;
+    }
+
+    module_ast = match monomorphize_module(&module_ast) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: generic monomorphization failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut comptime = ComptimeEngine::new(ComptimeConfig::default());
+    if let Err(e) = comptime.fold_module(&module_ast) {
+        eprintln!("error: comptime evaluation failed: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = expand_soa_type_aliases(&mut module_ast) {
+        eprintln!("error: comptime SoA expansion failed: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let (ext_mod, v02_meta) =
+        lower_hir::lower_module_to_extended_hir_v02(&source_file, &module_ast);
+    let report = check_extended_module_v02(&ext_mod, &v02_meta);
+    if !report.is_ok() {
+        eprint!("{}", report.render_human(Some(&source)));
+        return ExitCode::FAILURE;
+    }
+
+    let mut mir_mod = match lower_mir::lower_module_to_mir(&source_file, &module_ast, &report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: MIR lowering failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if test_mode {
+        for func in &mut mir_mod.functions {
+            if func.name.starts_with("test_") && func.params.is_empty() {
+                func.linkage = Linkage::Test;
+            }
+        }
+    }
+
+    let use_x86 = match backend_name.as_str() {
+        "c23" => false,
+        "x86_64" | "x86" | "asm" => true,
+        other => {
+            eprintln!("error: unknown backend `{other}` (expected `c23` or `x86_64`)");
+            return ExitCode::from(2);
+        }
+    };
+    let cg_opts = CodegenOptions {
+        test_harness: test_mode,
+        ..CodegenOptions::default()
+    };
+    let unit = if use_x86 {
+        match X86_64Backend::new().emit_module(&mir_mod, &cg_opts) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("error: x86_64 codegen failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        match C23Backend::new().emit_module(&mir_mod, &cg_opts) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("error: c23 codegen failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    if emit_c {
+        println!("{}", unit.source_code);
+        return ExitCode::SUCCESS;
+    }
+
+    if link_std {
+        let std_dir = env::temp_dir().join("fermix_std_runtime");
+        match build_static_runtime(&std_dir) {
+            Ok(_) => {
+                link_search.push(std_dir);
+                if !link_libs.iter().any(|l| l == "fermix_std") {
+                    link_libs.push("fermix_std".to_string());
+                }
+            }
+            Err(e) => {
+                eprintln!("error: failed to build fermix-std runtime: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let out_path = output.unwrap_or_else(|| {
+        let stem = Path::new(&path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fermix_out");
+        if run_after {
+            env::temp_dir().join(format!("fermix_run_{stem}_{}", std::process::id()))
+        } else {
+            PathBuf::from(stem)
+        }
+    });
+
+    let mut compile_opts = if shared_lib {
+        CompileOptions::shared_library(&out_path)
+    } else {
+        CompileOptions::executable(&out_path)
+    };
+    if release {
+        compile_opts.opt_level = 3;
+        compile_opts.native_cpu = true;
+        compile_opts.lto = true;
+    }
+    compile_opts.link_libs = link_libs;
+    compile_opts.link_search = link_search;
+    let artifact = if use_x86 {
+        match X86_64Backend::new().compile_artifact(&unit, &compile_opts) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("error: x86_64 native compilation failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        match C23Backend::new().compile_artifact(&unit, &compile_opts) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("error: native compilation failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    if !run_after {
+        println!(
+            "compiled `{}` -> `{}` ({} {})",
+            path,
+            artifact.path.display(),
+            artifact.compiler_used,
+            artifact.standard_flag
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let status = match Command::new(&artifact.path).status() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!(
+                "error: failed to execute `{}`: {e}",
+                artifact.path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let _ = fs::remove_file(&artifact.path);
+    match status.code() {
+        Some(0) => ExitCode::SUCCESS,
+        Some(code) => ExitCode::from(code as u8),
+        None => ExitCode::FAILURE,
+    }
+}
+
+fn cmd_fmt(args: &[String]) -> ExitCode {
+    let mut check_only = false;
+    let mut input: Option<&str> = None;
+
+    for arg in args {
+        if arg == "--check" {
+            check_only = true;
+        } else if input.is_none() {
+            input = Some(arg.as_str());
+        } else {
+            eprintln!("error: unexpected argument `{arg}`");
+            return ExitCode::from(2);
+        }
+    }
+
+    let Some(path) = input else {
+        eprintln!("error: missing input `.fmx` file\n\n{}", usage());
+        return ExitCode::from(2);
+    };
+
+    let source = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read `{path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let formatted = match format_fermix_source(&source) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: formatting failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if check_only {
+        if formatted == source {
+            println!("formatted: `{path}` is clean");
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("diff: `{path}` needs formatting");
+        return ExitCode::FAILURE;
+    }
+
+    if let Err(e) = fs::write(path, &formatted) {
+        eprintln!("error: cannot write `{path}`: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("formatted `{path}`");
+    ExitCode::SUCCESS
+}
+
+fn parse_io_args<'a>(args: &'a [String]) -> Result<(&'a str, Option<&'a str>), ExitCode> {
+    let mut input: Option<&'a str> = None;
+    let mut output: Option<&'a str> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `-o` requires an output path");
+                    return Err(ExitCode::from(2));
+                }
+                output = Some(args[i + 1].as_str());
+                i += 2;
+            }
+            arg => {
+                if input.is_none() {
+                    input = Some(arg);
+                } else {
+                    eprintln!("error: unexpected argument `{arg}`");
+                    return Err(ExitCode::from(2));
+                }
+                i += 1;
+            }
+        }
+    }
+
+    match input {
+        Some(inp) => Ok((inp, output)),
+        None => {
+            eprintln!("error: missing input file\n\n{}", usage());
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+fn cmd_import_c(args: &[String]) -> ExitCode {
+    let (header_path, output) = match parse_io_args(args) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let header_src = match fs::read_to_string(header_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read `{header_path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mod_name = Path::new(header_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("c_bindings");
+    let imported = import_c_header(mod_name, &header_src);
+    for diag in &imported.module.diagnostics {
+        eprintln!("warning: line {}: {}", diag.line, diag.message);
+    }
+
+    if let Some(out_path) = output {
+        if let Err(e) = fs::write(out_path, &imported.fermix_source) {
+            eprintln!("error: cannot write `{out_path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("imported `{header_path}` -> `{out_path}`");
+    } else {
+        print!("{}", imported.fermix_source);
+    }
+    ExitCode::SUCCESS
+}
+
+struct ExtractedAbiModule {
+    module_name: String,
+    structs: Vec<StructDef>,
+    frozen_layouts: HashMap<String, FrozenStructLayout>,
+    resilient_names: HashSet<String>,
+}
+
+fn ast_type_to_abi(
+    ty: &a::TypeExpr,
+    module_name: &str,
+    frozen_layouts: &HashMap<String, FrozenStructLayout>,
+    resilient_names: &HashSet<String>,
+) -> Result<AbiType, String> {
+    match &ty.kind {
+        a::TypeKind::Unit => Ok(AbiType::Primitive(PrimitiveType::Unit)),
+        a::TypeKind::RawPtr { .. } => Ok(AbiType::Ptr),
+        a::TypeKind::Slice { elem } => Ok(AbiType::Slice(Box::new(ast_type_to_abi(
+            elem,
+            module_name,
+            frozen_layouts,
+            resilient_names,
+        )?))),
+        a::TypeKind::Array { elem, len } => {
+            let n = if let a::ExprKind::Literal(a::Literal::Int(raw)) = &len.kind {
+                lower_hir::parse_int_lit(raw).unwrap_or(0) as usize
+            } else {
+                0
+            };
+            Ok(AbiType::Array {
+                elem: Box::new(ast_type_to_abi(
+                    elem,
+                    module_name,
+                    frozen_layouts,
+                    resilient_names,
+                )?),
+                len: n,
+            })
+        }
+        a::TypeKind::Path(path) => {
+            let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
+            match last {
+                "bool" => Ok(AbiType::Primitive(PrimitiveType::Bool)),
+                "i8" => Ok(AbiType::Primitive(PrimitiveType::I8)),
+                "u8" => Ok(AbiType::Primitive(PrimitiveType::U8)),
+                "i16" => Ok(AbiType::Primitive(PrimitiveType::I16)),
+                "u16" => Ok(AbiType::Primitive(PrimitiveType::U16)),
+                "i32" => Ok(AbiType::Primitive(PrimitiveType::I32)),
+                "u32" => Ok(AbiType::Primitive(PrimitiveType::U32)),
+                "i64" => Ok(AbiType::Primitive(PrimitiveType::I64)),
+                "u64" => Ok(AbiType::Primitive(PrimitiveType::U64)),
+                "isize" => Ok(AbiType::Primitive(PrimitiveType::Isize)),
+                "usize" => Ok(AbiType::Primitive(PrimitiveType::Usize)),
+                "f32" => Ok(AbiType::Primitive(PrimitiveType::F32)),
+                "f64" => Ok(AbiType::Primitive(PrimitiveType::F64)),
+                "unit" => Ok(AbiType::Primitive(PrimitiveType::Unit)),
+                other => {
+                    if let Some(layout) = frozen_layouts.get(other) {
+                        Ok(AbiType::FrozenStruct(layout.clone()))
+                    } else if resilient_names.contains(other) {
+                        Ok(AbiType::ResilientRef {
+                            module: module_name.to_string(),
+                            name: other.to_string(),
+                        })
+                    } else {
+                        Err(format!("unsupported ABI type `{other}`"))
+                    }
+                }
+            }
+        }
+        other => Err(format!("unsupported ABI type `{other:?}`")),
+    }
+}
+
+fn extract_abi_module(
+    entry_path: &Path,
+    module: &a::ModuleFile,
+    target: &TargetAbi,
+) -> Result<ExtractedAbiModule, String> {
+    let module_name = module
+        .module_decl
+        .as_ref()
+        .map(|d| {
+            d.path
+                .iter()
+                .map(|id| id.name.as_str())
+                .collect::<Vec<_>>()
+                .join("::")
+        })
+        .unwrap_or_else(|| {
+            entry_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("fermix_mod")
+                .to_string()
+        });
+
+    let mut resilient_names: HashSet<String> = HashSet::new();
+    for item in &module.items {
+        if let a::ItemKind::Struct(s) = &item.kind
+            && s.layout == a::LayoutModifier::Resilient
+        {
+            resilient_names.insert(s.name.name.clone());
+        }
+    }
+
+    let mut structs = Vec::new();
+    let mut frozen_layouts: HashMap<String, FrozenStructLayout> = HashMap::new();
+
+    for item in &module.items {
+        if let a::ItemKind::Struct(s) = &item.kind {
+            let resilience = match s.layout {
+                a::LayoutModifier::Resilient => StructResilience::Resilient,
+                a::LayoutModifier::Frozen | a::LayoutModifier::Default => StructResilience::Frozen,
+            };
+            let mut fields = Vec::with_capacity(s.fields.len());
+            for f in &s.fields {
+                let ty = ast_type_to_abi(&f.ty, &module_name, &frozen_layouts, &resilient_names)?;
+                fields.push(FieldDef {
+                    name: f.name.name.clone(),
+                    ty,
+                    visibility: if f.is_pub {
+                        FieldVisibility::Public
+                    } else {
+                        FieldVisibility::Private
+                    },
+                });
+            }
+            let def = StructDef {
+                module: module_name.clone(),
+                name: s.name.name.clone(),
+                resilience,
+                fields,
+            };
+            if resilience == StructResilience::Frozen {
+                let layout = compute_frozen_layout(&def, target)
+                    .map_err(|e| format!("failed to compute layout for `{}`: {e}", s.name.name))?;
+                frozen_layouts.insert(s.name.name.clone(), layout);
+            }
+            structs.push(def);
+        }
+    }
+
+    Ok(ExtractedAbiModule {
+        module_name,
+        structs,
+        frozen_layouts,
+        resilient_names,
+    })
+}
+
+fn cmd_export_h(args: &[String]) -> ExitCode {
+    let (fermix_path, output) = match parse_io_args(args) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let entry_path = Path::new(fermix_path);
+    let (_, _, module_ast) = match load_and_resolve_module(entry_path, false) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let target = TargetAbi::host();
+    let extracted = match extract_abi_module(entry_path, &module_ast, &target) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut exported_fns = Vec::new();
+    for item in &module_ast.items {
+        if let a::ItemKind::Fn(f) = &item.kind {
+            let is_export_c = item.is_export_c();
+            let is_export = matches!(item.vis, a::Visibility::Export { .. });
+            if !is_export_c && !is_export {
+                continue;
+            }
+            let mut params = Vec::with_capacity(f.params.len());
+            for p in &f.params {
+                let abi_ty = match ast_type_to_abi(
+                    &p.ty,
+                    &extracted.module_name,
+                    &extracted.frozen_layouts,
+                    &extracted.resilient_names,
+                ) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!(
+                            "error in `{}` parameter `{}`: {e}",
+                            f.name.name, p.name.name
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let ep = if matches!(abi_ty, AbiType::ResilientRef { .. }) {
+                    if p.mode == a::ParamMode::Inout {
+                        ExportedParam::mut_ptr(&p.name.name, abi_ty)
+                    } else {
+                        ExportedParam::const_ptr(&p.name.name, abi_ty)
+                    }
+                } else if p.mode == a::ParamMode::Inout {
+                    ExportedParam::mut_ptr(&p.name.name, abi_ty)
+                } else {
+                    ExportedParam::by_value(&p.name.name, abi_ty)
+                };
+                params.push(ep);
+            }
+
+            let ok_ty = match &f.ret_type {
+                Some(t) => match ast_type_to_abi(
+                    t,
+                    &extracted.module_name,
+                    &extracted.frozen_layouts,
+                    &extracted.resilient_names,
+                ) {
+                    Ok(ty) => ty,
+                    Err(e) => {
+                        eprintln!("error in `{}` return type: {e}", f.name.name);
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => AbiType::Primitive(PrimitiveType::Unit),
+            };
+            let ret_ty = match &f.error_type {
+                Some(et) => match ast_type_to_abi(
+                    et,
+                    &extracted.module_name,
+                    &extracted.frozen_layouts,
+                    &extracted.resilient_names,
+                ) {
+                    Ok(err_abi) => AbiType::Result {
+                        ok: Box::new(ok_ty),
+                        err: Box::new(err_abi),
+                    },
+                    Err(e) => {
+                        eprintln!("error in `{}` error type: {e}", f.name.name);
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => ok_ty,
+            };
+
+            let efn = if is_export_c {
+                ExportedFn::extern_c(&extracted.module_name, &f.name.name, params, ret_ty)
+            } else {
+                ExportedFn::mangled(&extracted.module_name, &f.name.name, params, ret_ty)
+            };
+            exported_fns.push(efn);
+        }
+    }
+
+    let config = CHeaderConfig::new(&extracted.module_name, target);
+    let exported = match export_c_header(&config, &extracted.structs, &exported_fns) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("error: C header export failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(out_path) = output {
+        if let Err(e) = fs::write(out_path, &exported.header_source) {
+            eprintln!("error: cannot write `{out_path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("exported C23 header `{fermix_path}` -> `{out_path}`");
+    } else {
+        print!("{}", exported.header_source);
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
+    let (fermix_path, output) = match parse_io_args(args) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let entry_path = Path::new(fermix_path);
+    let (_, _, module_ast) = match load_and_resolve_module(entry_path, false) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let target = TargetAbi::host();
+    let extracted = match extract_abi_module(entry_path, &module_ast, &target) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut functions = Vec::new();
+    for item in &module_ast.items {
+        if let a::ItemKind::Fn(f) = &item.kind {
+            let is_export_c = item.is_export_c();
+            let is_pub_or_export = matches!(
+                item.vis,
+                a::Visibility::Pub(_) | a::Visibility::Export { .. }
+            );
+            if !is_export_c && !is_pub_or_export {
+                continue;
+            }
+            if f.name.name == "main" || f.name.name.starts_with("test_") {
+                continue;
+            }
+
+            let mut params = Vec::with_capacity(f.params.len());
+            for p in &f.params {
+                let abi_ty = match ast_type_to_abi(
+                    &p.ty,
+                    &extracted.module_name,
+                    &extracted.frozen_layouts,
+                    &extracted.resilient_names,
+                ) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!(
+                            "error in `{}` parameter `{}`: {e}",
+                            f.name.name, p.name.name
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let mode = match p.mode {
+                    a::ParamMode::Inout => MvsMode::Inout,
+                    a::ParamMode::Sink => MvsMode::Sink,
+                    a::ParamMode::Let | a::ParamMode::Comptime => {
+                        if matches!(abi_ty, AbiType::ResilientRef { .. }) {
+                            MvsMode::Let
+                        } else if is_export_c {
+                            MvsMode::Sink
+                        } else {
+                            MvsMode::Let
+                        }
+                    }
+                };
+                params.push(FermixParam {
+                    name: p.name.name.clone(),
+                    mode,
+                    ty: abi_ty,
+                });
+            }
+
+            let ok_ty = match &f.ret_type {
+                Some(t) => match ast_type_to_abi(
+                    t,
+                    &extracted.module_name,
+                    &extracted.frozen_layouts,
+                    &extracted.resilient_names,
+                ) {
+                    Ok(ty) => ty,
+                    Err(e) => {
+                        eprintln!("error in `{}` return type: {e}", f.name.name);
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => AbiType::Primitive(PrimitiveType::Unit),
+            };
+            let return_ty = match &f.error_type {
+                Some(et) => match ast_type_to_abi(
+                    et,
+                    &extracted.module_name,
+                    &extracted.frozen_layouts,
+                    &extracted.resilient_names,
+                ) {
+                    Ok(err_abi) => AbiType::Result {
+                        ok: Box::new(ok_ty),
+                        err: Box::new(err_abi),
+                    },
+                    Err(e) => {
+                        eprintln!("error in `{}` error type: {e}", f.name.name);
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => ok_ty,
+            };
+
+            let mut qfn = FermixFunction::new(
+                &extracted.module_name,
+                &f.name.name,
+                AbiVersion::V1_0,
+                params,
+                return_ty,
+            );
+            if is_export_c {
+                qfn.link_symbol_override = Some(f.name.name.clone());
+            }
+            functions.push(qfn);
+        }
+    }
+
+    let spec = FermixModuleSpec {
+        module: extracted.module_name,
+        abi_version: AbiVersion::V1_0,
+        structs: extracted.structs,
+        functions,
+    };
+    let config = RustBindgenConfig {
+        target,
+        ..RustBindgenConfig::default()
+    };
+    let generated = match generate_rust_bindings(&spec, &config) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("error: Rust bindgen failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(out_path) = output {
+        if let Err(e) = fs::write(out_path, &generated.source) {
+            eprintln!("error: cannot write `{out_path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("generated Rust bindings `{fermix_path}` -> `{out_path}`");
+    } else {
+        print!("{}", generated.source);
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_lsp() -> ExitCode {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+    let mut server = LspServer::new();
+    match server.run(&mut reader, &mut writer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: LSP server failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn expand_soa_type_aliases(module: &mut a::ModuleFile) -> Result<(), String> {
+    let structs: HashMap<String, a::StructDecl> = module
+        .items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            a::ItemKind::Struct(s) => Some((s.name.name.clone(), s.clone())),
+            _ => None,
+        })
+        .collect();
+
+    let mut new_items = Vec::with_capacity(module.items.len());
+    for item in module.items.drain(..) {
+        if let a::ItemKind::TypeAlias(ref ta) = item.kind
+            && let Some(ref ty) = ta.ty
+            && let a::TypeKind::Path(ref path) = ty.kind
+            && path.segments.last().is_some_and(|s| s.name == "SoA")
+            && path.args.len() == 2
+        {
+            let target_name = match &path.args[0] {
+                a::TypeArg::Type(a::TypeExpr {
+                    kind: a::TypeKind::Path(p),
+                    ..
+                }) => p
+                    .segments
+                    .last()
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
+                _ => return Err("SoA first argument must be a struct type".to_string()),
+            };
+            let count = match &path.args[1] {
+                a::TypeArg::ConstExpr(a::Expr {
+                    kind: a::ExprKind::Literal(a::Literal::Int(raw)),
+                    ..
+                }) => lower_hir::parse_int_lit(raw).unwrap_or(0) as usize,
+                _ => return Err("SoA second argument must be an integer constant".to_string()),
+            };
+            let base = structs
+                .get(&target_name)
+                .ok_or_else(|| format!("unknown struct `{target_name}` in SoA[...]"))?;
+            let expanded =
+                expand_soa_struct_named(base, &ta.name.name, count).map_err(|e| e.to_string())?;
+            new_items.push(a::Item {
+                attrs: item.attrs,
+                vis: item.vis,
+                kind: a::ItemKind::Struct(expanded),
+                span: item.span,
+            });
+        } else {
+            new_items.push(item);
+        }
+    }
+    module.items = new_items;
+    Ok(())
+}

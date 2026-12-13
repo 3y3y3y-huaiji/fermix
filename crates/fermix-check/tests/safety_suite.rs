@@ -1,0 +1,4191 @@
+use fermix_check::{
+    Arg, ArgMode, BinOp, Capability, CmpOp, ContractTerm, ContractVerdict, DiagnosticCode, Expr,
+    FieldDef, FnAbi, FnDef, Literal, Module, Param, ParamMode, Place, Predicate, Span, Stmt,
+    StructDef, Type, UnOp, WhereClause, check_module,
+};
+
+fn sp(line: usize, col: usize) -> Span {
+    Span::new("test.fmx", col.saturating_sub(1), col + 3, line, col)
+}
+
+fn lit_i32(v: i32, line: usize) -> Expr {
+    Expr::Lit {
+        lit: Literal::I32(v),
+        span: sp(line, 5),
+    }
+}
+
+fn lit_usize(v: usize, line: usize) -> Expr {
+    Expr::Lit {
+        lit: Literal::Usize(v),
+        span: sp(line, 5),
+    }
+}
+
+fn lit_str(s: &str, line: usize) -> Expr {
+    Expr::Lit {
+        lit: Literal::Str(s.to_string()),
+        span: sp(line, 5),
+    }
+}
+
+fn var(name: &str, line: usize, col: usize) -> Expr {
+    Expr::Place(Place::var(name, sp(line, col)))
+}
+
+// ============================================================================
+// 1. Mutable Value Semantics & Local Borrow Checking
+// ============================================================================
+
+#[test]
+fn compile_fail_struct_bare_ref() {
+    let module = Module {
+        name: "bad_struct".into(),
+        structs: vec![StructDef {
+            name: "Holder".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "id".into(),
+                    ty: Type::I32,
+                    span: sp(2, 5),
+                },
+                FieldDef {
+                    name: "borrowed".into(),
+                    ty: Type::BorrowedRef {
+                        mutable: false,
+                        inner: Box::new(Type::I32),
+                    },
+                    span: sp(3, 5),
+                },
+                FieldDef {
+                    name: "nested_ref".into(),
+                    ty: Type::Slice(Box::new(Type::BorrowedRef {
+                        mutable: true,
+                        inner: Box::new(Type::I64),
+                    })),
+                    span: sp(4, 5),
+                },
+            ],
+            span: sp(1, 1),
+        }],
+        functions: vec![],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(report.error_count(), 2);
+    assert!(report.has_error(DiagnosticCode::E1001StructBareRef));
+}
+
+#[test]
+fn compile_fail_use_after_move_sink() {
+    let module = Module {
+        name: "uam".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "consume".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "v".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::Str,
+                    span: sp(1, 12),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Str,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "msg".into(),
+                        mutable: false,
+                        ty: Some(Type::Str),
+                        value: lit_str("hello", 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "consume".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Sink,
+                                expr: var("msg", 4, 18),
+                                span: sp(4, 13),
+                            }],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                    // Use after move!
+                    Stmt::Return {
+                        value: Some(var("msg", 5, 12)),
+                        span: sp(5, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1002UseAfterMove));
+    assert!(!report.diagnostics[0].related.is_empty());
+}
+
+#[test]
+fn compile_fail_use_after_move_in_if_branch() {
+    let module = Module {
+        name: "branch_move".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "drop_str".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "s".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::Str,
+                    span: sp(1, 1),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "test".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "flag".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Bool,
+                    span: sp(2, 10),
+                }],
+                ret_ty: Type::Str,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "s".into(),
+                        mutable: false,
+                        ty: Some(Type::Str),
+                        value: lit_str("fermix", 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::If {
+                        cond: var("flag", 4, 8),
+                        then_branch: vec![Stmt::Expr {
+                            expr: Expr::Call {
+                                callee: "drop_str".into(),
+                                args: vec![Arg {
+                                    mode: ArgMode::Sink,
+                                    expr: var("s", 5, 18),
+                                    span: sp(5, 18),
+                                }],
+                                span: sp(5, 9),
+                            },
+                            span: sp(5, 9),
+                        }],
+                        else_branch: vec![],
+                        span: sp(4, 5),
+                    },
+                    // `s` was moved in `then` branch, so using it after `if` must be rejected.
+                    Stmt::Return {
+                        value: Some(var("s", 7, 12)),
+                        span: sp(7, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1002UseAfterMove));
+}
+
+#[test]
+fn pass_reinit_after_sink() {
+    let module = Module {
+        name: "reinit".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "consume".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "s".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::Str,
+                    span: sp(1, 1),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Str,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "s".into(),
+                        mutable: true,
+                        ty: Some(Type::Str),
+                        value: lit_str("first", 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "consume".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Sink,
+                                expr: var("s", 4, 18),
+                                span: sp(4, 18),
+                            }],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                    // Re-initializing `s` restores ownership.
+                    Stmt::Assign {
+                        place: Place::var("s", sp(5, 5)),
+                        value: lit_str("second", 5),
+                        span: sp(5, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(var("s", 6, 12)),
+                        span: sp(6, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {}",
+        report.render_human(None)
+    );
+}
+
+#[test]
+fn compile_fail_double_inout_aliasing() {
+    let module = Module {
+        name: "alias_swap".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "swap".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I32,
+                        span: sp(1, 9),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I32,
+                        span: sp(1, 22),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "x".into(),
+                        mutable: true,
+                        ty: Some(Type::I32),
+                        value: lit_i32(10, 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "swap".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 4, 16),
+                                    span: sp(4, 10),
+                                },
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 4, 25),
+                                    span: sp(4, 19),
+                                },
+                            ],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1003AliasingViolation));
+}
+
+#[test]
+fn compile_fail_inout_and_let_aliasing() {
+    let module = Module {
+        name: "alias_mixed".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "add_into".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "dst".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I32,
+                        span: sp(1, 1),
+                    },
+                    Param {
+                        name: "src".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::I32,
+                        span: sp(1, 15),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "x".into(),
+                        mutable: true,
+                        ty: Some(Type::I32),
+                        value: lit_i32(7, 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "add_into".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 4, 20),
+                                    span: sp(4, 14),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("x", 4, 23),
+                                    span: sp(4, 23),
+                                },
+                            ],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1003AliasingViolation));
+}
+
+#[test]
+fn pass_disjoint_struct_fields_inout_and_fail_overlapping() {
+    let point_struct = StructDef {
+        name: "Point".into(),
+        is_resilient: false,
+        fields: vec![
+            FieldDef {
+                name: "x".into(),
+                ty: Type::I32,
+                span: sp(1, 1),
+            },
+            FieldDef {
+                name: "y".into(),
+                ty: Type::I32,
+                span: sp(1, 10),
+            },
+        ],
+        span: sp(1, 1),
+    };
+
+    let swap_fn = FnDef {
+        name: "swap".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "a".into(),
+                mode: ParamMode::Inout,
+                ty: Type::I32,
+                span: sp(2, 1),
+            },
+            Param {
+                name: "b".into(),
+                mode: ParamMode::Inout,
+                ty: Type::I32,
+                span: sp(2, 10),
+            },
+        ],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: None,
+        span: sp(2, 1),
+    };
+
+    // Disjoint fields `p.x` and `p.y` must PASS.
+    let ok_module = Module {
+        name: "disjoint".into(),
+        structs: vec![point_struct.clone()],
+        functions: vec![
+            swap_fn.clone(),
+            FnDef {
+                name: "ok".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "p".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::Struct("Point".into()),
+                    span: sp(3, 10),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "swap".into(),
+                        args: vec![
+                            Arg {
+                                mode: ArgMode::Inout,
+                                expr: Expr::Place(Place::field("p", "x", sp(4, 10))),
+                                span: sp(4, 10),
+                            },
+                            Arg {
+                                mode: ArgMode::Inout,
+                                expr: Expr::Place(Place::field("p", "y", sp(4, 20))),
+                                span: sp(4, 20),
+                            },
+                        ],
+                        span: sp(4, 5),
+                    },
+                    span: sp(4, 5),
+                }]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+    let ok_report = check_module(&ok_module);
+    assert!(
+        ok_report.is_ok(),
+        "unexpected errors: {}",
+        ok_report.render_human(None)
+    );
+
+    // Overlapping `p` and `p.x` must FAIL with E1003.
+    let bad_module = Module {
+        name: "overlap".into(),
+        structs: vec![point_struct],
+        functions: vec![
+            FnDef {
+                name: "touch".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "p".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::Struct("Point".into()),
+                        span: sp(2, 1),
+                    },
+                    Param {
+                        name: "x".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I32,
+                        span: sp(2, 10),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(2, 1),
+            },
+            FnDef {
+                name: "bad".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "p".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::Struct("Point".into()),
+                    span: sp(3, 10),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "touch".into(),
+                        args: vec![
+                            Arg {
+                                mode: ArgMode::Inout,
+                                expr: Expr::Place(Place::var("p", sp(4, 11))),
+                                span: sp(4, 11),
+                            },
+                            Arg {
+                                mode: ArgMode::Inout,
+                                expr: Expr::Place(Place::field("p", "x", sp(4, 18))),
+                                span: sp(4, 18),
+                            },
+                        ],
+                        span: sp(4, 5),
+                    },
+                    span: sp(4, 5),
+                }]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+    let bad_report = check_module(&bad_module);
+    assert!(!bad_report.is_ok());
+    assert!(bad_report.has_error(DiagnosticCode::E1003AliasingViolation));
+}
+
+#[test]
+fn compile_fail_inout_escapes() {
+    let module = Module {
+        name: "inout_escape".into(),
+        structs: vec![],
+        functions: vec![
+            // Escape 1: returning `&inout i32`
+            FnDef {
+                name: "escape_ret".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "x".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::I32,
+                    span: sp(1, 15),
+                }],
+                ret_ty: Type::BorrowedRef {
+                    mutable: true,
+                    inner: Box::new(Type::I32),
+                },
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::BorrowInout {
+                        place: Place::var("x", sp(2, 18)),
+                        span: sp(2, 12),
+                    }),
+                    span: sp(2, 5),
+                }]),
+                span: sp(1, 1),
+            },
+            // Escape 2: binding `&inout x` to a local `let` variable
+            FnDef {
+                name: "escape_let".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "x".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::I32,
+                    span: sp(5, 15),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Let {
+                    name: "r".into(),
+                    mutable: false,
+                    ty: None,
+                    value: Expr::BorrowInout {
+                        place: Place::var("x", sp(6, 20)),
+                        span: sp(6, 13),
+                    },
+                    span: sp(6, 5),
+                }]),
+                span: sp(5, 1),
+            },
+            // Escape 3: passing `inout` param to `sink`
+            FnDef {
+                name: "consume".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "v".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::I32,
+                    span: sp(9, 12),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(9, 1),
+            },
+            FnDef {
+                name: "escape_sink".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "x".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::I32,
+                    span: sp(10, 16),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Expr {
+                    expr: Expr::Call {
+                        callee: "consume".into(),
+                        args: vec![Arg {
+                            mode: ArgMode::Sink,
+                            expr: var("x", 11, 18),
+                            span: sp(11, 13),
+                        }],
+                        span: sp(11, 5),
+                    },
+                    span: sp(11, 5),
+                }]),
+                span: sp(10, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    let escape_errors = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E1004InoutEscape)
+        .count();
+    assert!(
+        escape_errors >= 3,
+        "expected >=3 E1004 errors, got {escape_errors}"
+    );
+}
+
+#[test]
+fn compile_fail_immutable_inout() {
+    let module = Module {
+        name: "immut_inout".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "inc".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "x".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::I32,
+                    span: sp(1, 8),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "x".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: lit_i32(1, 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "inc".into(),
+                            args: vec![Arg {
+                                mode: ArgMode::Inout,
+                                expr: var("x", 4, 15),
+                                span: sp(4, 9),
+                            }],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1008ImmutableMutation));
+}
+
+// ============================================================================
+// 2. Explicit Capabilities (`using`) & Fallible Error (`!`) Propagation
+// ============================================================================
+
+#[test]
+fn compile_fail_missing_capabilities_alloc_and_io() {
+    let module = Module {
+        name: "caps_fail".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "alloc_buf".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Alloc],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "print_line".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: None,
+                span: sp(2, 1),
+            },
+            // Pure function calls `using alloc` and `using io` without declaring them.
+            FnDef {
+                name: "pure_caller".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "alloc_buf".into(),
+                            args: vec![],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "print_line".into(),
+                            args: vec![],
+                            span: sp(5, 5),
+                        },
+                        span: sp(5, 5),
+                    },
+                ]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(report.error_count(), 2);
+    assert!(report.has_error(DiagnosticCode::E2001MissingCapability));
+    let human = report.render_human(None);
+    assert!(human.contains("using alloc"));
+    assert!(human.contains("using io"));
+}
+
+#[test]
+fn pass_capability_propagation() {
+    let module = Module {
+        name: "caps_ok".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "alloc_buf".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Alloc],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "print_line".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: None,
+                span: sp(2, 1),
+            },
+            FnDef {
+                name: "app".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Alloc, Capability::Io],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "alloc_buf".into(),
+                            args: vec![],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "print_line".into(),
+                            args: vec![],
+                            span: sp(5, 5),
+                        },
+                        span: sp(5, 5),
+                    },
+                ]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {}",
+        report.render_human(None)
+    );
+}
+
+#[test]
+fn compile_fail_unhandled_fallible_errors() {
+    let fallible_ty = Type::Fallible {
+        ok: Box::new(Type::I32),
+        err: Box::new(Type::Str),
+    };
+    let module = Module {
+        name: "err_discard".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "read_num".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: fallible_ty.clone(),
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad_discards".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: Some(vec![
+                    // 1. Direct statement discard
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "read_num".into(),
+                            args: vec![],
+                            span: sp(3, 5),
+                        },
+                        span: sp(3, 5),
+                    },
+                    // 2. Underscore discard
+                    Stmt::Let {
+                        name: "_".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Call {
+                            callee: "read_num".into(),
+                            args: vec![],
+                            span: sp(4, 13),
+                        },
+                        span: sp(4, 5),
+                    },
+                    // 3. Bound to variable but never handled before scope exit
+                    Stmt::Let {
+                        name: "ignored".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Call {
+                            callee: "read_num".into(),
+                            args: vec![],
+                            span: sp(5, 19),
+                        },
+                        span: sp(5, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(report.error_count(), 3);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.code == DiagnosticCode::E2002UnhandledError)
+    );
+}
+
+#[test]
+fn compile_fail_try_in_non_fallible_and_pass_try_catch() {
+    let fallible_ty = Type::Fallible {
+        ok: Box::new(Type::I32),
+        err: Box::new(Type::Str),
+    };
+    let read_num = FnDef {
+        name: "read_num".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: fallible_ty.clone(),
+        using: vec![Capability::Io],
+        where_clauses: vec![],
+        body: None,
+        span: sp(1, 1),
+    };
+
+    // Compile-fail: `try` in a non-fallible function
+    let bad_mod = Module {
+        name: "bad_try".into(),
+        structs: vec![],
+        functions: vec![
+            read_num.clone(),
+            FnDef {
+                name: "non_fallible".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::I32,
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::Try {
+                        expr: Box::new(Expr::Call {
+                            callee: "read_num".into(),
+                            args: vec![],
+                            span: sp(3, 16),
+                        }),
+                        span: sp(3, 12),
+                    }),
+                    span: sp(3, 5),
+                }]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+    let bad_report = check_module(&bad_mod);
+    assert!(!bad_report.is_ok());
+    assert!(bad_report.has_error(DiagnosticCode::E2003InvalidErrorPropagation));
+
+    // Pass: `try` in fallible fn + `catch` in non-fallible fn
+    let ok_mod = Module {
+        name: "ok_try_catch".into(),
+        structs: vec![],
+        functions: vec![
+            read_num,
+            FnDef {
+                name: "propagate".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: fallible_ty,
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "v".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::Try {
+                            expr: Box::new(Expr::Call {
+                                callee: "read_num".into(),
+                                args: vec![],
+                                span: sp(3, 21),
+                            }),
+                            span: sp(3, 17),
+                        },
+                        span: sp(3, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::OkVal {
+                            expr: Box::new(var("v", 4, 15)),
+                            err_ty: Type::Str,
+                            span: sp(4, 12),
+                        }),
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+            FnDef {
+                name: "handle_locally".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::I32,
+                using: vec![Capability::Io],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::Catch {
+                        expr: Box::new(Expr::Call {
+                            callee: "read_num".into(),
+                            args: vec![],
+                            span: sp(7, 18),
+                        }),
+                        err_binding: "e".into(),
+                        fallback: Box::new(lit_i32(0, 7)),
+                        span: sp(7, 12),
+                    }),
+                    span: sp(7, 5),
+                }]),
+                span: sp(6, 1),
+            },
+        ],
+    };
+    let ok_report = check_module(&ok_mod);
+    assert!(
+        ok_report.is_ok(),
+        "unexpected errors: {}",
+        ok_report.render_human(None)
+    );
+}
+
+// ============================================================================
+// 3. `UninitBuf` State Machine & `where` Contract Static Verification
+// ============================================================================
+
+#[test]
+fn compile_fail_read_and_freeze_uninit_buf() {
+    let module = Module {
+        name: "uninit_fail".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "bad_buf".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Slice(Box::new(Type::I32)),
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "buf".into(),
+                    mutable: true,
+                    ty: None,
+                    value: Expr::UninitBufNew {
+                        elem_ty: Type::I32,
+                        len: Some(4),
+                        span: sp(2, 19),
+                    },
+                    span: sp(2, 5),
+                },
+                // Read from completely uninitialized buffer -> E3001
+                Stmt::Let {
+                    name: "x".into(),
+                    mutable: false,
+                    ty: Some(Type::I32),
+                    value: Expr::BufRead {
+                        target: Place::var("buf", sp(3, 22)),
+                        index: Box::new(lit_usize(0, 3)),
+                        span: sp(3, 13),
+                    },
+                    span: sp(3, 5),
+                },
+                // Write only index 0 -> partially initialized
+                Stmt::Expr {
+                    expr: Expr::BufWrite {
+                        target: Place::var("buf", sp(4, 15)),
+                        index: Box::new(lit_usize(0, 4)),
+                        value: Box::new(lit_i32(42, 4)),
+                        span: sp(4, 5),
+                    },
+                    span: sp(4, 5),
+                },
+                // Read index 1 (still uninitialized!) -> E3001
+                Stmt::Let {
+                    name: "y".into(),
+                    mutable: false,
+                    ty: Some(Type::I32),
+                    value: Expr::BufRead {
+                        target: Place::var("buf", sp(5, 22)),
+                        index: Box::new(lit_usize(1, 5)),
+                        span: sp(5, 13),
+                    },
+                    span: sp(5, 5),
+                },
+                // Freeze partially initialized buffer -> E3002
+                Stmt::Return {
+                    value: Some(Expr::BufFreeze {
+                        target: Place::var("buf", sp(6, 23)),
+                        span: sp(6, 12),
+                    }),
+                    span: sp(6, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E3001ReadUninitBuf));
+    assert!(report.has_error(DiagnosticCode::E3002FreezeUninitBuf));
+    assert_eq!(report.error_count(), 3);
+}
+
+#[test]
+fn compile_fail_uninit_buf_init_only_in_one_branch() {
+    let module = Module {
+        name: "branch_uninit".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "maybe_init".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "cond".into(),
+                mode: ParamMode::Let,
+                ty: Type::Bool,
+                span: sp(1, 15),
+            }],
+            ret_ty: Type::I32,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "buf".into(),
+                    mutable: true,
+                    ty: None,
+                    value: Expr::UninitBufNew {
+                        elem_ty: Type::I32,
+                        len: Some(2),
+                        span: sp(2, 19),
+                    },
+                    span: sp(2, 5),
+                },
+                Stmt::If {
+                    cond: var("cond", 3, 8),
+                    then_branch: vec![Stmt::Expr {
+                        expr: Expr::BufFill {
+                            target: Place::var("buf", sp(4, 18)),
+                            value: Box::new(lit_i32(0, 4)),
+                            span: sp(4, 9),
+                        },
+                        span: sp(4, 9),
+                    }],
+                    else_branch: vec![],
+                    span: sp(3, 5),
+                },
+                Stmt::Return {
+                    value: Some(Expr::BufRead {
+                        target: Place::var("buf", sp(6, 21)),
+                        index: Box::new(lit_usize(0, 6)),
+                        span: sp(6, 12),
+                    }),
+                    span: sp(6, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E3001ReadUninitBuf));
+}
+
+#[test]
+fn pass_uninit_buf_transitions_fill_and_elementwise() {
+    let module = Module {
+        name: "uninit_ok".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "via_fill".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Slice(Box::new(Type::I32)),
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "buf".into(),
+                        mutable: true,
+                        ty: None,
+                        value: Expr::UninitBufNew {
+                            elem_ty: Type::I32,
+                            len: Some(8),
+                            span: sp(2, 19),
+                        },
+                        span: sp(2, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::BufFill {
+                            target: Place::var("buf", sp(3, 14)),
+                            value: Box::new(lit_i32(0, 3)),
+                            span: sp(3, 5),
+                        },
+                        span: sp(3, 5),
+                    },
+                    Stmt::Let {
+                        name: "first".into(),
+                        mutable: false,
+                        ty: Some(Type::I32),
+                        value: Expr::BufRead {
+                            target: Place::var("buf", sp(4, 26)),
+                            index: Box::new(lit_usize(0, 4)),
+                            span: sp(4, 17),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::BufFreeze {
+                            target: Place::var("buf", sp(5, 23)),
+                            span: sp(5, 12),
+                        }),
+                        span: sp(5, 5),
+                    },
+                ]),
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "via_elementwise".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Slice(Box::new(Type::I32)),
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "buf".into(),
+                        mutable: true,
+                        ty: None,
+                        value: Expr::UninitBufNew {
+                            elem_ty: Type::I32,
+                            len: Some(2),
+                            span: sp(8, 19),
+                        },
+                        span: sp(8, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::BufWrite {
+                            target: Place::var("buf", sp(9, 15)),
+                            index: Box::new(lit_usize(0, 9)),
+                            value: Box::new(lit_i32(10, 9)),
+                            span: sp(9, 5),
+                        },
+                        span: sp(9, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::BufWrite {
+                            target: Place::var("buf", sp(10, 15)),
+                            index: Box::new(lit_usize(1, 10)),
+                            value: Box::new(lit_i32(20, 10)),
+                            span: sp(10, 5),
+                        },
+                        span: sp(10, 5),
+                    },
+                    // All 2 indices written -> transitions to Initialized -> BufFreeze succeeds!
+                    Stmt::Return {
+                        value: Some(Expr::BufFreeze {
+                            target: Place::var("buf", sp(11, 23)),
+                            span: sp(11, 12),
+                        }),
+                        span: sp(11, 5),
+                    },
+                ]),
+                span: sp(7, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {}",
+        report.render_human(None)
+    );
+}
+
+#[test]
+fn where_contract_proven_runtime_trap_and_violated() {
+    let div_pos = FnDef {
+        name: "div_pos".into(),
+        abi: FnAbi::Fermix,
+        params: vec![
+            Param {
+                name: "a".into(),
+                mode: ParamMode::Let,
+                ty: Type::I32,
+                span: sp(1, 12),
+            },
+            Param {
+                name: "b".into(),
+                mode: ParamMode::Let,
+                ty: Type::I32,
+                span: sp(1, 20),
+            },
+        ],
+        ret_ty: Type::I32,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Gt,
+                lhs: ContractTerm::Var("b".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(1, 35),
+        }],
+        body: None,
+        span: sp(1, 1),
+    };
+
+    // 1. StaticallyProven (constant + if-refinement) & RuntimeTrapRequired (unconstrained param)
+    let ok_module = Module {
+        name: "contracts_ok".into(),
+        structs: vec![],
+        functions: vec![
+            div_pos.clone(),
+            FnDef {
+                name: "caller".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "n".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::I32,
+                    span: sp(2, 11),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    // Call 1: constant 5 > 0 -> StaticallyProven
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "div_pos".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: lit_i32(10, 3),
+                                    span: sp(3, 13),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: lit_i32(5, 3),
+                                    span: sp(3, 17),
+                                },
+                            ],
+                            span: sp(3, 5),
+                        },
+                        span: sp(3, 5),
+                    },
+                    // Call 2: inside `if n > 0` -> StaticallyProven
+                    Stmt::If {
+                        cond: Expr::Binary {
+                            op: BinOp::Gt,
+                            lhs: Box::new(var("n", 4, 8)),
+                            rhs: Box::new(lit_i32(0, 4)),
+                            span: sp(4, 8),
+                        },
+                        then_branch: vec![Stmt::Expr {
+                            expr: Expr::Call {
+                                callee: "div_pos".into(),
+                                args: vec![
+                                    Arg {
+                                        mode: ArgMode::Let,
+                                        expr: lit_i32(10, 5),
+                                        span: sp(5, 17),
+                                    },
+                                    Arg {
+                                        mode: ArgMode::Let,
+                                        expr: var("n", 5, 21),
+                                        span: sp(5, 21),
+                                    },
+                                ],
+                                span: sp(5, 9),
+                            },
+                            span: sp(5, 9),
+                        }],
+                        else_branch: vec![],
+                        span: sp(4, 5),
+                    },
+                    // Call 3: unconstrained `n` -> RuntimeTrapRequired
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "div_pos".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: lit_i32(10, 7),
+                                    span: sp(7, 13),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("n", 7, 17),
+                                    span: sp(7, 17),
+                                },
+                            ],
+                            span: sp(7, 5),
+                        },
+                        span: sp(7, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let ok_report = check_module(&ok_module);
+    assert!(
+        ok_report.is_ok(),
+        "unexpected errors: {}",
+        ok_report.render_human(None)
+    );
+    assert_eq!(ok_report.contracts.len(), 3);
+    assert_eq!(
+        ok_report.contracts[0].verdict,
+        ContractVerdict::StaticallyProven
+    );
+    assert_eq!(
+        ok_report.contracts[1].verdict,
+        ContractVerdict::StaticallyProven
+    );
+    assert_eq!(
+        ok_report.contracts[2].verdict,
+        ContractVerdict::RuntimeTrapRequired
+    );
+
+    // 2. StaticallyViolated: passing 0 to `where b > 0`
+    let bad_module = Module {
+        name: "contracts_fail".into(),
+        structs: vec![],
+        functions: vec![
+            div_pos,
+            FnDef {
+                name: "bad_caller".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::I32,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::Call {
+                        callee: "div_pos".into(),
+                        args: vec![
+                            Arg {
+                                mode: ArgMode::Let,
+                                expr: lit_i32(10, 3),
+                                span: sp(3, 20),
+                            },
+                            Arg {
+                                mode: ArgMode::Let,
+                                expr: lit_i32(0, 3),
+                                span: sp(3, 24),
+                            },
+                        ],
+                        span: sp(3, 12),
+                    }),
+                    span: sp(3, 5),
+                }]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let bad_report = check_module(&bad_module);
+    assert!(!bad_report.is_ok());
+    assert!(bad_report.has_error(DiagnosticCode::E3004ContractViolated));
+    assert_eq!(
+        bad_report.contracts[0].verdict,
+        ContractVerdict::StaticallyViolated
+    );
+}
+
+#[test]
+fn where_contract_buf_len_bounds_and_oob_write() {
+    let module = Module {
+        name: "buf_contracts".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "check_bounds".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "buf".into(),
+                    mutable: true,
+                    ty: None,
+                    value: Expr::UninitBufNew {
+                        elem_ty: Type::I32,
+                        len: Some(4),
+                        span: sp(2, 19),
+                    },
+                    span: sp(2, 5),
+                },
+                Stmt::Let {
+                    name: "idx".into(),
+                    mutable: false,
+                    ty: Some(Type::Usize),
+                    value: lit_usize(2, 3),
+                    span: sp(3, 5),
+                },
+                // 2 < buf.len (4) -> StaticallyProven
+                Stmt::WhereCheck {
+                    clause: WhereClause {
+                        predicate: Predicate::Cmp {
+                            op: CmpOp::Lt,
+                            lhs: ContractTerm::Var("idx".into()),
+                            rhs: ContractTerm::Len("buf".into()),
+                        },
+                        span: sp(4, 5),
+                    },
+                },
+                // Out-of-bounds write at index 4 on len 4 -> E3003
+                Stmt::Expr {
+                    expr: Expr::BufWrite {
+                        target: Place::var("buf", sp(5, 15)),
+                        index: Box::new(lit_usize(4, 5)),
+                        value: Box::new(lit_i32(99, 5)),
+                        span: sp(5, 5),
+                    },
+                    span: sp(5, 5),
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(
+        report.contracts[0].verdict,
+        ContractVerdict::StaticallyProven
+    );
+    assert!(report.has_error(DiagnosticCode::E3003InvalidBufOp));
+}
+
+// ============================================================================
+// 4. Dual-Track Diagnostics (Human + Machine-Readable JSON)
+// ============================================================================
+
+#[test]
+fn dual_track_human_and_json_diagnostics() {
+    let source = "fn swap(inout a: i32, inout b: i32)\nfn bad() {\n    let mut x: i32 = 1;\n    swap(inout x, inout x);\n}\n";
+    let module = Module {
+        name: "diag_test".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "swap".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I32,
+                        span: sp(1, 9),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I32,
+                        span: sp(1, 23),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "x".into(),
+                        mutable: true,
+                        ty: Some(Type::I32),
+                        value: lit_i32(1, 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "swap".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 4, 16),
+                                    span: Span::new("test.fmx", 10, 17, 4, 10),
+                                },
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 4, 25),
+                                    span: Span::new("test.fmx", 19, 26, 4, 19),
+                                },
+                            ],
+                            span: sp(4, 5),
+                        },
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+
+    // Human-readable output checks
+    let human = report.render_human(Some(source));
+    assert!(human.contains("error[E1003]:"));
+    assert!(human.contains("--> test.fmx:4:19"));
+    assert!(human.contains("swap(inout x, inout x);"));
+    assert!(human.contains("^^^^^^^"));
+    assert!(human.contains("= reason:"));
+    assert!(human.contains("= note:"));
+    assert!(human.contains("= help:"));
+
+    // Machine-readable JSON output checks
+    let json = report.render_json();
+    assert!(json.starts_with('{') && json.ends_with('}'));
+    assert!(json.contains("\"ok\":false"));
+    assert!(json.contains("\"error_count\":1"));
+    assert!(json.contains("\"code\":\"E1003\""));
+    assert!(json.contains("\"severity\":\"error\""));
+    assert!(json.contains("\"file\":\"test.fmx\""));
+    assert!(json.contains("\"line\":4"));
+    assert!(json.contains("\"col\":19"));
+    assert!(json.contains("\"reason\":"));
+    assert!(json.contains("\"suggestion\":"));
+    assert!(json.contains("\"related\":[{"));
+    assert!(json.contains("\"contracts\":[]"));
+}
+
+// ============================================================================
+// 5. Loops, Cross-Iteration Move Safety, Array/Slice HIR, Contract Elimination
+//    Query API & Inferred Locals Type Table
+// ============================================================================
+
+#[test]
+fn compile_fail_while_loop_sink_use_after_move() {
+    let module = Module {
+        name: "while_move".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "consume".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "v".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::Str,
+                    span: sp(1, 12),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad_while".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "flag".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Bool,
+                    span: sp(2, 14),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "msg".into(),
+                        mutable: false,
+                        ty: Some(Type::Str),
+                        value: lit_str("owned", 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::While {
+                        cond: var("flag", 4, 11),
+                        body: vec![Stmt::Expr {
+                            expr: Expr::Call {
+                                callee: "consume".into(),
+                                args: vec![Arg {
+                                    mode: ArgMode::Sink,
+                                    expr: var("msg", 5, 22),
+                                    span: sp(5, 17),
+                                }],
+                                span: sp(5, 9),
+                            },
+                            span: sp(5, 9),
+                        }],
+                        span: sp(4, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1002UseAfterMove));
+}
+
+#[test]
+fn compile_fail_for_range_sink_use_after_move_and_var_scope() {
+    let module = Module {
+        name: "for_move_and_scope".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "consume".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "v".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::Str,
+                    span: sp(1, 12),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad_for".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Usize,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "token".into(),
+                        mutable: false,
+                        ty: Some(Type::Str),
+                        value: lit_str("tok", 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::ForRange {
+                        var: "i".into(),
+                        start: lit_usize(0, 4),
+                        end: lit_usize(4, 4),
+                        body: vec![Stmt::Expr {
+                            expr: Expr::Call {
+                                callee: "consume".into(),
+                                args: vec![Arg {
+                                    mode: ArgMode::Sink,
+                                    expr: var("token", 5, 22),
+                                    span: sp(5, 17),
+                                }],
+                                span: sp(5, 9),
+                            },
+                            span: sp(5, 9),
+                        }],
+                        span: sp(4, 5),
+                    },
+                    // Loop variable `i` must not be visible outside the `for` scope.
+                    Stmt::Return {
+                        value: Some(var("i", 7, 12)),
+                        span: sp(7, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1002UseAfterMove));
+    assert!(report.has_error(DiagnosticCode::E1005UndefinedSymbol));
+}
+
+#[test]
+fn pass_loops_reinit_local_sink_and_array_slice_ops() {
+    let proven_in_for = sp(12, 9);
+    let module = Module {
+        name: "loops_ok".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "consume".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "v".into(),
+                    mode: ParamMode::Sink,
+                    ty: Type::Str,
+                    span: sp(1, 12),
+                }],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "good_loops".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "flag".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Bool,
+                    span: sp(2, 15),
+                }],
+                ret_ty: Type::I32,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    // Re-initializing an outer variable after `sink` in a `while` loop is valid.
+                    Stmt::Let {
+                        name: "s".into(),
+                        mutable: true,
+                        ty: Some(Type::Str),
+                        value: lit_str("init", 3),
+                        span: sp(3, 5),
+                    },
+                    Stmt::While {
+                        cond: var("flag", 4, 11),
+                        body: vec![
+                            Stmt::Expr {
+                                expr: Expr::Call {
+                                    callee: "consume".into(),
+                                    args: vec![Arg {
+                                        mode: ArgMode::Sink,
+                                        expr: var("s", 5, 22),
+                                        span: sp(5, 17),
+                                    }],
+                                    span: sp(5, 9),
+                                },
+                                span: sp(5, 9),
+                            },
+                            Stmt::Assign {
+                                place: Place::var("s", sp(6, 9)),
+                                value: lit_str("refill", 6),
+                                span: sp(6, 9),
+                            },
+                        ],
+                        span: sp(4, 5),
+                    },
+                    // Array literal + SliceLen + ForRange with statically proven bounds check.
+                    Stmt::Let {
+                        name: "arr".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::ArrayLit {
+                            elems: vec![lit_i32(10, 9), lit_i32(20, 9), lit_i32(30, 9)],
+                            span: sp(9, 15),
+                        },
+                        span: sp(9, 5),
+                    },
+                    Stmt::Let {
+                        name: "sum".into(),
+                        mutable: true,
+                        ty: None,
+                        value: lit_i32(0, 10),
+                        span: sp(10, 5),
+                    },
+                    Stmt::ForRange {
+                        var: "i".into(),
+                        start: lit_usize(0, 11),
+                        end: Expr::SliceLen {
+                            target: Box::new(var("arr", 11, 20)),
+                            span: sp(11, 20),
+                        },
+                        body: vec![
+                            Stmt::WhereCheck {
+                                clause: WhereClause {
+                                    predicate: Predicate::Cmp {
+                                        op: CmpOp::Lt,
+                                        lhs: ContractTerm::Var("i".into()),
+                                        rhs: ContractTerm::Len("arr".into()),
+                                    },
+                                    span: proven_in_for.clone(),
+                                },
+                            },
+                            Stmt::Let {
+                                name: "elem".into(),
+                                mutable: false,
+                                ty: None,
+                                value: Expr::Index {
+                                    target: Box::new(var("arr", 13, 20)),
+                                    index: Box::new(var("i", 13, 24)),
+                                    span: sp(13, 20),
+                                },
+                                span: sp(13, 9),
+                            },
+                            // Moving a loop-local variable inside the loop is valid.
+                            Stmt::Let {
+                                name: "tmp".into(),
+                                mutable: false,
+                                ty: None,
+                                value: lit_str("ephemeral", 14),
+                                span: sp(14, 9),
+                            },
+                            Stmt::Expr {
+                                expr: Expr::Call {
+                                    callee: "consume".into(),
+                                    args: vec![Arg {
+                                        mode: ArgMode::Sink,
+                                        expr: var("tmp", 15, 22),
+                                        span: sp(15, 17),
+                                    }],
+                                    span: sp(15, 9),
+                                },
+                                span: sp(15, 9),
+                            },
+                            Stmt::Assign {
+                                place: Place::var("sum", sp(16, 9)),
+                                value: Expr::Binary {
+                                    op: BinOp::Add,
+                                    lhs: Box::new(var("sum", 16, 15)),
+                                    rhs: Box::new(var("elem", 16, 21)),
+                                    span: sp(16, 15),
+                                },
+                                span: sp(16, 9),
+                            },
+                        ],
+                        span: sp(11, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(var("sum", 18, 12)),
+                        span: sp(18, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {:?}",
+        report.diagnostics
+    );
+    assert!(report.is_contract_statically_proven(&proven_in_for));
+}
+
+#[test]
+fn contract_elimination_query_api_proven_vs_runtime_trap() {
+    let proven_const_span = sp(4, 5);
+    let proven_loop_span = sp(6, 9);
+    let runtime_trap_span = sp(8, 5);
+    let unrelated_span = sp(99, 1);
+
+    let module = Module {
+        name: "contract_elim_api".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "verify_contracts".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "unknown_y".into(),
+                mode: ParamMode::Let,
+                ty: Type::I32,
+                span: sp(1, 21),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                Stmt::Let {
+                    name: "x".into(),
+                    mutable: false,
+                    ty: Some(Type::I32),
+                    value: lit_i32(7, 3),
+                    span: sp(3, 5),
+                },
+                Stmt::WhereCheck {
+                    clause: WhereClause {
+                        predicate: Predicate::Cmp {
+                            op: CmpOp::Gt,
+                            lhs: ContractTerm::Var("x".into()),
+                            rhs: ContractTerm::Int(0),
+                        },
+                        span: proven_const_span.clone(),
+                    },
+                },
+                Stmt::ForRange {
+                    var: "i".into(),
+                    start: lit_usize(0, 5),
+                    end: lit_usize(8, 5),
+                    body: vec![Stmt::WhereCheck {
+                        clause: WhereClause {
+                            predicate: Predicate::Cmp {
+                                op: CmpOp::Lt,
+                                lhs: ContractTerm::Var("i".into()),
+                                rhs: ContractTerm::Int(8),
+                            },
+                            span: proven_loop_span.clone(),
+                        },
+                    }],
+                    span: sp(5, 5),
+                },
+                Stmt::WhereCheck {
+                    clause: WhereClause {
+                        predicate: Predicate::Cmp {
+                            op: CmpOp::Gt,
+                            lhs: ContractTerm::Var("unknown_y".into()),
+                            rhs: ContractTerm::Int(0),
+                        },
+                        span: runtime_trap_span.clone(),
+                    },
+                },
+            ]),
+            span: sp(1, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {:?}",
+        report.diagnostics
+    );
+    assert!(report.is_contract_statically_proven(&proven_const_span));
+    assert!(report.is_contract_statically_proven(&proven_loop_span));
+    assert!(!report.is_contract_statically_proven(&runtime_trap_span));
+    assert!(!report.is_contract_statically_proven(&unrelated_span));
+
+    let proven_spans = report.proven_contract_spans();
+    assert_eq!(proven_spans.len(), 2);
+    assert!(proven_spans.contains(&proven_const_span));
+    assert!(proven_spans.contains(&proven_loop_span));
+    assert!(!proven_spans.contains(&runtime_trap_span));
+}
+
+#[test]
+fn inferred_locals_type_table_output() {
+    let module = Module {
+        name: "inferred_types".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "may_fail".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Fallible {
+                    ok: Box::new(Type::I64),
+                    err: Box::new(Type::Str),
+                },
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "compute".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "seed".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::I32,
+                    span: sp(2, 12),
+                }],
+                ret_ty: Type::I64,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "inferred_sum".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Binary {
+                            op: BinOp::Add,
+                            lhs: Box::new(var("seed", 3, 24)),
+                            rhs: Box::new(lit_i32(1, 3)),
+                            span: sp(3, 24),
+                        },
+                        span: sp(3, 5),
+                    },
+                    Stmt::Let {
+                        name: "nums".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::ArrayLit {
+                            elems: vec![lit_i32(1, 4), lit_i32(2, 4)],
+                            span: sp(4, 16),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Let {
+                        name: "n".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::SliceLen {
+                            target: Box::new(var("nums", 5, 13)),
+                            span: sp(5, 13),
+                        },
+                        span: sp(5, 5),
+                    },
+                    Stmt::ForRange {
+                        var: "idx".into(),
+                        start: lit_usize(0, 6),
+                        end: var("n", 6, 20),
+                        body: vec![Stmt::Let {
+                            name: "item".into(),
+                            mutable: false,
+                            ty: None,
+                            value: Expr::Index {
+                                target: Box::new(var("nums", 7, 20)),
+                                index: Box::new(var("idx", 7, 25)),
+                                span: sp(7, 20),
+                            },
+                            span: sp(7, 9),
+                        }],
+                        span: sp(6, 5),
+                    },
+                    Stmt::Let {
+                        name: "recovered".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Catch {
+                            expr: Box::new(Expr::Call {
+                                callee: "may_fail".into(),
+                                args: vec![],
+                                span: sp(9, 25),
+                            }),
+                            err_binding: "err_msg".into(),
+                            fallback: Box::new(Expr::Lit {
+                                lit: Literal::I64(0),
+                                span: sp(9, 45),
+                            }),
+                            span: sp(9, 19),
+                        },
+                        span: sp(9, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(var("recovered", 10, 12)),
+                        span: sp(10, 5),
+                    },
+                ]),
+                span: sp(2, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {:?}",
+        report.diagnostics
+    );
+
+    assert_eq!(
+        report
+            .inferred_locals
+            .get(&("compute".into(), "seed".into())),
+        Some(&Type::I32)
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "inferred_sum"),
+        Some(&Type::I32)
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "nums"),
+        Some(&Type::Slice(Box::new(Type::I32)))
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "n"),
+        Some(&Type::Usize)
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "idx"),
+        Some(&Type::Usize)
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "item"),
+        Some(&Type::I32)
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "err_msg"),
+        Some(&Type::Str)
+    );
+    assert_eq!(
+        report.inferred_local_type("compute", "recovered"),
+        Some(&Type::I64)
+    );
+
+    let json = report.render_json();
+    assert!(json.contains("\"inferred_locals\":{"));
+    assert!(json.contains("\"compute::inferred_sum\":\"i32\""));
+    assert!(json.contains("\"compute::idx\":\"usize\""));
+    assert!(json.contains("\"compute::nums\":\"[i32]\""));
+}
+
+// ============================================================================
+// 6. Floating-Point Arithmetic & Fixed-Length Array / SoA Field Indexing
+// ============================================================================
+
+#[test]
+fn pass_float_f32_and_f64_ops_and_reject_mixed_float_mismatch() {
+    assert!(Type::F32.is_copy());
+    assert!(Type::F32.is_float());
+    assert!(Type::F64.is_copy());
+    assert!(Type::F64.is_float());
+    assert!(!Type::I32.is_float());
+    assert_eq!(Type::F32.to_string(), "f32");
+    assert_eq!(Type::F64.to_string(), "f64");
+    assert_eq!(Literal::f32(1.5), Literal::F32(1.5_f32.to_bits()));
+    assert_eq!(Literal::f64(-2.25), Literal::F64((-2.25_f64).to_bits()));
+
+    let lit_f32 = |v: f32, line: usize| Expr::Lit {
+        lit: Literal::f32(v),
+        span: sp(line, 5),
+    };
+    let lit_f64 = |v: f64, line: usize| Expr::Lit {
+        lit: Literal::f64(v),
+        span: sp(line, 5),
+    };
+
+    let ok_module = Module {
+        name: "float_ops".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "eval_f32".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F32,
+                        span: sp(1, 10),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F32,
+                        span: sp(1, 20),
+                    },
+                ],
+                ret_ty: Type::Bool,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "sum".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Binary {
+                            op: BinOp::Add,
+                            lhs: Box::new(var("a", 2, 10)),
+                            rhs: Box::new(var("b", 2, 14)),
+                            span: sp(2, 10),
+                        },
+                        span: sp(2, 5),
+                    },
+                    Stmt::Let {
+                        name: "diff".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Binary {
+                            op: BinOp::Sub,
+                            lhs: Box::new(var("sum", 3, 10)),
+                            rhs: Box::new(lit_f32(0.5, 3)),
+                            span: sp(3, 10),
+                        },
+                        span: sp(3, 5),
+                    },
+                    Stmt::Let {
+                        name: "scaled".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Binary {
+                            op: BinOp::Div,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::Mul,
+                                lhs: Box::new(var("diff", 4, 10)),
+                                rhs: Box::new(lit_f32(2.0, 4)),
+                                span: sp(4, 10),
+                            }),
+                            rhs: Box::new(Expr::Unary {
+                                op: UnOp::Neg,
+                                operand: Box::new(var("b", 4, 24)),
+                                span: sp(4, 23),
+                            }),
+                            span: sp(4, 10),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Let {
+                        name: "c1".into(),
+                        mutable: false,
+                        ty: Some(Type::Bool),
+                        value: Expr::Binary {
+                            op: BinOp::Lt,
+                            lhs: Box::new(var("scaled", 5, 10)),
+                            rhs: Box::new(var("a", 5, 19)),
+                            span: sp(5, 10),
+                        },
+                        span: sp(5, 5),
+                    },
+                    Stmt::Let {
+                        name: "c2".into(),
+                        mutable: false,
+                        ty: Some(Type::Bool),
+                        value: Expr::Binary {
+                            op: BinOp::Ge,
+                            lhs: Box::new(var("sum", 6, 10)),
+                            rhs: Box::new(var("diff", 6, 17)),
+                            span: sp(6, 10),
+                        },
+                        span: sp(6, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Binary {
+                            op: BinOp::And,
+                            lhs: Box::new(var("c1", 7, 12)),
+                            rhs: Box::new(var("c2", 7, 18)),
+                            span: sp(7, 12),
+                        }),
+                        span: sp(7, 5),
+                    },
+                ]),
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "eval_f64".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "x".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::F64,
+                    span: sp(10, 10),
+                }],
+                ret_ty: Type::Bool,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "neg_x".into(),
+                        mutable: false,
+                        ty: None,
+                        value: Expr::Unary {
+                            op: UnOp::Neg,
+                            operand: Box::new(var("x", 11, 15)),
+                            span: sp(11, 14),
+                        },
+                        span: sp(11, 5),
+                    },
+                    Stmt::Let {
+                        name: "y".into(),
+                        mutable: false,
+                        ty: Some(Type::F64),
+                        value: Expr::Binary {
+                            op: BinOp::Mul,
+                            lhs: Box::new(var("neg_x", 12, 10)),
+                            rhs: Box::new(lit_f64(3.5, 12)),
+                            span: sp(12, 10),
+                        },
+                        span: sp(12, 5),
+                    },
+                    Stmt::Let {
+                        name: "le_ok".into(),
+                        mutable: false,
+                        ty: Some(Type::Bool),
+                        value: Expr::Binary {
+                            op: BinOp::Le,
+                            lhs: Box::new(var("y", 13, 10)),
+                            rhs: Box::new(var("x", 13, 15)),
+                            span: sp(13, 10),
+                        },
+                        span: sp(13, 5),
+                    },
+                    Stmt::Let {
+                        name: "gt_ok".into(),
+                        mutable: false,
+                        ty: Some(Type::Bool),
+                        value: Expr::Binary {
+                            op: BinOp::Gt,
+                            lhs: Box::new(var("x", 14, 10)),
+                            rhs: Box::new(lit_f64(0.0, 14)),
+                            span: sp(14, 10),
+                        },
+                        span: sp(14, 5),
+                    },
+                    Stmt::Let {
+                        name: "eq_ne".into(),
+                        mutable: false,
+                        ty: Some(Type::Bool),
+                        value: Expr::Binary {
+                            op: BinOp::Or,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::Eq,
+                                lhs: Box::new(var("y", 15, 10)),
+                                rhs: Box::new(var("x", 15, 15)),
+                                span: sp(15, 10),
+                            }),
+                            rhs: Box::new(Expr::Binary {
+                                op: BinOp::Ne,
+                                lhs: Box::new(var("neg_x", 15, 22)),
+                                rhs: Box::new(lit_f64(1.0, 15)),
+                                span: sp(15, 22),
+                            }),
+                            span: sp(15, 10),
+                        },
+                        span: sp(15, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Binary {
+                            op: BinOp::And,
+                            lhs: Box::new(Expr::Binary {
+                                op: BinOp::And,
+                                lhs: Box::new(var("le_ok", 16, 12)),
+                                rhs: Box::new(var("gt_ok", 16, 21)),
+                                span: sp(16, 12),
+                            }),
+                            rhs: Box::new(var("eq_ne", 16, 30)),
+                            span: sp(16, 12),
+                        }),
+                        span: sp(16, 5),
+                    },
+                ]),
+                span: sp(10, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&ok_module);
+    assert!(
+        report.is_ok(),
+        "expected float ops to pass, got: {}",
+        report.render_human(None)
+    );
+    assert_eq!(
+        report.inferred_local_type("eval_f32", "scaled"),
+        Some(&Type::F32)
+    );
+    assert_eq!(
+        report.inferred_local_type("eval_f64", "neg_x"),
+        Some(&Type::F64)
+    );
+
+    // Mixing f32 and f64 in arithmetic must be rejected.
+    let bad_module = Module {
+        name: "mixed_float".into(),
+        structs: vec![],
+        functions: vec![FnDef {
+            name: "bad".into(),
+            abi: FnAbi::Fermix,
+            params: vec![],
+            ret_ty: Type::F32,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![Stmt::Return {
+                value: Some(Expr::Binary {
+                    op: BinOp::Add,
+                    lhs: Box::new(lit_f32(1.0, 2)),
+                    rhs: Box::new(lit_f64(2.0, 2)),
+                    span: sp(2, 12),
+                }),
+                span: sp(2, 5),
+            }]),
+            span: sp(1, 1),
+        }],
+    };
+    let bad_report = check_module(&bad_module);
+    assert!(!bad_report.is_ok());
+    assert!(bad_report.has_error(DiagnosticCode::E1006TypeMismatch));
+}
+
+#[test]
+fn pass_fixed_array_and_soa_struct_field_index_read_write() {
+    let arr_f32_4 = Type::Array {
+        elem: Box::new(Type::F32),
+        len: 4,
+    };
+    assert_eq!(arr_f32_4.to_string(), "[f32; 4]");
+    assert!(!arr_f32_4.contains_bare_ref());
+    assert!(
+        Type::Array {
+            elem: Box::new(Type::BorrowedRef {
+                mutable: false,
+                inner: Box::new(Type::I32),
+            }),
+            len: 4,
+        }
+        .contains_bare_ref()
+    );
+
+    let module = Module {
+        name: "soa_particles".into(),
+        structs: vec![StructDef {
+            name: "Particles".into(),
+            is_resilient: false,
+            fields: vec![
+                FieldDef {
+                    name: "x".into(),
+                    ty: arr_f32_4.clone(),
+                    span: sp(2, 5),
+                },
+                FieldDef {
+                    name: "vx".into(),
+                    ty: arr_f32_4.clone(),
+                    span: sp(3, 5),
+                },
+            ],
+            span: sp(1, 1),
+        }],
+        functions: vec![FnDef {
+            name: "step".into(),
+            abi: FnAbi::Fermix,
+            params: vec![
+                Param {
+                    name: "p".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::Struct("Particles".into()),
+                    span: sp(6, 10),
+                },
+                Param {
+                    name: "dt".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::F32,
+                    span: sp(6, 30),
+                },
+            ],
+            ret_ty: Type::F32,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![
+                // Mutable local fixed-length array initialized from array literal of matching length
+                Stmt::Let {
+                    name: "scratch".into(),
+                    mutable: true,
+                    ty: Some(Type::Array {
+                        elem: Box::new(Type::F32),
+                        len: 2,
+                    }),
+                    value: Expr::ArrayLit {
+                        elems: vec![
+                            Expr::Lit {
+                                lit: Literal::f32(0.0),
+                                span: sp(7, 25),
+                            },
+                            Expr::Lit {
+                                lit: Literal::f32(1.0),
+                                span: sp(7, 30),
+                            },
+                        ],
+                        span: sp(7, 24),
+                    },
+                    span: sp(7, 5),
+                },
+                Stmt::IndexAssign {
+                    target: var("scratch", 8, 5),
+                    index: lit_usize(1, 8),
+                    value: Expr::Lit {
+                        lit: Literal::f32(2.5),
+                        span: sp(8, 18),
+                    },
+                    span: sp(8, 5),
+                },
+                // SoA loop: for i in 0..4 { p.x[i] = p.x[i] + p.vx[i] * dt; }
+                Stmt::ForRange {
+                    var: "i".into(),
+                    start: lit_usize(0, 9),
+                    end: lit_usize(4, 9),
+                    body: vec![Stmt::IndexAssign {
+                        target: Expr::Place(Place::field("p", "x", sp(10, 9))),
+                        index: var("i", 10, 13),
+                        value: Expr::Binary {
+                            op: BinOp::Add,
+                            lhs: Box::new(Expr::Index {
+                                target: Box::new(Expr::Place(Place::field("p", "x", sp(10, 18)))),
+                                index: Box::new(var("i", 10, 22)),
+                                span: sp(10, 18),
+                            }),
+                            rhs: Box::new(Expr::Binary {
+                                op: BinOp::Mul,
+                                lhs: Box::new(Expr::Index {
+                                    target: Box::new(Expr::Place(Place::field(
+                                        "p",
+                                        "vx",
+                                        sp(10, 27),
+                                    ))),
+                                    index: Box::new(var("i", 10, 32)),
+                                    span: sp(10, 27),
+                                }),
+                                rhs: Box::new(var("dt", 10, 37)),
+                                span: sp(10, 27),
+                            }),
+                            span: sp(10, 18),
+                        },
+                        span: sp(10, 9),
+                    }],
+                    span: sp(9, 5),
+                },
+                Stmt::Return {
+                    value: Some(Expr::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(Expr::Index {
+                            target: Box::new(Expr::Place(Place::field("p", "x", sp(12, 12)))),
+                            index: Box::new(lit_usize(3, 12)),
+                            span: sp(12, 12),
+                        }),
+                        rhs: Box::new(Expr::Index {
+                            target: Box::new(var("scratch", 12, 22)),
+                            index: Box::new(lit_usize(1, 12)),
+                            span: sp(12, 22),
+                        }),
+                        span: sp(12, 12),
+                    }),
+                    span: sp(12, 5),
+                },
+            ]),
+            span: sp(6, 1),
+        }],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "expected SoA fixed-array read/write to pass, got: {}",
+        report.render_human(None)
+    );
+    assert_eq!(
+        report.inferred_local_type("step", "scratch"),
+        Some(&Type::Array {
+            elem: Box::new(Type::F32),
+            len: 2,
+        })
+    );
+}
+
+#[test]
+fn compile_fail_array_static_oob_and_immutable_element_assign() {
+    let arr_f32_4 = Type::Array {
+        elem: Box::new(Type::F32),
+        len: 4,
+    };
+
+    let module = Module {
+        name: "array_safety_fail".into(),
+        structs: vec![StructDef {
+            name: "Particles".into(),
+            is_resilient: false,
+            fields: vec![FieldDef {
+                name: "x".into(),
+                ty: arr_f32_4.clone(),
+                span: sp(2, 5),
+            }],
+            span: sp(1, 1),
+        }],
+        functions: vec![
+            // 1. Static OOB read (`p.x[4]`) and OOB write (`p.x[5] = 1.0`)
+            FnDef {
+                name: "oob_access".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "p".into(),
+                    mode: ParamMode::Inout,
+                    ty: Type::Struct("Particles".into()),
+                    span: sp(5, 10),
+                }],
+                ret_ty: Type::F32,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::IndexAssign {
+                        target: Expr::Place(Place::field("p", "x", sp(6, 5))),
+                        index: lit_usize(5, 6),
+                        value: Expr::Lit {
+                            lit: Literal::f32(1.0),
+                            span: sp(6, 15),
+                        },
+                        span: sp(6, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Index {
+                            target: Box::new(Expr::Place(Place::field("p", "x", sp(7, 12)))),
+                            index: Box::new(lit_usize(4, 7)),
+                            span: sp(7, 12),
+                        }),
+                        span: sp(7, 5),
+                    },
+                ]),
+                span: sp(5, 1),
+            },
+            // 2. Immutable element assignment on `let` parameter (`p.x[0] = 0.0`) and `let` local array
+            FnDef {
+                name: "immut_assign".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "p".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Struct("Particles".into()),
+                        span: sp(10, 10),
+                    },
+                    Param {
+                        name: "arr".into(),
+                        mode: ParamMode::Let,
+                        ty: arr_f32_4,
+                        span: sp(10, 25),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::IndexAssign {
+                        target: Expr::Place(Place::field("p", "x", sp(11, 5))),
+                        index: lit_usize(0, 11),
+                        value: Expr::Lit {
+                            lit: Literal::f32(0.0),
+                            span: sp(11, 15),
+                        },
+                        span: sp(11, 5),
+                    },
+                    Stmt::IndexAssign {
+                        target: var("arr", 12, 5),
+                        index: lit_usize(1, 12),
+                        value: Expr::Lit {
+                            lit: Literal::f32(2.0),
+                            span: sp(12, 15),
+                        },
+                        span: sp(12, 5),
+                    },
+                ]),
+                span: sp(10, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+
+    let oob_errors = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E3003InvalidBufOp)
+        .count();
+    let immut_errors = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E1008ImmutableMutation)
+        .count();
+
+    assert_eq!(
+        oob_errors,
+        2,
+        "expected 2 OOB errors, got: {}",
+        report.render_human(None)
+    );
+    assert_eq!(
+        immut_errors,
+        2,
+        "expected 2 immutable mutation errors, got: {}",
+        report.render_human(None)
+    );
+}
+
+// ============================================================================
+// 5. FFI Safety (`extern "C"`, `export "C"`, `using (FFI)`, `resilient` ABI)
+// ============================================================================
+
+#[test]
+fn compile_fail_extern_c_call_without_ffi_capability() {
+    let module = Module {
+        name: "ffi_cap_fail".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "hypot".into(),
+                abi: FnAbi::ExternC,
+                params: vec![
+                    Param {
+                        name: "x".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(1, 20),
+                    },
+                    Param {
+                        name: "y".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(1, 28),
+                    },
+                ],
+                ret_ty: Type::F64,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            // Non-main helper without `using (FFI)` must fail with E2004.
+            FnDef {
+                name: "pure_norm".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(3, 14),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(3, 22),
+                    },
+                ],
+                ret_ty: Type::F64,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::Call {
+                        callee: "hypot".into(),
+                        args: vec![
+                            Arg {
+                                mode: ArgMode::Let,
+                                expr: var("a", 4, 18),
+                                span: sp(4, 18),
+                            },
+                            Arg {
+                                mode: ArgMode::Let,
+                                expr: var("b", 4, 21),
+                                span: sp(4, 21),
+                            },
+                        ],
+                        span: sp(4, 12),
+                    }),
+                    span: sp(4, 5),
+                }]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert_eq!(report.error_count(), 1);
+    assert!(report.has_error(DiagnosticCode::E2004MissingFfiCapability));
+}
+
+#[test]
+fn pass_extern_c_call_with_ffi_capability_and_from_main() {
+    let module = Module {
+        name: "ffi_cap_ok".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "hypot".into(),
+                abi: FnAbi::ExternC,
+                params: vec![
+                    Param {
+                        name: "x".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(1, 20),
+                    },
+                    Param {
+                        name: "y".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(1, 28),
+                    },
+                ],
+                ret_ty: Type::F64,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "norm".into(),
+                abi: FnAbi::Fermix,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(3, 10),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::F64,
+                        span: sp(3, 18),
+                    },
+                ],
+                ret_ty: Type::F64,
+                using: vec![Capability::Ffi],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::Call {
+                        callee: "hypot".into(),
+                        args: vec![
+                            Arg {
+                                mode: ArgMode::Let,
+                                expr: var("a", 4, 18),
+                                span: sp(4, 18),
+                            },
+                            Arg {
+                                mode: ArgMode::Let,
+                                expr: var("b", 4, 21),
+                                span: sp(4, 21),
+                            },
+                        ],
+                        span: sp(4, 12),
+                    }),
+                    span: sp(4, 5),
+                }]),
+                span: sp(3, 1),
+            },
+            // `main` is allowed to call `extern "C"` and `using (FFI)` functions directly.
+            FnDef {
+                name: "main".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::F64,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "v".into(),
+                        mutable: false,
+                        ty: Some(Type::F64),
+                        value: Expr::Call {
+                            callee: "norm".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: Expr::Lit {
+                                        lit: Literal::f64(3.0),
+                                        span: sp(7, 18),
+                                    },
+                                    span: sp(7, 18),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: Expr::Lit {
+                                        lit: Literal::f64(4.0),
+                                        span: sp(7, 23),
+                                    },
+                                    span: sp(7, 23),
+                                },
+                            ],
+                            span: sp(7, 13),
+                        },
+                        span: sp(7, 5),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Call {
+                            callee: "hypot".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: var("v", 8, 18),
+                                    span: sp(8, 18),
+                                },
+                                Arg {
+                                    mode: ArgMode::Let,
+                                    expr: Expr::Lit {
+                                        lit: Literal::f64(12.0),
+                                        span: sp(8, 21),
+                                    },
+                                    span: sp(8, 21),
+                                },
+                            ],
+                            span: sp(8, 12),
+                        }),
+                        span: sp(8, 5),
+                    },
+                ]),
+                span: sp(6, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(
+        report.is_ok(),
+        "unexpected errors:\n{}",
+        report.render_human(None)
+    );
+}
+
+#[test]
+fn compile_fail_resilient_struct_by_value_across_c_abi() {
+    let module = Module {
+        name: "ffi_resilient_fail".into(),
+        structs: vec![
+            StructDef {
+                name: "Account".into(),
+                is_resilient: true,
+                fields: vec![FieldDef {
+                    name: "balance".into(),
+                    ty: Type::I64,
+                    span: sp(2, 5),
+                }],
+                span: sp(1, 1),
+            },
+            StructDef {
+                name: "Vec2".into(),
+                is_resilient: false,
+                fields: vec![
+                    FieldDef {
+                        name: "x".into(),
+                        ty: Type::F64,
+                        span: sp(6, 5),
+                    },
+                    FieldDef {
+                        name: "y".into(),
+                        ty: Type::F64,
+                        span: sp(7, 5),
+                    },
+                ],
+                span: sp(5, 1),
+            },
+        ],
+        functions: vec![
+            // Passing resilient struct by value to extern "C" -> E4001.
+            FnDef {
+                name: "c_take_account".into(),
+                abi: FnAbi::ExternC,
+                params: vec![Param {
+                    name: "acc".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("Account".into()),
+                    span: sp(10, 28),
+                }],
+                ret_ty: Type::I64,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(10, 1),
+            },
+            // Returning resilient struct by value from export "C" -> E4001.
+            FnDef {
+                name: "fermix_make_account".into(),
+                abi: FnAbi::ExportC,
+                params: vec![],
+                ret_ty: Type::Struct("Account".into()),
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::StructInit {
+                        struct_name: "Account".into(),
+                        fields: vec![(
+                            "balance".into(),
+                            Expr::Lit {
+                                lit: Literal::I64(100),
+                                span: sp(13, 30),
+                            },
+                        )],
+                        span: sp(13, 12),
+                    }),
+                    span: sp(13, 5),
+                }]),
+                span: sp(12, 1),
+            },
+            // Passing frozen struct by value across extern "C" -> OK!
+            FnDef {
+                name: "c_vec2_norm".into(),
+                abi: FnAbi::ExternC,
+                params: vec![Param {
+                    name: "v".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("Vec2".into()),
+                    span: sp(16, 25),
+                }],
+                ret_ty: Type::F64,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(16, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    let abi_errors = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E4001ResilientAcrossCAbi)
+        .count();
+    assert_eq!(
+        abi_errors,
+        2,
+        "expected 2 E4001 errors, got:\n{}",
+        report.render_human(None)
+    );
+}
+
+#[test]
+fn compile_fail_extern_c_inout_aliasing() {
+    let module = Module {
+        name: "ffi_inout_alias".into(),
+        structs: vec![],
+        functions: vec![
+            FnDef {
+                name: "c_swap".into(),
+                abi: FnAbi::ExternC,
+                params: vec![
+                    Param {
+                        name: "a".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I64,
+                        span: sp(1, 20),
+                    },
+                    Param {
+                        name: "b".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::I64,
+                        span: sp(1, 35),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: None,
+                span: sp(1, 1),
+            },
+            FnDef {
+                name: "bad_ffi_swap".into(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![Capability::Ffi],
+                where_clauses: vec![],
+                body: Some(vec![
+                    Stmt::Let {
+                        name: "x".into(),
+                        mutable: true,
+                        ty: Some(Type::I64),
+                        value: Expr::Lit {
+                            lit: Literal::I64(42),
+                            span: sp(4, 15),
+                        },
+                        span: sp(4, 5),
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: "c_swap".into(),
+                            args: vec![
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 5, 18),
+                                    span: sp(5, 12),
+                                },
+                                Arg {
+                                    mode: ArgMode::Inout,
+                                    expr: var("x", 5, 27),
+                                    span: sp(5, 21),
+                                },
+                            ],
+                            span: sp(5, 5),
+                        },
+                        span: sp(5, 5),
+                    },
+                ]),
+                span: sp(3, 1),
+            },
+        ],
+    };
+
+    let report = check_module(&module);
+    assert!(!report.is_ok());
+    assert!(report.has_error(DiagnosticCode::E1003AliasingViolation));
+    assert!(!report.has_error(DiagnosticCode::E2004MissingFfiCapability));
+}
+
+// ============================================================================
+// 7. Tagged Enums, Exhaustive `match` (E3005), and Interface Checking (E3006)
+// ============================================================================
+
+#[test]
+fn compile_fail_non_exhaustive_enum_match() {
+    use fermix_check::{
+        EnumDef, EnumVariantDef, ExtendedModule, MatchArm, MatchPattern, check_extended_module,
+    };
+
+    let shape_enum = EnumDef {
+        name: "Shape".into(),
+        variants: vec![
+            EnumVariantDef {
+                name: "Point".into(),
+                payload: vec![],
+                span: sp(2, 5),
+            },
+            EnumVariantDef {
+                name: "Circle".into(),
+                payload: vec![Type::I64],
+                span: sp(3, 5),
+            },
+            EnumVariantDef {
+                name: "Rect".into(),
+                payload: vec![Type::I64, Type::I64],
+                span: sp(4, 5),
+            },
+        ],
+        span: sp(1, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "enum_non_exhaustive".into(),
+            structs: vec![],
+            functions: vec![FnDef {
+                name: "measure".into(),
+                abi: FnAbi::Fermix,
+                params: vec![Param {
+                    name: "s".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Enum("Shape".into()),
+                    span: sp(7, 12),
+                }],
+                ret_ty: Type::I64,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(vec![Stmt::Return {
+                    value: Some(Expr::Match {
+                        scrutinee: Box::new(var("s", 8, 18)),
+                        arms: vec![
+                            MatchArm {
+                                pattern: MatchPattern::Variant {
+                                    enum_name: Some("Shape".into()),
+                                    variant: "Point".into(),
+                                    bindings: vec![],
+                                },
+                                body: Expr::Lit {
+                                    lit: Literal::I64(0),
+                                    span: sp(9, 25),
+                                },
+                                span: sp(9, 9),
+                            },
+                            MatchArm {
+                                pattern: MatchPattern::Variant {
+                                    enum_name: Some("Shape".into()),
+                                    variant: "Circle".into(),
+                                    bindings: vec!["r".into()],
+                                },
+                                body: var("r", 10, 28),
+                                span: sp(10, 9),
+                            },
+                        ],
+                        span: sp(8, 12),
+                    }),
+                    span: sp(8, 5),
+                }]),
+                span: sp(7, 1),
+            }],
+        },
+        enums: vec![shape_enum],
+        interfaces: vec![],
+        impls: vec![],
+    };
+
+    let report = check_extended_module(&ext);
+    assert!(
+        report.has_error(DiagnosticCode::E3005NonExhaustiveMatch),
+        "expected E3005NonExhaustiveMatch, got: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(DiagnosticCode::E3005NonExhaustiveMatch.as_str(), "E3005");
+    assert!(
+        report.diagnostics[0].message.contains("Rect"),
+        "expected missing variant `Rect` in message, got: {}",
+        report.diagnostics[0].message
+    );
+}
+
+#[test]
+fn compile_pass_exhaustive_enum_match_with_payloads_and_wildcard() {
+    use fermix_check::{
+        EnumDef, EnumVariantDef, ExtendedModule, MatchArm, MatchPattern, check_extended_module,
+    };
+
+    let shape_enum = EnumDef {
+        name: "Shape".into(),
+        variants: vec![
+            EnumVariantDef {
+                name: "Point".into(),
+                payload: vec![],
+                span: sp(2, 5),
+            },
+            EnumVariantDef {
+                name: "Circle".into(),
+                payload: vec![Type::I64],
+                span: sp(3, 5),
+            },
+            EnumVariantDef {
+                name: "Rect".into(),
+                payload: vec![Type::I64, Type::I64],
+                span: sp(4, 5),
+            },
+        ],
+        span: sp(1, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "enum_exhaustive".into(),
+            structs: vec![],
+            functions: vec![
+                FnDef {
+                    name: "area_full".into(),
+                    abi: FnAbi::Fermix,
+                    params: vec![Param {
+                        name: "s".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Enum("Shape".into()),
+                        span: sp(7, 14),
+                    }],
+                    ret_ty: Type::I64,
+                    using: vec![],
+                    where_clauses: vec![],
+                    body: Some(vec![Stmt::Return {
+                        value: Some(Expr::Match {
+                            scrutinee: Box::new(var("s", 8, 18)),
+                            arms: vec![
+                                MatchArm {
+                                    pattern: MatchPattern::Variant {
+                                        enum_name: Some("Shape".into()),
+                                        variant: "Point".into(),
+                                        bindings: vec![],
+                                    },
+                                    body: Expr::Lit {
+                                        lit: Literal::I64(0),
+                                        span: sp(9, 25),
+                                    },
+                                    span: sp(9, 9),
+                                },
+                                MatchArm {
+                                    pattern: MatchPattern::Variant {
+                                        enum_name: Some("Shape".into()),
+                                        variant: "Circle".into(),
+                                        bindings: vec!["r".into()],
+                                    },
+                                    body: Expr::Binary {
+                                        op: BinOp::Mul,
+                                        lhs: Box::new(var("r", 10, 28)),
+                                        rhs: Box::new(var("r", 10, 32)),
+                                        span: sp(10, 28),
+                                    },
+                                    span: sp(10, 9),
+                                },
+                                MatchArm {
+                                    pattern: MatchPattern::Variant {
+                                        enum_name: Some("Shape".into()),
+                                        variant: "Rect".into(),
+                                        bindings: vec!["w".into(), "h".into()],
+                                    },
+                                    body: Expr::Binary {
+                                        op: BinOp::Mul,
+                                        lhs: Box::new(var("w", 11, 28)),
+                                        rhs: Box::new(var("h", 11, 32)),
+                                        span: sp(11, 28),
+                                    },
+                                    span: sp(11, 9),
+                                },
+                            ],
+                            span: sp(8, 12),
+                        }),
+                        span: sp(8, 5),
+                    }]),
+                    span: sp(7, 1),
+                },
+                FnDef {
+                    name: "is_point_wildcard".into(),
+                    abi: FnAbi::Fermix,
+                    params: vec![Param {
+                        name: "s".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::Enum("Shape".into()),
+                        span: sp(15, 22),
+                    }],
+                    ret_ty: Type::Bool,
+                    using: vec![],
+                    where_clauses: vec![],
+                    body: Some(vec![Stmt::Return {
+                        value: Some(Expr::Match {
+                            scrutinee: Box::new(var("s", 16, 18)),
+                            arms: vec![
+                                MatchArm {
+                                    pattern: MatchPattern::Variant {
+                                        enum_name: None,
+                                        variant: "Point".into(),
+                                        bindings: vec![],
+                                    },
+                                    body: Expr::Lit {
+                                        lit: Literal::Bool(true),
+                                        span: sp(17, 25),
+                                    },
+                                    span: sp(17, 9),
+                                },
+                                MatchArm {
+                                    pattern: MatchPattern::Wildcard,
+                                    body: Expr::Lit {
+                                        lit: Literal::Bool(false),
+                                        span: sp(18, 25),
+                                    },
+                                    span: sp(18, 9),
+                                },
+                            ],
+                            span: sp(16, 12),
+                        }),
+                        span: sp(16, 5),
+                    }]),
+                    span: sp(15, 1),
+                },
+            ],
+        },
+        enums: vec![shape_enum],
+        interfaces: vec![],
+        impls: vec![],
+    };
+
+    let report = check_extended_module(&ext);
+    assert!(
+        report.is_ok(),
+        "expected exhaustive enum matches to pass, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn compile_fail_missing_and_mismatched_interface_methods() {
+    use fermix_check::{
+        ExtendedModule, ImplDef, InterfaceDef, InterfaceMethodSig, check_extended_module,
+    };
+
+    let drawable = InterfaceDef {
+        name: "Drawable".into(),
+        methods: vec![
+            InterfaceMethodSig {
+                name: "area".into(),
+                params: vec![Param {
+                    name: "self".into(),
+                    mode: ParamMode::Let,
+                    ty: Type::Struct("Self".into()),
+                    span: sp(2, 13),
+                }],
+                ret_ty: Type::I64,
+                span: sp(2, 5),
+            },
+            InterfaceMethodSig {
+                name: "scale".into(),
+                params: vec![
+                    Param {
+                        name: "self".into(),
+                        mode: ParamMode::Inout,
+                        ty: Type::Struct("Self".into()),
+                        span: sp(3, 14),
+                    },
+                    Param {
+                        name: "factor".into(),
+                        mode: ParamMode::Let,
+                        ty: Type::I64,
+                        span: sp(3, 25),
+                    },
+                ],
+                ret_ty: Type::Unit,
+                span: sp(3, 5),
+            },
+        ],
+        span: sp(1, 1),
+    };
+
+    // Impl omits `scale` and returns `i32` instead of `i64` for `area`.
+    let bad_impl = ImplDef {
+        interface_name: "Drawable".into(),
+        target_type: "Box2D".into(),
+        methods: vec![FnDef {
+            name: "area".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("Box2D".into()),
+                span: sp(10, 13),
+            }],
+            ret_ty: Type::I32,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![Stmt::Return {
+                value: Some(lit_i32(42, 11)),
+                span: sp(11, 9),
+            }]),
+            span: sp(10, 5),
+        }],
+        span: sp(9, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "bad_iface".into(),
+            structs: vec![StructDef {
+                name: "Box2D".into(),
+                is_resilient: false,
+                fields: vec![FieldDef {
+                    name: "w".into(),
+                    ty: Type::I64,
+                    span: sp(6, 5),
+                }],
+                span: sp(5, 1),
+            }],
+            functions: vec![],
+        },
+        enums: vec![],
+        interfaces: vec![drawable],
+        impls: vec![bad_impl],
+    };
+
+    let report = check_extended_module(&ext);
+    let e3006_count = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E3006MissingInterfaceMethod)
+        .count();
+    assert_eq!(
+        e3006_count, 2,
+        "expected 2 E3006 diagnostics (mismatched `area` return type + missing `scale`), got: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        DiagnosticCode::E3006MissingInterfaceMethod.as_str(),
+        "E3006"
+    );
+}
+
+#[test]
+fn compile_pass_valid_interface_impl() {
+    use fermix_check::{
+        ExtendedModule, ImplDef, InterfaceDef, InterfaceMethodSig, check_extended_module,
+    };
+
+    let drawable = InterfaceDef {
+        name: "Drawable".into(),
+        methods: vec![InterfaceMethodSig {
+            name: "area".into(),
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("Self".into()),
+                span: sp(2, 13),
+            }],
+            ret_ty: Type::I64,
+            span: sp(2, 5),
+        }],
+        span: sp(1, 1),
+    };
+
+    let ok_impl = ImplDef {
+        interface_name: "Drawable".into(),
+        target_type: "Box2D".into(),
+        methods: vec![FnDef {
+            name: "area".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("Box2D".into()),
+                span: sp(10, 13),
+            }],
+            ret_ty: Type::I64,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![Stmt::Return {
+                value: Some(Expr::Lit {
+                    lit: Literal::I64(100),
+                    span: sp(11, 16),
+                }),
+                span: sp(11, 9),
+            }]),
+            span: sp(10, 5),
+        }],
+        span: sp(9, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "ok_iface".into(),
+            structs: vec![StructDef {
+                name: "Box2D".into(),
+                is_resilient: false,
+                fields: vec![FieldDef {
+                    name: "w".into(),
+                    ty: Type::I64,
+                    span: sp(6, 5),
+                }],
+                span: sp(5, 1),
+            }],
+            functions: vec![],
+        },
+        enums: vec![],
+        interfaces: vec![drawable],
+        impls: vec![ok_impl],
+    };
+
+    let report = check_extended_module(&ext);
+    assert!(
+        report.is_ok(),
+        "expected valid interface impl to pass, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn v02_deterministic_drop_lifo_schedule_and_sink_exclusion() {
+    use fermix_check::{ExtendedModule, ImplDef, V02ModuleMeta, check_extended_module_v02};
+
+    let file_struct = StructDef {
+        name: "FileHandle".into(),
+        is_resilient: false,
+        fields: vec![FieldDef {
+            name: "fd".into(),
+            ty: Type::I32,
+            span: sp(2, 5),
+        }],
+        span: sp(1, 1),
+    };
+    let wrapper_struct = StructDef {
+        name: "Session".into(),
+        is_resilient: false,
+        fields: vec![FieldDef {
+            name: "file".into(),
+            ty: Type::Struct("FileHandle".into()),
+            span: sp(5, 5),
+        }],
+        span: sp(4, 1),
+    };
+    let drop_impl = ImplDef {
+        interface_name: "Drop".into(),
+        target_type: "FileHandle".into(),
+        methods: vec![FnDef {
+            name: "drop".into(),
+            abi: FnAbi::Fermix,
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Sink,
+                ty: Type::Struct("FileHandle".into()),
+                span: sp(8, 13),
+            }],
+            ret_ty: Type::Unit,
+            using: vec![],
+            where_clauses: vec![],
+            body: Some(vec![]),
+            span: sp(8, 5),
+        }],
+        span: sp(7, 1),
+    };
+    let consume_fn = FnDef {
+        name: "consume".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "h".into(),
+            mode: ParamMode::Sink,
+            ty: Type::Struct("FileHandle".into()),
+            span: sp(12, 12),
+        }],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![]),
+        span: sp(12, 1),
+    };
+    let work_fn = FnDef {
+        name: "work".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "first".into(),
+                mutable: false,
+                ty: Some(Type::Struct("FileHandle".into())),
+                value: Expr::StructInit {
+                    struct_name: "FileHandle".into(),
+                    fields: vec![(
+                        "fd".into(),
+                        Expr::Lit {
+                            lit: Literal::I32(1),
+                            span: sp(16, 30),
+                        },
+                    )],
+                    span: sp(16, 20),
+                },
+                span: sp(16, 5),
+            },
+            Stmt::Let {
+                name: "moved".into(),
+                mutable: false,
+                ty: Some(Type::Struct("FileHandle".into())),
+                value: Expr::StructInit {
+                    struct_name: "FileHandle".into(),
+                    fields: vec![(
+                        "fd".into(),
+                        Expr::Lit {
+                            lit: Literal::I32(2),
+                            span: sp(17, 30),
+                        },
+                    )],
+                    span: sp(17, 20),
+                },
+                span: sp(17, 5),
+            },
+            Stmt::Let {
+                name: "sess".into(),
+                mutable: false,
+                ty: Some(Type::Struct("Session".into())),
+                value: Expr::StructInit {
+                    struct_name: "Session".into(),
+                    fields: vec![(
+                        "file".into(),
+                        Expr::StructInit {
+                            struct_name: "FileHandle".into(),
+                            fields: vec![(
+                                "fd".into(),
+                                Expr::Lit {
+                                    lit: Literal::I32(3),
+                                    span: sp(18, 35),
+                                },
+                            )],
+                            span: sp(18, 25),
+                        },
+                    )],
+                    span: sp(18, 18),
+                },
+                span: sp(18, 5),
+            },
+            Stmt::Expr {
+                expr: Expr::Call {
+                    callee: "consume".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Sink,
+                        expr: Expr::Place(Place::var("moved", sp(19, 18))),
+                        span: sp(19, 13),
+                    }],
+                    span: sp(19, 5),
+                },
+                span: sp(19, 5),
+            },
+        ]),
+        span: sp(15, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "drop_test".into(),
+            structs: vec![file_struct, wrapper_struct],
+            functions: vec![consume_fn, work_fn],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![drop_impl],
+    };
+    let report = check_extended_module_v02(&ext, &V02ModuleMeta::default());
+    assert!(
+        report.is_ok(),
+        "unexpected errors: {:?}",
+        report.diagnostics
+    );
+    assert!(report.types_with_drop.contains("FileHandle"));
+    assert!(report.types_with_drop.contains("Session"));
+    assert_eq!(
+        report.drop_schedule.get("work"),
+        Some(&vec![
+            ("sess".to_string(), "Session".to_string()),
+            ("first".to_string(), "FileHandle".to_string()),
+        ])
+    );
+}
+
+#[test]
+fn v02_must_use_rejects_discarded_return_value() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let alloc_fn = FnDef {
+        name: "make_token".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Lit {
+                lit: Literal::I64(7),
+                span: sp(2, 12),
+            }),
+            span: sp(2, 5),
+        }]),
+        span: sp(1, 1),
+    };
+    let caller = FnDef {
+        name: "caller".into(),
+        abi: FnAbi::Fermix,
+        params: vec![],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Expr {
+            expr: Expr::Call {
+                callee: "make_token".into(),
+                args: vec![],
+                span: sp(6, 5),
+            },
+            span: sp(6, 5),
+        }]),
+        span: sp(5, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "must_use_test".into(),
+            structs: vec![],
+            functions: vec![alloc_fn, caller],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let mut meta = V02ModuleMeta::default();
+    meta.must_use_fns.insert("make_token".into());
+
+    let report = check_extended_module_v02(&ext, &meta);
+    assert!(
+        report.has_error(DiagnosticCode::E2005UnusedMustUse),
+        "expected E2005 for discarded @must_use call, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn v02_subscript_yield_and_non_escaping_projection_checks() {
+    use fermix_check::{ExtendedModule, SubscriptDef, V02ModuleMeta, check_extended_module_v02};
+
+    let good_sub = SubscriptDef {
+        name: "at_mut".into(),
+        params: vec![Param {
+            name: "buf".into(),
+            mode: ParamMode::Inout,
+            ty: Type::Array {
+                elem: Box::new(Type::I64),
+                len: 4,
+            },
+            span: sp(1, 18),
+        }],
+        yield_mode: ParamMode::Inout,
+        yield_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Yield {
+            is_inout: true,
+            value: Expr::Index {
+                target: Box::new(Expr::Place(Place::var("buf", sp(2, 17)))),
+                index: Box::new(Expr::Lit {
+                    lit: Literal::Usize(0),
+                    span: sp(2, 21),
+                }),
+                span: sp(2, 17),
+            },
+            span: sp(2, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    let bad_escape_caller = FnDef {
+        name: "bad_caller".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "arr".into(),
+            mode: ParamMode::Inout,
+            ty: Type::Array {
+                elem: Box::new(Type::I64),
+                len: 4,
+            },
+            span: sp(6, 15),
+        }],
+        ret_ty: Type::Unit,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![
+            Stmt::Let {
+                name: "escaped".into(),
+                mutable: false,
+                ty: None,
+                value: Expr::Call {
+                    callee: "at_mut".into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Inout,
+                        expr: Expr::Place(Place::var("arr", sp(7, 26))),
+                        span: sp(7, 20),
+                    }],
+                    span: sp(7, 13),
+                },
+                span: sp(7, 5),
+            },
+            Stmt::Yield {
+                is_inout: false,
+                value: Expr::Lit {
+                    lit: Literal::I64(1),
+                    span: sp(8, 11),
+                },
+                span: sp(8, 5),
+            },
+        ]),
+        span: sp(6, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "sub_test".into(),
+            structs: vec![],
+            functions: vec![bad_escape_caller],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+    let mut meta = V02ModuleMeta::default();
+    meta.subscripts.push(good_sub);
+
+    let report = check_extended_module_v02(&ext, &meta);
+    assert!(
+        report.has_error(DiagnosticCode::E1004InoutEscape),
+        "expected E1004 when storing `-> inout` subscript projection, got: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report.has_error(DiagnosticCode::E1009InvalidYield),
+        "expected E1009 when using `yield` inside regular `fn`, got: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn v02_dual_track_static_requires_vs_runtime_requires() {
+    use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
+
+    let strict_fn = FnDef {
+        name: "must_be_pos".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "x".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(1, 16),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![WhereClause {
+            predicate: Predicate::Cmp {
+                op: CmpOp::Gt,
+                lhs: ContractTerm::Var("x".into()),
+                rhs: ContractTerm::Int(0),
+            },
+            span: sp(2, 11),
+        }],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Place(Place::var("x", sp(3, 12)))),
+            span: sp(3, 5),
+        }]),
+        span: sp(1, 1),
+    };
+
+    let unproven_caller = FnDef {
+        name: "unproven".into(),
+        abi: FnAbi::Fermix,
+        params: vec![Param {
+            name: "n".into(),
+            mode: ParamMode::Let,
+            ty: Type::I64,
+            span: sp(6, 13),
+        }],
+        ret_ty: Type::I64,
+        using: vec![],
+        where_clauses: vec![],
+        body: Some(vec![Stmt::Return {
+            value: Some(Expr::Call {
+                callee: "must_be_pos".into(),
+                args: vec![Arg {
+                    mode: ArgMode::Let,
+                    expr: Expr::Place(Place::var("n", sp(7, 24))),
+                    span: sp(7, 24),
+                }],
+                span: sp(7, 12),
+            }),
+            span: sp(7, 5),
+        }]),
+        span: sp(6, 1),
+    };
+
+    let ext = ExtendedModule {
+        module: Module {
+            name: "static_contract_test".into(),
+            structs: vec![],
+            functions: vec![strict_fn, unproven_caller],
+        },
+        enums: vec![],
+        interfaces: vec![],
+        impls: vec![],
+    };
+
+    // Regular `requires`: unproven degrades cleanly to RuntimeTrapRequired (no compile error).
+    let dynamic_report = check_extended_module_v02(&ext, &V02ModuleMeta::default());
+    assert!(
+        dynamic_report.is_ok(),
+        "regular `requires` should allow runtime trap, got: {:?}",
+        dynamic_report.diagnostics
+    );
+
+    // `static requires`: unproven MUST fail compilation with E3007.
+    let mut static_meta = V02ModuleMeta::default();
+    static_meta
+        .static_contract_clauses
+        .insert(("must_be_pos".into(), 0));
+    let static_report = check_extended_module_v02(&ext, &static_meta);
+    assert!(
+        static_report.has_error(DiagnosticCode::E3007StaticContractUnproven),
+        "expected E3007 for unproven `static requires`, got: {:?}",
+        static_report.diagnostics
+    );
+}
+
+#[test]
+fn v02_definition_site_generic_bounds_checked_before_monomorphization() {
+    use fermix_check::{
+        GenericCheckInput, GenericFnSpec, GenericInstantiationSite, GenericMethodCallSite,
+        InterfaceDef, InterfaceMethodSig, check_generic_definitions,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let area_iface = InterfaceDef {
+        name: "Area".into(),
+        methods: vec![InterfaceMethodSig {
+            name: "area".into(),
+            params: vec![Param {
+                name: "self".into(),
+                mode: ParamMode::Let,
+                ty: Type::Struct("Self".into()),
+                span: sp(2, 13),
+            }],
+            ret_ty: Type::I64,
+            span: sp(2, 5),
+        }],
+        span: sp(1, 1),
+    };
+
+    let mut bounds = BTreeMap::new();
+    bounds.insert("T".into(), vec![("Area".into(), sp(5, 25))]);
+
+    // Uninstantiated generic calling an unbound method `.perimeter()` MUST fail with E3008.
+    let bad_generic = GenericFnSpec {
+        name: "measure_bad".into(),
+        type_params: vec!["T".into()],
+        bounds: bounds.clone(),
+        method_calls: vec![
+            GenericMethodCallSite {
+                receiver_param: "x".into(),
+                type_param: "T".into(),
+                method_name: "area".into(),
+                arg_count: 0,
+                span: sp(6, 12),
+            },
+            GenericMethodCallSite {
+                receiver_param: "x".into(),
+                type_param: "T".into(),
+                method_name: "perimeter".into(),
+                arg_count: 0,
+                span: sp(7, 12),
+            },
+        ],
+        span: sp(5, 1),
+    };
+
+    let mut impl_pairs = BTreeSet::new();
+    impl_pairs.insert(("Area".into(), "Square".into()));
+
+    let input = GenericCheckInput {
+        interfaces: vec![area_iface],
+        impl_pairs,
+        generic_fns: vec![bad_generic],
+        instantiations: vec![GenericInstantiationSite {
+            callee: "measure_bad".into(),
+            concrete_type_args: vec!["NoArea".into()],
+            span: sp(12, 5),
+        }],
+    };
+
+    let report = check_generic_definitions(&input);
+    let e3008_count = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::E3008GenericBoundViolation)
+        .count();
+    assert_eq!(
+        e3008_count, 2,
+        "expected 2 E3008 errors (definition-site unbound method + bad instantiation), got: {:?}",
+        report.diagnostics
+    );
+}

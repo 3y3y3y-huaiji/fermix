@@ -1,0 +1,35 @@
+module drop_raii;
+
+frozen struct Guard {
+    pub id: i64,
+}
+
+impl Drop for Guard {
+    fn drop(sink self: Guard) {
+        @print("drop_guard", self.id);
+    }
+}
+
+@must_use
+fn acquire(id: i64) -> Guard {
+    return Guard { id: id };
+}
+
+fn consume_early(sink g: Guard) -> i64 {
+    return g.id;
+}
+
+fn test_drop_lifecycle() -> bool {
+    let g1: Guard = acquire(1);
+    let g2: Guard = acquire(2);
+    let moved_id: i64 = consume_early(sink g2);
+    return g1.id == 1 && moved_id == 2;
+}
+
+fn main() -> i32 {
+    let g1: Guard = acquire(10);
+    let g2: Guard = acquire(20);
+    @print("g1", g1.id);
+    @print("g2", g2.id);
+    return 0;
+}

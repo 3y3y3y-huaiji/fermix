@@ -1,0 +1,36 @@
+module subscript_yield;
+
+frozen struct Quad {
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+    pub d: i64,
+}
+
+subscript elem(q: Quad, idx: i64) -> i64
+    where requires idx >= 0, requires idx < 4
+{
+    if idx == 0 {
+        yield q.a;
+    } else if idx == 1 {
+        yield q.b;
+    } else if idx == 2 {
+        yield q.c;
+    } else {
+        yield q.d;
+    }
+}
+
+fn test_subscript_projection() -> bool {
+    let q: Quad = Quad { a: 10, b: 20, c: 30, d: 40 };
+    let v0: i64 = elem(q, 0);
+    let v3: i64 = elem(q, 3);
+    return v0 + v3 == 50;
+}
+
+fn main() -> i32 {
+    let q: Quad = Quad { a: 10, b: 20, c: 30, d: 40 };
+    @print("elem0", elem(q, 0));
+    @print("elem3", elem(q, 3));
+    return 0;
+}
