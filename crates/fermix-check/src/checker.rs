@@ -3406,13 +3406,7 @@ impl<'a> Checker<'a> {
                     if is_transfer
                         && !is_spawn_fn_ptr_arg(callee_name, idx, args.len(), None, &arg_res.ty)
                     {
-                        self.check_thread_transfer_arg(
-                            callee_name,
-                            arg,
-                            &arg_res.ty,
-                            false,
-                            ctx,
-                        );
+                        self.check_thread_transfer_arg(callee_name, arg, &arg_res.ty, false, ctx);
                     }
                 }
                 let ret = if callee_name.starts_with("fmx_thread_spawn")
@@ -3724,18 +3718,12 @@ impl<'a> Checker<'a> {
             };
 
             let param_is_sink = param_opt.is_some_and(|p| p.mode == ParamMode::Sink);
-            let is_thread_transfer = is_thread_transfer_primitive(callee_name)
-                || has_spawn_capability(&callee.using);
+            let is_thread_transfer =
+                is_thread_transfer_primitive(callee_name) || has_spawn_capability(&callee.using);
             if is_thread_transfer
                 && !is_spawn_fn_ptr_arg(callee_name, idx, args.len(), param_opt, &arg_res.ty)
             {
-                self.check_thread_transfer_arg(
-                    callee_name,
-                    arg,
-                    &arg_res.ty,
-                    param_is_sink,
-                    ctx,
-                );
+                self.check_thread_transfer_arg(callee_name, arg, &arg_res.ty, param_is_sink, ctx);
             } else if param_is_sink
                 && arg.mode != ArgMode::Sink
                 && !matches!(arg.expr, Expr::Sink { .. })
@@ -4584,10 +4572,8 @@ fn is_audited_sync_send_type(name: &str) -> bool {
     if is_non_send_guard_type(name) {
         return false;
     }
-    matches!(
-        name,
-        "AtomicI64" | "MutexI64" | "ChannelI64" | "JoinHandle"
-    ) || name.starts_with("Atomic[")
+    matches!(name, "AtomicI64" | "MutexI64" | "ChannelI64" | "JoinHandle")
+        || name.starts_with("Atomic[")
         || name.starts_with("Mutex[")
         || name.starts_with("Channel[")
         || name.starts_with("JoinHandle[")
@@ -4962,8 +4948,7 @@ impl<'a> Checker<'a> {
             );
         }
 
-        let already_sunk =
-            arg.mode == ArgMode::Sink || matches!(arg.expr, Expr::Sink { .. });
+        let already_sunk = arg.mode == ArgMode::Sink || matches!(arg.expr, Expr::Sink { .. });
         if !already_sunk
             && (param_is_sink || (arg.mode == ArgMode::Let && !self.is_type_copy(arg_ty)))
             && let Some(place) = extract_place(&arg.expr)

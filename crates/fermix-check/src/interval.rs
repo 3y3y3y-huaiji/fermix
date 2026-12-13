@@ -217,10 +217,7 @@ impl Interval {
                     }
                     _ => None,
                 };
-                Self {
-                    min: Some(0),
-                    max,
-                }
+                Self { min: Some(0), max }
             }
             _ => Self::top(),
         }

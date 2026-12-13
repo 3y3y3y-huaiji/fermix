@@ -6531,7 +6531,6 @@ fn adr12_parallel_stmt_data_race_rejected_and_concurrent_reads_allowed() {
     );
 }
 
-
 #[test]
 fn static_requires_early_exit_guard_narrowing_positive() {
     use fermix_check::{ExtendedModule, V02ModuleMeta, check_extended_module_v02};
@@ -6937,7 +6936,8 @@ fn static_requires_early_exit_guard_narrowing_positive() {
     };
 
     let mut meta = V02ModuleMeta::default();
-    meta.static_contract_clauses.insert(("require_pos".into(), 0));
+    meta.static_contract_clauses
+        .insert(("require_pos".into(), 0));
     meta.static_contract_clauses
         .insert(("require_pos_pair".into(), 0));
     meta.static_contract_clauses
@@ -7022,7 +7022,8 @@ fn static_requires_early_exit_guard_narrowing_negative_soundness() {
             impls: vec![],
         };
         let mut meta = V02ModuleMeta::default();
-        meta.static_contract_clauses.insert(("require_pos".into(), 0));
+        meta.static_contract_clauses
+            .insert(("require_pos".into(), 0));
         check_extended_module_v02(&ext, &meta)
     };
 

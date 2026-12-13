@@ -1493,7 +1493,9 @@ fn main() -> i32 {
     let c_src = String::from_utf8_lossy(&emit.stdout);
     // `sum_slice` elides the bounds check; `read_slice` keeps exactly 1 slice bounds trap.
     assert_eq!(
-        c_src.matches("fermix_trap(\"slice index out of bounds\")").count(),
+        c_src
+            .matches("fermix_trap(\"slice index out of bounds\")")
+            .count(),
         1,
         "expected exactly 1 runtime slice bounds check (elided in sum_slice, retained in read_slice):\n{c_src}"
     );

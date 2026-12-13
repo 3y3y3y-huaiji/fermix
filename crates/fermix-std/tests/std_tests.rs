@@ -1301,8 +1301,8 @@ fn safe_raii_std_modules_embed_and_encapsulate_ffi() {
 
 #[test]
 fn concurrency_safe_example_has_zero_raw_ffi_and_zero_manual_free() {
-    let example_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/concurrency_safe.fmx");
+    let example_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/concurrency_safe.fmx");
     let src = fs::read_to_string(&example_path).expect("read examples/concurrency_safe.fmx");
 
     assert!(src.contains("std/sync.fmx"), "must import std/sync.fmx");
@@ -1326,8 +1326,14 @@ fn concurrency_safe_example_has_zero_raw_ffi_and_zero_manual_free() {
         !src.contains("_free("),
         "business code in examples/concurrency_safe.fmx must contain zero manual *_free calls"
     );
-    assert!(src.contains("using(Spawn)"), "main must declare using(Spawn)");
-    assert!(src.contains("MutexGuardI64"), "must exercise MutexGuardI64 RAII");
+    assert!(
+        src.contains("using(Spawn)"),
+        "main must declare using(Spawn)"
+    );
+    assert!(
+        src.contains("MutexGuardI64"),
+        "must exercise MutexGuardI64 RAII"
+    );
     assert!(src.contains("JoinHandle"), "must exercise JoinHandle RAII");
     assert!(src.contains("SafeString"), "must exercise SafeString RAII");
 }

@@ -2083,7 +2083,11 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 .unwrap();
             }
             Statement::Parallel { branches } => {
-                writeln!(self.out, "{pad}{{ /* fermix scoped parallel join (ADR-12) */").unwrap();
+                writeln!(
+                    self.out,
+                    "{pad}{{ /* fermix scoped parallel join (ADR-12) */"
+                )
+                .unwrap();
                 for (b_idx, branch) in branches.iter().enumerate() {
                     writeln!(self.out, "{pad}    {{ /* parallel branch {b_idx} */").unwrap();
                     for inner in branch {
@@ -2545,7 +2549,8 @@ impl<'a> LoweringCtx<'a> {
 
     fn invalidate_slice_tracking(&mut self, var: &str) {
         self.slice_len_vars.remove(var);
-        self.slice_len_vars.retain(|_, slice_name| slice_name != var);
+        self.slice_len_vars
+            .retain(|_, slice_name| slice_name != var);
         self.known_slice_lens.remove(var);
     }
 
@@ -2570,10 +2575,7 @@ impl<'a> LoweringCtx<'a> {
     ) {
         if let Operand::Local(slice_name) = slice {
             if let Operand::Local(idx_name) = index
-                && self
-                    .slice_loop_bounds
-                    .get(idx_name)
-                    .map(String::as_str)
+                && self.slice_loop_bounds.get(idx_name).map(String::as_str)
                     == Some(slice_name.as_str())
             {
                 return;
@@ -2996,7 +2998,6 @@ fn binop_to_c(op: BinOp) -> &'static str {
         BinOp::Shr => ">>",
     }
 }
-
 
 fn is_cold_err_block(bb: &crate::mir::BasicBlock) -> bool {
     match &bb.terminator {

@@ -1254,8 +1254,7 @@ impl<'a> FnLowerer<'a> {
                                     let _ = self.lower_expr(&arg.expr, None)?;
                                 }
                             }
-                            let branch_stmts =
-                                std::mem::replace(&mut self.cur_stmts, saved_stmts);
+                            let branch_stmts = std::mem::replace(&mut self.cur_stmts, saved_stmts);
                             self.local_aliases = saved_aliases;
                             lowered_branches.push(branch_stmts);
                         }
@@ -1377,7 +1376,11 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    fn lookup_struct_field_type(&self, struct_ty: &m::MirType, field_name: &str) -> Option<m::MirType> {
+    fn lookup_struct_field_type(
+        &self,
+        struct_ty: &m::MirType,
+        field_name: &str,
+    ) -> Option<m::MirType> {
         let sname = match struct_ty {
             m::MirType::FrozenStruct(s) | m::MirType::ResilientHandle(s) => s,
             _ => return None,
@@ -1486,9 +1489,7 @@ impl<'a> FnLowerer<'a> {
                 step_ty = step_ty
                     .as_ref()
                     .and_then(|ty| self.lookup_struct_field_type(ty, fname));
-                if idx + 1 < fields.len()
-                    && !matches!(step_ty, Some(m::MirType::FrozenStruct(_)))
-                {
+                if idx + 1 < fields.len() && !matches!(step_ty, Some(m::MirType::FrozenStruct(_))) {
                     all_frozen = false;
                     break;
                 }
