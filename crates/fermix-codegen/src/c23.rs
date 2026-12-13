@@ -2008,11 +2008,9 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         "{pad}printf(\"{label_esc}=%.6f\\n\", (double)({expr}));"
                     )
                     .unwrap(),
-                    MirType::Str => writeln!(
-                        self.out,
-                        "{pad}printf(\"{label_esc}=%s\\n\", ({expr}));"
-                    )
-                    .unwrap(),
+                    MirType::Str => {
+                        writeln!(self.out, "{pad}printf(\"{label_esc}=%s\\n\", ({expr}));").unwrap()
+                    }
                     _ => {
                         return Err(C23Error::Codegen(format!(
                             "unsupported PrintLine type: {ty:?}"

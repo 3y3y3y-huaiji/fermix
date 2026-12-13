@@ -3505,9 +3505,7 @@ fn e2e_stage1_str_const_and_loop_break_continue() {
                     dst: "len".to_string(),
                     rvalue: Rvalue::Call {
                         target: CallTarget::ExternC("strlen".to_string()),
-                        args: vec![Operand::Const(ConstValue::Str(
-                            "fermix-stage1".to_string(),
-                        ))],
+                        args: vec![Operand::Const(ConstValue::Str("fermix-stage1".to_string()))],
                     },
                 },
                 Statement::ForRange {

@@ -1109,7 +1109,12 @@ pub fn parse_int_lit(raw: &str) -> Option<i128> {
 
 impl<'a> HirCtx<'a> {
     fn lower_ty(&self, ty: &a::TypeExpr) -> h::Type {
-        lower_type_with_consts(ty, &self.enum_names, &self.interface_names, &self.int_consts)
+        lower_type_with_consts(
+            ty,
+            &self.enum_names,
+            &self.interface_names,
+            &self.int_consts,
+        )
     }
 
     fn lower_fn(&mut self, f: &a::FnDecl, abi: h::FnAbi) -> h::FnDef {

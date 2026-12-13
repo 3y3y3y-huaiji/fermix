@@ -941,7 +941,10 @@ impl<'a> FnLowerer<'a> {
                             let step_bb = self.fresh_bb("for_step");
                             let exit_bb = self.fresh_bb("for_exit");
 
-                            self.finish_block(m::Terminator::Goto(head_bb.clone()), head_bb.clone());
+                            self.finish_block(
+                                m::Terminator::Goto(head_bb.clone()),
+                                head_bb.clone(),
+                            );
                             let cond_tmp = self.fresh_tmp(m::MirType::Bool);
                             self.cur_stmts.push(m::Statement::Assign {
                                 dst: cond_tmp.clone(),
@@ -2332,7 +2335,6 @@ fn expr_references_var(expr: &a::Expr, name: &str) -> bool {
     }
 }
 
-
 fn int_to_mir_const(v: i128, ty: &m::MirType) -> m::ConstValue {
     match ty {
         m::MirType::I8 => m::ConstValue::I8(v as i8),
@@ -2354,9 +2356,7 @@ fn eval_mir_const(
 ) -> Option<(m::ConstValue, Option<i128>)> {
     match &expr.kind {
         a::ExprKind::Literal(a::Literal::Bool(b)) => Some((m::ConstValue::Bool(*b), None)),
-        a::ExprKind::Literal(a::Literal::String(s)) => {
-            Some((m::ConstValue::Str(s.clone()), None))
-        }
+        a::ExprKind::Literal(a::Literal::String(s)) => Some((m::ConstValue::Str(s.clone()), None)),
         a::ExprKind::Literal(a::Literal::Char(c)) => {
             let v = *c as i128;
             Some((int_to_mir_const(v, ty), Some(v)))

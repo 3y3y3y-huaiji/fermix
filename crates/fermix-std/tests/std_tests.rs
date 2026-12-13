@@ -531,7 +531,11 @@ int main(void) {
     let _ = fs::remove_dir_all(&out_dir);
 }
 
-fn compile_and_run_c23_driver(tag: &str, driver_src: &str, args: &[String]) -> std::process::Output {
+fn compile_and_run_c23_driver(
+    tag: &str,
+    driver_src: &str,
+    args: &[String],
+) -> std::process::Output {
     let out_dir = fresh_temp_dir(tag);
     let archive = build_static_runtime(&out_dir).expect("build_static_runtime should succeed");
 

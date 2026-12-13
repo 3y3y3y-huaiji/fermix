@@ -1981,7 +1981,9 @@ impl<'a> Checker<'a> {
                             "`break` outside of a loop",
                             "`break` may only appear inside a `while` or `for` loop body.",
                         )
-                        .with_suggestion("move `break` inside a loop or use `return` to exit the function"),
+                        .with_suggestion(
+                            "move `break` inside a loop or use `return` to exit the function",
+                        ),
                     );
                 }
             }
