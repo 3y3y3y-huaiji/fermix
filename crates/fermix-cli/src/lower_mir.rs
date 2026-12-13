@@ -75,14 +75,13 @@ pub fn lower_module_to_mir(
 
     // Collect top-level `const` declarations so array lengths and expressions can resolve them.
     for item in &file.items {
-        if let a::ItemKind::Const(c) = &item.kind {
-            if let Ok(cty) = lower_mir_type(&c.ty, &catalog)
-                && let Some((cval, iv)) = eval_mir_const(&c.value, &cty, &catalog)
-            {
-                catalog.consts.insert(c.name.name.clone(), (cty, cval));
-                if let Some(v) = iv {
-                    catalog.int_consts.insert(c.name.name.clone(), v);
-                }
+        if let a::ItemKind::Const(c) = &item.kind
+            && let Ok(cty) = lower_mir_type(&c.ty, &catalog)
+            && let Some((cval, iv)) = eval_mir_const(&c.value, &cty, &catalog)
+        {
+            catalog.consts.insert(c.name.name.clone(), (cty, cval));
+            if let Some(v) = iv {
+                catalog.int_consts.insert(c.name.name.clone(), v);
             }
         }
     }
