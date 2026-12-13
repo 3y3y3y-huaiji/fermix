@@ -1,0 +1,80 @@
+module self_host_primitives;
+
+const TK_EOF: i64 = 0;
+const TK_IDENT: i64 = 1;
+const BUF_CAP: i64 = 16;
+const STAGE_NAME: str = "fermix-stage1";
+const STAGE_ENABLED: bool = true;
+
+extern "C" fn strlen(s: str) -> i64;
+
+fn fill_and_sum_array() -> i64 {
+    var buf: [i64; BUF_CAP] = @zeroed();
+    for i in 0..8 {
+        if i == 3 {
+            continue;
+        }
+        if i == 6 {
+            break;
+        }
+        buf[i] = i * 10 + TK_IDENT;
+    }
+    buf[0] += 5;
+
+    var idx: i64 = 0;
+    var total: i64 = 0;
+    while idx < 8 {
+        let v: i64 = buf[idx];
+        idx += 1;
+        if v == TK_EOF {
+            continue;
+        }
+        total += v;
+    }
+    return total;
+}
+
+fn while_break_continue_sum() -> i64 {
+    var k: i64 = 0;
+    var acc: i64 = 0;
+    while k < 10 {
+        if k == 2 {
+            k += 1;
+            continue;
+        }
+        if k == 5 {
+            break;
+        }
+        acc += k;
+        k += 1;
+    }
+    return acc;
+}
+
+fn measure_stage_name() -> i64 using (FFI) {
+    let direct: i64 = strlen("fermix-stage1");
+    let from_const: i64 = strlen(STAGE_NAME);
+    if direct == from_const && STAGE_ENABLED {
+        return direct;
+    }
+    return -1;
+}
+
+fn test_self_host_primitives() -> bool using (FFI) {
+    let arr_sum: i64 = fill_and_sum_array();
+    let while_sum: i64 = while_break_continue_sum();
+    let len_lit: i64 = strlen("fermix-stage1");
+    let len_const: i64 = measure_stage_name();
+    return arr_sum == 130 && while_sum == 8 && len_lit == 13 && len_const == 13;
+}
+
+fn main() -> i32 {
+    let arr_sum: i64 = fill_and_sum_array();
+    let while_sum: i64 = while_break_continue_sum();
+    let len: i64 = strlen("fermix-stage1");
+    @print("arr_sum", arr_sum);
+    @print("while_sum", while_sum);
+    @print("strlen", len);
+    @print("stage", STAGE_NAME);
+    return 0;
+}

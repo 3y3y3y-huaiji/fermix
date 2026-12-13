@@ -336,6 +336,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E1007` | Type System | Call arity or parameter mode (`let`/`inout`/`sink`) mismatch |
 | `E1008` | MVS / Ownership | Attempt to mutate or `inout`-borrow an immutable binding (`let` instead of `var`) |
 | `E1009` | Projection | Invalid `yield` placement or mode mismatch with `subscript` signature |
+| `E1010` | Control Flow | `break` or `continue` used outside an enclosing `while` / `for` loop |
 | `E2001` | Effects | Missing required `using(...)` capability |
 | `E2002` | Errors | Unhandled fallible value (`! E`) discarded |
 | `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function |

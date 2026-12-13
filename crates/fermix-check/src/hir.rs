@@ -545,6 +545,10 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// Exit the innermost enclosing loop (`break`).
+    Break { span: Span },
+    /// Skip to the next iteration of the innermost enclosing loop (`continue`).
+    Continue { span: Span },
     /// Explicit inline `where` contract check / assertion.
     WhereCheck { clause: WhereClause },
 }

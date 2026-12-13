@@ -476,3 +476,86 @@ fn caller(n: i64) -> i64 {
         "expected E1009 for yield outside subscript, got: {combined}"
     );
 }
+
+#[test]
+fn self_host_primitives_check_run_test() {
+    let example = workspace_root().join("examples/self_host_primitives.fmx");
+
+    let chk = fermix_cmd()
+        .args(["check", example.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "check failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let run = fermix_cmd()
+        .args(["run", example.to_str().unwrap()])
+        .output()
+        .expect("run fermix run");
+    assert!(
+        run.status.success(),
+        "run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout,
+        "arr_sum=130\nwhile_sum=8\nstrlen=13\nstage=fermix-stage1\n"
+    );
+
+    let tst = fermix_cmd()
+        .args(["test", example.to_str().unwrap()])
+        .output()
+        .expect("run fermix test");
+    assert!(
+        tst.status.success(),
+        "test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&tst.stdout),
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    let tst_out = String::from_utf8_lossy(&tst.stdout);
+    assert!(
+        tst_out.contains("[PASS] test_self_host_primitives"),
+        "expected test_self_host_primitives to pass, got: {tst_out}"
+    );
+}
+
+#[test]
+fn break_continue_outside_loop_fails_with_e1010() {
+    let tmp = std::env::temp_dir().join("fermix_cli_bad_loop_ctrl.fmx");
+    std::fs::write(
+        &tmp,
+        r#"
+module bad_loop_ctrl;
+
+fn main() -> i32 {
+    break;
+    continue;
+    return 0;
+}
+"#,
+    )
+    .expect("write temp file");
+
+    let chk = fermix_cmd()
+        .args(["check", tmp.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(!chk.status.success(), "expected E1010 failure");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        combined.contains("E1010"),
+        "expected E1010 diagnostic for break/continue outside loop, got: {combined}"
+    );
+}

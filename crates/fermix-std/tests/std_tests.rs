@@ -530,3 +530,368 @@ int main(void) {
 
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+fn compile_and_run_c23_driver(
+    tag: &str,
+    driver_src: &str,
+    args: &[String],
+) -> std::process::Output {
+    let out_dir = fresh_temp_dir(tag);
+    let archive = build_static_runtime(&out_dir).expect("build_static_runtime should succeed");
+
+    let driver_c = out_dir.join("driver.c");
+    let driver_bin = out_dir.join("driver");
+    fs::write(&driver_c, driver_src).expect("write driver.c");
+
+    let compiler = find_c23_compiler();
+    let mut cc = Command::new(&compiler);
+    configure_compiler_env(&mut cc, &compiler);
+    cc.args(C23_STRICT_FLAGS)
+        .arg("-I")
+        .arg(&out_dir)
+        .arg(&driver_c)
+        .arg(&archive)
+        .arg("-o")
+        .arg(&driver_bin);
+
+    let compile_out = cc.output().expect("invoke C23 compiler for driver");
+    assert!(
+        compile_out.status.success(),
+        "{tag} C23 compilation failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile_out.stdout),
+        String::from_utf8_lossy(&compile_out.stderr),
+    );
+    assert!(
+        compile_out.stderr.is_empty(),
+        "{tag} expected zero compiler warnings, got:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let run_out = Command::new(&driver_bin)
+        .args(args)
+        .output()
+        .expect("run C23 test driver");
+
+    let _ = fs::remove_dir_all(&out_dir);
+    run_out
+}
+
+#[test]
+fn stage1_prelude_and_header_cover_all_new_symbols() {
+    let stage1_symbols = [
+        "fermix_os_init_args",
+        "fermix_os_argc",
+        "fermix_os_argv",
+        "fermix_os_exec",
+        "fmx_str_new",
+        "fmx_str_from_cstr",
+        "fmx_str_len",
+        "fmx_str_byte_at",
+        "fmx_str_push_byte",
+        "fmx_str_push_cstr",
+        "fmx_str_push_i64",
+        "fmx_str_push_handle",
+        "fmx_str_eq_cstr",
+        "fmx_str_eq",
+        "fmx_str_slice",
+        "fmx_str_as_cstr",
+        "fmx_str_free",
+        "fmx_file_read",
+        "fmx_file_write",
+        "fmx_ast_new",
+        "fmx_ast_push",
+        "fmx_ast_tag",
+        "fmx_ast_a",
+        "fmx_ast_b",
+        "fmx_ast_c",
+        "fmx_ast_free",
+    ];
+
+    for sym in stage1_symbols {
+        assert!(
+            FERMIX_STD_HEADER.contains(sym),
+            "runtime/fermix_std.h missing `{sym}`"
+        );
+        assert!(
+            FERMIX_STD_SOURCE.contains(sym),
+            "runtime/fermix_std.c missing `{sym}`"
+        );
+        assert!(
+            FERMIX_STD_PRELUDE.contains(sym),
+            "std/prelude.fmx missing `{sym}`"
+        );
+    }
+}
+
+#[test]
+fn stage1_os_args_and_exec_primitives() {
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    /* Before init_args, argc is 0 and argv returns "" */
+    assert(fermix_os_argc() == 0);
+    assert(strcmp(fermix_os_argv(0), "") == 0);
+
+    fermix_os_init_args(argc, argv);
+    assert(fermix_os_argc() == 4);
+    assert(strcmp(fermix_os_argv(1), "--emit") == 0);
+    assert(strcmp(fermix_os_argv(2), "stage1.c") == 0);
+    assert(strcmp(fermix_os_argv(3), "-O2") == 0);
+
+    /* Out-of-bounds indices must safely return "" */
+    assert(strcmp(fermix_os_argv(-1), "") == 0);
+    assert(strcmp(fermix_os_argv(4), "") == 0);
+    assert(strcmp(fermix_os_argv(999), "") == 0);
+
+    /* Subprocess execution normalized exit status */
+    assert(fermix_os_exec(nullptr) == -1);
+    assert(fermix_os_exec("exit 0") == 0);
+    assert(fermix_os_exec("exit 7") == 7);
+    assert(fermix_os_exec("exit 42") == 42);
+
+    return 0;
+}
+"#;
+
+    let args = vec![
+        "--emit".to_string(),
+        "stage1.c".to_string(),
+        "-O2".to_string(),
+    ];
+    let run_out = compile_and_run_c23_driver("stage1_os", driver_src, &args);
+    assert!(
+        run_out.status.success(),
+        "stage1_os driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+}
+
+#[test]
+fn stage1_handle_str_and_file_io_primitives() {
+    let io_dir = fresh_temp_dir("stage1_file_io");
+    let test_file = io_dir.join("stage1_roundtrip.fmx");
+    let missing_file = io_dir.join("does_not_exist_999.fmx");
+
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+#include <limits.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    assert(argc == 3);
+    const char *file_path = argv[1];
+    const char *missing_path = argv[2];
+
+    /* Construction & pushing */
+    int64_t s = fmx_str_new();
+    assert(s > 0);
+    assert(fmx_str_len(s) == 0);
+    assert(fmx_str_byte_at(s, 0) == -1);
+    assert(fmx_str_byte_at(s, -1) == -1);
+    assert(strcmp(fmx_str_as_cstr(s), "") == 0);
+
+    fmx_str_push_cstr(s, "fn main() -> i64 { return ");
+    fmx_str_push_i64(s, -42);
+    fmx_str_push_byte(s, ';');
+    fmx_str_push_byte(s, ' ');
+    fmx_str_push_byte(s, '}');
+    assert(fmx_str_eq_cstr(s, "fn main() -> i64 { return -42; }") == 1);
+    assert(fmx_str_eq_cstr(s, "different") == 0);
+
+    /* Byte access including high-bit UTF-8 byte */
+    int64_t hi = fmx_str_from_cstr("\xCF\x80");
+    assert(fmx_str_len(hi) == 2);
+    assert(fmx_str_byte_at(hi, 0) == 0xCF);
+    assert(fmx_str_byte_at(hi, 1) == 0x80);
+    assert(fmx_str_byte_at(hi, 2) == -1);
+
+    /* Slicing (normal, clamped, empty) */
+    int64_t kw = fmx_str_slice(s, 0, 2);
+    assert(fmx_str_eq_cstr(kw, "fn") == 1);
+    int64_t ident = fmx_str_slice(s, 3, 7);
+    assert(fmx_str_eq_cstr(ident, "main") == 1);
+    int64_t clamped = fmx_str_slice(s, -5, 2);
+    assert(fmx_str_eq(kw, clamped) == 1);
+    int64_t empty_slice = fmx_str_slice(s, 10, 5);
+    assert(fmx_str_len(empty_slice) == 0);
+
+    /* Handle append including self-append */
+    int64_t dup = fmx_str_from_cstr("ab");
+    fmx_str_push_handle(dup, dup);
+    assert(fmx_str_eq_cstr(dup, "abab") == 1);
+    fmx_str_push_handle(dup, ident);
+    assert(fmx_str_eq_cstr(dup, "ababmain") == 1);
+
+    /* Edge integer formatting */
+    int64_t num = fmx_str_new();
+    fmx_str_push_i64(num, 0);
+    fmx_str_push_byte(num, ',');
+    fmx_str_push_i64(num, INT64_MAX);
+    assert(fmx_str_eq_cstr(num, "0,9223372036854775807") == 1);
+
+    /* File write & read via string handles */
+    assert(fmx_file_write(file_path, s) == 0);
+    int64_t loaded = fmx_file_read(file_path);
+    assert(loaded > 0);
+    assert(fmx_str_eq(s, loaded) == 1);
+    assert(strcmp(fmx_str_as_cstr(loaded), fmx_str_as_cstr(s)) == 0);
+
+    /* Non-existent file & invalid handle checks */
+    assert(fmx_file_read(missing_path) == -1);
+    assert(fmx_file_write(file_path, -1) == -1);
+    assert(fmx_file_write(nullptr, s) == -1);
+
+    /* Free and reuse slot */
+    fmx_str_free(kw);
+    assert(fmx_str_len(kw) == 0);
+    assert(fmx_str_eq_cstr(kw, "fn") == 0);
+    int64_t reused = fmx_str_from_cstr("reused");
+    assert(reused == kw);
+    assert(fmx_str_eq_cstr(reused, "reused") == 1);
+
+    fmx_str_free(reused);
+    fmx_str_free(s);
+    fmx_str_free(hi);
+    fmx_str_free(ident);
+    fmx_str_free(clamped);
+    fmx_str_free(empty_slice);
+    fmx_str_free(dup);
+    fmx_str_free(num);
+    fmx_str_free(loaded);
+    return 0;
+}
+"#;
+
+    let args = vec![
+        test_file.to_string_lossy().into_owned(),
+        missing_file.to_string_lossy().into_owned(),
+    ];
+    let run_out = compile_and_run_c23_driver("stage1_str_io", driver_src, &args);
+    let _ = fs::remove_dir_all(&io_dir);
+    assert!(
+        run_out.status.success(),
+        "stage1_str_io driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+}
+
+#[test]
+fn stage1_recursive_ast_arena_primitives() {
+    let driver_src = r#"
+#include "fermix_std.h"
+
+#include <assert.h>
+
+enum AstTag {
+    AST_INT = 1,
+    AST_ADD = 2,
+    AST_SUB = 3,
+    AST_MUL = 4,
+    AST_IF  = 5,
+};
+
+static int64_t eval_ast(int64_t arena, int64_t node_id) {
+    int64_t tag = fmx_ast_tag(arena, node_id);
+    switch (tag) {
+        case AST_INT:
+            return fmx_ast_a(arena, node_id);
+        case AST_ADD:
+            return eval_ast(arena, fmx_ast_a(arena, node_id))
+                 + eval_ast(arena, fmx_ast_b(arena, node_id));
+        case AST_SUB:
+            return eval_ast(arena, fmx_ast_a(arena, node_id))
+                 - eval_ast(arena, fmx_ast_b(arena, node_id));
+        case AST_MUL:
+            return eval_ast(arena, fmx_ast_a(arena, node_id))
+                 * eval_ast(arena, fmx_ast_b(arena, node_id));
+        case AST_IF: {
+            int64_t cond = eval_ast(arena, fmx_ast_a(arena, node_id));
+            return (cond != 0)
+                ? eval_ast(arena, fmx_ast_b(arena, node_id))
+                : eval_ast(arena, fmx_ast_c(arena, node_id));
+        }
+        default:
+            assert(false && "unexpected AST tag");
+            return 0;
+    }
+}
+
+int main(void) {
+    int64_t arena = fmx_ast_new();
+    assert(arena > 0);
+
+    /* Build: if (1) then ((10 + 20) * (7 - 2)) + (-8) else 999 */
+    int64_t n10 = fmx_ast_push(arena, AST_INT, 10, 0, 0);
+    int64_t n20 = fmx_ast_push(arena, AST_INT, 20, 0, 0);
+    int64_t add1 = fmx_ast_push(arena, AST_ADD, n10, n20, 0);
+
+    int64_t n7 = fmx_ast_push(arena, AST_INT, 7, 0, 0);
+    int64_t n2 = fmx_ast_push(arena, AST_INT, 2, 0, 0);
+    int64_t sub1 = fmx_ast_push(arena, AST_SUB, n7, n2, 0);
+
+    int64_t mul1 = fmx_ast_push(arena, AST_MUL, add1, sub1, 0);
+    int64_t neg8 = fmx_ast_push(arena, AST_INT, -8, 0, 0);
+    int64_t then_expr = fmx_ast_push(arena, AST_ADD, mul1, neg8, 0);
+
+    int64_t cond_true = fmx_ast_push(arena, AST_INT, 1, 0, 0);
+    int64_t else_expr = fmx_ast_push(arena, AST_INT, 999, 0, 0);
+    int64_t root = fmx_ast_push(arena, AST_IF, cond_true, then_expr, else_expr);
+
+    assert(n10 == 0);
+    assert(root == 11);
+    assert(fmx_ast_tag(arena, root) == AST_IF);
+    assert(fmx_ast_a(arena, root) == cond_true);
+    assert(fmx_ast_b(arena, root) == then_expr);
+    assert(fmx_ast_c(arena, root) == else_expr);
+    assert(eval_ast(arena, root) == 142);
+
+    /* Exercise dynamic growth past initial capacity (32) with deep left-leaning chain */
+    int64_t acc = fmx_ast_push(arena, AST_INT, 0, 0, 0);
+    for (int64_t i = 1; i <= 100; ++i) {
+        int64_t lit = fmx_ast_push(arena, AST_INT, i, 0, 0);
+        acc = fmx_ast_push(arena, AST_ADD, acc, lit, 0);
+    }
+    assert(eval_ast(arena, acc) == 5050);
+
+    /* Out-of-bounds and invalid arena checks */
+    assert(fmx_ast_tag(arena, -1) == -1);
+    assert(fmx_ast_tag(arena, 99999) == -1);
+    assert(fmx_ast_a(arena, 99999) == -1);
+    assert(fmx_ast_b(arena, 99999) == -1);
+    assert(fmx_ast_c(arena, 99999) == -1);
+    assert(fmx_ast_push(-1, AST_INT, 1, 0, 0) == -1);
+
+    /* Free and verify reuse */
+    fmx_ast_free(arena);
+    assert(fmx_ast_tag(arena, 0) == -1);
+
+    int64_t arena2 = fmx_ast_new();
+    assert(arena2 == arena);
+    int64_t leaf = fmx_ast_push(arena2, AST_INT, 77, 0, 0);
+    assert(leaf == 0);
+    assert(eval_ast(arena2, leaf) == 77);
+    fmx_ast_free(arena2);
+
+    return 0;
+}
+"#;
+
+    let run_out = compile_and_run_c23_driver("stage1_ast", driver_src, &[]);
+    assert!(
+        run_out.status.success(),
+        "stage1_ast driver failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+}

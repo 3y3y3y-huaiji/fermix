@@ -21,6 +21,8 @@ pub enum MirType {
     F64,
     /// Opaque raw pointer (`void*`).
     Ptr,
+    /// Null-terminated immutable C string (`const char *`).
+    Str,
     /// `(ptr, len)` fat slice.
     Slice(Box<MirType>),
     /// Register-friendly tagged `Result<ok, err>`.
@@ -62,6 +64,7 @@ impl MirType {
             Self::F32 => "f32".to_string(),
             Self::F64 => "f64".to_string(),
             Self::Ptr => "ptr".to_string(),
+            Self::Str => "str".to_string(),
             Self::Slice(elem) => format!("slice<{}>", elem.abi_fingerprint()),
             Self::Result { ok, err } => {
                 format!("result<{},{}>", ok.abi_fingerprint(), err.abi_fingerprint())
@@ -99,7 +102,7 @@ impl MirType {
             Self::Usize => Some(AbiType::Primitive(PrimitiveType::Usize)),
             Self::F32 => Some(AbiType::Primitive(PrimitiveType::F32)),
             Self::F64 => Some(AbiType::Primitive(PrimitiveType::F64)),
-            Self::Ptr | Self::ResilientHandle(_) => Some(AbiType::Ptr),
+            Self::Ptr | Self::Str | Self::ResilientHandle(_) => Some(AbiType::Ptr),
             Self::Slice(elem) => Some(AbiType::Slice(Box::new(elem.to_abi_type()?))),
             Self::Result { ok, err } => Some(AbiType::Result {
                 ok: Box::new(ok.to_abi_type()?),
@@ -129,6 +132,7 @@ pub enum ConstValue {
     Usize(usize),
     F32(f32),
     F64(f64),
+    Str(String),
 }
 
 /// Operand in MIR expressions.
@@ -350,6 +354,10 @@ pub enum Statement {
         end: Operand,
         body: Vec<Statement>,
     },
+    /// Exits the innermost enclosing loop (`break;`).
+    Break,
+    /// Continues to the next iteration of the innermost enclosing loop (`continue;`).
+    Continue,
     /// Mutates a concrete field of a `resilient struct` inside its defining library.
     ResilientLocalFieldSet {
         self_ptr: Operand,
