@@ -104,6 +104,13 @@ def verify_stage1_modules(root: Path, compiler: Path, cc: str, exe: str, work: P
         if expected_code not in diag_text:
             raise RuntimeError(f"Stage-1 checker missing expected diagnostic {expected_code}")
     print("STAGE-1 MODULES VERIFIED (types_emit, lowering, checker self-compiled & passed)")
+    examples_script = stage1_dir / "tests" / "verify_examples.py"
+    if examples_script.is_file():
+        subprocess.run(
+            [sys.executable, str(examples_script), "--stage1", str(compiler), "--cc", cc],
+            cwd=root,
+            check=True,
+        )
 
 
 def verify_from_seed(root: Path, src: Path, cc: str, exe: str) -> int:
