@@ -761,8 +761,11 @@ fn emit_block_body(
         if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
             let name_pos: i64 = p + 1;
             var type_pos: i64 = -1;
+            var arr_len: i64 = -1;
             if tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT {
                 type_pos = resolve_type_pos(toks, src, fc, p + 3);
+            } else if tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET {
+                arr_len = parse_fixed_array_len(toks, p + 3);
             }
             p = emit_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
             if type_pos >= 0 {
@@ -774,6 +777,10 @@ fn emit_block_body(
                     fmx_str_push_cstr(out, " = true;\n");
                     cur_top = cleanup_push_drop(cleanups, cur_top, scope_depth, name_pos, type_pos);
                 }
+            } else if arr_len > 0 {
+                locals_head = fmx_ast_push(locals, -10 - arr_len, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
+            } else if tok_kind(toks, name_pos) == TOK_IDENT {
+                locals_head = fmx_ast_push(locals, -2, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
             }
             continue;
         }
@@ -948,6 +955,12 @@ fn emit_fn_sig_full(
 
     if linkage == LINK_EXTERN && tok_is_kw(toks, src, name_pos, "strlen") {
         fmx_str_push_cstr(out, "extern size_t strlen(const char *s)");
+        var p: i64 = skip_fn_ret(toks, src, after_params);
+        p = skip_using_clause(toks, src, p);
+        return p;
+    }
+    if linkage == LINK_EXTERN && tok_is_kw(toks, src, name_pos, "fmx_thread_spawn_i64") {
+        fmx_str_push_cstr(out, "extern int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg)");
         var p: i64 = skip_fn_ret(toks, src, after_params);
         p = skip_using_clause(toks, src, p);
         return p;
@@ -1411,6 +1424,7 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args:
     fmx_str_push_cstr(out, "#include <stdio.h>\n");
     fmx_str_push_cstr(out, "#include <stdlib.h>\n");
     fmx_str_push_cstr(out, "#include <string.h>\n\n");
+    emit_idx_check_helper(out);
     if emit_os_args {
         fmx_str_push_cstr(out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
     }

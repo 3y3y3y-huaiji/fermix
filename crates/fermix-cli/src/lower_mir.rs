@@ -1959,20 +1959,36 @@ impl<'a> FnLowerer<'a> {
                     Ok((m::Operand::Local(dst), elem_ty))
                 } else {
                     let (arr_op, arr_ty) = self.lower_expr(receiver, None)?;
-                    let elem_ty = match arr_ty {
-                        m::MirType::Array { elem, .. } => *elem,
-                        _ => m::MirType::I64,
-                    };
                     let (idx_op, _) = self.lower_expr(index, Some(&m::MirType::I64))?;
-                    let dst = self.fresh_tmp(elem_ty.clone());
-                    self.cur_stmts.push(m::Statement::Assign {
-                        dst: dst.clone(),
-                        rvalue: m::Rvalue::ArrayGet {
-                            array: arr_op,
-                            index: idx_op,
-                        },
-                    });
-                    Ok((m::Operand::Local(dst), elem_ty))
+                    match arr_ty {
+                        m::MirType::Slice(elem) => {
+                            let elem_ty = *elem;
+                            let dst = self.fresh_tmp(elem_ty.clone());
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: dst.clone(),
+                                rvalue: m::Rvalue::SliceIndex {
+                                    slice: arr_op,
+                                    index: idx_op,
+                                },
+                            });
+                            Ok((m::Operand::Local(dst), elem_ty))
+                        }
+                        other => {
+                            let elem_ty = match other {
+                                m::MirType::Array { elem, .. } => *elem,
+                                _ => m::MirType::I64,
+                            };
+                            let dst = self.fresh_tmp(elem_ty.clone());
+                            self.cur_stmts.push(m::Statement::Assign {
+                                dst: dst.clone(),
+                                rvalue: m::Rvalue::ArrayGet {
+                                    array: arr_op,
+                                    index: idx_op,
+                                },
+                            });
+                            Ok((m::Operand::Local(dst), elem_ty))
+                        }
+                    }
                 }
             }
             a::ExprKind::Field { receiver, field } => {

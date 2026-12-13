@@ -78,6 +78,10 @@ pub enum DiagnosticCode {
     E3008GenericBoundViolation,
     /// Passing or returning a `resilient` struct by value across C ABI (`extern "C"` / `export "C"`).
     E4001ResilientAcrossCAbi,
+    /// Transferring a non-`Send` value (containing raw pointers or bare references) across a thread boundary (ADR-12).
+    E5001NonSendThreadTransfer,
+    /// Spawning a thread or parallel task without declaring `using (Spawn)` capability (ADR-12).
+    E5002MissingSpawnCapability,
 }
 
 impl DiagnosticCode {
@@ -109,6 +113,8 @@ impl DiagnosticCode {
             DiagnosticCode::E3007StaticContractUnproven => "E3007",
             DiagnosticCode::E3008GenericBoundViolation => "E3008",
             DiagnosticCode::E4001ResilientAcrossCAbi => "E4001",
+            DiagnosticCode::E5001NonSendThreadTransfer => "E5001",
+            DiagnosticCode::E5002MissingSpawnCapability => "E5002",
         }
     }
 }

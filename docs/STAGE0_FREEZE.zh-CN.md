@@ -84,10 +84,11 @@ python3 scripts/verify-bootstrap.py --from-seed
 python3 scripts/verify-quality.py
 ```
 
-该门禁包含以下三项检查：
+该门禁包含以下四项检查（构成 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器门禁）：
 1. **ASan + UBSan 运行时验证**：在 AddressSanitizer 与 UndefinedBehaviorSanitizer 保护下编译并运行示例、测试与内核目标。
 2. **剥离后二进制体积上限**：强制校验剥离符号后的二进制体积不超过预算上限：`hello`（`<= 24 KiB`）与 `fermix1`（`<= 200 KiB`）。
-3. **严格 C23 洁净度校验**：使用 `-std=c23 -O2 -Wall -Wextra -Werror` 编译生成的 ISO C23 代码，确保零告警与严格标准合规。
+3. **严格 C23 洁净度校验**：使用 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror`（依据 [ADR-12](DECISIONS.md#adr-12)）编译生成的 ISO C23 代码，确保确定性二补码回绕、零告警与严格标准合规。
+4. **TSan 并发安全验证（Check 4，[ADR-12](DECISIONS.md#adr-12)）**：在 ThreadSanitizer（`-fsanitize=thread`）保护下编译并运行并发目标（含 `examples/concurrency_safe.fmx`），与 ASan + UBSan 构成 CI 零数据竞争三合一门禁。
 
 ## 3. 可复现刷新 `bootstrap/seed/fermix1.c` 与固定点验证
 
@@ -135,13 +136,14 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | --- | --- | --- |
 | **扁平整数句柄 HIR** | `fmx_ast_*` / `fmx_str_*` | 基于统一扁平节点池（`tag`、`a`、`b`、`c` 整数槽位），在无需指针图与 `'a` 生命周期标注的前提下解耦词法/语法分析、语义检查、降级与 C23 代码发射。 |
 | **Stage-1 薄编排入口** | `bootstrap/stage1/fermix1.fmx` | 精简的纯 Fermix 顶层入口，提供完整独立 CLI（`build`、`run`、`test`、`check`、`export-h`、`bindgen-rust`、`emit`、`emit --lib`、`cache status\|gc\|clean`、`version`），并可自我编译在 `bootstrap/seed/fermix1.c` 中收敛至 SHA-256 逐字节固定点。 |
-| **模块化编译器源码** | `bootstrap/stage1/src/` | 内聚的纯 Fermix 编译器模块（共享词法分析器、语法/HIR 辅助模块、双遍 ISO C23 发射器、ADR-08 构建缓存与 CLI 驱动），由 `fermix1.fmx` 导入并供各子系统复用。 |
+| **模块化编译器源码** | `bootstrap/stage1/src/` | 内聚的纯 Fermix 编译器模块（共享词法分析器、语法/HIR 辅助模块、依据 [ADR-12](DECISIONS.md#adr-12) 默认启用 `-fwrapv` 与数组越界 `fermix_trap` 检查的双遍 ISO C23 发射器、ADR-08 构建缓存与 CLI 驱动），由 `fermix1.fmx` 导入并供各子系统复用。 |
 | **复合类型与 `inout` 发射验证** | `bootstrap/stage1/tests/types_emit.fmx` | 独立验证模块，覆盖游标传递式零警告 ISO C23 发射（`struct`、`enum`、`match` 与独占 `inout` 值投影，复用 `bootstrap/stage1/src/` 下的共享词法分析器）。 |
-| **语义检查器验证** | `bootstrap/stage1/tests/checker.fmx` | 纯 Fermix 静态分析器独立验证模块（复用 `bootstrap/stage1/src/` 下的共享词法分析器），校验循环控制流（`E1010`）、按能力隔离的 `raw(Cap)`（[ADR-09](DECISIONS.md#adr-09) / [ADR-11](DECISIONS.md#adr-11)，`E2006`/`E2007`）、`using(FFI)` 传播（`E2004`）、不可变 `let` 保护（`E1008`）以及独占 `inout` 别名冲突（`E1002`）。 |
-| **降级（Lowering）子系统验证** | `bootstrap/stage1/tests/lowering.fmx` | 独立验证模块，覆盖 `defer` 与确定性 LIFO `Drop` 作用域栈、带能力作用域的 `raw(Mem\|Asm\|FFI)` 代码块、双轨 `where requires` / `static requires` 契约常量折叠与运行时 `fermix_trap` 守卫（`E3004`/`E3007`），以及 `emit_generic_fn_instance` 泛型单态化。 |
+| **语义检查器验证** | `bootstrap/stage1/tests/checker.fmx` | 纯 Fermix 静态分析器独立验证模块（复用 `bootstrap/stage1/src/` 下的共享词法分析器），校验循环控制流（`E1010`）、按能力隔离的 `raw(Cap)`（[ADR-09](DECISIONS.md#adr-09) / [ADR-11](DECISIONS.md#adr-11)，`E2006`/`E2007`）、`using(FFI)` 传播（`E2004`）、不可变 `let` 保护（`E1008`）、流敏感 `sink` 移动追踪（`E1002`）、字段级 `inout` 非别名校验（`E1003`）以及 [ADR-12](DECISIONS.md#adr-12) 并发规则（`E5001`/`E5002`）。 |
+| **降级（Lowering）子系统验证** | `bootstrap/stage1/tests/lowering.fmx` | 独立验证模块，覆盖 `defer` 与确定性 LIFO `Drop` 作用域栈、带能力作用域的 `raw(Mem\|Asm\|FFI)` 代码块、默认数组越界检查（`fermix_trap`）、双轨 `where requires` / `static requires` 契约常量折叠与运行时 `fermix_trap` 守卫（`E3004`/`E3007`），以及 `emit_generic_fn_instance` 泛型单态化。 |
 | **零 C 运行时核心标准库** | `bootstrap/stage1/stdlib_core.fmx` | 纯 Fermix、零 C 运行时标准库，提供 `StrView`、`RingBuf`（支持 `subscript`/`yield inout`）、`IntVec` 与开放寻址 `IntMap`，由 `bootstrap/stage1/tests/test_stdlib_core.fmx` 提供端到端测试覆盖。 |
 | **零 Rust C23 引导种子** | `bootstrap/seed/fermix1.c` | 确定性生成、可读可审计的纯文本 ISO C23 引导种子，仅需标准 C23 编译器即可完成零 Rust 自举验证。 |
 | **零 Rust 安装脚本** | `install.sh` | POSIX Shell 安装脚本，无需 Rust 工具链即可直接从 ISO C23 种子构建并安装 `fermix1`（支持远程或 `--from-local` 本地安装）。 |
 | **跨版本弹性 ABI 热升级演示** | `examples/resilient_abi_upgrade/` | 端到端跨版本 `.so` 热升级示例，结合 Stage-1 `resilient` Value Witness Table（`emit --lib`、`bindgen-rust`）与零 `unsafe` Rust 调用方，在不重新编译调用方的前提下平滑替换动态库版本。 |
+| **零数据竞争并发演示** | `examples/concurrency_safe.fmx` | 端到端 [ADR-12](DECISIONS.md#adr-12) 并发示例，演示显式 `using(Spawn)`、跨线程 `sink` 所有权移交与受审计共享状态原语，并由 ThreadSanitizer（TSan Check 4）机械验证零数据竞争。 |
 | **VS Code 语法高亮扩展** | `editors/vscode-fermix/` | 轻量级 TextMate 语法与语言配置扩展，为 VS Code 提供 `.fmx` 源码语法高亮与基础编辑支持。 |
-| **定量质量门禁** | `scripts/verify-quality.py` | 已接入 CI 的定量校验门禁，强制执行 ASan + UBSan 运行时检查（示例、测试与内核）、剥离后二进制体积上限（`hello <= 24 KiB`、`fermix1 <= 200 KiB`）以及严格 `-std=c23 -O2 -Wall -Wextra -Werror` C23 洁净度检查。 |
+| **定量质量门禁** | `scripts/verify-quality.py` | 已接入 CI 的定量校验门禁，强制执行 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器检查（示例、测试、内核以及针对 `examples/concurrency_safe.fmx` 的 Check 4 TSan）、剥离后二进制体积上限（`hello <= 24 KiB`、`fermix1 <= 200 KiB`）以及严格 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 洁净度检查。 |

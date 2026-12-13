@@ -466,6 +466,81 @@ fn emit_print_helpers(out: i64) using (FFI) {
     fmx_str_push_cstr(out, "[[maybe_unused]] static inline void __fmx_print_v_str(const char *v) { printf(\"%s\\n\", v); }\n\n");
 }
 
+fn emit_idx_check_helper(out: i64) using (FFI) {
+    fmx_str_push_cstr(out, "[[maybe_unused]] static inline int64_t fmx_idx_check(int64_t idx, int64_t len) {\n");
+    fmx_str_push_cstr(out, "    if (idx < 0 || idx >= len) {\n");
+    fmx_str_push_cstr(out, "        fprintf(stderr, \"fermix trap: array index out of bounds\\n\");\n");
+    fmx_str_push_cstr(out, "        abort();\n");
+    fmx_str_push_cstr(out, "    }\n");
+    fmx_str_push_cstr(out, "    return idx;\n");
+    fmx_str_push_cstr(out, "}\n\n");
+}
+
+fn parse_fixed_array_len(toks: i64, lbrack_pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, lbrack_pos) != TOK_LBRACKET {
+        return -1;
+    }
+    let rb: i64 = skip_balanced(toks, lbrack_pos, TOK_LBRACKET, TOK_RBRACKET);
+    var ap: i64 = lbrack_pos + 1;
+    while ap < rb - 1 && tok_kind(toks, ap) != TOK_SEMI && tok_kind(toks, ap) != TOK_EOF {
+        if tok_kind(toks, ap) == TOK_LBRACKET {
+            ap = skip_balanced(toks, ap, TOK_LBRACKET, TOK_RBRACKET);
+        } else {
+            ap += 1;
+        }
+    }
+    if tok_kind(toks, ap) == TOK_SEMI && tok_kind(toks, ap + 1) == TOK_INT && tok_kind(toks, ap + 2) == TOK_RBRACKET {
+        let n: i64 = fmx_ast_c(toks, ap + 1);
+        if n > 0 {
+            return n;
+        }
+    }
+    return -1;
+}
+
+fn lookup_struct_field_array_len(ctx: i64, toks: i64, src: i64, struct_type_pos: i64, field_pos: i64) -> i64 using (FFI) {
+    if ctx < 0 || struct_type_pos < 0 || field_pos < 0 {
+        return -1;
+    }
+    let sd_arr: i64 = fmx_ast_tag(ctx, CTX_STRUCT_DEFS);
+    let sd_n: i64 = fmx_ast_a(ctx, CTX_STRUCT_DEFS);
+    var si: i64 = 0;
+    while si < sd_n {
+        if tok_eq_tok(toks, src, fmx_ast_a(sd_arr, si), struct_type_pos) {
+            let slb: i64 = fmx_ast_b(sd_arr, si);
+            var fp: i64 = slb + 1;
+            while tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+                if tok_is_kw(toks, src, fp, "pub") {
+                    fp += 1;
+                }
+                let fname_pos: i64 = fp;
+                fp += 1;
+                if tok_kind(toks, fp) == TOK_COLON {
+                    fp += 1;
+                }
+                if tok_eq_tok(toks, src, fname_pos, field_pos) {
+                    return parse_fixed_array_len(toks, fp);
+                }
+                while tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_SEMI && tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+                    if tok_kind(toks, fp) == TOK_LBRACKET {
+                        fp = skip_balanced(toks, fp, TOK_LBRACKET, TOK_RBRACKET);
+                    } else if tok_kind(toks, fp) == TOK_LPAREN {
+                        fp = skip_balanced(toks, fp, TOK_LPAREN, TOK_RPAREN);
+                    } else {
+                        fp += 1;
+                    }
+                }
+                if tok_kind(toks, fp) == TOK_COMMA || tok_kind(toks, fp) == TOK_SEMI {
+                    fp += 1;
+                }
+            }
+            return -1;
+        }
+        si += 1;
+    }
+    return -1;
+}
+
 // ---- Recursive-descent expression parser & C23 emitter ----
 fn try_coerce_iface_arg(
     toks: i64,
@@ -718,6 +793,17 @@ fn emit_primary_ctx(
         emit_tok_text(toks, src, out, ident_pos);
         p += 1;
 
+        var cur_arr_len: i64 = -1;
+        var cur_type_pos: i64 = -1;
+        if fc >= 0 && tok_kind(toks, p) != TOK_LPAREN {
+            let ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, ident_pos), fmx_ast_b(toks, ident_pos));
+            if ltag <= -10 {
+                cur_arr_len = -(ltag + 10);
+            } else if ltag >= 0 {
+                cur_type_pos = ltag;
+            }
+        }
+
         // Function call `ident(arg1, arg2, ...)`
         if tok_kind(toks, p) == TOK_LPAREN {
             p = emit_call_args(toks, src, out, p, ctx, fc, locals_head, cur_top, ident_pos);
@@ -726,19 +812,48 @@ fn emit_primary_ctx(
         // Postfix array indexing `[idx]` and field access `.field`
         while tok_kind(toks, p) == TOK_LBRACKET || (tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) != TOK_DOT) {
             if tok_kind(toks, p) == TOK_LBRACKET {
-                fmx_str_push_cstr(out, "[");
-                p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-                fmx_str_push_cstr(out, "]");
+                let idx_start: i64 = p + 1;
+                var skip_check: bool = false;
+                if cur_arr_len > 0 && tok_kind(toks, idx_start) == TOK_INT && tok_kind(toks, idx_start + 1) == TOK_RBRACKET {
+                    let lit_val: i64 = fmx_ast_c(toks, idx_start);
+                    if lit_val >= 0 && lit_val < cur_arr_len {
+                        skip_check = true;
+                    }
+                }
+                if cur_arr_len > 0 && !skip_check {
+                    fmx_str_push_cstr(out, "[fmx_idx_check((");
+                    p = emit_expr_ctx(toks, src, out, idx_start, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "), ");
+                    fmx_str_push_i64(out, cur_arr_len);
+                    fmx_str_push_cstr(out, ")]");
+                } else {
+                    fmx_str_push_cstr(out, "[");
+                    p = emit_expr_ctx(toks, src, out, idx_start, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "]");
+                }
                 if tok_kind(toks, p) == TOK_RBRACKET {
                     p += 1;
                 }
+                cur_arr_len = -1;
+                cur_type_pos = -1;
                 continue;
             }
             fmx_str_push_cstr(out, ".");
             p += 1;
             if tok_kind(toks, p) == TOK_IDENT {
-                emit_tok_text(toks, src, out, p);
+                let field_pos: i64 = p;
+                emit_tok_text(toks, src, out, field_pos);
+                if ctx >= 0 && cur_type_pos >= 0 {
+                    cur_arr_len = lookup_struct_field_array_len(ctx, toks, src, cur_type_pos, field_pos);
+                    cur_type_pos = -1;
+                } else {
+                    cur_arr_len = -1;
+                    cur_type_pos = -1;
+                }
                 p += 1;
+            } else {
+                cur_arr_len = -1;
+                cur_type_pos = -1;
             }
         }
         return p;

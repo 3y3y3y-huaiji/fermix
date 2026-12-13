@@ -143,6 +143,7 @@ fn compile_file_to_lib(in_path: str, out_prefix: str) -> i32 using (FFI) {
         fmx_str_push_cstr(c_out, "#include <stdio.h>\n");
         fmx_str_push_cstr(c_out, "#include <stdlib.h>\n");
         fmx_str_push_cstr(c_out, "#include <string.h>\n\n");
+        emit_idx_check_helper(c_out);
         if emit_os_args {
             fmx_str_push_cstr(c_out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
         }
@@ -230,7 +231,7 @@ fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool)
 
     let cc: str = resolve_cc_compiler();
     let flags_h: i64 = fmx_str_new();
-    fmx_str_push_cstr(flags_h, "-std=c23 -O2 -Wall -Wextra -Werror");
+    fmx_str_push_cstr(flags_h, "-std=c23 -O2 -fwrapv -Wall -Wextra -Werror");
     if link_std {
         fmx_str_push_cstr(flags_h, " --std");
     }
@@ -274,7 +275,7 @@ fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool)
 
     let cmd: i64 = fmx_str_new();
     fmx_str_push_cstr(cmd, cc);
-    fmx_str_push_cstr(cmd, " -std=c23 -O2 -Wall -Wextra -Werror ");
+    fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
     fmx_str_push_handle(cmd, c_path);
     if link_std {
         fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");
@@ -609,7 +610,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     let cc: str = resolve_cc_compiler();
     let cmd: i64 = fmx_str_new();
     fmx_str_push_cstr(cmd, cc);
-    fmx_str_push_cstr(cmd, " -std=c23 -O2 -Wall -Wextra -Werror ");
+    fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
     fmx_str_push_handle(cmd, c_path);
     if link_std {
         fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");

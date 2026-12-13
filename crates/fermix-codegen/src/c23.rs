@@ -212,6 +212,7 @@ impl Backend for C23Backend {
         let mut cmd = Command::new(&detected.program);
         cmd.args(&detected.prefix_args)
             .arg(&detected.std_flag)
+            .arg("-fwrapv")
             .arg(format!("-O{}", options.opt_level.min(3)))
             .args(["-Wall", "-Wextra", "-Wpedantic", "-Werror"]);
 
@@ -299,6 +300,7 @@ struct LoweringCtx<'a> {
     slice_types: BTreeMap<String, MirType>,
     result_types: BTreeMap<String, (MirType, MirType)>,
     loop_counter: usize,
+    loop_bounds: HashMap<String, (i128, i128)>,
 }
 
 impl<'a> LoweringCtx<'a> {
@@ -410,6 +412,7 @@ impl<'a> LoweringCtx<'a> {
             slice_types: BTreeMap::new(),
             result_types: BTreeMap::new(),
             loop_counter: 0,
+            loop_bounds: HashMap::new(),
         };
         ctx.collect_compound_types();
         Ok(ctx)
@@ -1447,6 +1450,9 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         let idx_expr = emit_operand(index, inout_params);
                         match array {
                             Operand::Local(name) => {
+                                if let Some(MirType::Array { len, .. }) = var_types.get(name) {
+                                    self.emit_array_bounds_check(&pad, &idx_expr, index, *len);
+                                }
                                 let arr_c = sanitize_c_ident(name);
                                 if inout_params.contains(name.as_str()) {
                                     writeln!(
@@ -1602,6 +1608,12 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     } => {
                         let field_c = sanitize_c_ident(field);
                         let idx_expr = emit_operand(index, inout_params);
+                        if let Operand::Local(name) = target
+                            && let Some(MirType::FrozenStruct(sname)) = var_types.get(name)
+                            && let Some(len) = self.frozen_array_field_len(sname, field)
+                        {
+                            self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                        }
                         match target {
                             Operand::Local(name) if inout_params.contains(name.as_str()) => {
                                 writeln!(
@@ -1823,6 +1835,16 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         let base = sanitize_c_ident(root);
                         let is_ptr = inout_params.contains(root.as_str());
                         let idx_expr = emit_operand(index, inout_params);
+                        if fields.is_empty() {
+                            if let Some(MirType::Array { len, .. }) = var_types.get(root) {
+                                self.emit_array_bounds_check(&pad, &idx_expr, index, *len);
+                            }
+                        } else if fields.len() == 1
+                            && let Some(MirType::FrozenStruct(sname)) = var_types.get(root)
+                            && let Some(len) = self.frozen_array_field_len(sname, &fields[0])
+                        {
+                            self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                        }
                         let access = if fields.is_empty() {
                             if is_ptr {
                                 format!("(*{base})[(size_t)({idx_expr})]")
@@ -1882,6 +1904,11 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 let field_c = sanitize_c_ident(field);
                 let idx_expr = emit_operand(index, inout_params);
                 let val_expr = emit_operand(value, inout_params);
+                if let Some(MirType::FrozenStruct(sname)) = var_types.get(dst_struct)
+                    && let Some(len) = self.frozen_array_field_len(sname, field)
+                {
+                    self.emit_array_bounds_check(&pad, &idx_expr, index, len);
+                }
                 if inout_params.contains(dst_struct.as_str()) {
                     writeln!(
                         self.out,
@@ -1904,6 +1931,9 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 let arr_c = sanitize_c_ident(dst_array);
                 let idx_expr = emit_operand(index, inout_params);
                 let val_expr = emit_operand(value, inout_params);
+                if let Some(MirType::Array { len, .. }) = var_types.get(dst_array) {
+                    self.emit_array_bounds_check(&pad, &idx_expr, index, *len);
+                }
                 if inout_params.contains(dst_array.as_str()) {
                     writeln!(
                         self.out,
@@ -1958,8 +1988,30 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     var_types.insert(var.clone(), counter_ty);
                 }
 
+                let prev_bound = if let (Some(lo), Some(hi)) =
+                    (const_int_value(start), const_int_value(end))
+                    && lo >= 0
+                    && hi >= lo
+                    && !body_assigns_var(body, var)
+                {
+                    Some(self.loop_bounds.insert(var.clone(), (lo, hi)))
+                } else {
+                    None
+                };
+
                 for inner in body {
                     self.emit_statement(inner, var_types, inout_params, indent + 2)?;
+                }
+
+                if let Some(old) = prev_bound {
+                    match old {
+                        Some(b) => {
+                            self.loop_bounds.insert(var.clone(), b);
+                        }
+                        None => {
+                            self.loop_bounds.remove(var);
+                        }
+                    }
                 }
 
                 if existing_ty.is_none() {
@@ -2290,6 +2342,76 @@ fn infer_operand_type(op: &Operand, var_types: &HashMap<String, MirType>) -> Opt
             ConstValue::Str(_) => MirType::Str,
         }),
     }
+}
+
+impl<'a> LoweringCtx<'a> {
+    fn frozen_array_field_len(&self, struct_name: &str, field: &str) -> Option<usize> {
+        self.frozen_layouts.get(struct_name).and_then(|layout| {
+            layout.fields.iter().find_map(|f| {
+                if f.name == field
+                    && let AbiType::Array { len, .. } = f.ty
+                {
+                    Some(len)
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    fn emit_array_bounds_check(&mut self, pad: &str, idx_expr: &str, index: &Operand, len: usize) {
+        if is_index_statically_in_bounds(index, len, &self.loop_bounds) {
+            return;
+        }
+        writeln!(
+            self.out,
+            "{pad}if ((size_t)({idx_expr}) >= (size_t){len}ull) {{ fermix_trap(\"array index out of bounds\"); }}"
+        )
+        .unwrap();
+    }
+}
+
+fn const_int_value(op: &Operand) -> Option<i128> {
+    match op {
+        Operand::Const(ConstValue::I8(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::U8(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::I16(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::U16(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::I32(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::U32(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::I64(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::U64(v)) => Some(*v as i128),
+        Operand::Const(ConstValue::Usize(v)) => Some(*v as i128),
+        _ => None,
+    }
+}
+
+fn is_index_statically_in_bounds(
+    index: &Operand,
+    len: usize,
+    loop_bounds: &HashMap<String, (i128, i128)>,
+) -> bool {
+    if let Some(v) = const_int_value(index) {
+        return v >= 0 && (v as u128) < (len as u128);
+    }
+    if let Operand::Local(name) = index
+        && let Some(&(lo, hi)) = loop_bounds.get(name)
+    {
+        return lo >= 0 && hi >= lo && (hi as u128) <= (len as u128);
+    }
+    false
+}
+
+fn body_assigns_var(stmts: &[Statement], var: &str) -> bool {
+    stmts.iter().any(|s| match s {
+        Statement::Assign { dst, .. } => dst == var,
+        Statement::ForRange {
+            var: inner_var,
+            body,
+            ..
+        } => inner_var == var || body_assigns_var(body, var),
+        _ => false,
+    })
 }
 
 /// Checks whether a `ForRange` loop body is free of opaque calls, traps, or I/O

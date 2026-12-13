@@ -792,7 +792,8 @@ impl<'a> Checker<'a> {
             Type::Slice(inner)
             | Type::Array { elem: inner, .. }
             | Type::UninitBuf { elem: inner, .. }
-            | Type::BorrowedRef { inner, .. } => {
+            | Type::BorrowedRef { inner, .. }
+            | Type::RawPtr { inner, .. } => {
                 self.validate_type_exists(inner, span);
             }
             Type::Fallible { ok, err } => {
@@ -3307,6 +3308,50 @@ impl<'a> Checker<'a> {
                     .cloned()
             });
         let Some(callee) = callee_owned else {
+            if is_thread_spawn_callee(callee_name) || is_thread_transfer_callee(callee_name) {
+                if is_thread_spawn_callee(callee_name) && !has_spawn_capability(&ctx.func.using) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E5002MissingSpawnCapability,
+                            span.clone(),
+                            format!(
+                                "call to `{callee_name}` requires capability `using (Spawn)`, which is not available in `{}`",
+                                ctx.func.name
+                            ),
+                            "ADR-12 requires explicit `using (Spawn)` capability for thread spawning and parallel execution (never implicitly granted, even to `main`).",
+                        )
+                        .with_suggestion(format!(
+                            "add `using (Spawn)` to the signature of `{}`",
+                            ctx.func.name
+                        )),
+                    );
+                }
+                for arg in args {
+                    let arg_res = self.check_expr(&arg.expr, ctx);
+                    if is_thread_transfer_callee(callee_name) && !self.is_type_send(&arg_res.ty) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                DiagnosticCode::E5001NonSendThreadTransfer,
+                                arg.span.clone(),
+                                format!(
+                                    "cannot transfer non-`Send` type `{}` across thread boundary in `{callee_name}`",
+                                    arg_res.ty
+                                ),
+                                "ADR-12 MVS auto-`Send` permits only pure value types without raw pointer fields (`*T` / `*var T`) or bare references across threads.",
+                            )
+                            .with_suggestion(
+                                "remove raw pointer fields or pass an owned pure value type instead",
+                            ),
+                        );
+                    }
+                }
+                let ret = if callee_name == "fmx_thread_spawn_i64" {
+                    Type::I64
+                } else {
+                    Type::Unit
+                };
+                return ExprResult::new(ret);
+            }
             self.diagnostics.push(Diagnostic::error(
                 DiagnosticCode::E1005UndefinedSymbol,
                 span.clone(),
@@ -3320,9 +3365,11 @@ impl<'a> Checker<'a> {
         };
         let callee = &callee;
 
-        // 1. Capability (`using`) check, including explicit `FFI` requirement for `extern "C"`.
+        // 1. Capability (`using`) check, including explicit `FFI` and `Spawn` requirements.
         let caller_has_ffi = ctx.func.name == "main" || has_ffi_capability(&ctx.func.using);
+        let caller_has_spawn = has_spawn_capability(&ctx.func.using);
         let mut ffi_checked = false;
+        let mut spawn_checked = false;
         for req_cap in &callee.using {
             if is_ffi_capability(req_cap) {
                 ffi_checked = true;
@@ -3345,6 +3392,33 @@ impl<'a> Checker<'a> {
                         )
                         .with_suggestion(format!(
                             "add `using (FFI)` to the signature of `{}`",
+                            ctx.func.name
+                        )),
+                    );
+                }
+                continue;
+            }
+            if is_spawn_capability(req_cap) {
+                spawn_checked = true;
+                if !caller_has_spawn {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E5002MissingSpawnCapability,
+                            span.clone(),
+                            format!(
+                                "call to `{callee_name}` requires capability `using (Spawn)`, which is not available in `{}`",
+                                ctx.func.name
+                            ),
+                            format!(
+                                "ADR-12 enforces explicit `using (Spawn)` capability propagation; `{callee_name}` requires `using (Spawn)` (never implicitly granted to `main`)."
+                            ),
+                        )
+                        .with_related(
+                            callee.span.clone(),
+                            format!("`{callee_name}` requires `using (Spawn)` here"),
+                        )
+                        .with_suggestion(format!(
+                            "add `using (Spawn)` to the signature of `{}`",
                             ctx.func.name
                         )),
                     );
@@ -3392,6 +3466,27 @@ impl<'a> Checker<'a> {
                 )
                 .with_suggestion(format!(
                     "add `using (FFI)` to the signature of `{}`",
+                    ctx.func.name
+                )),
+            );
+        }
+        if is_thread_spawn_callee(callee_name) && !spawn_checked && !caller_has_spawn {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::E5002MissingSpawnCapability,
+                    span.clone(),
+                    format!(
+                        "call to `{callee_name}` requires capability `using (Spawn)`, which is not available in `{}`",
+                        ctx.func.name
+                    ),
+                    "ADR-12 requires explicit `using (Spawn)` capability for thread spawning and parallel execution (never implicitly granted, even to `main`).",
+                )
+                .with_related(
+                    callee.span.clone(),
+                    format!("`{callee_name}` is declared here"),
+                )
+                .with_suggestion(format!(
+                    "add `using (Spawn)` to the signature of `{}`",
                     ctx.func.name
                 )),
             );
@@ -3554,6 +3649,23 @@ impl<'a> Checker<'a> {
                     }
                 }
             };
+
+            if is_thread_transfer_callee(callee_name) && !self.is_type_send(&arg_res.ty) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::E5001NonSendThreadTransfer,
+                        arg.span.clone(),
+                        format!(
+                            "cannot transfer non-`Send` type `{}` across thread boundary in `{callee_name}`",
+                            arg_res.ty
+                        ),
+                        "ADR-12 MVS auto-`Send` permits only pure value types without raw pointer fields (`*T` / `*var T`) or bare references across threads.",
+                    )
+                    .with_suggestion(
+                        "remove raw pointer fields or pass an owned pure value type instead",
+                    ),
+                );
+            }
 
             if let Some(param) = param_opt {
                 if !expr_compatible_with_type(&param.ty, &arg_res) {
@@ -3906,6 +4018,23 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
             },
             Type::Str,
         ) if inner.is_int() || **inner == Type::Unit => true,
+        (
+            Type::RawPtr {
+                mutable: false,
+                inner,
+            },
+            Type::Str,
+        ) if inner.is_int() || **inner == Type::Unit => true,
+        (
+            Type::RawPtr {
+                mutable: m1,
+                inner: i1,
+            },
+            Type::RawPtr {
+                mutable: m2,
+                inner: i2,
+            },
+        ) => m1 == m2 && types_compatible(i1, i2),
         _ => false,
     }
 }
@@ -4201,6 +4330,86 @@ fn is_asm_capability(cap: &Capability) -> bool {
 
 fn has_asm_capability(using: &[Capability]) -> bool {
     using.iter().any(is_asm_capability)
+}
+
+fn is_spawn_capability(cap: &Capability) -> bool {
+    matches!(cap, Capability::Spawn)
+        || matches!(cap, Capability::Custom(name) if name.eq_ignore_ascii_case("spawn"))
+}
+
+fn has_spawn_capability(using: &[Capability]) -> bool {
+    using.iter().any(is_spawn_capability)
+}
+
+fn is_thread_spawn_callee(name: &str) -> bool {
+    matches!(name, "spawn" | "fmx_thread_spawn_i64" | "parallel")
+}
+
+fn is_thread_transfer_callee(name: &str) -> bool {
+    matches!(name, "spawn" | "channel_send" | "fmx_thread_spawn_i64")
+}
+
+impl<'a> Checker<'a> {
+    /// ADR-12 MVS auto-`Send`: pure value types and structs/enums without raw pointer
+    /// fields (`*T` / `*var T`) or bare references (directly or transitively) are `Send`.
+    fn is_type_send(&self, ty: &Type) -> bool {
+        let mut visited = BTreeSet::new();
+        self.is_type_send_inner(ty, &mut visited)
+    }
+
+    fn is_type_send_inner(&self, ty: &Type, visited: &mut BTreeSet<String>) -> bool {
+        match ty {
+            Type::RawPtr { .. } | Type::BorrowedRef { .. } => false,
+            Type::Unit
+            | Type::Bool
+            | Type::I32
+            | Type::I64
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Str
+            | Type::Never
+            | Type::Interface(_) => true,
+            Type::Slice(inner)
+            | Type::Array { elem: inner, .. }
+            | Type::UninitBuf { elem: inner, .. } => self.is_type_send_inner(inner, visited),
+            Type::Fallible { ok, err } => {
+                self.is_type_send_inner(ok, visited) && self.is_type_send_inner(err, visited)
+            }
+            Type::Struct(name) => {
+                let key = format!("struct:{name}");
+                if !visited.insert(key.clone()) {
+                    return true;
+                }
+                let ok = if let Some(sdef) = self.structs.get(name.as_str()) {
+                    sdef.fields
+                        .iter()
+                        .all(|f| self.is_type_send_inner(&f.ty, visited))
+                } else {
+                    true
+                };
+                visited.remove(&key);
+                ok
+            }
+            Type::Enum(name) => {
+                let key = format!("enum:{name}");
+                if !visited.insert(key.clone()) {
+                    return true;
+                }
+                let ok = if let Some(edef) = self.enums.get(name.as_str()) {
+                    edef.variants.iter().all(|v| {
+                        v.payload
+                            .iter()
+                            .all(|p| self.is_type_send_inner(p, visited))
+                    })
+                } else {
+                    true
+                };
+                visited.remove(&key);
+                ok
+            }
+        }
+    }
 }
 
 fn parse_raw_capability_name(raw: &str) -> Option<Capability> {

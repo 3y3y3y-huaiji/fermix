@@ -30,6 +30,7 @@ pub const FERMIX_STD_PRELUDE: &str = include_str!("../std/prelude.fmx");
 pub const C23_STRICT_FLAGS: &[&str] = &[
     "-std=c23",
     "-O2",
+    "-fwrapv",
     "-Wall",
     "-Wextra",
     "-Wpedantic",

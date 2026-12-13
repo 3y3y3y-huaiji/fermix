@@ -210,3 +210,29 @@ pub extern "C" fn fmx_ast_a(arena_h: i64, node_id: i64) -> i64;
 pub extern "C" fn fmx_ast_b(arena_h: i64, node_id: i64) -> i64;
 pub extern "C" fn fmx_ast_c(arena_h: i64, node_id: i64) -> i64;
 pub extern "C" fn fmx_ast_free(arena_h: i64) -> unit;
+
+// =========================================================================
+// ADR-12 Concurrency Primitives: AtomicI64, MutexI64, ChannelI64, OS Threads
+// =========================================================================
+
+pub extern "C" fn fmx_atomic_new(init: i64) -> i64;
+pub extern "C" fn fmx_atomic_load(h: i64) -> i64;
+pub extern "C" fn fmx_atomic_store(h: i64, val: i64) -> unit;
+pub extern "C" fn fmx_atomic_fetch_add(h: i64, delta: i64) -> i64;
+pub extern "C" fn fmx_atomic_cas(h: i64, expected: i64, desired: i64) -> i64;
+pub extern "C" fn fmx_atomic_free(h: i64) -> unit;
+
+pub extern "C" fn fmx_mutex_new(init: i64) -> i64;
+pub extern "C" fn fmx_mutex_lock_get(h: i64) -> i64;
+pub extern "C" fn fmx_mutex_set_unlock(h: i64, val: i64) -> unit;
+pub extern "C" fn fmx_mutex_with_add(h: i64, delta: i64) -> i64;
+pub extern "C" fn fmx_mutex_free(h: i64) -> unit;
+
+pub extern "C" fn fmx_chan_new(capacity: i64) -> i64;
+pub extern "C" fn fmx_chan_send(h: i64, val: i64) -> i64;
+pub extern "C" fn fmx_chan_recv(h: i64) -> i64;
+pub extern "C" fn fmx_chan_close(h: i64) -> unit;
+pub extern "C" fn fmx_chan_free(h: i64) -> unit;
+
+pub extern "C" fn fmx_thread_spawn_i64(let fn_ptr: *u8, arg: i64) -> i64;
+pub extern "C" fn fmx_thread_join(tid: i64) -> i64;

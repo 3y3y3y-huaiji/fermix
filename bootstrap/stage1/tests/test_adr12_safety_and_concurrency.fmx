@@ -1,0 +1,288 @@
+module test_adr12_safety_and_concurrency;
+
+// ADR-12 E2E Safety & Concurrency Test Fixture (ADR-11 + ADR-12 syntax).
+// Exercises:
+//   1. Deterministic two's-complement wrap-around (-fwrapv)
+//   2. Default bounds-checked fixed-size array [i64; 16] & disjoint field inout
+//   3. 4 concurrent OS threads with fmx_atomic_fetch_add (total 20,000)
+//   4. 4 concurrent OS threads with fmx_mutex_with_add (total 8,000)
+//   5. Producer + consumer OS threads over fmx_chan_send/fmx_chan_recv (sum 1..=100 = 5,050)
+//   6. Clean handle deallocation (zero ASan/TSan leaks)
+
+extern "C" fn fmx_atomic_new(init: i64) -> i64;
+extern "C" fn fmx_atomic_load(h: i64) -> i64;
+extern "C" fn fmx_atomic_store(h: i64, val: i64);
+extern "C" fn fmx_atomic_fetch_add(h: i64, delta: i64) -> i64;
+extern "C" fn fmx_atomic_cas(h: i64, expected: i64, desired: i64) -> i64;
+extern "C" fn fmx_atomic_free(h: i64);
+
+extern "C" fn fmx_mutex_new(init: i64) -> i64;
+extern "C" fn fmx_mutex_lock_get(h: i64) -> i64;
+extern "C" fn fmx_mutex_set_unlock(h: i64, val: i64);
+extern "C" fn fmx_mutex_with_add(h: i64, delta: i64) -> i64;
+extern "C" fn fmx_mutex_free(h: i64);
+
+extern "C" fn fmx_chan_new(capacity: i64) -> i64;
+extern "C" fn fmx_chan_send(h: i64, val: i64) -> i64;
+extern "C" fn fmx_chan_recv(h: i64) -> i64;
+extern "C" fn fmx_chan_close(h: i64);
+extern "C" fn fmx_chan_free(h: i64);
+
+extern "C" fn fmx_thread_spawn_i64(fn_ptr: *u8, arg: i64) -> i64;
+extern "C" fn fmx_thread_join(tid: i64) -> i64;
+
+frozen struct Pair {
+    a: i64,
+    b: i64,
+}
+
+fn add_wrap(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn swap_i64(inout x: i64, inout y: i64) {
+    let tmp: i64 = x;
+    x = y;
+    y = tmp;
+}
+
+fn atomic_worker(handle: i64) using (FFI) {
+    var i: i64 = 0;
+    while i < 5000 {
+        raw(FFI) {
+            fmx_atomic_fetch_add(handle, 1);
+        }
+        i += 1;
+    }
+}
+
+fn mutex_worker(handle: i64) using (FFI) {
+    var i: i64 = 0;
+    while i < 2000 {
+        raw(FFI) {
+            fmx_mutex_with_add(handle, 1);
+        }
+        i += 1;
+    }
+}
+
+fn chan_producer(ch: i64) using (FFI) {
+    var i: i64 = 1;
+    while i <= 100 {
+        raw(FFI) {
+            fmx_chan_send(ch, i);
+        }
+        i += 1;
+    }
+    raw(FFI) {
+        fmx_chan_close(ch);
+    }
+}
+
+fn chan_consumer(ch: i64) using (FFI) {
+    let out_atom: i64 = raw(FFI) {
+        fmx_chan_recv(ch)
+    };
+    var sum: i64 = 0;
+    while true {
+        let v: i64 = raw(FFI) {
+            fmx_chan_recv(ch)
+        };
+        if v == 0 {
+            break;
+        }
+        sum += v;
+    }
+    raw(FFI) {
+        fmx_atomic_store(out_atom, sum);
+    }
+}
+
+fn test_wrapv_and_bounds() -> i64 {
+    // 1. Deterministic two's-complement wrap-around (-fwrapv)
+    let max_i64: i64 = 9223372036854775807;
+    let min_i64: i64 = add_wrap(max_i64, 1);
+    if min_i64 >= 0 {
+        return 1;
+    }
+    if add_wrap(min_i64, -1) != max_i64 {
+        return 2;
+    }
+    if add_wrap(min_i64, max_i64) != -1 {
+        return 3;
+    }
+
+    // 2. Bounds-checked fixed array [i64; 16]
+    var buf: [i64; 16] = @zeroed();
+    for i in 0..16 {
+        buf[i] = (i + 1) * 10;
+    }
+    var arr_sum: i64 = 0;
+    for i in 0..16 {
+        arr_sum += buf[i];
+    }
+    if arr_sum != 1360 {
+        return 4;
+    }
+
+    // 3. Disjoint field-level inout borrows
+    var p: Pair = Pair { a: 11, b: 22 };
+    swap_i64(inout p.a, inout p.b);
+    if p.a != 22 || p.b != 11 {
+        return 5;
+    }
+
+    return 0;
+}
+
+fn test_concurrent_atomics() -> i64 using (Spawn, FFI) {
+    let h: i64 = raw(FFI) {
+        fmx_atomic_new(10)
+    };
+    let cas_ok: i64 = raw(FFI) {
+        fmx_atomic_cas(h, 10, 0)
+    };
+    if cas_ok != 1 {
+        raw(FFI) {
+            fmx_atomic_free(h);
+        }
+        return 10;
+    }
+
+    let t0: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(atomic_worker, h)
+    };
+    let t1: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(atomic_worker, h)
+    };
+    let t2: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(atomic_worker, h)
+    };
+    let t3: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(atomic_worker, h)
+    };
+
+    raw(FFI) {
+        fmx_thread_join(t0);
+        fmx_thread_join(t1);
+        fmx_thread_join(t2);
+        fmx_thread_join(t3);
+    }
+
+    let total: i64 = raw(FFI) {
+        fmx_atomic_load(h)
+    };
+    raw(FFI) {
+        fmx_atomic_free(h);
+    }
+    if total != 20000 {
+        return 11;
+    }
+    return 0;
+}
+
+fn test_concurrent_mutex() -> i64 using (Spawn, FFI) {
+    let m: i64 = raw(FFI) {
+        fmx_mutex_new(42)
+    };
+    let init_v: i64 = raw(FFI) {
+        fmx_mutex_lock_get(m)
+    };
+    raw(FFI) {
+        fmx_mutex_set_unlock(m, 0);
+    }
+    if init_v != 42 {
+        raw(FFI) {
+            fmx_mutex_free(m);
+        }
+        return 20;
+    }
+
+    let t0: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(mutex_worker, m)
+    };
+    let t1: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(mutex_worker, m)
+    };
+    let t2: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(mutex_worker, m)
+    };
+    let t3: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(mutex_worker, m)
+    };
+
+    raw(FFI) {
+        fmx_thread_join(t0);
+        fmx_thread_join(t1);
+        fmx_thread_join(t2);
+        fmx_thread_join(t3);
+    }
+
+    let total: i64 = raw(FFI) {
+        fmx_mutex_with_add(m, 0)
+    };
+    raw(FFI) {
+        fmx_mutex_free(m);
+    }
+    if total != 8000 {
+        return 21;
+    }
+    return 0;
+}
+
+fn test_concurrent_channel() -> i64 using (Spawn, FFI) {
+    let ch: i64 = raw(FFI) {
+        fmx_chan_new(16)
+    };
+    let res_atom: i64 = raw(FFI) {
+        fmx_atomic_new(0)
+    };
+    raw(FFI) {
+        fmx_chan_send(ch, res_atom);
+    }
+
+    let prod: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(chan_producer, ch)
+    };
+    let cons: i64 = raw(FFI) {
+        fmx_thread_spawn_i64(chan_consumer, ch)
+    };
+
+    raw(FFI) {
+        fmx_thread_join(prod);
+        fmx_thread_join(cons);
+    }
+
+    let chan_sum: i64 = raw(FFI) {
+        fmx_atomic_load(res_atom)
+    };
+    raw(FFI) {
+        fmx_chan_free(ch);
+        fmx_atomic_free(res_atom);
+    }
+    if chan_sum != 5050 {
+        return 30;
+    }
+    return 0;
+}
+
+fn main() -> i32 using (Spawn, FFI) {
+    let r1: i64 = test_wrapv_and_bounds();
+    if r1 != 0 {
+        return r1 as i32;
+    }
+    let r2: i64 = test_concurrent_atomics();
+    if r2 != 0 {
+        return r2 as i32;
+    }
+    let r3: i64 = test_concurrent_mutex();
+    if r3 != 0 {
+        return r3 as i32;
+    }
+    let r4: i64 = test_concurrent_channel();
+    if r4 != 0 {
+        return r4 as i32;
+    }
+    @print("adr12_all_passed", 1);
+    return 0;
+}
