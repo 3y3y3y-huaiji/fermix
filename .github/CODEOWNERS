@@ -1,0 +1,10 @@
+# Protect core language specification, governance, CI/CD, and bootstrap seed
+/SPEC.md @3y3y3y-huaiji
+/AGENTS.md @3y3y3y-huaiji
+/docs/DECISIONS.md @3y3y3y-huaiji
+/docs/DECISIONS.en.md @3y3y3y-huaiji
+/docs/STAGE0_FREEZE.md @3y3y3y-huaiji
+/docs/STAGE0_FREEZE.zh-CN.md @3y3y3y-huaiji
+/.github/ @3y3y3y-huaiji
+/scripts/verify-*.py @3y3y3y-huaiji
+/bootstrap/seed/ @3y3y3y-huaiji

@@ -1,0 +1,91 @@
+name: CI · Refresh Open PRs on Gate Upgrade
+run-name: CI Refresh Open PRs · ${{ github.sha }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/pr-governance.yml'
+      - '.github/workflows/codeql.yml'
+      - 'scripts/verify-*.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-refresh-open-prs
+  cancel-in-progress: false
+
+jobs:
+  refresh-open-prs:
+    name: Notify or update stale open PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check open PRs behind updated CI gates
+        env:
+          GH_TOKEN: ${{ secrets.CI_BOT_TOKEN || github.token }}
+          USING_BOT_TOKEN: ${{ secrets.CI_BOT_TOKEN != '' }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          prs_json=$(gh pr list \
+            --repo "$REPO" \
+            --state open \
+            --base main \
+            --limit 100 \
+            --json number,headRefName,headRefOid,isCrossRepository,isDraft)
+
+          python3 - "$prs_json" "$REPO" "$TARGET_SHA" "$USING_BOT_TOKEN" << 'PY'
+          import json, subprocess, sys
+
+          prs = json.loads(sys.argv[1])
+          repo, target_sha, using_bot = sys.argv[2], sys.argv[3], sys.argv[4] == "true"
+          marker = f"gate-refresh:{target_sha[:7]}"
+
+          for pr in prs:
+              if pr.get("isCrossRepository") or pr.get("isDraft"):
+                  continue
+              num = str(pr["number"])
+              head_ref = pr["headRefName"]
+              head_oid = pr["headRefOid"]
+              subprocess.run(
+                  ["git", "fetch", "--no-tags", "origin", f"+refs/heads/{head_ref}:refs/remotes/origin/{head_ref}"],
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+              )
+              anc = subprocess.run(["git", "merge-base", "--is-ancestor", target_sha, head_oid])
+              if anc.returncode == 0:
+                  print(f"PR #{num} already contains {target_sha[:7]}, skipping.")
+                  continue
+              if using_bot:
+                  upd = subprocess.run(
+                      ["gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{num}/update-branch", "-f", f"expected_head_sha={head_oid}"],
+                      capture_output=True, text=True,
+                  )
+                  if upd.returncode == 0:
+                      print(f"PR #{num} branch updated automatically.")
+                      continue
+              existing = subprocess.run(
+                  ["gh", "pr", "view", num, "--repo", repo, "--json", "comments", "--jq", ".comments[].body"],
+                  capture_output=True, text=True,
+              ).stdout
+              if marker not in existing:
+                  body = (
+                      f"<!-- {marker} -->⚠️ CI/governance gates on `main` were updated (`{target_sha[:7]}`). "
+                      "Please rebase or merge `origin/main` into this PR branch so checks run against the latest gates."
+                  )
+                  subprocess.run(["gh", "pr", "comment", num, "--repo", repo, "--body", body], check=True)
+                  print(f"Commented on stale PR #{num}.")
+          PY
