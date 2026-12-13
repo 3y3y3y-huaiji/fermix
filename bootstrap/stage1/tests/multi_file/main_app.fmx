@@ -1,0 +1,26 @@
+import "types_lib.fmx";
+import "math_lib.fmx";
+
+module main_app;
+
+fn main() -> i32 {
+    var a: Vec2 = vec2_make(3, 4);
+    let b: Vec2 = vec2_make(5, 6);
+
+    let d1: i64 = vec2_dot(a, b);
+    if d1 != 39 {
+        return 1;
+    }
+
+    vec2_scale_in_place(inout a, 3);
+    if a.x != 9 || a.y != 12 {
+        return 2;
+    }
+
+    let d2: i64 = vec2_dot(a, b);
+    if d2 != 117 {
+        return 3;
+    }
+
+    return 0;
+}

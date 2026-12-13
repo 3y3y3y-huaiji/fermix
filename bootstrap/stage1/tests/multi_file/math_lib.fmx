@@ -1,0 +1,12 @@
+import "types_lib.fmx";
+
+module math_lib;
+
+pub fn vec2_dot(a: Vec2, b: Vec2) -> i64 {
+    return a.x * b.x + a.y * b.y;
+}
+
+pub fn vec2_scale_in_place(inout v: Vec2, k: i64) {
+    v.x = v.x * k;
+    v.y = v.y * k;
+}
