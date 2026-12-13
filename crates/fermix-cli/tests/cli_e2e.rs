@@ -3522,13 +3522,9 @@ fn main() -> i32 { return 0; }
     );
 }
 
-
 #[test]
 fn narrow_int_compact_layout_and_c23_abi() {
-    let dir = std::env::temp_dir().join(format!(
-        "fermix_narrow_layout_e2e_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("fermix_narrow_layout_e2e_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
 
@@ -3651,10 +3647,8 @@ int main(void) { return 0; }
 
 #[test]
 fn narrow_int_implicit_narrowing_e1006_parity() {
-    let dir = std::env::temp_dir().join(format!(
-        "fermix_narrow_e1006_parity_{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("fermix_narrow_e1006_parity_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
 
