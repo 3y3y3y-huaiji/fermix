@@ -57,6 +57,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx",
     "bootstrap/stage1/tests/test_narrow_int_layout.fmx",
     "bootstrap/stage1/tests/test_unit_enum_match.fmx",
+    "bootstrap/stage1/tests/test_slice_views.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -95,6 +96,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_narrow_int_layout.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_unit_enum_match.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_slice_views.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -1099,6 +1101,187 @@ fn ok(b: bool) -> i64 {
     )
 
 
+
+def _extract_c_fn_body(c_text: str, fn_name: str) -> str:
+    marker = f" {fn_name}("
+    pos = 0
+    while True:
+        start = c_text.find(marker, pos)
+        if start < 0:
+            raise RuntimeError(f"Could not find function definition `{fn_name}` in emitted C")
+        close_paren = c_text.find(")", start)
+        if close_paren < 0:
+            raise RuntimeError(f"Could not find closing paren for `{fn_name}` in emitted C")
+        after = close_paren + 1
+        while after < len(c_text) and c_text[after] in " \t\r\n":
+            after += 1
+        if after < len(c_text) and c_text[after] == "{":
+            depth = 0
+            for idx in range(after, len(c_text)):
+                ch = c_text[idx]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return c_text[start : idx + 1]
+            raise RuntimeError(f"Unterminated function body for `{fn_name}` in emitted C")
+        pos = close_paren + 1
+
+
+def verify_slice_views_and_bounds_elim(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    src = root / "bootstrap/stage1/tests/test_slice_views.fmx"
+    if not src.is_file():
+        raise RuntimeError(f"Missing slice views test fixture: {src}")
+
+    lib_prefix = work / "slice_views_lib"
+    run_cmd(
+        [str(stage1), "emit", "--lib", str(src), str(lib_prefix)],
+        cwd=root,
+        env=env,
+    )
+    h_path = work / "slice_views_lib.h"
+    c_path = work / "slice_views_lib.c"
+    if not h_path.is_file() or not c_path.is_file():
+        raise RuntimeError("Stage-1 emit --lib did not produce slice_views_lib.{h,c}")
+
+    h_text = h_path.read_text(encoding="utf-8")
+    c_text = c_path.read_text(encoding="utf-8")
+
+    expected_header_sigs = (
+        "uint8_t xor_checksum(const uint8_t *buf, size_t buf_len);",
+        "void transform_xor_inplace(uint8_t *buf, size_t buf_len, uint8_t mask);",
+        "uint32_t parse_frame_hdr(const uint8_t *buf, size_t buf_len);",
+        "uint8_t read_at_proven(const uint8_t *buf, size_t buf_len, size_t idx);",
+        "uint32_t sum_u16_slice(const uint16_t *vals, size_t vals_len);",
+        "uint8_t read_at_unchecked_dynamic(const uint8_t *buf, size_t buf_len, size_t idx);",
+        "uint8_t scale_and_sum(uint8_t *buf, size_t buf_len, uint8_t mask);",
+    )
+    for sig in expected_header_sigs:
+        if sig not in h_text:
+            raise RuntimeError(f"Stage-1 slice header missing expected C23 ABI signature `{sig}`:\n{h_text}")
+
+    proven_fns = (
+        "xor_checksum",
+        "transform_xor_inplace",
+        "parse_frame_hdr",
+        "read_at_proven",
+        "sum_u16_slice",
+    )
+    for fn_name in proven_fns:
+        body = _extract_c_fn_body(c_text, fn_name)
+        if "fmx_idx_check" in body:
+            raise RuntimeError(f"Proven slice function `{fn_name}` unexpectedly retained fmx_idx_check:\n{body}")
+        for banned in ("memcpy(", "malloc(", "calloc("):
+            if banned in body:
+                raise RuntimeError(f"Zero-copy slice function `{fn_name}` unexpectedly called `{banned}`:\n{body}")
+
+    unchecked_body = _extract_c_fn_body(c_text, "read_at_unchecked_dynamic")
+    if unchecked_body.count("fmx_idx_check(") != 1:
+        raise RuntimeError(
+            f"Unproven dynamic slice function `read_at_unchecked_dynamic` expected 1 fmx_idx_check, got:\n{unchecked_body}"
+        )
+
+    host_c = work / "slice_views_host.c"
+    host_c.write_text(
+        r"""#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "slice_views_lib.h"
+
+int main(void) {
+    const uint8_t ro_frame[4] = {0x12u, 0x34u, 0x56u, 0x78u};
+    uint32_t hdr = parse_frame_hdr(ro_frame, sizeof(ro_frame));
+    if (hdr != 0x12345678u) {
+        fprintf(stderr, "unexpected hdr=0x%08x\n", hdr);
+        return 1;
+    }
+    uint8_t chk = xor_checksum(ro_frame, sizeof(ro_frame));
+    if (chk != 0x08u) {
+        fprintf(stderr, "unexpected chk=0x%02x\n", chk);
+        return 2;
+    }
+    if (read_at_proven(ro_frame, sizeof(ro_frame), 2u) != 0x56u) {
+        fprintf(stderr, "unexpected read_at_proven\n");
+        return 3;
+    }
+    if (read_at_unchecked_dynamic(ro_frame, sizeof(ro_frame), 3u) != 0x78u) {
+        fprintf(stderr, "unexpected read_at_unchecked_dynamic\n");
+        return 4;
+    }
+    uint8_t mut_buf[4] = {0x12u, 0x34u, 0x56u, 0x78u};
+    transform_xor_inplace(mut_buf, sizeof(mut_buf), 0xFFu);
+    if (mut_buf[0] != 0xEDu || mut_buf[1] != 0xCBu || mut_buf[2] != 0xA9u || mut_buf[3] != 0x87u) {
+        fprintf(stderr, "unexpected mut_buf after transform_xor_inplace\n");
+        return 5;
+    }
+    uint8_t chk2 = scale_and_sum(mut_buf, sizeof(mut_buf), 0xFFu);
+    if (chk2 != 0x08u || mut_buf[0] != 0x12u || mut_buf[3] != 0x78u) {
+        fprintf(stderr, "unexpected scale_and_sum result\n");
+        return 6;
+    }
+    const uint16_t u16_vals[4] = {10u, 20u, 300u, 65000u};
+    if (sum_u16_slice(u16_vals, 4u) != 65330u) {
+        fprintf(stderr, "unexpected sum_u16_slice\n");
+        return 7;
+    }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    lib_obj = work / "slice_views_lib.o"
+    host_bin = work / f"slice_views_host{exe_suffix}"
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd(
+        [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-Dmain=fermix_test_main", "-I", str(work), *san_flags, "-c", str(c_path), "-o", str(lib_obj)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd(
+        [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(work), *san_flags, str(host_c), str(lib_obj), "-o", str(host_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(host_bin)], cwd=root, env=env)
+    print("[PASS] stage1 slice views C23 ABI host & bounds-elimination audit (0 traps on proven, 1 on dynamic, ASan+UBSan)")
+
+    neg_cases = (
+        (
+            "slice_ro_const_idx_mutate",
+            "module s1; fn bad(buf: [u8]) where requires(buf.len >= 1) { buf[0] = 1; }\n",
+        ),
+        (
+            "slice_ro_dyn_idx_mutate",
+            "module s2; fn bad(buf: [u8], i: usize) where requires(i < buf.len) { buf[i] = 1; }\n",
+        ),
+    )
+    for name, code in neg_cases:
+        fmx_file = work / f"neg_{name}.fmx"
+        diag_file = work / f"neg_{name}.diag"
+        fmx_file.write_text(code, encoding="utf-8")
+        proc = run_cmd(
+            [str(stage1), "check", str(fmx_file), str(diag_file)],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        diag_text = diag_file.read_text(encoding="utf-8") if diag_file.is_file() else ""
+        if proc.returncode == 0 or "E1008" not in diag_text:
+            raise RuntimeError(
+                f"Negative read-only slice mutation `{name}` failed: expected non-zero + E1008, "
+                f"got rc={proc.returncode}, diag={diag_text!r}"
+            )
+    print(f"[PASS] stage1 read-only slice E1008 checks ({len(neg_cases)} negative cases verified)")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -1142,6 +1325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_safety_p0_g1_g2_g4(stage1, cc, root, work, env, exe_suffix)
             verify_narrow_int_layout_and_e1006(stage1, cc, root, work, env, exe_suffix)
             verify_unit_enum_and_e3005(stage1, cc, root, work, env, exe_suffix)
+            verify_slice_views_and_bounds_elim(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

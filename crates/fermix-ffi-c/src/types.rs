@@ -391,6 +391,10 @@ pub enum ParamPassMode {
     ConstPtr,
     /// Passed as an exclusive mutable pointer (`T* param`, Fermix `inout` projection).
     MutPtr,
+    /// Passed as a zero-copy read-only C23 slice pair (`const T *name_ptr, size_t name_len`).
+    ConstSlicePtrLen,
+    /// Passed as a zero-copy mutable C23 slice pair (`T *name_ptr, size_t name_len`).
+    MutSlicePtrLen,
 }
 
 /// Single parameter specification for a Fermix function exported to C23.
@@ -423,6 +427,22 @@ impl ExportedParam {
             name: name.into(),
             ty,
             pass_mode: ParamPassMode::MutPtr,
+        }
+    }
+
+    pub fn const_slice_ptr_len(name: impl Into<String>, ty: AbiType) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            pass_mode: ParamPassMode::ConstSlicePtrLen,
+        }
+    }
+
+    pub fn mut_slice_ptr_len(name: impl Into<String>, ty: AbiType) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            pass_mode: ParamPassMode::MutSlicePtrLen,
         }
     }
 }
