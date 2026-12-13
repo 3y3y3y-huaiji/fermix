@@ -48,6 +48,30 @@ fn emit_simple_stmt_inline(
     depth: i64
 ) -> i64 using (FFI) {
     var p: i64 = pos;
+    if fc >= 0 && tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_EQ {
+        let drop_tp: i64 = find_drop_local_type(toks, src, fc_cleanups(fc), cur_top, p);
+        if drop_tp >= 0 {
+            let lhs_pos: i64 = p;
+            emit_indent(out, depth);
+            fmx_str_push_cstr(out, "{ auto __fmx_assign_rhs = ");
+            p = emit_expr_ctx(toks, src, out, p + 2, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, "; if (_fmx_drop_");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, ") { ");
+            emit_tok_text(toks, src, out, drop_tp);
+            fmx_str_push_cstr(out, "_drop(");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, "); } ");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, " = __fmx_assign_rhs; _fmx_drop_");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, " = true; }\n");
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            return p;
+        }
+    }
     emit_indent(out, depth);
     p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
     let op: i64 = tok_kind(toks, p);
@@ -102,7 +126,7 @@ fn emit_cleanup_entry(
         let name_pos: i64 = fmx_ast_a(cleanups, entry_id);
         let type_pos: i64 = fmx_ast_b(cleanups, entry_id);
         emit_indent(out, depth);
-        fmx_str_push_cstr(out, "if (__fmx_alive_");
+        fmx_str_push_cstr(out, "if (_fmx_drop_");
         emit_tok_text(toks, src, out, name_pos);
         fmx_str_push_cstr(out, ") { ");
         emit_tok_text(toks, src, out, type_pos);

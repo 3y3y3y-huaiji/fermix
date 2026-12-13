@@ -358,10 +358,11 @@ fn emit_stmt(
         p += 1;
         let name_pos: i64 = p;
         p += 1;
-        if tok_kind(toks, p) == TOK_COLON {
+        let has_colon: bool = tok_kind(toks, p) == TOK_COLON;
+        if has_colon {
             p += 1;
         }
-        if tok_kind(toks, p) == TOK_LBRACKET {
+        if has_colon && tok_kind(toks, p) == TOK_LBRACKET {
             p += 1;
             emit_indent(out, depth);
             p = emit_c_type_subst(toks, src, out, p, fc);
@@ -469,7 +470,11 @@ fn emit_stmt(
             return p;
         }
         let type_buf: i64 = fmx_str_new();
-        p = emit_c_type_subst(toks, src, type_buf, p, fc);
+        if has_colon {
+            p = emit_c_type_subst(toks, src, type_buf, p, fc);
+        } else {
+            fmx_str_push_cstr(type_buf, "auto");
+        }
         if tok_kind(toks, p) == TOK_EQ && tok_is_kw(toks, src, p + 1, "raw") {
             emit_indent(out, depth);
             fmx_str_push_handle(out, type_buf);
@@ -828,13 +833,26 @@ fn emit_block_body(
                 type_pos = resolve_type_pos(toks, src, fc, p + 3);
             } else if tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET {
                 arr_len = parse_fixed_array_len(toks, p + 3);
+            } else if tok_kind(toks, p + 2) == TOK_EQ {
+                var rhs_p: i64 = p + 3;
+                if tok_is_kw(toks, src, rhs_p, "sink") && tok_kind(toks, rhs_p + 1) == TOK_IDENT {
+                    let stag: i64 = locals_lookup(locals, src, locals_head, fmx_ast_a(toks, rhs_p + 1), fmx_ast_b(toks, rhs_p + 1));
+                    type_pos = local_tag_type(stag);
+                } else if tok_kind(toks, rhs_p) == TOK_IDENT && tok_kind(toks, rhs_p + 1) == TOK_DOT && tok_kind(toks, rhs_p + 2) == TOK_LBRACE {
+                    type_pos = rhs_p;
+                } else if tok_kind(toks, rhs_p) == TOK_IDENT && tok_kind(toks, rhs_p + 1) == TOK_LPAREN {
+                    let rtp: i64 = ctx_find_fn_ret(ctx, toks, src, rhs_p);
+                    if rtp >= 0 && tok_kind(toks, rtp) == TOK_IDENT {
+                        type_pos = resolve_type_pos(toks, src, fc, rtp);
+                    }
+                }
             }
             p = emit_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
             if type_pos >= 0 {
                 locals_head = fmx_ast_push(locals, encode_local_tag(type_pos, PARAM_VAL), fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
                 if ctx >= 0 && ctx_is_drop_type(ctx, toks, src, type_pos) {
                     emit_indent(out, depth);
-                    fmx_str_push_cstr(out, "bool __fmx_alive_");
+                    fmx_str_push_cstr(out, "bool _fmx_drop_");
                     emit_tok_text(toks, src, out, name_pos);
                     fmx_str_push_cstr(out, " = true;\n");
                     cur_top = cleanup_push_drop(cleanups, cur_top, scope_depth, name_pos, type_pos);
@@ -925,7 +943,7 @@ fn emit_fn_prologue(
         p = emit_c_type_subst(toks, src, dummy, p, fc);
         fmx_str_free(dummy);
         if is_sink && !is_drop_method && ctx >= 0 && ctx_is_drop_type(ctx, toks, src, eff_type_pos) {
-            fmx_str_push_cstr(out, "    bool __fmx_alive_");
+            fmx_str_push_cstr(out, "    bool _fmx_drop_");
             emit_tok_text(toks, src, out, name_pos);
             fmx_str_push_cstr(out, " = true;\n");
             top = cleanup_push_drop(cleanups, top, 1, name_pos, eff_type_pos);

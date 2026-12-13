@@ -1,0 +1,256 @@
+module test_safety_p0_g1_g2_g4;
+
+// Positive runtime & semantic contract test for P0 safety gaps G1, G2, G4 (#34):
+//   G1: disjoint field inout + read, disjoint constant array indices
+//   G2: conditional `sink` drop flags (`bool _fmx_drop_<name>`), reassignment after
+//       conditional `sink`, loop `sink` with deterministic re-init, inferred-type Drop
+//       local, verified under ASan + UBSan with real heap allocations (zero double-free,
+//       zero leak)
+//   G4: transitive `using (Mem)` / `using (Asm)` / `using (Spawn)` call chains and
+//       all-Send enum values
+
+frozen struct Pair {
+    a: i64,
+    b: i64,
+}
+
+fn add_from(inout dst: i64, src: i64) {
+    dst += src;
+}
+
+fn swap_i64(inout x: i64, inout y: i64) {
+    let tmp: i64 = x;
+    x = y;
+    y = tmp;
+}
+
+// G2: Heap-backed Drop resource to catch any double-free or leak under ASan+UBSan
+frozen struct TrackedBox {
+    ptr: *var i64,
+    drops: *var i64,
+}
+
+impl Drop for TrackedBox {
+    fn drop(sink self: TrackedBox) using (FFI) {
+        raw(FFI) {
+            *self.drops = *self.drops + 1;
+            free(self.ptr);
+        }
+    }
+}
+
+fn make_box(val: i64, drops_counter: *var i64) -> TrackedBox using (FFI) {
+    let p: *var i64 = raw(FFI) {
+        malloc(8)
+    };
+    raw(FFI) {
+        *p = val;
+    }
+    return TrackedBox.{ ptr: p, drops: drops_counter };
+}
+
+fn consume_box(sink b: TrackedBox) -> i64 using (FFI) {
+    let v: i64 = raw(FFI) {
+        *b.ptr
+    };
+    return v;
+}
+
+fn test_g1_disjoint_mvs() -> i64 {
+    var p: Pair = Pair.{ a: 10, b: 32 };
+    add_from(inout p.a, p.b);
+    if p.a != 42 {
+        return 1;
+    }
+
+    var arr: [i64; 4] = [10, 20, 30, 40];
+    swap_i64(inout arr[0], inout arr[1]);
+    if arr[0] != 20 || arr[1] != 10 {
+        return 2;
+    }
+    return 0;
+}
+
+fn run_conditional_sink(flag: bool, drops_counter: *var i64) -> i64 using (FFI) {
+    let b: TrackedBox = make_box(77, drops_counter);
+    var out: i64 = 0;
+    if flag {
+        out = consume_box(sink b);
+    } else {
+        raw(FFI) {
+            out = *b.ptr;
+        }
+    }
+    return out;
+}
+
+fn run_conditional_sink_and_reinit(flag: bool, drops_counter: *var i64) -> i64 using (FFI) {
+    var b: TrackedBox = make_box(11, drops_counter);
+    var acc: i64 = 0;
+    if flag {
+        acc += consume_box(sink b);
+    }
+    // Re-assignment must drop old `b` iff still alive, and re-arm `_fmx_drop_b = true`
+    b = make_box(22, drops_counter);
+    let tail_v: i64 = raw(FFI) {
+        *b.ptr
+    };
+    acc += tail_v;
+    return acc;
+}
+
+fn run_loop_sink_reinit(drops_counter: *var i64) -> i64 using (FFI) {
+    var b: TrackedBox = make_box(1, drops_counter);
+    var sum: i64 = 0;
+    var i: i64 = 0;
+    while i < 3 {
+        sum += consume_box(sink b);
+        b = make_box(i + 2, drops_counter);
+        i += 1;
+    }
+    let last_v: i64 = raw(FFI) {
+        *b.ptr
+    };
+    sum += last_v;
+    return sum;
+}
+
+fn run_inferred_drop_local(drops_counter: *var i64) -> i64 using (FFI) {
+    let b = make_box(99, drops_counter);
+    let v: i64 = raw(FFI) {
+        *b.ptr
+    };
+    return v;
+}
+
+// G4: Transitive capabilities (`Mem`, `Asm`, `Spawn`) and Send enum
+fn mem_leaf(x: i64) -> i64 using (Mem) {
+    let r: i64 = raw(Mem) {
+        x + 1
+    };
+    return r;
+}
+
+fn mem_mid(x: i64) -> i64 using (Mem) {
+    return mem_leaf(x);
+}
+
+fn asm_leaf(x: i64) -> i64 using (Asm) {
+    let r: i64 = raw(Asm) {
+        x + 2
+    };
+    return r;
+}
+
+fn asm_mid(x: i64) -> i64 using (Asm) {
+    return asm_leaf(x);
+}
+
+fn spawn_leaf(x: i64) -> i64 using (Spawn) {
+    return x + 3;
+}
+
+fn spawn_mid(x: i64) -> i64 using (Spawn) {
+    return spawn_leaf(x);
+}
+
+enum SafeMsg {
+    Empty,
+    Number(i64),
+}
+
+fn test_g4_caps_and_send() -> i64 using (Mem, Asm, Spawn) {
+    let m: i64 = mem_mid(10);
+    let a: i64 = asm_mid(20);
+    let s: i64 = spawn_mid(30);
+    let msg: SafeMsg = SafeMsg.Number(m + a + s);
+    match msg {
+        SafeMsg.Empty => {
+            return 1;
+        }
+        SafeMsg.Number(v) => {
+            if v != 66 {
+                return 2;
+            }
+        }
+    }
+    return 0;
+}
+
+fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
+    if test_g1_disjoint_mvs() != 0 {
+        return 1;
+    }
+
+    let drops_counter: *var i64 = raw(FFI) {
+        malloc(8)
+    };
+    raw(FFI) {
+        *drops_counter = 0;
+    }
+
+    // Branch taken (moved inside if): exactly 1 drop
+    if run_conditional_sink(true, drops_counter) != 77 {
+        return 2;
+    }
+    let d1: i64 = raw(FFI) { *drops_counter };
+    if d1 != 1 {
+        return 3;
+    }
+
+    // Branch not taken (dropped at scope exit): +1 drop = 2
+    if run_conditional_sink(false, drops_counter) != 77 {
+        return 4;
+    }
+    let d2: i64 = raw(FFI) { *drops_counter };
+    if d2 != 2 {
+        return 5;
+    }
+
+    // Conditional sink + re-init (flag = true): +2 drops = 4
+    if run_conditional_sink_and_reinit(true, drops_counter) != 33 {
+        return 6;
+    }
+    let d3: i64 = raw(FFI) { *drops_counter };
+    if d3 != 4 {
+        return 7;
+    }
+
+    // Conditional sink + re-init (flag = false): +2 drops = 6
+    if run_conditional_sink_and_reinit(false, drops_counter) != 22 {
+        return 8;
+    }
+    let d4: i64 = raw(FFI) { *drops_counter };
+    if d4 != 6 {
+        return 9;
+    }
+
+    // Loop sink + deterministic re-init: 4 boxes created -> +4 drops = 10
+    if run_loop_sink_reinit(drops_counter) != 10 {
+        return 10;
+    }
+    let d5: i64 = raw(FFI) { *drops_counter };
+    if d5 != 10 {
+        return 11;
+    }
+
+    // Inferred-type Drop local: +1 drop = 11
+    if run_inferred_drop_local(drops_counter) != 99 {
+        return 12;
+    }
+    let d6: i64 = raw(FFI) { *drops_counter };
+    if d6 != 11 {
+        return 13;
+    }
+
+    raw(FFI) {
+        free(drops_counter);
+    }
+
+    if test_g4_caps_and_send() != 0 {
+        return 14;
+    }
+
+    @print("p0_safety_g1_g2_g4_passed", d6);
+    return 0;
+}
