@@ -789,19 +789,31 @@ fn catch_and_enum(arr: [i32; 3], s: Shape) -> i32 {
 }
 
 #[test]
-fn parse_adr12_parallel_scoped_concurrency_and_contextual_ident() {
+fn parse_adr12_parallel_reserved_keyword_and_scoped_concurrency() {
+    // S1: `parallel` is lexed as a reserved keyword (`TokenKind::KwParallel`).
+    let lexed = lex("parallel { a = 1; }");
+    assert!(lexed.diagnostics.is_empty());
+    assert_eq!(lexed.tokens[0].kind, TokenKind::KwParallel);
+
+    // S1: Using `parallel` as a variable identifier is rejected.
+    let bad = parse("fn bad() { let parallel: i64 = 10; }");
+    assert!(
+        bad.has_errors(),
+        "`parallel` is a reserved keyword and must not be allowed as an identifier"
+    );
+
     let src = r#"
 fn worker() -> i64 using(Spawn) {
-    let parallel: i64 = 10;
+    let factor: i64 = 10;
     var a: i64 = 0;
     var b: i64 = 0;
     parallel {
         {
-            let t: i64 = parallel + 1;
+            let t: i64 = factor + 1;
             a = t * 2;
         }
         {
-            b = parallel * 3;
+            b = factor * 3;
         }
     }
     parallel {
@@ -821,7 +833,7 @@ fn worker() -> i64 using(Spawn) {
         panic!("expected fn item");
     };
     let body = f.body.as_ref().expect("fn body");
-    // stmts: let parallel, var a, var b, parallel (blocks), parallel (stmts), return
+    // stmts: let factor, var a, var b, parallel (blocks), parallel (stmts), return
     assert_eq!(body.stmts.len(), 6);
     for idx in [3usize, 4usize] {
         let StmtKind::Expr { expr, .. } = &body.stmts[idx].kind else {
@@ -934,4 +946,327 @@ fn main() -> i32 {
     );
     assert!(res.module.imports[2].file_path.is_none());
     assert_eq!(res.module.imports[2].path.len(), 2);
+}
+
+#[test]
+fn parse_s2_multi_capability_raw_blocks() {
+    let src = r#"
+fn kernel_io() -> i64 using(Mem, Asm) {
+    raw(Mem, Asm) {
+        let x: i64 = 1;
+    }
+    let y: i64 = raw(Mem, Asm,) { 42 };
+    return y;
+}
+"#;
+    let res = parse(src);
+    assert!(
+        !res.has_errors(),
+        "multi-capability raw blocks should parse cleanly, got: {:?}",
+        res.diagnostics
+    );
+    let ItemKind::Fn(f) = &res.module.items[0].kind else {
+        panic!("expected fn item");
+    };
+    let body = f.body.as_ref().expect("fn body");
+    let StmtKind::Expr { expr, .. } = &body.stmts[0].kind else {
+        panic!("expected raw stmt");
+    };
+    let ExprKind::Raw { caps, .. } = &expr.kind else {
+        panic!("expected ExprKind::Raw");
+    };
+    let names: Vec<&str> = caps.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["Mem", "Asm"]);
+
+    let StmtKind::Let { value, .. } = &body.stmts[1].kind else {
+        panic!("expected let stmt");
+    };
+    let ExprKind::Raw { caps: caps2, .. } = &value.kind else {
+        panic!("expected ExprKind::Raw with trailing comma");
+    };
+    let names2: Vec<&str> = caps2.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names2, vec!["Mem", "Asm"]);
+}
+
+#[test]
+fn parse_s3_catch_precedence_and_right_associativity() {
+    let src = r#"
+fn catch_prec() {
+    let c1 = a() catch b() catch 0;
+    let c2 = a() as i64 catch 0;
+    let c3 = a() catch err => err + 1;
+    let c4 = a() == 1 catch false;
+    let c5 = a() || b() catch false;
+    var x: i64 = 0;
+    x = a() catch 0;
+}
+"#;
+    let res = parse(src);
+    assert!(
+        !res.has_errors(),
+        "catch precedence cases should parse cleanly, got: {:?}",
+        res.diagnostics
+    );
+    let ItemKind::Fn(f) = &res.module.items[0].kind else {
+        panic!("expected fn item");
+    };
+    let stmts = &f.body.as_ref().expect("fn body").stmts;
+
+    // 1. Right-associative: `a() catch (b() catch 0)`
+    let StmtKind::Let { value: c1, .. } = &stmts[0].kind else {
+        panic!("expected let c1");
+    };
+    let ExprKind::Catch {
+        expr: c1_lhs,
+        err_binding: c1_bind,
+        handler: c1_rhs,
+    } = &c1.kind
+    else {
+        panic!("expected outer Catch for c1, got: {:?}", c1.kind);
+    };
+    assert!(c1_bind.is_none());
+    assert!(matches!(c1_lhs.kind, ExprKind::Call { .. }));
+    assert!(
+        matches!(c1_rhs.kind, ExprKind::Catch { .. }),
+        "catch must be right-associative: expected inner Catch on RHS, got: {:?}",
+        c1_rhs.kind
+    );
+
+    // 2. Lower than `as`: `(a() as i64) catch 0`
+    let StmtKind::Let { value: c2, .. } = &stmts[1].kind else {
+        panic!("expected let c2");
+    };
+    let ExprKind::Catch { expr: c2_lhs, .. } = &c2.kind else {
+        panic!("expected Catch for c2, got: {:?}", c2.kind);
+    };
+    assert!(
+        matches!(c2_lhs.kind, ExprKind::Cast { .. }),
+        "`as` must bind tighter than `catch`, got LHS: {:?}",
+        c2_lhs.kind
+    );
+
+    // 3. `a() catch err => err + 1`
+    let StmtKind::Let { value: c3, .. } = &stmts[2].kind else {
+        panic!("expected let c3");
+    };
+    let ExprKind::Catch {
+        err_binding: c3_bind,
+        handler: c3_rhs,
+        ..
+    } = &c3.kind
+    else {
+        panic!("expected Catch for c3");
+    };
+    assert_eq!(c3_bind.as_ref().map(|i| i.name.as_str()), Some("err"));
+    assert!(matches!(
+        c3_rhs.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+
+    // 4. Lower than comparisons: `(a() == 1) catch false`
+    let StmtKind::Let { value: c4, .. } = &stmts[3].kind else {
+        panic!("expected let c4");
+    };
+    let ExprKind::Catch { expr: c4_lhs, .. } = &c4.kind else {
+        panic!("expected Catch for c4");
+    };
+    assert!(matches!(
+        c4_lhs.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Eq,
+            ..
+        }
+    ));
+
+    // 5. Lower than logical OR: `(a() || b()) catch false`
+    let StmtKind::Let { value: c5, .. } = &stmts[4].kind else {
+        panic!("expected let c5");
+    };
+    let ExprKind::Catch { expr: c5_lhs, .. } = &c5.kind else {
+        panic!("expected Catch for c5");
+    };
+    assert!(matches!(
+        c5_lhs.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Or,
+            ..
+        }
+    ));
+
+    // 6. Higher than assignment: `x = (a() catch 0)`
+    let StmtKind::Expr { expr: assign, .. } = &stmts[6].kind else {
+        panic!("expected assign stmt");
+    };
+    let ExprKind::Assign { value, .. } = &assign.kind else {
+        panic!("expected Assign, got: {:?}", assign.kind);
+    };
+    assert!(matches!(value.kind, ExprKind::Catch { .. }));
+}
+
+#[test]
+fn parse_s4_where_pred_rejects_bare_expr_and_accepts_explicit_keywords() {
+    let bare = parse("fn bad(x: i64) -> i64 where x > 0 { return x; }");
+    assert!(
+        bare.has_errors(),
+        "bare `where x > 0` must be rejected after S4 convergence"
+    );
+    assert!(
+        bare.diagnostics.iter().any(|d| d.code == "E0119"),
+        "expected E0119 for bare where expr, got: {:?}",
+        bare.diagnostics
+    );
+
+    let explicit = parse(
+        r#"
+fn good[T](x: i64) -> i64
+    where T: Copy + Eq,
+          requires x > 0,
+          static requires x < 100,
+          ensures result >= 0,
+          static ensures result <= 100,
+          invariant x != 0
+{
+    return x;
+}
+"#,
+    );
+    assert!(
+        !explicit.has_errors(),
+        "explicit where predicates should parse cleanly, got: {:?}",
+        explicit.diagnostics
+    );
+    let ItemKind::Fn(f) = &explicit.module.items[0].kind else {
+        panic!("expected fn item");
+    };
+    assert_eq!(f.where_clause.len(), 6);
+    assert!(matches!(f.where_clause[0], WherePredicate::TypeBound { .. }));
+    assert!(matches!(f.where_clause[1], WherePredicate::Requires { .. }));
+    assert!(matches!(
+        f.where_clause[2],
+        WherePredicate::StaticRequires { .. }
+    ));
+    assert!(matches!(f.where_clause[3], WherePredicate::Ensures { .. }));
+    assert!(matches!(
+        f.where_clause[4],
+        WherePredicate::StaticEnsures { .. }
+    ));
+    assert!(matches!(f.where_clause[5], WherePredicate::Invariant { .. }));
+}
+
+#[test]
+fn parse_s5_control_flow_return_yield_fail_low_precedence() {
+    let src = r#"
+fn cf_return(a: i64, b: i64) -> i64 ! i32 {
+    return a + b;
+}
+
+fn cf_fail(a: i64, b: i64) -> i64 ! i64 {
+    fail a + b;
+}
+
+subscript cf_yield(arr: [i64; 4], i: i64) -> i64 {
+    yield arr[i + 1] + 2;
+}
+
+fn cf_catch_interaction() -> i64 {
+    let v = a() catch return 0;
+    return a() catch 0;
+}
+"#;
+    let res = parse(src);
+    assert!(
+        !res.has_errors(),
+        "control-flow expressions should parse cleanly, got: {:?}",
+        res.diagnostics
+    );
+
+    // `return a + b` => Return(Some(Add(a, b)))
+    let ItemKind::Fn(f_ret) = &res.module.items[0].kind else {
+        panic!("expected fn cf_return");
+    };
+    let StmtKind::Expr { expr: ret_expr, .. } = &f_ret.body.as_ref().unwrap().stmts[0].kind else {
+        panic!("expected return stmt");
+    };
+    let ExprKind::Return { value: Some(val) } = &ret_expr.kind else {
+        panic!("expected Return(Some(..)), got: {:?}", ret_expr.kind);
+    };
+    assert!(matches!(
+        val.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+
+    // `fail a + b` => Fail(Add(a, b))
+    let ItemKind::Fn(f_fail) = &res.module.items[1].kind else {
+        panic!("expected fn cf_fail");
+    };
+    let StmtKind::Expr {
+        expr: fail_expr, ..
+    } = &f_fail.body.as_ref().unwrap().stmts[0].kind
+    else {
+        panic!("expected fail stmt");
+    };
+    let ExprKind::Fail { error } = &fail_expr.kind else {
+        panic!("expected Fail(..), got: {:?}", fail_expr.kind);
+    };
+    assert!(matches!(
+        error.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+
+    // `yield arr[i + 1] + 2` => Yield(Add(Index(..), 2))
+    let ItemKind::Subscript(sub) = &res.module.items[2].kind else {
+        panic!("expected subscript cf_yield");
+    };
+    let StmtKind::Expr {
+        expr: yield_expr, ..
+    } = &sub.body.as_ref().unwrap().stmts[0].kind
+    else {
+        panic!("expected yield stmt");
+    };
+    let ExprKind::Yield { value: yval, .. } = &yield_expr.kind else {
+        panic!("expected Yield(..), got: {:?}", yield_expr.kind);
+    };
+    assert!(matches!(
+        yval.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+
+    // `let v = a() catch return 0;` and `return a() catch 0;`
+    let ItemKind::Fn(f_ci) = &res.module.items[3].kind else {
+        panic!("expected fn cf_catch_interaction");
+    };
+    let ci_stmts = &f_ci.body.as_ref().unwrap().stmts;
+    let StmtKind::Let { value: v_init, .. } = &ci_stmts[0].kind else {
+        panic!("expected let v");
+    };
+    let ExprKind::Catch { handler, .. } = &v_init.kind else {
+        panic!("expected Catch in let v");
+    };
+    assert!(matches!(handler.kind, ExprKind::Return { value: Some(_) }));
+
+    let StmtKind::Expr {
+        expr: ret_catch, ..
+    } = &ci_stmts[1].kind
+    else {
+        panic!("expected return a() catch 0");
+    };
+    let ExprKind::Return {
+        value: Some(rc_val),
+    } = &ret_catch.kind
+    else {
+        panic!("expected Return(Some(Catch(..)))");
+    };
+    assert!(matches!(rc_val.kind, ExprKind::Catch { .. }));
 }

@@ -824,11 +824,13 @@ impl Parser {
             } else if let Some(bound) = self.try_parse_type_bound_predicate() {
                 preds.push(bound);
             } else {
-                let expr = self.parse_expr_no_struct();
-                preds.push(WherePredicate::Expr {
-                    span: Span::new(start, expr.span.end),
-                    expr,
-                });
+                let span = self.current_span();
+                self.error(
+                    "E0119",
+                    "expected `requires`, `static requires`, `ensures`, `static ensures`, `invariant`, or type bound `T: Interface` in `where` clause",
+                    span,
+                );
+                let _ = self.parse_expr_no_struct();
             }
 
             if self.eat(&TokenKind::Comma).is_none() {
@@ -1324,9 +1326,7 @@ impl Parser {
                 TokenKind::KwDefer => {
                     stmts.push(self.parse_defer_stmt());
                 }
-                TokenKind::Ident(name)
-                    if name == "parallel" && self.peek_kind(1) == Some(&TokenKind::LBrace) =>
-                {
+                TokenKind::KwParallel => {
                     stmts.push(self.parse_parallel_stmt());
                 }
                 TokenKind::KwFn
@@ -1457,17 +1457,28 @@ impl Parser {
     }
 
     /// Parses a scoped `parallel { ... }` structured concurrency statement (ADR-12).
+    fn parse_parallel_stmt(&mut self) -> Stmt {
+        let parallel_expr = self.parse_parallel_expr();
+        let has_semi = self.eat(&TokenKind::Semi).is_some();
+        let span = Span::new(parallel_expr.span.start, self.prev_span().end);
+        Stmt::new(
+            StmtKind::Expr {
+                expr: parallel_expr,
+                has_semi,
+            },
+            span,
+        )
+    }
+
+    /// Parses a scoped `parallel { ... }` structured concurrency expression (ADR-12).
     ///
     /// Supports both block-per-branch (`parallel { { a = 1; } { b = 2; } }`) and
     /// statement-per-branch (`parallel { a = 1; b = 2; }`), as well as mixed forms.
-    /// `parallel` is treated as a contextual statement keyword so identifiers named
-    /// `parallel` remain valid elsewhere.
-    fn parse_parallel_stmt(&mut self) -> Stmt {
-        let kw_tok = self.advance(); // contextual 'parallel'
+    fn parse_parallel_expr(&mut self) -> Expr {
+        let kw_tok = self.advance(); // 'parallel'
         let kw_span = kw_tok.span;
         let body = self.parse_block();
-        let has_semi = self.eat(&TokenKind::Semi).is_some();
-        let end = self.prev_span().end;
+        let end = body.span.end;
 
         let mut branch_args = Vec::new();
         for stmt in body.stmts {
@@ -1532,18 +1543,11 @@ impl Parser {
         }
 
         let span = Span::new(kw_span.start, end);
-        let parallel_expr = Expr::new(
+        Expr::new(
             ExprKind::BuiltinCall {
                 name: Ident::new("parallel", kw_span),
                 type_args: Vec::new(),
                 args: branch_args,
-            },
-            span,
-        );
-        Stmt::new(
-            StmtKind::Expr {
-                expr: parallel_expr,
-                has_semi,
             },
             span,
         )
@@ -1663,9 +1667,9 @@ impl Parser {
                 _ => {}
             }
 
-            // `as Type` cast (precedence 24)
+            // `as Type` cast (precedence 26, above multiplicative, below prefix unary)
             if self.at(&TokenKind::KwAs) {
-                let l_bp = 24;
+                let l_bp = 26;
                 if l_bp < min_bp {
                     break;
                 }
@@ -1682,9 +1686,9 @@ impl Parser {
                 continue;
             }
 
-            // `catch [err =>] expr` (precedence 26)
+            // `catch [err =>] expr` (precedence 6, right-associative, below `||` / comparisons / `as`)
             if self.at(&TokenKind::KwCatch) {
-                let l_bp = 26;
+                let (l_bp, r_bp) = (6, 6);
                 if l_bp < min_bp {
                     break;
                 }
@@ -1701,7 +1705,7 @@ impl Parser {
                 let handler = if err_binding.is_some() {
                     self.parse_expr_bp(0, allow_struct)
                 } else {
-                    self.parse_expr_bp(l_bp + 1, allow_struct)
+                    self.parse_expr_bp(r_bp, allow_struct)
                 };
                 let span = lhs.span.merge(handler.span);
                 lhs = Expr::new(
@@ -1922,10 +1926,11 @@ impl Parser {
                 let span = Span::new(start, body.span.end);
                 Expr::new(ExprKind::Raw { caps, body }, span)
             }
+            TokenKind::KwParallel => self.parse_parallel_expr(),
             TokenKind::KwReturn => {
                 self.advance();
                 let value = if starts_expr(self.current_kind()) {
-                    Some(Box::new(self.parse_expr()))
+                    Some(Box::new(self.parse_expr_bp(0, allow_struct)))
                 } else {
                     None
                 };
@@ -1935,7 +1940,7 @@ impl Parser {
             TokenKind::KwYield => {
                 self.advance();
                 let is_inout = self.eat(&TokenKind::KwInout).is_some();
-                let value = self.parse_expr();
+                let value = self.parse_expr_bp(0, allow_struct);
                 let end = value.span.end;
                 Expr::new(
                     ExprKind::Yield {
@@ -1947,7 +1952,7 @@ impl Parser {
             }
             TokenKind::KwFail => {
                 self.advance();
-                let error = self.parse_expr();
+                let error = self.parse_expr_bp(0, allow_struct);
                 let end = error.span.end;
                 Expr::new(
                     ExprKind::Fail {
@@ -1959,7 +1964,7 @@ impl Parser {
             TokenKind::KwBreak => {
                 self.advance();
                 let value = if starts_expr(self.current_kind()) {
-                    Some(Box::new(self.parse_expr()))
+                    Some(Box::new(self.parse_expr_bp(0, allow_struct)))
                 } else {
                     None
                 };
@@ -2472,24 +2477,24 @@ fn token_to_assign_op(kind: &TokenKind) -> Option<AssignOp> {
 
 fn token_to_binary_op(kind: &TokenKind) -> Option<(BinaryOp, u8, u8)> {
     Some(match kind {
-        TokenKind::PipePipe => (BinaryOp::Or, 6, 7),
-        TokenKind::AmpAmp => (BinaryOp::And, 8, 9),
-        TokenKind::EqEq => (BinaryOp::Eq, 10, 11),
-        TokenKind::BangEq => (BinaryOp::Ne, 10, 11),
-        TokenKind::Lt => (BinaryOp::Lt, 10, 11),
-        TokenKind::LtEq => (BinaryOp::Le, 10, 11),
-        TokenKind::Gt => (BinaryOp::Gt, 10, 11),
-        TokenKind::GtEq => (BinaryOp::Ge, 10, 11),
-        TokenKind::Pipe => (BinaryOp::BitOr, 12, 13),
-        TokenKind::Caret => (BinaryOp::BitXor, 14, 15),
-        TokenKind::Amp => (BinaryOp::BitAnd, 16, 17),
-        TokenKind::Shl => (BinaryOp::Shl, 18, 19),
-        TokenKind::Shr => (BinaryOp::Shr, 18, 19),
-        TokenKind::Plus => (BinaryOp::Add, 20, 21),
-        TokenKind::Minus => (BinaryOp::Sub, 20, 21),
-        TokenKind::Star => (BinaryOp::Mul, 22, 23),
-        TokenKind::Slash => (BinaryOp::Div, 22, 23),
-        TokenKind::Percent => (BinaryOp::Rem, 22, 23),
+        TokenKind::PipePipe => (BinaryOp::Or, 8, 9),
+        TokenKind::AmpAmp => (BinaryOp::And, 10, 11),
+        TokenKind::EqEq => (BinaryOp::Eq, 12, 13),
+        TokenKind::BangEq => (BinaryOp::Ne, 12, 13),
+        TokenKind::Lt => (BinaryOp::Lt, 12, 13),
+        TokenKind::LtEq => (BinaryOp::Le, 12, 13),
+        TokenKind::Gt => (BinaryOp::Gt, 12, 13),
+        TokenKind::GtEq => (BinaryOp::Ge, 12, 13),
+        TokenKind::Pipe => (BinaryOp::BitOr, 14, 15),
+        TokenKind::Caret => (BinaryOp::BitXor, 16, 17),
+        TokenKind::Amp => (BinaryOp::BitAnd, 18, 19),
+        TokenKind::Shl => (BinaryOp::Shl, 20, 21),
+        TokenKind::Shr => (BinaryOp::Shr, 20, 21),
+        TokenKind::Plus => (BinaryOp::Add, 22, 23),
+        TokenKind::Minus => (BinaryOp::Sub, 22, 23),
+        TokenKind::Star => (BinaryOp::Mul, 24, 25),
+        TokenKind::Slash => (BinaryOp::Div, 24, 25),
+        TokenKind::Percent => (BinaryOp::Rem, 24, 25),
         _ => return None,
     })
 }
@@ -2520,6 +2525,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
             | TokenKind::KwWith
             | TokenKind::KwComptime
             | TokenKind::KwRaw
+            | TokenKind::KwParallel
             | TokenKind::KwReturn
             | TokenKind::KwYield
             | TokenKind::KwFail
@@ -2529,16 +2535,17 @@ fn starts_expr(kind: &TokenKind) -> bool {
 }
 
 fn expr_ends_with_block(expr: &Expr) -> bool {
-    matches!(
-        expr.kind,
+    match &expr.kind {
         ExprKind::Block(_)
-            | ExprKind::If { .. }
-            | ExprKind::While { .. }
-            | ExprKind::For { .. }
-            | ExprKind::Loop { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::With { .. }
-            | ExprKind::Comptime { .. }
-            | ExprKind::Raw { .. }
-    )
+        | ExprKind::If { .. }
+        | ExprKind::While { .. }
+        | ExprKind::For { .. }
+        | ExprKind::Loop { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::With { .. }
+        | ExprKind::Comptime { .. }
+        | ExprKind::Raw { .. } => true,
+        ExprKind::BuiltinCall { name, .. } => name.name == "parallel",
+        _ => false,
+    }
 }

@@ -27,7 +27,7 @@ Source files are valid UTF-8. Byte offsets (`Span { start, end }`) are 0-based U
 
 ### 2.2 Keywords
 **Reserved keywords:**
-`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `pub`, `raw`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `using`, `var`, `where`, `while`, `with`, `yield`
+`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `parallel`, `pub`, `raw`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `using`, `var`, `where`, `while`, `with`, `yield`
 
 **Primitive type keywords / predeclared identifiers:**
 `bool`, `char`, `str`, `unit`, `Never`, `Type`, `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `u8`, `u16`, `u32`, `u64`, `u128`, `usize`, `f32`, `f64`
@@ -113,7 +113,7 @@ fn submit_read(
 - Capability parameters support `let` (default) and `inout` modes, and may be named (`ring: IoRing`) or anonymous (`Allocator`, `FFI`).
 - Callers provide capabilities either implicitly from an enclosing `using(...)` scope or explicitly via a `with(...)` block.
 - Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
-- Low-level escape hatches are capability-scoped rather than monolithic (ADR-09, ADR-11): bare `raw { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`raw(Mem)`, `raw(Asm)`, or `raw(FFI)`) and declare matching `using(Mem)` / `using(Asm)` / `using(FFI)` on the enclosing function (`E2007`). `Mem` and `Asm` are never granted implicitly, even to `main`.
+- Low-level escape hatches are capability-scoped rather than monolithic (ADR-09, ADR-11): bare `raw { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`raw(Mem)`, `raw(Asm)`, `raw(FFI)`, or comma-separated combinations such as `raw(Mem, Asm)`) and declare all matching `using(Mem)` / `using(Asm)` / `using(FFI)` capabilities on the enclosing function (`E2007`). `Mem` and `Asm` are never granted implicitly, even to `main`.
 - Thread spawning requires the explicit `Spawn` capability (`using(Spawn)`, ADR-12): spawning threads without `using(Spawn)` emits `E5002`. Alongside `Mem` and `Asm`, `Spawn` is never granted implicitly, even to `main`.
 
 ### 3.6 Register Error Returns (`! ErrorType`)
@@ -127,7 +127,7 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 `where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates omit outer parentheses (`where requires x > 0`, `where static requires x > 0`, ADR-11):
 
 - `T: InterfaceA + InterfaceB` — interface bound on type parameter `T` (checked at definition site and instantiation site).
-- `requires <bool_expr>` / bare `<bool_expr>` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
+- `requires <bool_expr>` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
 - `static requires <bool_expr>` — **compile-time-mandatory** precondition: **must** be statically proven (`Proven`); if `Unknown` emits `E3007`, if `Violated` emits `E3004`. Never silently degrades to a runtime check.
 - `ensures <bool_expr>` / `static ensures <bool_expr>` — postconditions checked on normal return (same dual-track semantics).
 - `invariant <bool_expr>` — data-type invariant maintained across public operations.
@@ -213,8 +213,7 @@ WherePred      = "static" ( "requires" | "ensures" ) Expr
                | "requires" Expr
                | "ensures" Expr
                | "invariant" Expr
-               | TypePath ":" TypeBound { "+" TypeBound }
-               | Expr ;
+               | TypePath ":" TypeBound { "+" TypeBound } ;
 TypeBound      = TypePath ;
 
 LayoutMod      = "frozen" | "resilient" ;
@@ -271,28 +270,29 @@ ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolo
 
 (* Expressions: Pratt Precedence Hierarchy *)
 (* Precedence (low -> high):
-   1. Assignment:       =  +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=   (right-assoc)
-   2. Range:            ..  ..=                                       (non-assoc)
-   3. Logical OR:       ||                                            (left-assoc)
-   4. Logical AND:      &&                                            (left-assoc)
-   5. Equality/Rel:     ==  !=  <  <=  >  >=                          (left-assoc)
-   6. Bitwise OR:       |                                             (left-assoc)
-   7. Bitwise XOR:      ^                                             (left-assoc)
-   8. Bitwise AND:      &                                             (left-assoc)
-   9. Shift:            <<  >>                                        (left-assoc)
-  10. Additive:         +  -                                          (left-assoc)
-  11. Multiplicative:   *  /  %                                       (left-assoc)
-  12. Cast:             expr as TypeExpr                              (left-assoc)
-  13. Catch:            expr catch [ Ident "=>" ] Expr                (left-assoc)
-  14. Prefix Unary:     -  !  ~  *                                    (right-assoc)
-  15. Postfix:          .field  .[TypeArgs]  .method.[..](args)  [idx]  (args)  ?   (left-assoc)
-  16. Primary:          literals, paths (Enum.Variant), StructLit, ArrayLit,
+   1. Control Flow:     return [Expr]  yield [inout] Expr  fail Expr  break [Expr]  (prefix, lowest)
+   2. Assignment:       =  +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=   (right-assoc)
+   3. Range:            ..  ..=                                       (non-assoc)
+   4. Catch:            expr catch [ Ident "=>" ] Expr                (right-assoc)
+   5. Logical OR:       ||                                            (left-assoc)
+   6. Logical AND:      &&                                            (left-assoc)
+   7. Equality/Rel:     ==  !=  <  <=  >  >=                          (left-assoc)
+   8. Bitwise OR:       |                                             (left-assoc)
+   9. Bitwise XOR:      ^                                             (left-assoc)
+  10. Bitwise AND:      &                                             (left-assoc)
+  11. Shift:            <<  >>                                        (left-assoc)
+  12. Additive:         +  -                                          (left-assoc)
+  13. Multiplicative:   *  /  %                                       (left-assoc)
+  14. Cast:             expr as TypeExpr                              (left-assoc)
+  15. Prefix Unary:     -  !  ~  *                                    (right-assoc)
+  16. Postfix:          .field  .[TypeArgs]  .method.[..](args)  [idx]  (args)  ?   (left-assoc)
+  17. Primary:          literals, paths (Enum.Variant), StructLit, ArrayLit,
                         TupleLit, Block, If, While, For, Loop, Match,
-                        With, Comptime, Raw, Return, Yield, Fail, Break,
-                        Continue, @builtin(args)
+                        With, Comptime, Raw, Parallel, Continue, @builtin(args)
 *)
 
-RawExpr        = "raw" "(" Ident ")" Block ;
+RawExpr        = "raw" "(" Ident { "," Ident } [ "," ] ")" Block ;
+ParallelExpr   = "parallel" Block ;
 YieldExpr      = "yield" [ "inout" ] Expr ;
 CallArg        = [ "inout" | "sink" ] Expr ;
 WithExpr       = "with" "(" WithBinding { "," WithBinding } [ "," ] ")" Block ;

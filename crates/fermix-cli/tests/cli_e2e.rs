@@ -3136,3 +3136,78 @@ fn main() {
         "m_neg=18446744073709551615\nm_pos=0\na1=42\na2=17\nc0=-11\nc1=0\nc2=1\nc3=2\n"
     );
 }
+
+#[test]
+fn s2_multi_capability_raw_block_cli_check_e2e() {
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("fermix_s2_raw_multi_{pid}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let ok_path = dir.join("raw_multi_ok.fmx");
+    std::fs::write(
+        &ok_path,
+        r#"
+fn kernel_ok() -> i64 using(Mem, Asm) {
+    raw(Mem, Asm) {
+        let a: i64 = 1;
+    }
+    return raw(Mem, Asm) { 42 };
+}
+
+fn main() -> i32 {
+    return 0;
+}
+"#,
+    )
+    .expect("write raw_multi_ok.fmx");
+
+    let ok_out = fermix_cmd()
+        .args(["check", ok_path.to_str().unwrap()])
+        .output()
+        .expect("run fermix check ok");
+    assert!(
+        ok_out.status.success(),
+        "expected raw(Mem, Asm) with using(Mem, Asm) to pass check:
+stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    let bad_path = dir.join("raw_multi_missing_asm.fmx");
+    std::fs::write(
+        &bad_path,
+        r#"
+fn kernel_bad() -> i64 using(Mem) {
+    return raw(Mem, Asm) { 42 };
+}
+
+fn main() -> i32 {
+    return 0;
+}
+"#,
+    )
+    .expect("write raw_multi_missing_asm.fmx");
+
+    let bad_out = fermix_cmd()
+        .args(["check", bad_path.to_str().unwrap()])
+        .output()
+        .expect("run fermix check bad");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !bad_out.status.success(),
+        "expected raw(Mem, Asm) without using(Asm) to fail check"
+    );
+    let combined = format!(
+        "{}
+{}",
+        String::from_utf8_lossy(&bad_out.stdout),
+        String::from_utf8_lossy(&bad_out.stderr)
+    );
+    assert!(
+        combined.contains("E2007") && combined.contains("Asm"),
+        "expected E2007 mentioning Asm, got:
+{combined}"
+    );
+}
