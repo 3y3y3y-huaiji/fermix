@@ -9,6 +9,7 @@ Thanks for helping build Fermix. This repository follows an independent single-m
 - **Mechanical gates over prose**: Grammar, ownership/type checks, ABI layouts, cross-platform toolchain discovery, and repo hygiene are enforced by automated tests and `scripts/verify-governance.py`.
 - **SPEC as SSOT**: Any change to language syntax, diagnostic codes, or ABI guarantees must update [SPEC.md](SPEC.md) and unit tests in the same pull request.
 - **ADR before architectural shifts**: Major semantic, pipeline, or backend decisions must be recorded in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DECISIONS.en.md](docs/DECISIONS.en.md) first.
+- **Wheel-driven compiler stress testing**: Validate the compiler by building real-world pure-Fermix infrastructure (crypto primitives, codecs, protocol parsers, resilient ABI gateways) under dual C23 (ASan+UBSan) and `#![forbid(unsafe_code)]` Rust hosts. Never silently work around compiler bugs discovered along the way—capture a minimal reproducer and fix or track them directly.
 - **Toolchain-neutral & zero external dependencies**: Keep `crates/*` free of external Cargo dependencies and never hardcode host compiler paths.
 
 ## Typical Workflow
@@ -22,7 +23,7 @@ Thanks for helping build Fermix. This repository follows an independent single-m
    RUSTFLAGS="-D warnings" cargo test --workspace
    python scripts/verify-governance.py
    ```
-4. Use an English Conventional Commits PR title (e.g. `feat(check): enforce definition-site generic bounds`) and check only the verification items you actually ran in `.github/PULL_REQUEST_TEMPLATE.md`.
+4. Use an English Conventional Commits PR title (e.g. `feat(check): enforce definition-site generic bounds`) keep the expanded `<details open><summary>简体中文</summary>` block at the top before `## Summary`, and check only the verification items you actually ran in `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## Contact
 

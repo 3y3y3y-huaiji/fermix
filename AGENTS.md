@@ -10,7 +10,7 @@
 4. **编译管线语义顺序**：必须坚持**定义点泛型检查在单态化之前**（ADR-02）；禁止退回“先单态化再做类型检查”的 C++ 模板式延迟报错路径。
 5. **进度与基线治理**：禁止根目录 `TODO.md`（进度统一维护在 GitHub Issue / Discussion）；保持 `.gitattributes` 统一 `eol=lf`；PowerShell 写 UTF-8 禁用 `>` 重定向。
 6. **门禁与安全底线**：GitHub Actions 第三方 Action 必须锁定 40 位完整 Commit SHA，最小权限 `permissions: contents: read`；禁止静默吞错或用 `#[ignore]` / 宽泛放宽掩盖失败测试。
-7. **分支与范围**：自动化与 AI Agent 仅可在独立分支（`agent/*`、`feat/*`、`exp/*`）工作，严禁直推或擅自合并 `main`；PR 必须使用英文 Conventional Commits 标题并在顶部附 `<details><summary>简体中文</summary>` 摘要。
+7. **分支与范围**：自动化与 AI Agent 仅可在独立分支（`agent/*`、`feat/*`、`exp/*`）工作，严禁直推或擅自合并 `main`；PR 必须使用英文 Conventional Commits 标题并在顶部（`## Summary` 之前）附默认展开的 `<details open><summary>简体中文</summary>` 摘要。
 8. **双语文档与双协议**：面向用户的顶层文档（`README`、`CONTRIBUTING`、`docs/DECISIONS`）保持中英文双语成对互链；仓库严格保留 `LICENSE`（Apache-2.0）与 `LICENSE-MULAN`（MulanPSL-2.0）。
 
 ## 2. SSOT 索引
@@ -44,4 +44,5 @@
   python scripts/verify-governance.py
   ```
 - **Feature-with-Gate**：新增语言特性或修复缺陷必须在**同批变更**补齐对应单元测试与 `.fmx` 端到端用例。
+- **以造真实基建检验编译器（Wheel-Driven Stress Testing）**：不满足于玩具单测，定期用纯 Fermix 编写高密度真实系统轮子（如加密散列、压缩编解码器、二进制/文本协议状态机、弹性 ABI 网关模块）并经由 C23（ASan+UBSan）与 `#![forbid(unsafe_code)]` Rust 双宿主端到端压测；造轮子过程中暴露出的任何编译器前端、类型/区间证明、代码生成或 FFI 缺陷，**严禁静默绕过或降级语义掩盖**，必须记录最小复现并在同批或追踪 PR 彻底修复。
 - **诚实交付**：若本地宿主缺少 C23 编译器导致端到端原生编译测试被阻塞，须如实列出实跑通过项与环境阻塞项，严禁编造通过结果。
