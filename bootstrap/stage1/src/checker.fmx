@@ -609,11 +609,15 @@ fn check_mvs_block(
             continue;
         }
 
-        if tok_kind(toks, p) == TOK_IDENT && (p == 0 || tok_kind(toks, p - 1) != TOK_STAR) {
+        if tok_kind(toks, p) == TOK_IDENT && (p == 0 || (tok_kind(toks, p - 1) != TOK_STAR && tok_kind(toks, p - 1) != TOK_DOT)) {
             let lhs_pos: i64 = p;
             var after_lhs: i64 = p + 1;
-            while tok_kind(toks, after_lhs) == TOK_LBRACKET {
-                after_lhs = skip_balanced(toks, after_lhs, TOK_LBRACKET, TOK_RBRACKET);
+            while tok_kind(toks, after_lhs) == TOK_LBRACKET || (tok_kind(toks, after_lhs) == TOK_DOT && tok_kind(toks, after_lhs + 1) == TOK_IDENT) {
+                if tok_kind(toks, after_lhs) == TOK_LBRACKET {
+                    after_lhs = skip_balanced(toks, after_lhs, TOK_LBRACKET, TOK_RBRACKET);
+                } else {
+                    after_lhs += 2;
+                }
             }
             let op: i64 = tok_kind(toks, after_lhs);
             if op == TOK_EQ || op == TOK_PLUS_EQ || op == TOK_MINUS_EQ || op == TOK_AMP_EQ || op == TOK_PIPE_EQ || op == TOK_CARET_EQ || op == TOK_SHL_EQ || op == TOK_SHR_EQ {
