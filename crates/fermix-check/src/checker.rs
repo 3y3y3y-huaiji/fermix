@@ -3924,11 +3924,7 @@ impl<'a> Checker<'a> {
                 && let Some(fdef) = self.functions.get(&place.root)
             {
                 return ExprResult::new(Type::FnPtr {
-                    params: fdef
-                        .params
-                        .iter()
-                        .map(|p| (p.mode, p.ty.clone()))
-                        .collect(),
+                    params: fdef.params.iter().map(|p| (p.mode, p.ty.clone())).collect(),
                     ret_ty: Box::new(fdef.ret_ty.clone()),
                 });
             }
@@ -4654,7 +4650,10 @@ fn is_spawn_fn_ptr_arg(
             return true;
         }
     }
-    matches!(arg_ty, Type::RawPtr { mutable: false, .. } | Type::FnPtr { .. })
+    matches!(
+        arg_ty,
+        Type::RawPtr { mutable: false, .. } | Type::FnPtr { .. }
+    )
 }
 
 fn is_non_send_guard_type(name: &str) -> bool {
@@ -5381,8 +5380,7 @@ impl<'a> Checker<'a> {
                 let ok = if let Some(edef) = self.enums.get(name.as_str()) {
                     edef.variants.iter().all(|v| {
                         v.payload.iter().all(|p| {
-                            !matches!(p, Type::RawPtr { .. })
-                                && self.is_type_copy_inner(p, visited)
+                            !matches!(p, Type::RawPtr { .. }) && self.is_type_copy_inner(p, visited)
                         })
                     })
                 } else {
@@ -5541,9 +5539,7 @@ impl<'a> Checker<'a> {
                         ),
                         "`inout` parameters are borrowed from the caller and cannot be moved out.",
                     )
-                    .with_suggestion(
-                        "pass by `inout` or `let`, or change the parameter to `sink`",
-                    ),
+                    .with_suggestion("pass by `inout` or `let`, or change the parameter to `sink`"),
                 );
             }
             info.ownership = OwnershipState::Moved {

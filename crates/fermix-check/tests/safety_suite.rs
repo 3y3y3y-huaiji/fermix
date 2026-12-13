@@ -7496,93 +7496,120 @@ fn move_only_drop_and_raw_ptr_structs_forbid_implicit_shallow_copy_with_e1002() 
         },
     ];
 
-    let run_uam_case = |case_name: &str,
-                        ctor: &str,
-                        user: &str,
-                        ty_name: &str,
-                        via_reassign: bool| {
-        let mut body = vec![Stmt::Let {
-            name: "s1".into(),
-            mutable: false,
-            ty: Some(Type::Struct(ty_name.into())),
-            value: Expr::Call {
-                callee: ctor.into(),
-                args: vec![],
-                span: sp(50, 14),
-            },
-            span: sp(50, 5),
-        }];
-        if via_reassign {
-            body.push(Stmt::Let {
-                name: "s2".into(),
-                mutable: true,
+    let run_uam_case =
+        |case_name: &str, ctor: &str, user: &str, ty_name: &str, via_reassign: bool| {
+            let mut body = vec![Stmt::Let {
+                name: "s1".into(),
+                mutable: false,
                 ty: Some(Type::Struct(ty_name.into())),
                 value: Expr::Call {
                     callee: ctor.into(),
                     args: vec![],
-                    span: sp(51, 14),
+                    span: sp(50, 14),
                 },
-                span: sp(51, 5),
-            });
-            body.push(Stmt::Assign {
-                place: Place::var("s2", sp(52, 5)),
-                value: var("s1", 52, 10),
-                span: sp(52, 5),
-            });
-        } else {
-            body.push(Stmt::Let {
-                name: "s2".into(),
-                mutable: false,
-                ty: Some(Type::Struct(ty_name.into())),
-                value: var("s1", 51, 14),
-                span: sp(51, 5),
-            });
-        }
-        body.push(Stmt::Expr {
-            expr: Expr::Call {
-                callee: user.into(),
-                args: vec![Arg {
-                    mode: ArgMode::Let,
-                    expr: var("s1", 53, 14),
-                    span: sp(53, 14),
-                }],
+                span: sp(50, 5),
+            }];
+            if via_reassign {
+                body.push(Stmt::Let {
+                    name: "s2".into(),
+                    mutable: true,
+                    ty: Some(Type::Struct(ty_name.into())),
+                    value: Expr::Call {
+                        callee: ctor.into(),
+                        args: vec![],
+                        span: sp(51, 14),
+                    },
+                    span: sp(51, 5),
+                });
+                body.push(Stmt::Assign {
+                    place: Place::var("s2", sp(52, 5)),
+                    value: var("s1", 52, 10),
+                    span: sp(52, 5),
+                });
+            } else {
+                body.push(Stmt::Let {
+                    name: "s2".into(),
+                    mutable: false,
+                    ty: Some(Type::Struct(ty_name.into())),
+                    value: var("s1", 51, 14),
+                    span: sp(51, 5),
+                });
+            }
+            body.push(Stmt::Expr {
+                expr: Expr::Call {
+                    callee: user.into(),
+                    args: vec![Arg {
+                        mode: ArgMode::Let,
+                        expr: var("s1", 53, 14),
+                        span: sp(53, 14),
+                    }],
+                    span: sp(53, 5),
+                },
                 span: sp(53, 5),
-            },
-            span: sp(53, 5),
-        });
+            });
 
-        let mut fns = helper_fns.clone();
-        fns.push(FnDef {
-            name: case_name.into(),
-            abi: FnAbi::Fermix,
-            params: vec![],
-            ret_ty: Type::Unit,
-            using: vec![],
-            where_clauses: vec![],
-            body: Some(body),
-            span: sp(49, 1),
-        });
-        let ext = ExtendedModule {
-            module: Module {
+            let mut fns = helper_fns.clone();
+            fns.push(FnDef {
                 name: case_name.into(),
-                structs: structs.clone(),
-                functions: fns,
-            },
-            enums: vec![],
-            interfaces: vec![],
-            impls: impls.clone(),
+                abi: FnAbi::Fermix,
+                params: vec![],
+                ret_ty: Type::Unit,
+                using: vec![],
+                where_clauses: vec![],
+                body: Some(body),
+                span: sp(49, 1),
+            });
+            let ext = ExtendedModule {
+                module: Module {
+                    name: case_name.into(),
+                    structs: structs.clone(),
+                    functions: fns,
+                },
+                enums: vec![],
+                interfaces: vec![],
+                impls: impls.clone(),
+            };
+            check_extended_module_v02(&ext, &V02ModuleMeta::default())
         };
-        check_extended_module_v02(&ext, &V02ModuleMeta::default())
-    };
 
     for (name, ctor, user, ty_name, reassign) in [
-        ("uam_safe_string", "string_new", "string_len", "SafeString", false),
+        (
+            "uam_safe_string",
+            "string_new",
+            "string_len",
+            "SafeString",
+            false,
+        ),
         ("uam_vec_i64", "vec_i64_new", "vec_i64_len", "VecI64", false),
         ("uam_mutex_i64", "mutex_new", "mutex_use", "MutexI64", false),
-        ("uam_custom_drop", "res_new", "res_use", "CustomResource", false),
-        ("uam_custom_drop_reassign", "res_new", "res_use", "CustomResource", true),
-        ("uam_transitive_drop", "outer_new", "outer_use", "TransitiveDropOwner", false),
-        ("uam_raw_ptr_struct", "raw_owner_new", "raw_owner_use", "RawBufOwner", false),
+        (
+            "uam_custom_drop",
+            "res_new",
+            "res_use",
+            "CustomResource",
+            false,
+        ),
+        (
+            "uam_custom_drop_reassign",
+            "res_new",
+            "res_use",
+            "CustomResource",
+            true,
+        ),
+        (
+            "uam_transitive_drop",
+            "outer_new",
+            "outer_use",
+            "TransitiveDropOwner",
+            false,
+        ),
+        (
+            "uam_raw_ptr_struct",
+            "raw_owner_new",
+            "raw_owner_use",
+            "RawBufOwner",
+            false,
+        ),
     ] {
         let rep = run_uam_case(name, ctor, user, ty_name, reassign);
         assert!(
@@ -7799,7 +7826,10 @@ fn typed_spawn_fn_ptr_accepts_matching_worker_and_rejects_mismatched_worker() {
         using: vec![],
         where_clauses: vec![],
         body: Some(vec![Stmt::Return {
-            value: Some(Expr::Lit { lit: Literal::I64(0), span: sp(19, 5) }),
+            value: Some(Expr::Lit {
+                lit: Literal::I64(0),
+                span: sp(19, 5),
+            }),
             span: sp(19, 5),
         }]),
         span: sp(18, 1),
@@ -7993,7 +8023,13 @@ fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
             Stmt::Return {
                 value: Some(Expr::StructInit {
                     struct_name: "AtomicI64".into(),
-                    fields: vec![("handle".into(), Expr::Lit { lit: Literal::I64(1), span: sp(16, 5) })],
+                    fields: vec![(
+                        "handle".into(),
+                        Expr::Lit {
+                            lit: Literal::I64(1),
+                            span: sp(16, 5),
+                        },
+                    )],
                     span: sp(16, 12),
                 }),
                 span: sp(16, 5),
@@ -8007,7 +8043,11 @@ fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
         module: Module {
             name: "std.sync".into(),
             structs: vec![atomic_struct.clone()],
-            functions: vec![extern_new.clone(), extern_free.clone(), std_atomic_new.clone()],
+            functions: vec![
+                extern_new.clone(),
+                extern_free.clone(),
+                std_atomic_new.clone(),
+            ],
         },
         enums: vec![],
         interfaces: vec![],
@@ -8034,7 +8074,10 @@ fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
                 callee: "atomic_new".into(),
                 args: vec![Arg {
                     mode: ArgMode::Let,
-                    expr: Expr::Lit { lit: Literal::I64(0), span: sp(21, 5) },
+                    expr: Expr::Lit {
+                        lit: Literal::I64(0),
+                        span: sp(21, 5),
+                    },
                     span: sp(21, 23),
                 }],
                 span: sp(21, 12),
@@ -8113,7 +8156,10 @@ fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
                 callee: "fmx_atomic_new".into(),
                 args: vec![Arg {
                     mode: ArgMode::Let,
-                    expr: Expr::Lit { lit: Literal::I64(0), span: sp(36, 5) },
+                    expr: Expr::Lit {
+                        lit: Literal::I64(0),
+                        span: sp(36, 5),
+                    },
                     span: sp(36, 27),
                 }],
                 span: sp(36, 12),

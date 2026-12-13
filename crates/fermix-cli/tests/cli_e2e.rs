@@ -1834,10 +1834,8 @@ fn main() -> i32 {
 
 #[test]
 fn array_literals_and_repeat_initializers_e2e() {
-    let tmp = std::env::temp_dir().join(format!(
-        "fermix_cli_array_lits_{}.fmx",
-        std::process::id()
-    ));
+    let tmp =
+        std::env::temp_dir().join(format!("fermix_cli_array_lits_{}.fmx", std::process::id()));
     std::fs::write(
         &tmp,
         r#"
@@ -1924,10 +1922,8 @@ bools_ok=1
 
 #[test]
 fn array_length_mismatch_compile_error() {
-    let tmp_lit = std::env::temp_dir().join(format!(
-        "fermix_cli_arr_len_lit_{}.fmx",
-        std::process::id()
-    ));
+    let tmp_lit =
+        std::env::temp_dir().join(format!("fermix_cli_arr_len_lit_{}.fmx", std::process::id()));
     std::fs::write(
         &tmp_lit,
         r#"
@@ -1949,10 +1945,8 @@ fn main() -> i32 {
         "expected compile error for [i64; 3] = [1, 2], but check succeeded"
     );
 
-    let tmp_rep = std::env::temp_dir().join(format!(
-        "fermix_cli_arr_len_rep_{}.fmx",
-        std::process::id()
-    ));
+    let tmp_rep =
+        std::env::temp_dir().join(format!("fermix_cli_arr_len_rep_{}.fmx", std::process::id()));
     std::fs::write(
         &tmp_rep,
         r#"
@@ -1977,10 +1971,7 @@ fn main() -> i32 {
 
 #[test]
 fn string_path_import_resolution_and_dedup_e2e() {
-    let root = std::env::temp_dir().join(format!(
-        "fermix_cli_str_import_{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("fermix_cli_str_import_{}", std::process::id()));
     let sub = root.join("sub");
     std::fs::create_dir_all(&sub).expect("create temp dirs");
 

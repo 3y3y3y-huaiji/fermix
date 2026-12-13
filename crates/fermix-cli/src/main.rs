@@ -169,12 +169,22 @@ fn load_and_resolve_module(
     }
 
     if parsed.module.imports.is_empty() {
-        return Ok((parsed.source, source, parsed.module, std::collections::HashMap::new()));
+        return Ok((
+            parsed.source,
+            source,
+            parsed.module,
+            std::collections::HashMap::new(),
+        ));
     }
 
     if module_loader::has_string_imports(&parsed.module) {
         return match module_loader::load_program(entry_path) {
-            Ok(loaded) => Ok((parsed.source, source, loaded.unified_module, loaded.item_origins)),
+            Ok(loaded) => Ok((
+                parsed.source,
+                source,
+                loaded.unified_module,
+                loaded.item_origins,
+            )),
             Err(e) => {
                 eprintln!("error: module resolution failed: {e}");
                 Err(ExitCode::FAILURE)
@@ -183,9 +193,19 @@ fn load_and_resolve_module(
     }
 
     match resolve_entry(entry_path) {
-        Ok(program) => Ok((parsed.source, source, program.unified_module, std::collections::HashMap::new())),
+        Ok(program) => Ok((
+            parsed.source,
+            source,
+            program.unified_module,
+            std::collections::HashMap::new(),
+        )),
         Err(pkg_err) => match module_loader::load_program(entry_path) {
-            Ok(loaded) => Ok((parsed.source, source, loaded.unified_module, loaded.item_origins)),
+            Ok(loaded) => Ok((
+                parsed.source,
+                source,
+                loaded.unified_module,
+                loaded.item_origins,
+            )),
             Err(_) => {
                 eprintln!("error: module resolution failed: {pkg_err}");
                 Err(ExitCode::FAILURE)

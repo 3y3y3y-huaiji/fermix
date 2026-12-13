@@ -1996,8 +1996,7 @@ impl<'a> FnLowerer<'a> {
                     return Ok((m::Operand::Const(cval.clone()), cty.clone()));
                 }
                 if !self.var_types.contains_key(&name)
-                    && (self.fn_sigs.contains_key(raw_name)
-                        || self.extern_c_fns.contains(raw_name))
+                    && (self.fn_sigs.contains_key(raw_name) || self.extern_c_fns.contains(raw_name))
                 {
                     let dst = self.fresh_tmp(m::MirType::Ptr);
                     self.cur_stmts.push(m::Statement::Assign {

@@ -1359,9 +1359,7 @@ fn concurrency_safe_example_has_zero_raw_ffi_and_zero_manual_free() {
     assert!(src.contains("JoinHandle"), "must exercise JoinHandle RAII");
     assert!(src.contains("SafeString"), "must exercise SafeString RAII");
     assert!(
-        !src.contains("using(FFI)")
-            && !src.contains("using (FFI)")
-            && !src.contains("Spawn, FFI"),
+        !src.contains("using(FFI)") && !src.contains("using (FFI)") && !src.contains("Spawn, FFI"),
         "business code in examples/concurrency_safe.fmx must have zero using(FFI) leakage"
     );
     assert!(
@@ -1447,7 +1445,9 @@ int main(void) {
     cc.arg("-pthread");
     cc.arg("-o").arg(&driver_bin);
 
-    let compile_out = cc.output().expect("compile ASan ownership lifecycle driver");
+    let compile_out = cc
+        .output()
+        .expect("compile ASan ownership lifecycle driver");
     assert!(
         compile_out.status.success(),
         "ASan lifecycle C23 compilation failed:
