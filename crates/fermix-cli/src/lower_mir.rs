@@ -318,7 +318,6 @@ pub fn lower_module_to_mir(
                 };
                 let synth_fn = a::FnDecl {
                     is_comptime: false,
-                    is_unsafe: false,
                     name: s.name.clone(),
                     generics: s.generics.clone(),
                     params: s.params.clone(),
@@ -1770,7 +1769,7 @@ impl<'a> FnLowerer<'a> {
                     return Ok((m::Operand::Local(dst), ety));
                 }
                 Err(LowerError {
-                    message: format!("unresolved qualified path `{enum_name}::{variant_name}`"),
+                    message: format!("unresolved qualified path `{enum_name}.{variant_name}`"),
                 })
             }
             a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
@@ -1864,7 +1863,7 @@ impl<'a> FnLowerer<'a> {
                         .find(|v| v.name == variant_name)
                         .cloned()
                         .ok_or_else(|| LowerError {
-                            message: format!("unknown variant `{enum_name}::{variant_name}`"),
+                            message: format!("unknown variant `{enum_name}.{variant_name}`"),
                         })?;
                     let mut payload = Vec::with_capacity(fields.len());
                     for fi in fields {
@@ -1977,6 +1976,35 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             a::ExprKind::Field { receiver, field } => {
+                // Enum unit variant construction: `EnumName.Variant`
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && let Some(edef) = self.enum_defs.get(&segments[0].name)
+                {
+                    let enum_name = segments[0].name.clone();
+                    let variant_name = field.name.clone();
+                    let vdef = edef
+                        .variants
+                        .iter()
+                        .find(|v| v.name == variant_name)
+                        .cloned()
+                        .ok_or_else(|| LowerError {
+                            message: format!("unknown variant `{enum_name}.{variant_name}`"),
+                        })?;
+                    let ety = m::MirType::Enum(enum_name.clone());
+                    let dst = self.fresh_tmp(ety.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::EnumConstruct {
+                            enum_name,
+                            variant: variant_name,
+                            tag: vdef.tag,
+                            payload: Vec::new(),
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), ety));
+                }
+
                 // Inside an `impl Interface for Concrete` witness method, `self` is `void *` (`Ptr`).
                 if let a::ExprKind::Path { segments, .. } = &receiver.kind
                     && segments.len() == 1
@@ -2053,14 +2081,14 @@ impl<'a> FnLowerer<'a> {
                         .find(|v| v.name == variant_name)
                         .cloned()
                         .ok_or_else(|| LowerError {
-                            message: format!("unknown variant `{enum_name}::{variant_name}`"),
+                            message: format!("unknown variant `{enum_name}.{variant_name}`"),
                         })?;
                     let mut payload = Vec::with_capacity(args.len());
                     for (idx, arg) in args.iter().enumerate() {
                         let (fname, fty) =
                             vdef.payload.get(idx).cloned().ok_or_else(|| LowerError {
                                 message: format!(
-                                    "too many payload arguments for `{enum_name}::{variant_name}`"
+                                    "too many payload arguments for `{enum_name}.{variant_name}`"
                                 ),
                             })?;
                         let (op, _) = self.lower_expr(&arg.expr, Some(&fty))?;
@@ -2129,6 +2157,46 @@ impl<'a> FnLowerer<'a> {
                 args,
                 ..
             } => {
+                // Enum tuple variant construction: `EnumName.Variant(a0, a1, ...)`
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && self.enum_defs.contains_key(&segments[0].name)
+                {
+                    let enum_name = segments[0].name.clone();
+                    let variant_name = method.name.clone();
+                    let vdef = self.enum_defs[&enum_name]
+                        .variants
+                        .iter()
+                        .find(|v| v.name == variant_name)
+                        .cloned()
+                        .ok_or_else(|| LowerError {
+                            message: format!("unknown variant `{enum_name}.{variant_name}`"),
+                        })?;
+                    let mut payload = Vec::with_capacity(args.len());
+                    for (idx, arg) in args.iter().enumerate() {
+                        let (fname, fty) =
+                            vdef.payload.get(idx).cloned().ok_or_else(|| LowerError {
+                                message: format!(
+                                    "too many payload arguments for `{enum_name}.{variant_name}`"
+                                ),
+                            })?;
+                        let (op, _) = self.lower_expr(&arg.expr, Some(&fty))?;
+                        payload.push((fname, op));
+                    }
+                    let ety = m::MirType::Enum(enum_name.clone());
+                    let dst = self.fresh_tmp(ety.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::EnumConstruct {
+                            enum_name,
+                            variant: variant_name,
+                            tag: vdef.tag,
+                            payload,
+                        },
+                    });
+                    return Ok((m::Operand::Local(dst), ety));
+                }
+
                 let (mut recv_op, mut recv_ty) = self.lower_expr(receiver, None)?;
                 // If called on a concrete type that implements an interface with this method,
                 // coerce to a dynamic witness object and dispatch through it.
@@ -2324,7 +2392,7 @@ impl<'a> FnLowerer<'a> {
                 let target_ty = lower_mir_type(ty, self.catalog)?;
                 self.lower_expr(inner, Some(&target_ty))
             }
-            a::ExprKind::Block(blk) | a::ExprKind::Unsafe { body: blk, .. } => {
+            a::ExprKind::Block(blk) | a::ExprKind::Raw { body: blk, .. } => {
                 for s in &blk.stmts {
                     self.lower_stmt(s)?;
                 }
@@ -2692,7 +2760,7 @@ fn expr_references_var(expr: &a::Expr, name: &str) -> bool {
         a::ExprKind::Block(blk)
         | a::ExprKind::Loop { body: blk }
         | a::ExprKind::Comptime { body: blk }
-        | a::ExprKind::Unsafe { body: blk, .. } => block_references_var(blk, name),
+        | a::ExprKind::Raw { body: blk, .. } => block_references_var(blk, name),
         a::ExprKind::If {
             cond,
             then_branch,
@@ -2835,7 +2903,7 @@ fn expr_has_control_flow(expr: &a::Expr) -> bool {
         | a::ExprKind::Fail { .. }
         | a::ExprKind::Try { .. }
         | a::ExprKind::Catch { .. } => true,
-        a::ExprKind::Block(b) | a::ExprKind::Unsafe { body: b, .. } => block_has_control_flow(b),
+        a::ExprKind::Block(b) | a::ExprKind::Raw { body: b, .. } => block_has_control_flow(b),
         a::ExprKind::Assign { target, value, .. } => {
             expr_has_control_flow(target) || expr_has_control_flow(value)
         }

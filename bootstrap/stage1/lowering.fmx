@@ -5,7 +5,7 @@ module lowering;
 //
 // Implements four Stage-1 lowering subsystems matching `fermix1.fmx` conventions:
 //   1. `defer` & deterministic LIFO `Drop` scope stack (via `fmx_ast_*` arena)
-//   2. `unsafe(RawMem|Asm|FFI) { ... }` scoped C23 block lowering (ADR-09)
+//   2. `raw(Mem|Asm|FFI) { ... }` scoped C23 block lowering (ADR-09)
 //   3. `where requires(...)` & `where static requires(...)` contract lowering
 //      with integer constant folding (0-cost proof, E3004/E3007 rejection,
 //      and `fermix_trap(...)` runtime guards)
@@ -324,6 +324,17 @@ fn emit_concrete_c_type(out: i64, concrete_ty: str) using (FFI) {
 }
 
 fn emit_c_type_subst(toks: i64, src: i64, out: i64, pos: i64, type_param: str, concrete_ty: str) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_STAR {
+        if tok_is_kw(toks, src, pos + 1, "var") {
+            let next: i64 = emit_c_type_subst(toks, src, out, pos + 2, type_param, concrete_ty);
+            fmx_str_push_cstr(out, "*");
+            return next;
+        }
+        fmx_str_push_cstr(out, "const ");
+        let next: i64 = emit_c_type_subst(toks, src, out, pos + 1, type_param, concrete_ty);
+        fmx_str_push_cstr(out, "*");
+        return next;
+    }
     let p_check: i64 = fmx_str_new();
     fmx_str_push_cstr(p_check, type_param);
     let has_param: bool = fmx_str_len(p_check) > 0;
@@ -713,11 +724,11 @@ fn emit_return_cleanups(toks: i64, src: i64, out: i64, cleanups: i64, top: i64, 
 }
 
 // ============================================================================
-// 2. `unsafe(RawMem|Asm|FFI) { ... }` Scoped Block Lowering (ADR-09)
+// 2. `raw(Mem|Asm|FFI) { ... }` Scoped Block Lowering (ADR-09)
 // ============================================================================
 
 fn parse_raw_cap_bit(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
-    if tok_is_kw(toks, src, pos, "RawMem") {
+    if tok_is_kw(toks, src, pos, "Mem") {
         return CAP_RAWMEM;
     }
     if tok_is_kw(toks, src, pos, "Asm") {
@@ -760,9 +771,9 @@ fn has_cap_bit(mask: i64, bit: i64) -> bool {
     return ((mask / bit) % 2) == 1;
 }
 
-// Validates and lowers `unsafe(Cap1, ...) { ... }` to `{ /* unsafe(Cap1, ...) */ ... }`.
+// Validates and lowers `raw(Cap1, ...) { ... }` to `{ /* raw(Cap1, ...) */ ... }`.
 // Returns updated cursor `pos >= 0` on success, or `-ERR_E2006` / `-ERR_E2007` on ADR-09 violation.
-fn lower_unsafe_block(
+fn lower_raw_block(
     toks: i64,
     src: i64,
     out: i64,
@@ -777,15 +788,15 @@ fn lower_unsafe_block(
     diag_out: i64
 ) -> i64 using (FFI) {
     var p: i64 = pos;
-    if !tok_is_kw(toks, src, p, "unsafe") {
+    if !tok_is_kw(toks, src, p, "raw") {
         return p;
     }
     p += 1;
 
-    // ADR-09: bare `unsafe { ... }` is forbidden (E2006).
+    // ADR-09: bare `raw { ... }` is forbidden (E2006).
     if tok_kind(toks, p) != TOK_LPAREN {
         if diag_out > 0 {
-            fmx_str_push_cstr(diag_out, "E2006: bare `unsafe` block forbidden; specify `unsafe(RawMem|Asm|FFI)`\n");
+            fmx_str_push_cstr(diag_out, "E2006: bare `raw` block forbidden; specify `raw(Mem|Asm|FFI)`\n");
         }
         return -ERR_E2006;
     }
@@ -797,14 +808,14 @@ fn lower_unsafe_block(
         let bit: i64 = parse_raw_cap_bit(toks, src, p);
         if bit == 0 {
             if diag_out > 0 {
-                fmx_str_push_cstr(diag_out, "E2006: unknown raw capability in `unsafe(...)`\n");
+                fmx_str_push_cstr(diag_out, "E2006: unknown raw capability in `raw(...)`\n");
             }
             fmx_str_free(cap_label);
             return -ERR_E2006;
         }
         if fn_caps >= 0 && !has_cap_bit(fn_caps, bit) {
             if diag_out > 0 {
-                fmx_str_push_cstr(diag_out, "E2007: `unsafe(...)` capability missing from enclosing `using (...)`\n");
+                fmx_str_push_cstr(diag_out, "E2007: `raw(...)` capability missing from enclosing `using (...)`\n");
             }
             fmx_str_free(cap_label);
             return -ERR_E2007;
@@ -822,7 +833,7 @@ fn lower_unsafe_block(
 
     if cap_count == 0 {
         if diag_out > 0 {
-            fmx_str_push_cstr(diag_out, "E2006: empty `unsafe()` capability list\n");
+            fmx_str_push_cstr(diag_out, "E2006: empty `raw()` capability list\n");
         }
         fmx_str_free(cap_label);
         return -ERR_E2006;
@@ -832,7 +843,7 @@ fn lower_unsafe_block(
     }
 
     emit_indent(out, indent);
-    fmx_str_push_cstr(out, "{ /* unsafe(");
+    fmx_str_push_cstr(out, "{ /* raw(");
     fmx_str_push_handle(out, cap_label);
     fmx_str_push_cstr(out, ") */\n");
     fmx_str_free(cap_label);
@@ -918,11 +929,16 @@ fn is_cmp_op(k: i64) -> bool {
 
 // Constant-folds a simple integer comparison or boolean literal inside `requires(...)`.
 // Returns PROOF_PROVEN (1), PROOF_VIOLATED (2), or PROOF_UNKNOWN (0).
+fn is_contract_end(toks: i64, pos: i64) -> bool using (FFI) {
+    let k: i64 = tok_kind(toks, pos);
+    return k == TOK_RPAREN || k == TOK_LBRACE || k == TOK_COMMA || k == TOK_SEMI || k == TOK_EOF;
+}
+
 fn fold_contract_condition(toks: i64, src: i64, cond_pos: i64) -> i64 using (FFI) {
-    if tok_is_kw(toks, src, cond_pos, "true") && tok_kind(toks, cond_pos + 1) == TOK_RPAREN {
+    if tok_is_kw(toks, src, cond_pos, "true") && is_contract_end(toks, cond_pos + 1) {
         return PROOF_PROVEN;
     }
-    if tok_is_kw(toks, src, cond_pos, "false") && tok_kind(toks, cond_pos + 1) == TOK_RPAREN {
+    if tok_is_kw(toks, src, cond_pos, "false") && is_contract_end(toks, cond_pos + 1) {
         return PROOF_VIOLATED;
     }
 
@@ -949,7 +965,7 @@ fn fold_contract_condition(toks: i64, src: i64, cond_pos: i64) -> i64 using (FFI
     let end_pos: i64 = fmx_ast_b(scratch, rhs_id);
     fmx_ast_free(scratch);
 
-    if tok_kind(toks, end_pos) != TOK_RPAREN {
+    if !is_contract_end(toks, end_pos) {
         return PROOF_UNKNOWN;
     }
 
@@ -1033,13 +1049,29 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, indent: i64, dia
                 break;
             }
             p += 1;
+            var has_outer_parens: bool = false;
             if tok_kind(toks, p) == TOK_LPAREN {
+                let after_par: i64 = skip_balanced_parens(toks, p);
+                if is_contract_end(toks, after_par) {
+                    has_outer_parens = true;
+                }
+            }
+            if has_outer_parens {
                 let cond_pos: i64 = p + 1;
                 let rc: i64 = lower_single_contract(toks, src, out, cond_pos, is_static, indent, diag_out);
                 if rc != CONTRACT_OK {
                     return -rc;
                 }
                 p = skip_balanced_parens(toks, p);
+            } else {
+                let cond_pos: i64 = p;
+                let rc: i64 = lower_single_contract(toks, src, out, cond_pos, is_static, indent, diag_out);
+                if rc != CONTRACT_OK {
+                    return -rc;
+                }
+                let dummy: i64 = fmx_str_new();
+                p = emit_expr(toks, src, dummy, p);
+                fmx_str_free(dummy);
             }
             if tok_kind(toks, p) == TOK_COMMA {
                 p += 1;
@@ -1080,9 +1112,9 @@ fn lower_stmt(
         return skip_stmt_tokens(toks, defer_pos);
     }
 
-    // `unsafe(Cap) { ... }`
-    if tok_is_kw(toks, src, p, "unsafe") {
-        return lower_unsafe_block(
+    // `raw(Cap) { ... }`
+    if tok_is_kw(toks, src, p, "raw") {
+        return lower_raw_block(
             toks,
             src,
             out,
@@ -1394,7 +1426,7 @@ fn emit_fn_params_subst(
 
 // Emits a monomorphized C23 function from a generic Fermix `fn name<T>(...) -> ... { ... }`,
 // substituting `type_param` (e.g. `"T"`) with `concrete_ty` (`"i64"`, `"i32"`, `"bool"`, `"str"`).
-// Also lowers any `using (...)`, `where [static] requires(...)`, `unsafe(Cap)`, and `defer`/`Drop`.
+// Also lowers any `using (...)`, `where [static] requires(...)`, `raw(Cap)`, and `defer`/`Drop`.
 // Returns cursor `pos >= 0` after the function body, or negative error code on contract/unsafe error.
 fn emit_generic_fn_instance(
     toks: i64,
@@ -1561,16 +1593,16 @@ fn run_defer_drop_test() -> i64 using (FFI) {
     return 0;
 }
 
-fn run_unsafe_test() -> i64 using (FFI) {
-    // Valid unsafe(RawMem) with using (RawMem)
+fn run_raw_test() -> i64 using (FFI) {
+    // Valid raw(Mem) with using (Mem)
     let src1: i64 = fmx_str_new();
-    fmx_str_push_cstr(src1, "fn poke() using (RawMem) { unsafe(RawMem) { write_reg(1); } }");
+    fmx_str_push_cstr(src1, "fn poke() using (Mem) { raw(Mem) { write_reg(1); } }");
     let toks1: i64 = fmx_ast_new();
     lex_source(src1, toks1);
     let out1: i64 = fmx_str_new();
     let diag1: i64 = fmx_str_new();
     let rc1: i64 = emit_generic_fn_instance(toks1, src1, out1, 0, "", "", diag1);
-    let ok1: bool = rc1 >= 0 && str_contains(out1, "{ /* unsafe(RawMem) */") && str_contains(out1, "write_reg(1);");
+    let ok1: bool = rc1 >= 0 && str_contains(out1, "{ /* raw(Mem) */") && str_contains(out1, "write_reg(1);");
     fmx_str_free(diag1);
     fmx_str_free(out1);
     fmx_ast_free(toks1);
@@ -1579,9 +1611,9 @@ fn run_unsafe_test() -> i64 using (FFI) {
         return 10;
     }
 
-    // Invalid bare unsafe { ... } -> E2006
+    // Invalid bare raw { ... } -> E2006
     let src2: i64 = fmx_str_new();
-    fmx_str_push_cstr(src2, "fn bad1() { unsafe { write_reg(1); } }");
+    fmx_str_push_cstr(src2, "fn bad1() { raw { write_reg(1); } }");
     let toks2: i64 = fmx_ast_new();
     lex_source(src2, toks2);
     let out2: i64 = fmx_str_new();
@@ -1597,7 +1629,7 @@ fn run_unsafe_test() -> i64 using (FFI) {
 
     // Missing capability in enclosing function -> E2007
     let src3: i64 = fmx_str_new();
-    fmx_str_push_cstr(src3, "fn bad2() { unsafe(Asm) { nop(); } }");
+    fmx_str_push_cstr(src3, "fn bad2() { raw(Asm) { nop(); } }");
     let toks3: i64 = fmx_ast_new();
     lex_source(src3, toks3);
     let out3: i64 = fmx_str_new();
@@ -1614,9 +1646,9 @@ fn run_unsafe_test() -> i64 using (FFI) {
 }
 
 fn run_contract_test() -> i64 using (FFI) {
-    // 1. Statically proven `where static requires(10 > 0)` -> 0 runtime traps
+    // 1. Statically proven `where static requires 10 > 0` -> 0 runtime traps
     let src1: i64 = fmx_str_new();
-    fmx_str_push_cstr(src1, "fn proven() -> i64 where static requires(10 > 0) { return 1; }");
+    fmx_str_push_cstr(src1, "fn proven() -> i64 where static requires 10 > 0 { return 1; }");
     let toks1: i64 = fmx_ast_new();
     lex_source(src1, toks1);
     let out1: i64 = fmx_str_new();
@@ -1631,9 +1663,9 @@ fn run_contract_test() -> i64 using (FFI) {
         return 20;
     }
 
-    // 2. Statically violated `where static requires(0 > 1)` -> E3004
+    // 2. Statically violated `where static requires 0 > 1` -> E3004
     let src2: i64 = fmx_str_new();
-    fmx_str_push_cstr(src2, "fn violated() -> i64 where static requires(0 > 1) { return 0; }");
+    fmx_str_push_cstr(src2, "fn violated() -> i64 where static requires 0 > 1 { return 0; }");
     let toks2: i64 = fmx_ast_new();
     lex_source(src2, toks2);
     let out2: i64 = fmx_str_new();
@@ -1647,9 +1679,9 @@ fn run_contract_test() -> i64 using (FFI) {
         return 21;
     }
 
-    // 3. Unproven `where static requires(x > 0)` -> E3007
+    // 3. Unproven `where static requires x > 0` -> E3007
     let src3: i64 = fmx_str_new();
-    fmx_str_push_cstr(src3, "fn unproven(x: i64) -> i64 where static requires(x > 0) { return x; }");
+    fmx_str_push_cstr(src3, "fn unproven(x: i64) -> i64 where static requires x > 0 { return x; }");
     let toks3: i64 = fmx_ast_new();
     lex_source(src3, toks3);
     let out3: i64 = fmx_str_new();
@@ -1663,9 +1695,9 @@ fn run_contract_test() -> i64 using (FFI) {
         return 22;
     }
 
-    // 4. Dynamic `where requires(x > 0)` -> emits C23 `fermix_trap` guard
+    // 4. Dynamic `where requires x > 0` -> emits C23 `fermix_trap` guard
     let src4: i64 = fmx_str_new();
-    fmx_str_push_cstr(src4, "fn checked(x: i64) -> i64 where requires(x > 0) { return x; }");
+    fmx_str_push_cstr(src4, "fn checked(x: i64) -> i64 where requires x > 0 { return x; }");
     let toks4: i64 = fmx_ast_new();
     lex_source(src4, toks4);
     let out4: i64 = fmx_str_new();
@@ -1719,7 +1751,7 @@ fn main() -> i32 {
     if r1 != 0 {
         return 1;
     }
-    let r2: i64 = run_unsafe_test();
+    let r2: i64 = run_raw_test();
     if r2 != 0 {
         return 2;
     }

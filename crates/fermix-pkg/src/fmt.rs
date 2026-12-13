@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use fermix_syntax::ast::{Block, Item, ItemKind, ModuleFile, StmtKind};
+use fermix_syntax::ast::{Block, Item, ItemKind, ModuleFile, StmtKind, WherePredicate};
 use fermix_syntax::{Token, TokenKind, lex, parse_named};
 
 /// Formats a Fermix source string deterministically while preserving comments.
@@ -41,6 +41,9 @@ struct AstFormatInfo {
     /// Start byte offsets of `error_type` in `FnDecl` / `TypeKind::Fn` to distinguish
     /// binary error-type `!` (`-> T ! E`) from unary logical-not `!x`.
     error_type_starts: HashSet<usize>,
+    /// Byte spans `(start, end)` of `where [static] requires/ensures/invariant` expressions
+    /// whose redundant outer parentheses should be stripped (ADR-11).
+    where_expr_spans: Vec<(usize, usize)>,
 }
 
 impl AstFormatInfo {
@@ -61,16 +64,19 @@ impl AstFormatInfo {
                 if let Some(ref err_ty) = f.error_type {
                     self.error_type_starts.insert(err_ty.span.start);
                 }
+                self.visit_where_clause(&f.where_clause);
                 if let Some(ref body) = f.body {
                     self.visit_block(body);
                 }
             }
             ItemKind::Subscript(s) => {
+                self.visit_where_clause(&s.where_clause);
                 if let Some(ref body) = s.body {
                     self.visit_block(body);
                 }
             }
             ItemKind::Struct(s) => {
+                self.visit_where_clause(&s.where_clause);
                 for field in &s.fields {
                     for attr in &field.attrs {
                         self.attr_ends.insert(attr.span.end);
@@ -78,6 +84,7 @@ impl AstFormatInfo {
                 }
             }
             ItemKind::Enum(e) => {
+                self.visit_where_clause(&e.where_clause);
                 for variant in &e.variants {
                     for attr in &variant.attrs {
                         self.attr_ends.insert(attr.span.end);
@@ -92,11 +99,13 @@ impl AstFormatInfo {
                 }
             }
             ItemKind::Interface(iface) => {
+                self.visit_where_clause(&iface.where_clause);
                 for sub in &iface.items {
                     self.visit_item(sub);
                 }
             }
             ItemKind::Impl(imp) => {
+                self.visit_where_clause(&imp.where_clause);
                 for sub in &imp.items {
                     self.visit_item(sub);
                 }
@@ -105,6 +114,21 @@ impl AstFormatInfo {
                 self.visit_block(block);
             }
             ItemKind::TypeAlias(_) | ItemKind::Const(_) => {}
+        }
+    }
+
+    fn visit_where_clause(&mut self, preds: &[WherePredicate]) {
+        for pred in preds {
+            match pred {
+                WherePredicate::Requires { expr, .. }
+                | WherePredicate::StaticRequires { expr, .. }
+                | WherePredicate::Ensures { expr, .. }
+                | WherePredicate::StaticEnsures { expr, .. }
+                | WherePredicate::Invariant { expr, .. } => {
+                    self.where_expr_spans.push((expr.span.start, expr.span.end));
+                }
+                WherePredicate::TypeBound { .. } | WherePredicate::Expr { .. } => {}
+            }
         }
     }
 
@@ -143,7 +167,6 @@ struct Formatter<'a> {
     brace_stack: Vec<BraceMode>,
     in_import: bool,
     in_module_decl: bool,
-    in_catch_binding: bool,
     prev_kind: Option<TokenKind>,
 }
 
@@ -162,17 +185,63 @@ impl<'a> Formatter<'a> {
             brace_stack: Vec::new(),
             in_import: false,
             in_module_decl: false,
-            in_catch_binding: false,
             prev_kind: None,
         }
     }
 
+    fn compute_redundant_where_parens(&self) -> HashSet<usize> {
+        let mut skip = HashSet::new();
+        for &(start, end) in &self.ast.where_expr_spans {
+            let Some(mut i) = self.tokens.iter().position(|t| t.span.start == start) else {
+                continue;
+            };
+            let Some(mut j) = self.tokens.iter().rposition(|t| t.span.end == end) else {
+                continue;
+            };
+            while i < j
+                && matches!(self.tokens[i].kind, TokenKind::LParen)
+                && matches!(self.tokens[j].kind, TokenKind::RParen)
+            {
+                let mut depth = 0usize;
+                let mut wraps_entire_expr = true;
+                for (offset, tok) in self.tokens[i..=j].iter().enumerate() {
+                    let k = i + offset;
+                    match tok.kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 && k < j {
+                                wraps_entire_expr = false;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if wraps_entire_expr && depth == 0 {
+                    skip.insert(i);
+                    skip.insert(j);
+                    i += 1;
+                    j = j.saturating_sub(1);
+                } else {
+                    break;
+                }
+            }
+        }
+        skip
+    }
+
     fn run(&mut self) -> String {
+        let skip_tokens = self.compute_redundant_where_parens();
         let mut cursor = 0usize;
 
         for idx in 0..self.tokens.len() {
             let tok = self.tokens[idx].clone();
-            let next_tok = self.tokens.get(idx + 1).cloned();
+            let mut next_idx = idx + 1;
+            while skip_tokens.contains(&next_idx) {
+                next_idx += 1;
+            }
+            let next_tok = self.tokens.get(next_idx).cloned();
 
             let gap = &self.src[cursor..tok.span.start];
             let (comments, trailing_newlines_after_comments) = scan_gap(gap);
@@ -212,6 +281,11 @@ impl<'a> Formatter<'a> {
                     self.push_newline();
                 }
                 prev_had_comment = true;
+            }
+
+            if skip_tokens.contains(&idx) {
+                cursor = tok.span.end;
+                continue;
             }
 
             // Preserve intentional blank lines inside blocks (never right after `{` or before `}`).
@@ -254,15 +328,6 @@ impl<'a> Formatter<'a> {
                 self.in_import = true;
             } else if matches!(tok.kind, TokenKind::KwModule) && self.brace_stack.is_empty() {
                 self.in_module_decl = true;
-            }
-
-            // Track `catch |err|` bindings.
-            if matches!(tok.kind, TokenKind::Pipe) {
-                if matches!(self.prev_kind, Some(TokenKind::KwCatch)) {
-                    self.in_catch_binding = true;
-                } else if self.in_catch_binding {
-                    self.in_catch_binding = false;
-                }
             }
 
             // Emit token text verbatim from source.
@@ -425,21 +490,12 @@ impl<'a> Formatter<'a> {
     fn needs_space(&self, prev: &TokenKind, curr: &Token, next: Option<&Token>) -> bool {
         let c = &curr.kind;
 
-        // Inside `catch |err|`: no spaces directly inside pipes.
-        if self.in_catch_binding && matches!(prev, TokenKind::Pipe) {
-            return false;
-        }
-        if self.in_catch_binding && matches!(c, TokenKind::Pipe) {
-            return false;
-        }
-
         // Never space before these punctuation tokens.
         if matches!(
             c,
             TokenKind::Comma
                 | TokenKind::Semi
                 | TokenKind::Colon
-                | TokenKind::ColonColon
                 | TokenKind::Dot
                 | TokenKind::DotDot
                 | TokenKind::DotDotEq
@@ -458,7 +514,6 @@ impl<'a> Formatter<'a> {
                 | TokenKind::Dot
                 | TokenKind::DotDot
                 | TokenKind::DotDotEq
-                | TokenKind::ColonColon
                 | TokenKind::At
                 | TokenKind::Tilde
         ) {
@@ -486,17 +541,15 @@ impl<'a> Formatter<'a> {
                     | TokenKind::KwWith
                     | TokenKind::KwAbi
                     | TokenKind::KwFn
+                    | TokenKind::KwRaw
             );
         }
 
-        // Opening `[`: no space after identifier, `)`, `]`, `::` (generic args / indexing `Slice[u8]`, `arr[i]`).
+        // Opening `[`: no space after identifier, `)`, `]`, `.` (generic args / indexing `Slice[u8]`, `f.[T](x)`, `arr[i]`).
         if matches!(c, TokenKind::LBracket) {
             return !matches!(
                 prev,
-                TokenKind::Ident(_)
-                    | TokenKind::RParen
-                    | TokenKind::RBracket
-                    | TokenKind::ColonColon
+                TokenKind::Ident(_) | TokenKind::RParen | TokenKind::RBracket
             );
         }
 
@@ -584,7 +637,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn was_pointer_or_deref_star(&self, next_kind: &TokenKind) -> bool {
-        if matches!(next_kind, TokenKind::KwMut) {
+        if matches!(next_kind, TokenKind::KwVar) {
             return true;
         }
         let trimmed = self.out.strip_suffix('*').unwrap_or(&self.out).trim_end();

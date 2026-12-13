@@ -117,22 +117,25 @@ impl CType {
             Self::Double => "f64".to_string(),
             Self::Named(name) => name.clone(),
             Self::Pointer { pointee, is_const } => {
-                let qual = if *is_const { "const" } else { "mut" };
                 let inner = match pointee.as_ref() {
                     Self::Void => "u8".to_string(),
                     other => other.to_fermix_type(),
                 };
-                format!("*{qual} {inner}")
+                if *is_const {
+                    format!("*{inner}")
+                } else {
+                    format!("*var {inner}")
+                }
             }
             Self::Array { elem, len } => format!("[{}; {len}]", elem.to_fermix_type()),
         }
     }
 
     /// Formats a C function parameter using idiomatic Fermix passing modes:
-    /// - `const T*` (non-void) -> `let <name>: *const T`
-    /// - `const void*` -> `let <name>: *const u8`
+    /// - `const T*` (non-void) -> `let <name>: *T`
+    /// - `const void*` -> `let <name>: *u8`
     /// - `T*` (mutable concrete non-void, non-pointer, non-array `T`) -> `inout <name>: T`
-    /// - `void*` or multi-level mutable pointers -> `<name>: *mut ...`
+    /// - `void*` or multi-level mutable pointers -> `<name>: *var ...`
     /// - by-value `T` -> `<name>: T`
     pub fn format_fermix_param(&self, name: &str) -> String {
         match self {
@@ -144,7 +147,7 @@ impl CType {
                     Self::Void => "u8".to_string(),
                     other => other.to_fermix_type(),
                 };
-                format!("let {name}: *const {inner}")
+                format!("let {name}: *{inner}")
             }
             Self::Pointer {
                 pointee,

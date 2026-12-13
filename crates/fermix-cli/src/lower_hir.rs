@@ -242,7 +242,7 @@ fn collect_generic_method_calls_expr(
         }
         a::ExprKind::Block(b)
         | a::ExprKind::Loop { body: b }
-        | a::ExprKind::Unsafe { body: b, .. } => {
+        | a::ExprKind::Raw { body: b, .. } => {
             collect_generic_method_calls(source, b, param_tp_map, out);
         }
         a::ExprKind::If {
@@ -752,7 +752,7 @@ pub fn lower_module_to_extended_hir_v02(
                             "alloc" | "allocator" => h::Capability::Alloc,
                             "io" | "ioring" => h::Capability::Io,
                             "ffi" => h::Capability::Ffi,
-                            "rawmem" | "raw_mem" => h::Capability::RawMem,
+                            "mem" => h::Capability::Mem,
                             "asm" => h::Capability::Asm,
                             other => h::Capability::Custom(other.to_string()),
                         }
@@ -1172,7 +1172,7 @@ impl<'a> HirCtx<'a> {
                     "alloc" | "allocator" => h::Capability::Alloc,
                     "io" | "ioring" => h::Capability::Io,
                     "ffi" => h::Capability::Ffi,
-                    "rawmem" | "raw_mem" => h::Capability::RawMem,
+                    "mem" => h::Capability::Mem,
                     "asm" => h::Capability::Asm,
                     other => h::Capability::Custom(other.to_string()),
                 }
@@ -1240,7 +1240,7 @@ impl<'a> HirCtx<'a> {
                 | a::ExprKind::Continue
                 | a::ExprKind::Fail { .. } => true,
                 a::ExprKind::If { then_branch, .. } => then_branch.tail.is_none(),
-                a::ExprKind::Unsafe { body, .. } => body.tail.is_none(),
+                a::ExprKind::Raw { body, .. } => body.tail.is_none(),
                 _ => false,
             };
             if is_stmt_tail {
@@ -1276,8 +1276,8 @@ impl<'a> HirCtx<'a> {
                 if let Some(t) = &inferred {
                     self.locals.insert(name.clone(), t.clone());
                 }
-                if let a::ExprKind::Unsafe { caps, body } = &value.kind {
-                    out.push(h::Stmt::UnsafeBlock {
+                if let a::ExprKind::Raw { caps, body } = &value.kind {
+                    out.push(h::Stmt::RawBlock {
                         caps: caps.iter().map(|c| c.name.clone()).collect(),
                         body: self.lower_block(body),
                         span: map_span(self.source, value.span),
@@ -1298,8 +1298,8 @@ impl<'a> HirCtx<'a> {
                 if let Some(t) = &inferred {
                     self.locals.insert(name.name.clone(), t.clone());
                 }
-                if let a::ExprKind::Unsafe { caps, body } = &value.kind {
-                    out.push(h::Stmt::UnsafeBlock {
+                if let a::ExprKind::Raw { caps, body } = &value.kind {
+                    out.push(h::Stmt::RawBlock {
                         caps: caps.iter().map(|c| c.name.clone()).collect(),
                         body: self.lower_block(body),
                         span: map_span(self.source, value.span),
@@ -1528,8 +1528,8 @@ impl<'a> HirCtx<'a> {
                         });
                     }
                 }
-                a::ExprKind::Unsafe { caps, body } => {
-                    out.push(h::Stmt::UnsafeBlock {
+                a::ExprKind::Raw { caps, body } => {
+                    out.push(h::Stmt::RawBlock {
                         caps: caps.iter().map(|c| c.name.clone()).collect(),
                         body: self.lower_block(body),
                         span: map_span(self.source, expr.span),
@@ -1581,7 +1581,13 @@ impl<'a> HirCtx<'a> {
                 let p = lower_place(self.source, expr)?;
                 self.infer_place_type(&p)
             }
-            a::ExprKind::Field { .. } => {
+            a::ExprKind::Field { receiver, .. } => {
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && self.enum_names.contains(&segments[0].name)
+                {
+                    return Some(h::Type::Enum(segments[0].name.clone()));
+                }
                 let p = lower_place(self.source, expr)?;
                 self.infer_place_type(&p)
             }
@@ -1606,6 +1612,12 @@ impl<'a> HirCtx<'a> {
             a::ExprKind::MethodCall {
                 receiver, method, ..
             } => {
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && self.enum_names.contains(&segments[0].name)
+                {
+                    return Some(h::Type::Enum(segments[0].name.clone()));
+                }
                 let rty = self.peek_expr_type(receiver)?;
                 match rty {
                     h::Type::Interface(iname) => self
@@ -1735,7 +1747,18 @@ impl<'a> HirCtx<'a> {
                     }
                 }
             }
-            a::ExprKind::Field { .. } => {
+            a::ExprKind::Field { receiver, field } => {
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && self.enum_names.contains(&segments[0].name)
+                {
+                    return h::Expr::EnumConstruct {
+                        enum_name: segments[0].name.clone(),
+                        variant: field.name.clone(),
+                        payload: Vec::new(),
+                        span,
+                    };
+                }
                 if let Some(p) = lower_place(self.source, expr) {
                     h::Expr::Place(p)
                 } else {
@@ -1879,6 +1902,32 @@ impl<'a> HirCtx<'a> {
                 args,
                 ..
             } => {
+                if let a::ExprKind::Path { segments, .. } = &receiver.kind
+                    && segments.len() == 1
+                    && self.enum_names.contains(&segments[0].name)
+                {
+                    let enum_name = segments[0].name.clone();
+                    let variant = method.name.clone();
+                    let payload_hints = self
+                        .enum_variants
+                        .get(&enum_name)
+                        .and_then(|vm| vm.get(&variant))
+                        .cloned();
+                    let payload = args
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, arg)| {
+                            let phint = payload_hints.as_ref().and_then(|ps| ps.get(idx));
+                            self.lower_expr(&arg.expr, phint)
+                        })
+                        .collect();
+                    return h::Expr::EnumConstruct {
+                        enum_name,
+                        variant,
+                        payload,
+                        span,
+                    };
+                }
                 let recv_ty = self.peek_expr_type(receiver);
                 let stub_callee = match &recv_ty {
                     Some(h::Type::Interface(iname)) => {
@@ -1956,7 +2005,7 @@ impl<'a> HirCtx<'a> {
                     span,
                 }
             }
-            a::ExprKind::Block(blk) | a::ExprKind::Unsafe { body: blk, .. } => {
+            a::ExprKind::Block(blk) | a::ExprKind::Raw { body: blk, .. } => {
                 if let Some(tail) = &blk.tail {
                     self.lower_expr(tail, hint)
                 } else {

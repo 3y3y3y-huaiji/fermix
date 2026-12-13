@@ -485,7 +485,7 @@ impl<'a> Checker<'a> {
                             DiagnosticCode::E1001StructBareRef,
                             variant.span.clone(),
                             format!(
-                                "enum `{}::{}` payload cannot store bare reference type `{payload_ty}`",
+                                "enum `{}.{}` payload cannot store bare reference type `{payload_ty}`",
                                 e.name, variant.name
                             ),
                             "Fermix enforces mutable value semantics; enum payloads must own their data and cannot store bare references.",
@@ -2002,17 +2002,17 @@ impl<'a> Checker<'a> {
                 }
             }
 
-            Stmt::UnsafeBlock { caps, body, span } => {
+            Stmt::RawBlock { caps, body, span } => {
                 if caps.is_empty() {
                     self.diagnostics.push(
                         Diagnostic::error(
-                            DiagnosticCode::E2006UnscopedUnsafe,
+                            DiagnosticCode::E2006UnscopedRaw,
                             span.clone(),
-                            "unscoped `unsafe { ... }` block is forbidden",
-                            "Fermix forbids monolithic `unsafe` blocks; declare fine-grained raw capabilities such as `unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`.",
+                            "unscoped `raw { ... }` block is forbidden",
+                            "Fermix forbids monolithic `raw` blocks; declare fine-grained raw capabilities such as `raw(Mem)`, `raw(Asm)`, or `raw(FFI)`.",
                         )
                         .with_suggestion(
-                            "specify explicit raw capabilities, e.g. `unsafe(RawMem) { ... }`",
+                            "specify explicit raw capabilities, e.g. `raw(Mem) { ... }`",
                         ),
                     );
                 } else {
@@ -2022,7 +2022,7 @@ impl<'a> Checker<'a> {
                                 Capability::Ffi => {
                                     ctx.func.name == "main" || has_ffi_capability(&ctx.func.using)
                                 }
-                                Capability::RawMem => has_raw_mem_capability(&ctx.func.using),
+                                Capability::Mem => has_mem_capability(&ctx.func.using),
                                 Capability::Asm => has_asm_capability(&ctx.func.using),
                                 _ => false,
                             };
@@ -2033,15 +2033,15 @@ impl<'a> Checker<'a> {
                                         DiagnosticCode::E2007MissingRawCapability,
                                         span.clone(),
                                         format!(
-                                            "`unsafe({cap_name})` requires explicit `using ({cap_name})` capability in `{}`",
+                                            "`raw({cap_name})` requires explicit `using({cap_name})` capability in `{}`",
                                             ctx.func.name
                                         ),
                                         format!(
-                                            "Raw capability `{cap_name}` is never granted implicitly; the enclosing function must declare `using ({cap_name})`."
+                                            "Raw capability `{cap_name}` is never granted implicitly; the enclosing function must declare `using({cap_name})`."
                                         ),
                                     )
                                     .with_suggestion(format!(
-                                        "add `using ({cap_name})` to the signature of `{}`",
+                                        "add `using({cap_name})` to the signature of `{}`",
                                         ctx.func.name
                                     )),
                                 );
@@ -2049,15 +2049,15 @@ impl<'a> Checker<'a> {
                         } else {
                             self.diagnostics.push(
                                 Diagnostic::error(
-                                    DiagnosticCode::E2006UnscopedUnsafe,
+                                    DiagnosticCode::E2006UnscopedRaw,
                                     span.clone(),
                                     format!(
-                                        "unknown raw capability `{raw_cap}` in `unsafe(...)`"
+                                        "unknown raw capability `{raw_cap}` in `raw(...)`"
                                     ),
-                                    "Supported fine-grained raw capabilities are `RawMem`, `Asm`, and `FFI`.",
+                                    "Supported fine-grained raw capabilities are `Mem`, `Asm`, and `FFI`.",
                                 )
                                 .with_suggestion(
-                                    "replace with a supported raw capability: `RawMem`, `Asm`, or `FFI`",
+                                    "replace with a supported raw capability: `Mem`, `Asm`, or `FFI`",
                                 ),
                             );
                         }
@@ -3058,18 +3058,16 @@ impl<'a> Checker<'a> {
                 };
 
                 if payload.len() != vdef.payload.len() {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            DiagnosticCode::E1007CallSignatureMismatch,
-                            span.clone(),
-                            format!(
-                                "variant `{enum_name}::{variant}` expects {} payload value(s), found {}",
-                                vdef.payload.len(),
-                                payload.len()
-                            ),
-                            "Enum variant construction arity must match the variant declaration.",
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1007CallSignatureMismatch,
+                        span.clone(),
+                        format!(
+                            "variant `{enum_name}.{variant}` expects {} payload value(s), found {}",
+                            vdef.payload.len(),
+                            payload.len()
                         ),
-                    );
+                        "Enum variant construction arity must match the variant declaration.",
+                    ));
                 }
 
                 for (idx, pexpr) in payload.iter().enumerate() {
@@ -3082,7 +3080,7 @@ impl<'a> Checker<'a> {
                                 DiagnosticCode::E1006TypeMismatch,
                                 pexpr.span().clone(),
                                 format!(
-                                    "payload #{idx} of `{enum_name}::{variant}` expected `{expected_ty}`, found `{}`",
+                                    "payload #{idx} of `{enum_name}.{variant}` expected `{expected_ty}`, found `{}`",
                                     pres.ty
                                 ),
                                 "Enum variant payload type must match the variant declaration.",
@@ -3137,7 +3135,7 @@ impl<'a> Checker<'a> {
                                         DiagnosticCode::E1006TypeMismatch,
                                         arm.span.clone(),
                                         format!(
-                                            "match arm pattern `{en}::{variant}` does not match scrutinee enum `{}`",
+                                            "match arm pattern `{en}.{variant}` does not match scrutinee enum `{}`",
                                             edef.name
                                         ),
                                         "Match arm enum qualifier must match the scrutinee type.",
@@ -3152,7 +3150,7 @@ impl<'a> Checker<'a> {
                                             DiagnosticCode::E1007CallSignatureMismatch,
                                             arm.span.clone(),
                                             format!(
-                                                "pattern `{}::{variant}` binds {} field(s), but variant has {} payload field(s)",
+                                                "pattern `{}.{variant}` binds {} field(s), but variant has {} payload field(s)",
                                                 edef.name,
                                                 bindings.len(),
                                                 vdef.payload.len()
@@ -3255,7 +3253,7 @@ impl<'a> Checker<'a> {
                                     "add match arm(s) for {} or add a `_ => ...` wildcard arm",
                                     missing
                                         .iter()
-                                        .map(|m| format!("{}::{m}", edef.name))
+                                        .map(|m| format!("{}.{m}", edef.name))
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 )),
@@ -4039,7 +4037,7 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
             Stmt::Yield { value, .. } => {
                 collect_mutated_vars_expr(value, out);
             }
-            Stmt::UnsafeBlock { body, .. } => {
+            Stmt::RawBlock { body, .. } => {
                 collect_mutated_vars(body, out);
             }
             Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::WhereCheck { .. } => {}
@@ -4050,7 +4048,7 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
 fn stmts_contain_break(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Break { .. } => true,
-        Stmt::UnsafeBlock { body, .. } => stmts_contain_break(body),
+        Stmt::RawBlock { body, .. } => stmts_contain_break(body),
         Stmt::If {
             then_branch,
             else_branch,
@@ -4187,13 +4185,13 @@ fn has_ffi_capability(using: &[Capability]) -> bool {
     using.iter().any(is_ffi_capability)
 }
 
-fn is_raw_mem_capability(cap: &Capability) -> bool {
-    matches!(cap, Capability::RawMem)
-        || matches!(cap, Capability::Custom(name) if name.eq_ignore_ascii_case("rawmem") || name.eq_ignore_ascii_case("raw_mem"))
+fn is_mem_capability(cap: &Capability) -> bool {
+    matches!(cap, Capability::Mem)
+        || matches!(cap, Capability::Custom(name) if name.eq_ignore_ascii_case("mem"))
 }
 
-fn has_raw_mem_capability(using: &[Capability]) -> bool {
-    using.iter().any(is_raw_mem_capability)
+fn has_mem_capability(using: &[Capability]) -> bool {
+    using.iter().any(is_mem_capability)
 }
 
 fn is_asm_capability(cap: &Capability) -> bool {
@@ -4206,8 +4204,8 @@ fn has_asm_capability(using: &[Capability]) -> bool {
 }
 
 fn parse_raw_capability_name(raw: &str) -> Option<Capability> {
-    if raw.eq_ignore_ascii_case("rawmem") || raw.eq_ignore_ascii_case("raw_mem") {
-        Some(Capability::RawMem)
+    if raw.eq_ignore_ascii_case("mem") {
+        Some(Capability::Mem)
     } else if raw.eq_ignore_ascii_case("asm") {
         Some(Capability::Asm)
     } else if raw.eq_ignore_ascii_case("ffi") {

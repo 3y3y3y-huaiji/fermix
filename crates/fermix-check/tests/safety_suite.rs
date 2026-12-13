@@ -4192,7 +4192,7 @@ fn v02_definition_site_generic_bounds_checked_before_monomorphization() {
 
 #[test]
 fn stage1_break_continue_loop_depth_and_str_ffi() {
-    // Valid: break/continue inside while and for, plus str passed to extern "C" fn(str) & (*const u8)
+    // Valid: break/continue inside while and for, plus str passed to extern "C" fn(str) & (*u8)
     let ok_module = Module {
         name: "stage1_ok".into(),
         structs: vec![],
@@ -4354,7 +4354,7 @@ fn stage1_break_continue_loop_depth_and_str_ffi() {
 
 #[test]
 fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
-    // Valid: unsafe(RawMem) inside a function declaring `using (RawMem)`.
+    // Valid: raw(Mem) inside a function declaring `using(Mem)`.
     let ok_mod = Module {
         name: "adr09_ok".into(),
         structs: vec![],
@@ -4362,11 +4362,11 @@ fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
             name: "kernel".into(),
             params: vec![],
             ret_ty: Type::Unit,
-            using: vec![Capability::RawMem],
+            using: vec![Capability::Mem],
             where_clauses: vec![],
             abi: FnAbi::Fermix,
-            body: Some(vec![Stmt::UnsafeBlock {
-                caps: vec!["RawMem".into()],
+            body: Some(vec![Stmt::RawBlock {
+                caps: vec!["Mem".into()],
                 body: vec![],
                 span: sp(2, 5),
             }]),
@@ -4376,11 +4376,11 @@ fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
     let ok_report = check_module(&ok_mod);
     assert!(
         ok_report.is_ok(),
-        "expected valid unsafe(RawMem) with using(RawMem) to pass, got: {:?}",
+        "expected valid raw(Mem) with using(Mem) to pass, got: {:?}",
         ok_report.diagnostics
     );
 
-    // Invalid 1: bare unscoped `unsafe { ... }` must fail with E2006.
+    // Invalid 1: bare unscoped `raw { ... }` must fail with E2006.
     let unscoped_mod = Module {
         name: "adr09_unscoped".into(),
         structs: vec![],
@@ -4388,10 +4388,10 @@ fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
             name: "main".into(),
             params: vec![],
             ret_ty: Type::Unit,
-            using: vec![Capability::RawMem],
+            using: vec![Capability::Mem],
             where_clauses: vec![],
             abi: FnAbi::Fermix,
-            body: Some(vec![Stmt::UnsafeBlock {
+            body: Some(vec![Stmt::RawBlock {
                 caps: vec![],
                 body: vec![],
                 span: sp(2, 5),
@@ -4404,12 +4404,12 @@ fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
         unscoped_report
             .diagnostics
             .iter()
-            .any(|d| d.code == DiagnosticCode::E2006UnscopedUnsafe),
+            .any(|d| d.code == DiagnosticCode::E2006UnscopedRaw),
         "expected E2006UnscopedUnsafe, got: {:?}",
         unscoped_report.diagnostics
     );
 
-    // Invalid 2: `unsafe(RawMem)` in `main` without `using (RawMem)` must fail with E2007.
+    // Invalid 2: `raw(Mem)` in `main` without `using(Mem)` must fail with E2007.
     let missing_cap_mod = Module {
         name: "adr09_missing".into(),
         structs: vec![],
@@ -4420,8 +4420,8 @@ fn adr09_scoped_unsafe_requires_explicit_raw_capability() {
             using: vec![],
             where_clauses: vec![],
             abi: FnAbi::Fermix,
-            body: Some(vec![Stmt::UnsafeBlock {
-                caps: vec!["RawMem".into()],
+            body: Some(vec![Stmt::RawBlock {
+                caps: vec!["Mem".into()],
                 body: vec![],
                 span: sp(2, 5),
             }]),

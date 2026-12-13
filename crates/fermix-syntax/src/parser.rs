@@ -195,7 +195,6 @@ impl Parser {
                     | TokenKind::KwExport
                     | TokenKind::KwExtern
                     | TokenKind::KwComptime
-                    | TokenKind::KwUnsafe
                     | TokenKind::KwImport
                     | TokenKind::At
                     | TokenKind::RBrace
@@ -455,9 +454,9 @@ impl Parser {
                 }
                 ItemKind::Fn(fn_decl)
             }
-            TokenKind::KwFn | TokenKind::KwUnsafe => ItemKind::Fn(self.parse_fn_decl(false)),
+            TokenKind::KwFn => ItemKind::Fn(self.parse_fn_decl(false)),
             TokenKind::KwComptime => match self.peek_kind(1) {
-                Some(TokenKind::KwFn | TokenKind::KwUnsafe) => {
+                Some(TokenKind::KwFn) => {
                     self.advance();
                     ItemKind::Fn(self.parse_fn_decl(true))
                 }
@@ -554,7 +553,6 @@ impl Parser {
 
     fn parse_fn_decl(&mut self, is_comptime: bool) -> FnDecl {
         let start = self.current_span().start;
-        let is_unsafe = self.eat(&TokenKind::KwUnsafe).is_some();
         let _ = self.expect(&TokenKind::KwFn, "E0112");
         let name = self
             .expect_ident("function name")
@@ -594,7 +592,6 @@ impl Parser {
 
         FnDecl {
             is_comptime,
-            is_unsafe,
             name,
             generics,
             params,
@@ -1115,12 +1112,7 @@ impl Parser {
         match self.current_kind() {
             TokenKind::Star => {
                 self.advance();
-                let is_mut = if self.eat(&TokenKind::KwMut).is_some() {
-                    true
-                } else {
-                    let _ = self.expect(&TokenKind::KwConst, "E0140");
-                    false
-                };
+                let is_mut = self.eat(&TokenKind::KwVar).is_some();
                 let target = self.parse_type_expr();
                 let end = target.span.end;
                 TypeExpr::new(
@@ -1231,8 +1223,7 @@ impl Parser {
         let mut segments = Vec::new();
         if let Some(first) = self.expect_ident("type name") {
             segments.push(first);
-            while self.eat(&TokenKind::ColonColon).is_some() || self.eat(&TokenKind::Dot).is_some()
-            {
+            while self.eat(&TokenKind::Dot).is_some() {
                 if let Some(seg) = self.expect_ident("type path segment") {
                     segments.push(seg);
                 } else {
@@ -1534,7 +1525,7 @@ impl Parser {
                         }
                     };
 
-                    let type_args = if self.at(&TokenKind::ColonColon)
+                    let type_args = if self.at(&TokenKind::Dot)
                         && self.peek_kind(1) == Some(&TokenKind::LBracket)
                     {
                         self.advance();
@@ -1589,21 +1580,27 @@ impl Parser {
                 continue;
             }
 
-            // `catch [|err|] expr` (precedence 26)
+            // `catch [err =>] expr` (precedence 26)
             if self.at(&TokenKind::KwCatch) {
                 let l_bp = 26;
                 if l_bp < min_bp {
                     break;
                 }
                 self.advance();
-                let err_binding = if self.eat(&TokenKind::Pipe).is_some() {
+                let err_binding = if matches!(self.current_kind(), TokenKind::Ident(_))
+                    && self.peek_kind(1) == Some(&TokenKind::FatArrow)
+                {
                     let ident = self.expect_ident("error binding name");
-                    let _ = self.expect(&TokenKind::Pipe, "E0162");
+                    let _ = self.expect(&TokenKind::FatArrow, "E0162");
                     ident
                 } else {
                     None
                 };
-                let handler = self.parse_expr_bp(l_bp + 1, allow_struct);
+                let handler = if err_binding.is_some() {
+                    self.parse_expr_bp(0, allow_struct)
+                } else {
+                    self.parse_expr_bp(l_bp + 1, allow_struct)
+                };
                 let span = lhs.span.merge(handler.span);
                 lhs = Expr::new(
                     ExprKind::Catch {
@@ -1803,7 +1800,7 @@ impl Parser {
                     }
                 }
             }
-            TokenKind::KwUnsafe => {
+            TokenKind::KwRaw => {
                 self.advance();
                 let mut caps = Vec::new();
                 if self.eat(&TokenKind::LParen).is_some() {
@@ -1821,7 +1818,7 @@ impl Parser {
                 }
                 let body = self.parse_block();
                 let span = Span::new(start, body.span.end);
-                Expr::new(ExprKind::Unsafe { caps, body }, span)
+                Expr::new(ExprKind::Raw { caps, body }, span)
             }
             TokenKind::KwReturn => {
                 self.advance();
@@ -1904,7 +1901,7 @@ impl Parser {
             .expect_ident("built-in intrinsic name")
             .unwrap_or_else(|| Ident::new("<error>", self.current_span()));
         let type_args =
-            if self.at(&TokenKind::ColonColon) && self.peek_kind(1) == Some(&TokenKind::LBracket) {
+            if self.at(&TokenKind::Dot) && self.peek_kind(1) == Some(&TokenKind::LBracket) {
                 self.advance();
                 self.parse_type_args()
             } else {
@@ -1932,18 +1929,9 @@ impl Parser {
 
         if let Some(first) = self.expect_ident("identifier") {
             segments.push(first);
-            while self.at(&TokenKind::ColonColon) {
-                if self.peek_kind(1) == Some(&TokenKind::LBracket) {
-                    self.advance();
-                    type_args = self.parse_type_args();
-                    break;
-                }
+            if self.at(&TokenKind::Dot) && self.peek_kind(1) == Some(&TokenKind::LBracket) {
                 self.advance();
-                if let Some(seg) = self.expect_ident("path segment") {
-                    segments.push(seg);
-                } else {
-                    break;
-                }
+                type_args = self.parse_type_args();
             }
         }
 
@@ -2230,7 +2218,7 @@ impl Parser {
             TokenKind::Ident(name) => {
                 let first_span = self.advance().span;
                 let mut path = vec![Ident::new(name, first_span)];
-                while self.eat(&TokenKind::ColonColon).is_some() {
+                while self.eat(&TokenKind::Dot).is_some() {
                     if let Some(seg) = self.expect_ident("pattern path segment") {
                         path.push(seg);
                     } else {
@@ -2429,7 +2417,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
             | TokenKind::KwMatch
             | TokenKind::KwWith
             | TokenKind::KwComptime
-            | TokenKind::KwUnsafe
+            | TokenKind::KwRaw
             | TokenKind::KwReturn
             | TokenKind::KwYield
             | TokenKind::KwFail
@@ -2449,6 +2437,6 @@ fn expr_ends_with_block(expr: &Expr) -> bool {
             | ExprKind::Match { .. }
             | ExprKind::With { .. }
             | ExprKind::Comptime { .. }
-            | ExprKind::Unsafe { .. }
+            | ExprKind::Raw { .. }
     )
 }

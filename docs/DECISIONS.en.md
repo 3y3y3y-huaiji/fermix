@@ -54,14 +54,20 @@
 - **Rationale**: Per-workspace `target/` directories duplicate identical dependency builds across repositories and silently accumulate tens to hundreds of gigabytes of stale artifacts; a bounded global content-addressed cache delivers fast rebuilds without disk bloat.
 - **Forbidden Rollback**: Never emit unbounded per-workspace private build-cache trees or remove automatic LRU size enforcement from the global cache.
 
-## ADR-09: Capability-Scoped Fine-Grained `unsafe(Cap)` Replacing Monolithic `unsafe {}` {#adr-09}
+## ADR-09: Capability-Scoped Fine-Grained `unsafe(Cap)` Replacing Monolithic `unsafe {}` (Surface Syntax Unified to `raw(Mem|Asm|FFI)` in [ADR-11](#adr-11)) {#adr-09}
 
-- **Decision**: Forbid unscoped bare `unsafe { ... }` blocks (`E2006`), requiring every low-level escape hatch to name explicit raw capabilities (`unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`) matched by explicit `using (RawMem)` / `using (Asm)` / `using (FFI)` on the enclosing function (`E2007`); `RawMem` and `Asm` are never granted implicitly, even to `main`.
+- **Decision**: Forbid unscoped bare escape-hatch blocks (`E2006`), requiring every low-level escape hatch to name explicit raw capabilities (originally `unsafe(RawMem)`, `unsafe(Asm)`, or `unsafe(FFI)`, unified in [ADR-11](#adr-11) to `raw(Mem)`, `raw(Asm)`, or `raw(FFI)`) matched by explicit `using(Mem)` / `using(Asm)` / `using(FFI)` on the enclosing function (`E2007`); `Mem` (formerly `RawMem`) and `Asm` are never granted implicitly, even to `main`.
 - **Rationale**: A single monolithic `unsafe` keyword conflates FFI calls, raw memory access, and inline assembly, obscuring privilege boundaries for both human and AI reviewers; binding escape hatches to fine-grained `using(...)` capabilities keeps audit surfaces narrow and visible at function signatures.
-- **Forbidden Rollback**: Never re-enable unscoped `unsafe {}` blocks or grant `RawMem`/`Asm` implicitly to `main`.
+- **Forbidden Rollback**: Never re-enable unscoped `unsafe {}` or `raw {}` blocks or grant `Mem`/`Asm` implicitly to `main`.
 
 ## ADR-10: Post-Bootstrap Architecture — Flat Handle HIR, Auditable C23 Source Seed, and Stage-0 Freeze Criterion {#adr-10}
 
 - **Decision**: Evolve the pure-Fermix Stage-1 compiler onto a single flat integer-handle HIR layer above `fmx_ast_*` (hosting MVS checking, deterministic `Drop` injection, dual-track `where` contracts, and multi-backend emission), ship a deterministically generated plain-text `bootstrap/seed/fermix1.c` source seed for zero-Rust bootstrapping with only a host C23 compiler, and freeze Rust Stage-0 as a read-only reference once Stage-1 passes the full example suite, multi-file `import`, and global cache gates.
 - **Rationale**: Checking opaque binary bootstrap seeds (such as `.wasm` blobs) into Git creates supply-chain audit and distro reproducibility friction, whereas a plain-text C23 seed verifies byte-for-byte fixed-point self-hosting with zero Rust installed; a single flat HIR prevents parser-emitter sprawl while keeping future native backends decoupled.
 - **Forbidden Rollback**: Never commit opaque precompiled binary bootstrap blobs to the repository, and never delete Rust Stage-0 before Stage-1 passes the full example suite and fixed-point CI gates.
+
+## ADR-11: Fermix Surface Syntax & Call Style Unification (`raw(Cap)`, `.` Paths, `catch =>`, `*var T`, Paren-Free Contracts) {#adr-11}
+
+- **Decision**: Unify Fermix's surface syntax and call style across six rules: (1) replace `unsafe(RawMem|Asm|FFI)` / `using(RawMem|Asm|FFI)` with `raw(Mem|Asm|FFI)` / `using(Mem|Asm|FFI)` and retire the `unsafe` keyword and `unsafe fn` while preserving `E2006`/`E2007`; (2) retire `::` in favor of `.` for module paths, enum variants (`Enum.Variant`), and explicit generic calls (`f.[T](x)`); (3) unify error capture syntax to `expr catch e => body` (matching `match` arms instead of `catch |e|`); (4) represent raw pointer types as `*T` and `*var T`, retiring the `mut` keyword; (5) canonicalize `where requires <expr>` and `where static requires <expr>` without outer parentheses; and (6) standardize capability and escape-hatch call style (`using(Cap)`, `raw(Cap)`) to eliminate legacy Rust surface conventions.
+- **Rationale**: Early prototype syntax mixed `::`, `|e|`, `*mut T`, `unsafe(RawMem)`, and parenthesized `requires(...)` across features, fracturing Fermix's cohesive `let`/`var`, `=>`, and `.` mental model for both human and AI authors.
+- **Forbidden Rollback**: Never reintroduce `unsafe`, `mut`, `::` path/generic separators, `catch |e|`, or parenthesized `where requires(...)` as canonical syntax in `SPEC.md`, examples, or the self-hosted frontend.

@@ -180,8 +180,8 @@ enum Color {
 
 fn code(c: Color) -> i32 {
     return match c {
-        Color::Red => 1,
-        Color::Green => 2,
+        Color.Red => 1,
+        Color.Green => 2,
     };
 }
 "#,
@@ -579,10 +579,10 @@ fn scoped_unsafe_example_and_diagnostics_e2e() {
         &bad_file,
         r#"
 fn main() -> i32 {
-    unsafe {
+    raw {
         let a: i64 = 1;
     }
-    unsafe(RawMem) {
+    raw(Mem) {
         let b: i64 = 2;
     }
     return 0;
@@ -1078,5 +1078,72 @@ fn main() -> i32 {
     assert_eq!(
         stdout, "and=8\nor=14\nxor=6\nshl=16\nshr=8\nacc=6\n",
         "unexpected stdout:\n{stdout}"
+    );
+}
+
+#[test]
+fn adr11_syntax_unification_end_to_end_run() {
+    let tmp = std::env::temp_dir().join(format!("fermix_cli_adr11_{}.fmx", std::process::id()));
+    std::fs::write(
+        &tmp,
+        r#"
+enum Shape {
+    Circle(i64),
+    Unit,
+}
+
+fn id[T](x: T) -> T {
+    return x;
+}
+
+fn guarded(x: i64) -> i64 ! i64
+    where requires x >= 0
+{
+    if x == 0 {
+        fail 7;
+    }
+    return x;
+}
+
+fn raw_helper(v: i64) -> i64 using(Mem) {
+    raw(Mem) {
+        return v;
+    }
+}
+
+fn main() -> i32 using(Mem) {
+    let s1: Shape = Shape.Circle(10);
+    let s2: Shape = Shape.Unit;
+    let a: i64 = match s1 {
+        Shape.Circle(r) => r,
+        Shape.Unit => 0,
+    };
+    let b: i64 = match s2 {
+        Shape.Circle(r) => r,
+        Shape.Unit => 5,
+    };
+    let c: i64 = id.[i64](a + b);
+    let d: i64 = guarded(0) catch e => e + 3;
+    let e: i64 = raw_helper(c + d);
+    if e == 25 {
+        return 0;
+    }
+    return 1;
+}
+"#,
+    )
+    .expect("write adr11 e2e file");
+
+    let run = fermix_cmd()
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .expect("run adr11 e2e");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(
+        run.status.success(),
+        "adr11 e2e failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
     );
 }

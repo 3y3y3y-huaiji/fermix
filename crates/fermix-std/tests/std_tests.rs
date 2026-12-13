@@ -95,6 +95,9 @@ fn embedded_assets_and_prelude_cover_all_runtime_symbols() {
         );
     }
     assert!(FERMIX_STD_PRELUDE.contains("using (IO)"));
+    assert!(!FERMIX_STD_PRELUDE.contains("*const "));
+    assert!(!FERMIX_STD_PRELUDE.contains("*mut "));
+    assert!(FERMIX_STD_PRELUDE.contains("*var "));
 }
 
 #[test]

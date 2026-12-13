@@ -114,7 +114,7 @@ pub struct ExtendedModule {
 pub enum MatchPattern {
     /// Catch-all wildcard `_`.
     Wildcard,
-    /// Enum variant pattern `Enum::Variant(b0, b1, ...)` or `Variant(b0, ...)`.
+    /// Enum variant pattern `Enum.Variant(b0, b1, ...)` or `Variant(b0, ...)`.
     Variant {
         enum_name: Option<String>,
         variant: String,
@@ -159,7 +159,7 @@ pub enum Capability {
     Alloc,
     Io,
     Ffi,
-    RawMem,
+    Mem,
     Asm,
     Custom(String),
 }
@@ -170,7 +170,7 @@ impl Capability {
             Capability::Alloc => "alloc",
             Capability::Io => "io",
             Capability::Ffi => "FFI",
-            Capability::RawMem => "RawMem",
+            Capability::Mem => "Mem",
             Capability::Asm => "Asm",
             Capability::Custom(name) => name.as_str(),
         }
@@ -553,8 +553,8 @@ pub enum Stmt {
     Break { span: Span },
     /// Skip to the next iteration of the innermost enclosing loop (`continue`).
     Continue { span: Span },
-    /// Capability-scoped `unsafe(RawMem, ...)` block (ADR-09).
-    UnsafeBlock {
+    /// Capability-scoped `raw(Mem, ...)` block (ADR-09 / ADR-11).
+    RawBlock {
         caps: Vec<String>,
         body: Vec<Stmt>,
         span: Span,
@@ -730,7 +730,7 @@ pub enum Expr {
         target: Box<Expr>,
         span: Span,
     },
-    /// Construct a tagged enum variant `EnumName::Variant(payload...)`.
+    /// Construct a tagged enum variant `EnumName.Variant(payload...)`.
     EnumConstruct {
         enum_name: String,
         variant: String,

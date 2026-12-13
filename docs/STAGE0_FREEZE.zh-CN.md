@@ -93,6 +93,6 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | **扁平整数句柄 HIR** | `fmx_ast_*` / `fmx_str_*` | 基于统一扁平节点池（`tag`、`a`、`b`、`c` 整数槽位），在无需指针图与 `'a` 生命周期标注的前提下解耦词法/语法分析、语义检查、降级与 C23 代码发射。 |
 | **核心驱动与 C23 发射器** | `bootstrap/stage1/fermix1.fmx` | 纯 Fermix 词法分析器与双遍 ISO C23 发射器（声明/前向原型遍 + 函数体定义遍），可自我编译并收敛至逐字节固定点。 |
 | **复合类型与 `inout` 发射模块** | `bootstrap/stage1/types_emit.fmx` | 游标传递式零警告 ISO C23 发射模块，覆盖 `struct`、`enum`、`match` 与独占 `inout` 值投影。 |
-| **语义检查器** | `bootstrap/stage1/checker.fmx` | 纯 Fermix 静态分析器，校验循环控制流（`E1010`）、按能力隔离的 `unsafe(Cap)`（[ADR-09](DECISIONS.md#adr-09)，`E2006`/`E2007`）、`using (FFI)` 传播（`E2004`）、不可变 `let` 保护（`E1008`）以及独占 `inout` 别名冲突（`E1002`）。 |
-| **降级（Lowering）子系统** | `bootstrap/stage1/lowering.fmx` | 负责 `defer` 与确定性 LIFO `Drop` 作用域栈、带能力作用域的 `unsafe(RawMem\|Asm\|FFI)` 代码块、双轨 `where requires` / `static requires` 契约常量折叠与运行时 `fermix_trap` 守卫（`E3004`/`E3007`），以及 `emit_generic_fn_instance` 泛型单态化。 |
+| **语义检查器** | `bootstrap/stage1/checker.fmx` | 纯 Fermix 静态分析器，校验循环控制流（`E1010`）、按能力隔离的 `raw(Cap)`（[ADR-09](DECISIONS.md#adr-09) / [ADR-11](DECISIONS.md#adr-11)，`E2006`/`E2007`）、`using(FFI)` 传播（`E2004`）、不可变 `let` 保护（`E1008`）以及独占 `inout` 别名冲突（`E1002`）。 |
+| **降级（Lowering）子系统** | `bootstrap/stage1/lowering.fmx` | 负责 `defer` 与确定性 LIFO `Drop` 作用域栈、带能力作用域的 `raw(Mem\|Asm\|FFI)` 代码块、双轨 `where requires` / `static requires` 契约常量折叠与运行时 `fermix_trap` 守卫（`E3004`/`E3007`），以及 `emit_generic_fn_instance` 泛型单态化。 |
 | **零 Rust C23 引导种子** | `bootstrap/seed/fermix1.c` | 确定性生成、可读可审计的纯文本 ISO C23 引导种子，仅需标准 C23 编译器即可完成零 Rust 自举验证。 |

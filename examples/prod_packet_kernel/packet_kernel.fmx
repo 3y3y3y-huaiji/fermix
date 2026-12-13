@@ -24,7 +24,7 @@ pub enum PacketStatus {
 }
 
 export "C" fn packet_fnv_checksum(magic: u32, version: u32, payload_len: u32, seed: u32) -> u32
-    where static requires(16777619 > 0)
+    where static requires 16777619 > 0
 {
     var h: u32 = FNV_OFFSET_BASIS + seed;
     var round: u32 = 0;
@@ -49,7 +49,7 @@ export "C" fn packet_fnv_checksum(magic: u32, version: u32, payload_len: u32, se
 }
 
 export "C" fn packet_build_header(version: u32, payload_len: u32, seed: u32) -> PacketHeader
-    where static requires(65536 > 0)
+    where static requires 65536 > 0
 {
     let csum: u32 = packet_fnv_checksum(PACKET_MAGIC, version, payload_len, seed);
     return PacketHeader {
@@ -61,10 +61,10 @@ export "C" fn packet_build_header(version: u32, payload_len: u32, seed: u32) -> 
 }
 
 export "C" fn packet_validate_header(hdr: PacketHeader, seed: u32) -> PacketStatus
-    where static requires(65536 > 0)
+    where static requires 65536 > 0
 {
     if hdr.magic != PACKET_MAGIC {
-        return PacketStatus::BadMagic;
+        return PacketStatus.BadMagic;
     }
 
     var version_ok: bool = false;
@@ -80,34 +80,34 @@ export "C" fn packet_validate_header(hdr: PacketHeader, seed: u32) -> PacketStat
         },
     }
     if !version_ok {
-        return PacketStatus::BadVersion;
+        return PacketStatus.BadVersion;
     }
 
     if hdr.payload_len > MAX_PAYLOAD_LEN {
-        return PacketStatus::PayloadTooLarge;
+        return PacketStatus.PayloadTooLarge;
     }
 
     let expected: u32 = packet_fnv_checksum(hdr.magic, hdr.version, hdr.payload_len, seed);
     if hdr.checksum != expected {
-        return PacketStatus::BadChecksum;
+        return PacketStatus.BadChecksum;
     }
 
-    return PacketStatus::Ok;
+    return PacketStatus.Ok;
 }
 
 export "C" fn packet_bump_len(inout hdr: PacketHeader, delta: u32, seed: u32) -> PacketStatus
-    where static requires(65536 > 0)
+    where static requires 65536 > 0
 {
     let status: PacketStatus = packet_validate_header(hdr, seed);
-    if status != PacketStatus::Ok {
+    if status != PacketStatus.Ok {
         return status;
     }
 
     if delta > MAX_PAYLOAD_LEN || hdr.payload_len > MAX_PAYLOAD_LEN - delta {
-        return PacketStatus::PayloadTooLarge;
+        return PacketStatus.PayloadTooLarge;
     }
 
     hdr.payload_len = hdr.payload_len + delta;
     hdr.checksum = packet_fnv_checksum(hdr.magic, hdr.version, hdr.payload_len, seed);
-    return PacketStatus::Ok;
+    return PacketStatus.Ok;
 }

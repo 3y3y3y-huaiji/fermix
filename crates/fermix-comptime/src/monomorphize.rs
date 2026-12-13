@@ -918,7 +918,7 @@ impl Monomorphizer {
             ExprKind::Comptime { body } => ExprKind::Comptime {
                 body: self.rewrite_block(body)?,
             },
-            ExprKind::Unsafe { caps, body } => ExprKind::Unsafe {
+            ExprKind::Raw { caps, body } => ExprKind::Raw {
                 caps,
                 body: self.rewrite_block(body)?,
             },
@@ -1430,7 +1430,7 @@ fn substitute_expr(mut expr: Expr, subst: &HashMap<String, TypeArg>) -> Expr {
         ExprKind::Comptime { body } => ExprKind::Comptime {
             body: substitute_block(body, subst),
         },
-        ExprKind::Unsafe { caps, body } => ExprKind::Unsafe {
+        ExprKind::Raw { caps, body } => ExprKind::Raw {
             caps,
             body: substitute_block(body, subst),
         },

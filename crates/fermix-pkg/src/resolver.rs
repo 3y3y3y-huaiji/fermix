@@ -1,7 +1,7 @@
 //! Multi-file module resolver for Fermix projects.
 //!
-//! Resolves `import foo;`, `import foo.bar;` / `import foo::bar;`, and
-//! `import foo.{a, b};` / `import foo::{a, b};` across a project directory,
+//! Resolves `import foo;`, `import foo.bar;`, and
+//! `import foo.{a, b};` across a project directory,
 //! performs cycle detection, topologically sorts modules in dependency order,
 //! and merges non-conflicting items into a unified [`ResolvedProgram`].
 
@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fermix_syntax::ast::{ImportDecl, Item, ItemKind, ModuleFile};
-use fermix_syntax::{Diagnostic, TokenKind, lex, parse_named};
+use fermix_syntax::{Diagnostic, parse_named};
 
 /// A single parsed and resolved `.fmx` module in dependency order.
 #[derive(Debug, Clone)]
@@ -371,8 +371,7 @@ impl Resolver {
             message: err.to_string(),
         })?;
 
-        let normalized = normalize_colon_imports(&raw_source);
-        let parsed = parse_named(file_path.display().to_string(), &normalized);
+        let parsed = parse_named(file_path.display().to_string(), &raw_source);
         if parsed.has_errors() {
             return Err(ResolveError::Parse {
                 path: file_path.to_path_buf(),
@@ -488,38 +487,6 @@ fn canonicalize_or_normalize(path: &Path) -> Result<PathBuf, ResolveError> {
         path: path.to_path_buf(),
         message: err.to_string(),
     })
-}
-
-/// Normalizes `::` separators inside `import ...;` statements to `.` so both
-/// `import foo::bar;` / `import foo::{a, b};` and native `import foo.bar;` /
-/// `import foo.{a, b};` parse cleanly with `fermix_syntax::parse_named`.
-fn normalize_colon_imports(source: &str) -> String {
-    let lexed = lex(source);
-    let mut replace_spans = Vec::new();
-    let mut in_import = false;
-
-    for tok in &lexed.tokens {
-        match tok.kind {
-            TokenKind::KwImport => in_import = true,
-            TokenKind::Semi => in_import = false,
-            TokenKind::ColonColon if in_import => replace_spans.push(tok.span),
-            _ => {}
-        }
-    }
-
-    if replace_spans.is_empty() {
-        return source.to_owned();
-    }
-
-    let mut out = String::with_capacity(source.len());
-    let mut last = 0usize;
-    for span in replace_spans {
-        out.push_str(&source[last..span.start]);
-        out.push('.');
-        last = span.end;
-    }
-    out.push_str(&source[last..]);
-    out
 }
 
 fn item_symbol_name(item: &Item) -> Option<&str> {

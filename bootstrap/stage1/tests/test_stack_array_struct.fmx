@@ -1,0 +1,160 @@
+module test_stack_array_struct;
+
+// E2E test for Stage-1 struct fixed-size array fields `[T; N]` and `@zeroed()`
+// emission in struct literals and variable initializers.
+// Implements a stack-allocated arena-array Binary Search Tree with zero heap allocation.
+
+frozen struct StackBst {
+    keys: [i64; 64],
+    left: [i64; 64],
+    right: [i64; 64],
+    count: i64,
+    root: i64,
+}
+
+fn bst_new() -> StackBst {
+    return StackBst {
+        keys: @zeroed(),
+        left: @zeroed(),
+        right: @zeroed(),
+        count: 0,
+        root: -1,
+    };
+}
+
+fn bst_insert(inout t: StackBst, key: i64) -> bool where requires t.count >= 0 {
+    if t.count >= 64 {
+        return false;
+    }
+    let idx: i64 = t.count;
+    t.keys[idx] = key;
+    t.left[idx] = -1;
+    t.right[idx] = -1;
+    t.count += 1;
+
+    if t.root == -1 {
+        t.root = idx;
+        return true;
+    }
+
+    var cur: i64 = t.root;
+    while true {
+        if key < t.keys[cur] {
+            if t.left[cur] == -1 {
+                t.left[cur] = idx;
+                return true;
+            }
+            cur = t.left[cur];
+        } else {
+            if t.right[cur] == -1 {
+                t.right[cur] = idx;
+                return true;
+            }
+            cur = t.right[cur];
+        }
+    }
+    return true;
+}
+
+fn bst_contains(t: StackBst, key: i64) -> bool {
+    var cur: i64 = t.root;
+    while cur != -1 {
+        if key == t.keys[cur] {
+            return true;
+        }
+        if key < t.keys[cur] {
+            cur = t.left[cur];
+        } else {
+            cur = t.right[cur];
+        }
+    }
+    return false;
+}
+
+fn bst_min(t: StackBst) -> i64 {
+    if t.root == -1 {
+        return -1;
+    }
+    var cur: i64 = t.root;
+    while t.left[cur] != -1 {
+        cur = t.left[cur];
+    }
+    return t.keys[cur];
+}
+
+fn bst_max(t: StackBst) -> i64 {
+    if t.root == -1 {
+        return -1;
+    }
+    var cur: i64 = t.root;
+    while t.right[cur] != -1 {
+        cur = t.right[cur];
+    }
+    return t.keys[cur];
+}
+
+fn bst_sum_all(t: StackBst) -> i64 {
+    var stack: [i64; 64] = @zeroed();
+    var sp: i64 = 0;
+    var cur: i64 = t.root;
+    var total: i64 = 0;
+    while cur != -1 || sp > 0 {
+        while cur != -1 {
+            stack[sp] = cur;
+            sp += 1;
+            cur = t.left[cur];
+        }
+        sp -= 1;
+        cur = stack[sp];
+        total += t.keys[cur];
+        cur = t.right[cur];
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    // 1. Variable initializer with @zeroed() on a struct containing [T; N] fields
+    var blank: StackBst = @zeroed();
+    if blank.count != 0 || blank.root != 0 || blank.keys[0] != 0 || blank.keys[63] != 0 {
+        return 1;
+    }
+
+    // 2. Struct literal with @zeroed() array fields
+    var tree: StackBst = bst_new();
+    if tree.count != 0 || tree.root != -1 || tree.keys[0] != 0 {
+        return 2;
+    }
+
+    bst_insert(inout tree, 50);
+    bst_insert(inout tree, 30);
+    bst_insert(inout tree, 70);
+    bst_insert(inout tree, 20);
+    bst_insert(inout tree, 40);
+    bst_insert(inout tree, 60);
+    bst_insert(inout tree, 80);
+    bst_insert(inout tree, 35);
+    bst_insert(inout tree, 65);
+
+    if tree.count != 9 {
+        return 3;
+    }
+    if !bst_contains(tree, 35) || !bst_contains(tree, 65) || !bst_contains(tree, 50) {
+        return 4;
+    }
+    if bst_contains(tree, 25) || bst_contains(tree, 99) {
+        return 5;
+    }
+
+    let lo: i64 = bst_min(tree);
+    let hi: i64 = bst_max(tree);
+    let sum: i64 = bst_sum_all(tree);
+    if lo != 20 || hi != 80 || sum != 450 {
+        return 6;
+    }
+
+    @print("stack_bst_count", tree.count);
+    @print("stack_bst_min", lo);
+    @print("stack_bst_max", hi);
+    @print("stack_bst_sum", sum);
+    return 0;
+}

@@ -39,6 +39,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
     "bootstrap/stage1/tests/stage1_e2e_suite.fmx",
+    "bootstrap/stage1/tests/test_stack_array_struct.fmx",
 )
 
 EXPECTED_DIAG_CODES: tuple[str, ...] = (
@@ -223,6 +224,33 @@ def verify_stage1_build(
         raise RuntimeError(f"stage1 build did not produce binary: {out_bin}")
     run_cmd([str(out_bin)], cwd=root, env=env, expect_success=True)
     print("[PASS] stage1 build + run: examples/scoped_unsafe.fmx")
+
+    bst_src = root / "bootstrap" / "stage1" / "tests" / "test_stack_array_struct.fmx"
+    if not bst_src.is_file():
+        raise RuntimeError(f"Missing build target: {bst_src}")
+    bst_bin = work / f"test_stack_array_struct_built{exe_suffix}"
+    run_cmd(
+        [str(stage1), "build", str(bst_src), "-o", str(bst_bin)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    if not bst_bin.is_file():
+        raise RuntimeError(f"stage1 build did not produce binary: {bst_bin}")
+    bst_proc = run_cmd([str(bst_bin)], cwd=root, env=env, expect_success=True)
+    expected_lines = (
+        "stack_bst_count = 9",
+        "stack_bst_min = 20",
+        "stack_bst_max = 80",
+        "stack_bst_sum = 450",
+    )
+    for expected_line in expected_lines:
+        if expected_line not in bst_proc.stdout:
+            raise RuntimeError(
+                f"Unexpected output from test_stack_array_struct: {bst_proc.stdout!r} "
+                f"(missing {expected_line!r})"
+            )
+    print("[PASS] stage1 build + run + output: bootstrap/stage1/tests/test_stack_array_struct.fmx")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
