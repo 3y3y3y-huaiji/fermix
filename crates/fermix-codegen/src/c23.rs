@@ -1572,6 +1572,14 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         }
                         referenced_labels.insert(default_bb.as_str());
                     }
+                    Terminator::SwitchInt {
+                        cases, default_bb, ..
+                    } => {
+                        for (_, target_bb) in cases {
+                            referenced_labels.insert(target_bb.as_str());
+                        }
+                        referenced_labels.insert(default_bb.as_str());
+                    }
                     Terminator::Return(_) | Terminator::Trap(_) => {}
                 }
             }
@@ -2850,6 +2858,29 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                 .unwrap();
                 writeln!(self.out, "    }}").unwrap();
             }
+            Terminator::SwitchInt {
+                scrutinee,
+                cases,
+                default_bb,
+            } => {
+                let scrut_expr = emit_operand(scrutinee, ptr_vars);
+                writeln!(self.out, "    switch ((int64_t)({scrut_expr})) {{").unwrap();
+                for (val, target_bb) in cases {
+                    writeln!(
+                        self.out,
+                        "        case {val}LL: goto bb_{};",
+                        sanitize_c_ident(target_bb)
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    self.out,
+                    "        default: goto bb_{};",
+                    sanitize_c_ident(default_bb)
+                )
+                .unwrap();
+                writeln!(self.out, "    }}").unwrap();
+            }
             Terminator::Trap(msg) => {
                 writeln!(self.out, "    fermix_trap(\"{}\");", escape_c_str(msg)).unwrap();
             }
@@ -3652,7 +3683,7 @@ fn count_local_mentions<'a>(func: &'a MirFunction) -> HashMap<&'a str, usize> {
         match &bb.terminator {
             Terminator::Goto(_) | Terminator::Trap(_) | Terminator::Return(None) => {}
             Terminator::Branch { cond, .. } => count_operand_mentions(cond, &mut counts),
-            Terminator::SwitchTag { scrutinee, .. } => {
+            Terminator::SwitchTag { scrutinee, .. } | Terminator::SwitchInt { scrutinee, .. } => {
                 count_operand_mentions(scrutinee, &mut counts)
             }
             Terminator::Return(Some(op)) => count_operand_mentions(op, &mut counts),

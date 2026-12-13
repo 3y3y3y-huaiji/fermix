@@ -3501,6 +3501,19 @@ impl<'a> Checker<'a> {
                         )
                         .with_suggestion("add the missing boolean arm or a `_ => ...` wildcard arm"),
                     );
+                } else if scrut_res.ty.is_int() && !has_wildcard {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E3005NonExhaustiveMatch,
+                            span.clone(),
+                            format!(
+                                "non-exhaustive `match` on integer type `{}`: missing wildcard `_` arm",
+                                scrut_res.ty
+                            ),
+                            "Matching on an integer type must include a wildcard `_` arm.",
+                        )
+                        .with_suggestion("add a `_ => ...` wildcard arm"),
+                    );
                 }
 
                 let res_ty = unified_ty.unwrap_or(if arms.is_empty() {

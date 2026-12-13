@@ -56,6 +56,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx",
     "bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx",
     "bootstrap/stage1/tests/test_narrow_int_layout.fmx",
+    "bootstrap/stage1/tests/test_unit_enum_match.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -93,6 +94,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_narrow_int_layout.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_unit_enum_match.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -872,6 +874,231 @@ fn ok(w: i64, u: u32, s: i32) -> i8 {
     print(f"[PASS] stage1 narrow-int E1006 checks ({len(neg_cases)} negative cases + explicit `as` positive verified)")
 
 
+def verify_unit_enum_and_e3005(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify lightweight C23 unit enum/switch layout and E3005 exhaustive match parity."""
+    src = root / "bootstrap/stage1/tests/test_unit_enum_match.fmx"
+    lib_prefix = work / "unit_enum_lib"
+    run_cmd([str(stage1), "emit", "--lib", str(src), str(lib_prefix)], cwd=root, env=env)
+    hdr_path = work / "unit_enum_lib.h"
+    c_path = work / "unit_enum_lib.c"
+    hdr = hdr_path.read_text(encoding="utf-8")
+    c_src = c_path.read_text(encoding="utf-8")
+
+    for tok in (
+        "typedef enum MotorState {",
+        "MotorState_Idle = 0,",
+        "MotorState_Fault = 3",
+        "MotorState state;",
+        "int64_t motor_state_code(MotorState s);",
+        "int64_t controller_power(MotorController ctrl);",
+        "int64_t bool_to_weight(bool flag);",
+        "int64_t classify_u8(uint8_t cmd);",
+        "int64_t classify_i64(int64_t code);",
+    ):
+        if tok not in hdr:
+            raise RuntimeError(f"Expected `{tok}` in Stage-1 unit-enum header, got:\n{hdr}")
+
+    for tok in (
+        "switch (s) {",
+        "switch (ctrl.state) {",
+        "switch ((int)(flag)) {",
+        "switch (cmd) {",
+        "switch (code) {",
+    ):
+        if tok not in c_src:
+            raise RuntimeError(f"Expected `{tok}` in Stage-1 unit-enum C23 output")
+
+    host_c = work / "unit_enum_host.c"
+    host_c.write_text(
+        r"""#include <stdalign.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "unit_enum_lib.h"
+
+_Static_assert(sizeof(MotorState) == 4, "unit enum MotorState must be 4 bytes");
+_Static_assert(alignof(MotorState) == 4, "unit enum MotorState alignment must be 4 bytes");
+_Static_assert(sizeof(MotorController) == 8, "MotorController with unit enum field must be 8 bytes");
+_Static_assert(alignof(MotorController) == 4, "MotorController alignment must be 4 bytes");
+
+int main(void) {
+    if (motor_state_code(MotorState_Idle) != 10) return 1;
+    if (motor_state_code(MotorState_Fault) != 99) return 2;
+    MotorController ctrl = { .state = MotorState_Running, .rpm = 1800u, .flags = 1u };
+    if (controller_power(ctrl) != 1800) return 3;
+    if (bool_to_weight(true) != 7 || bool_to_weight(false) != 3) return 4;
+    if (classify_u8(0u) != 100 || classify_u8(7u) != 999) return 5;
+    if (classify_i64(2) != 20 || classify_i64(-5) != -1) return 6;
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    lib_obj = work / "unit_enum_lib.o"
+    host_bin = work / f"unit_enum_host{exe_suffix}"
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd(
+        [cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Dmain=fermix_test_main", "-I", str(work), *san_flags, "-c", str(c_path), "-o", str(lib_obj)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd(
+        [cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(work), *san_flags, str(host_c), str(lib_obj), "-o", str(host_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(host_bin)], cwd=root, env=env)
+    print("[PASS] stage1 unit-enum C23 layout & switch host (sizeof(MotorState)=4B, sizeof(MotorController)=8B, ASan+UBSan)")
+
+    neg_cases = (
+        (
+            "unit_enum_missing_variant",
+            """module e3005_u;
+enum MotorState { Idle, Armed, Running, Fault }
+fn bad(s: MotorState) -> i64 {
+    var r: i64 = 0;
+    match s {
+        MotorState.Idle => { r = 1; }
+        MotorState.Armed => { r = 2; }
+        MotorState.Running => { r = 3; }
+    }
+    return r;
+}
+""",
+        ),
+        (
+            "payload_enum_missing_variant",
+            """module e3005_p;
+enum Event { Ping, Data(i64), Close(u8) }
+fn bad(e: Event) -> i64 {
+    var r: i64 = 0;
+    match e {
+        Event.Ping => { r = 1; }
+        Event.Data(v) => { r = v; }
+    }
+    return r;
+}
+""",
+        ),
+        (
+            "bool_missing_false",
+            """module e3005_bf;
+fn bad(b: bool) -> i64 {
+    var r: i64 = 0;
+    match b {
+        true => { r = 1; }
+    }
+    return r;
+}
+""",
+        ),
+        (
+            "bool_missing_true",
+            """module e3005_bt;
+fn bad(b: bool) -> i64 {
+    var r: i64 = 0;
+    match b {
+        false => { r = 0; }
+    }
+    return r;
+}
+""",
+        ),
+        (
+            "i64_missing_wildcard",
+            """module e3005_i64;
+fn bad(x: i64) -> i64 {
+    var r: i64 = 0;
+    match x {
+        0 => { r = 10; }
+        1 => { r = 20; }
+    }
+    return r;
+}
+""",
+        ),
+        (
+            "u8_missing_wildcard",
+            """module e3005_u8;
+fn bad(x: u8) -> i64 {
+    var r: i64 = 0;
+    match x {
+        0 => { r = 10; }
+        1 => { r = 20; }
+    }
+    return r;
+}
+""",
+        ),
+    )
+
+    for name, code in neg_cases:
+        fmx_file = work / f"neg_e3005_{name}.fmx"
+        diag_file = work / f"neg_e3005_{name}.diag"
+        fmx_file.write_text(code, encoding="utf-8")
+        proc = run_cmd(
+            [str(stage1), "check", str(fmx_file), str(diag_file)],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        diag_text = diag_file.read_text(encoding="utf-8") if diag_file.is_file() else ""
+        if proc.returncode == 0 or "E3005" not in diag_text:
+            raise RuntimeError(
+                f"Negative E3005 case `{name}` failed: expected non-zero + E3005, "
+                f"got rc={proc.returncode}, diag={diag_text!r}"
+            )
+
+    pos_cases = (
+        (
+            "exhaustive_unit_enum_no_wildcard",
+            """module e3005_pos_u;
+enum MotorState { Idle, Armed, Running, Fault }
+fn ok(s: MotorState) -> i64 {
+    var r: i64 = 0;
+    match s {
+        MotorState.Idle => { r = 1; }
+        MotorState.Armed => { r = 2; }
+        MotorState.Running => { r = 3; }
+        MotorState.Fault => { r = 4; }
+    }
+    return r;
+}
+""",
+        ),
+        (
+            "exhaustive_bool_no_wildcard",
+            """module e3005_pos_b;
+fn ok(b: bool) -> i64 {
+    var r: i64 = 0;
+    match b {
+        true => { r = 1; }
+        false => { r = 0; }
+    }
+    return r;
+}
+""",
+        ),
+    )
+
+    for name, code in pos_cases:
+        fmx_file = work / f"pos_e3005_{name}.fmx"
+        fmx_file.write_text(code, encoding="utf-8")
+        run_cmd([str(stage1), "check", str(fmx_file)], cwd=root, env=env)
+
+    print(
+        f"[PASS] stage1 exhaustive match E3005 parity checks "
+        f"({len(neg_cases)} negative E3005 + {len(pos_cases)} positive exhaustive verified)"
+    )
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -914,6 +1141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_inout_inplace_and_e1008(stage1, cc, root, work, env, exe_suffix)
             verify_safety_p0_g1_g2_g4(stage1, cc, root, work, env, exe_suffix)
             verify_narrow_int_layout_and_e1006(stage1, cc, root, work, env, exe_suffix)
+            verify_unit_enum_and_e3005(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

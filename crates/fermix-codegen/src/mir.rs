@@ -481,6 +481,12 @@ pub enum Terminator {
         cases: Vec<(u32, String)>,
         default_bb: String,
     },
+    /// Multi-way branch on a scalar integer or `bool` scrutinee.
+    SwitchInt {
+        scrutinee: Operand,
+        cases: Vec<(i64, String)>,
+        default_bb: String,
+    },
     Return(Option<Operand>),
     Trap(String),
 }

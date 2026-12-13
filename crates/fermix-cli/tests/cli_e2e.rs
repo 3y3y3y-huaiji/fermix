@@ -3749,3 +3749,247 @@ fn main() -> i32 { return 0; }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage0_exhaustive_match_e3005_parity() {
+    let dir = std::env::temp_dir().join("fermix_stage0_e3005_parity");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let neg_cases: [(&str, &str); 6] = [
+        (
+            "unit_enum_missing_variant",
+            r#"enum MotorState { Idle, Armed, Running, Fault }
+fn bad(s: MotorState) -> i64 {
+    return match s {
+        MotorState.Idle => 1,
+        MotorState.Armed => 2,
+        MotorState.Running => 3,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+        (
+            "payload_enum_missing_variant",
+            r#"enum Event { Ping, Data(i64), Close(u8) }
+fn bad(e: Event) -> i64 {
+    return match e {
+        Event.Ping => 1,
+        Event.Data(v) => v,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+        (
+            "bool_missing_false",
+            r#"fn bad(b: bool) -> i64 {
+    return match b {
+        true => 1,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+        (
+            "bool_missing_true",
+            r#"fn bad(b: bool) -> i64 {
+    return match b {
+        false => 0,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+        (
+            "i64_missing_wildcard",
+            r#"fn bad(x: i64) -> i64 {
+    return match x {
+        0 => 10,
+        1 => 20,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+        (
+            "u8_missing_wildcard",
+            r#"fn bad(x: u8) -> i64 {
+    return match x {
+        0 => 10,
+        1 => 20,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+    ];
+
+    for (name, code) in neg_cases {
+        let f = dir.join(format!("neg_{name}.fmx"));
+        std::fs::write(&f, code).expect("write negative e3005 case");
+        let out = fermix_cmd()
+            .args(["check", f.to_str().unwrap()])
+            .output()
+            .expect("check negative e3005 case");
+        assert!(
+            !out.status.success(),
+            "exhaustive match case `{name}` must fail with E3005"
+        );
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("E3005"),
+            "expected E3005 for `{name}`, got:\n{text}"
+        );
+    }
+
+    let pos_cases: [(&str, &str); 2] = [
+        (
+            "exhaustive_unit_enum_no_wildcard",
+            r#"enum MotorState { Idle, Armed, Running, Fault }
+fn ok(s: MotorState) -> i64 {
+    return match s {
+        MotorState.Idle => 1,
+        MotorState.Armed => 2,
+        MotorState.Running => 3,
+        MotorState.Fault => 4,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+        (
+            "exhaustive_bool_no_wildcard",
+            r#"fn ok(b: bool) -> i64 {
+    return match b {
+        true => 1,
+        false => 0,
+    };
+}
+fn main() -> i32 { return 0; }
+"#,
+        ),
+    ];
+
+    for (name, code) in pos_cases {
+        let f = dir.join(format!("pos_{name}.fmx"));
+        std::fs::write(&f, code).expect("write positive exhaustive case");
+        let out = fermix_cmd()
+            .args(["check", f.to_str().unwrap()])
+            .output()
+            .expect("check positive exhaustive case");
+        assert!(
+            out.status.success(),
+            "exhaustive match case `{name}` must pass:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stage0_unit_enum_bool_int_match_c23_e2e() {
+    let dir = std::env::temp_dir().join("fermix_stage0_enum_bool_int_e2e");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let src = dir.join("unit_enum_match.fmx");
+    std::fs::write(
+        &src,
+        r#"enum MotorState { Idle, Armed, Running, Fault }
+
+fn state_code(s: MotorState) -> i64 {
+    return match s {
+        MotorState.Idle => 10,
+        MotorState.Armed => 20,
+        MotorState.Running => 30,
+        MotorState.Fault => 99,
+    };
+}
+
+fn bool_weight(flag: bool) -> i64 {
+    return match flag {
+        true => 7,
+        false => 3,
+    };
+}
+
+fn classify_u8(cmd: u8) -> i64 {
+    return match cmd {
+        0 => 100,
+        1 => 200,
+        _ => 999,
+    };
+}
+
+fn classify_i64(code: i64) -> i64 {
+    return match code {
+        0 => 0,
+        1 => 10,
+        2 => 20,
+        _ => -1,
+    };
+}
+
+fn main() -> i32 {
+    if state_code(MotorState.Idle) != 10 { return 1; }
+    if state_code(MotorState.Fault) != 99 { return 2; }
+    if bool_weight(true) != 7 { return 3; }
+    if bool_weight(false) != 3 { return 4; }
+    let u0: u8 = 0;
+    let u9: u8 = 9;
+    if classify_u8(u0) != 100 { return 5; }
+    if classify_u8(u9) != 999 { return 6; }
+    if classify_i64(2) != 20 { return 7; }
+    if classify_i64(42) != -1 { return 8; }
+    return 0;
+}
+"#,
+    )
+    .expect("write e2e match test");
+
+    let emit = fermix_cmd()
+        .args(["build", "--emit-c", src.to_str().unwrap()])
+        .output()
+        .expect("emit-c unit enum match");
+    assert!(
+        emit.status.success(),
+        "emit-c failed:\n{}\n{}",
+        String::from_utf8_lossy(&emit.stdout),
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_code = String::from_utf8_lossy(&emit.stdout);
+    assert!(
+        c_code.contains("switch ("),
+        "expected C23 switch in emitted C, got:\n{c_code}"
+    );
+
+    let bin = dir.join("unit_enum_match_bin");
+    let build = fermix_cmd()
+        .args(["build", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .expect("build unit enum match");
+    assert!(
+        build.status.success(),
+        "build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin).output().expect("run unit enum match");
+    assert!(
+        run.status.success(),
+        "binary failed with code {:?}:\n{}\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

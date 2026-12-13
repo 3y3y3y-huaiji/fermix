@@ -754,6 +754,19 @@ impl<'a> EmitCtx<'a> {
                 }
                 writeln!(self.text, "    jmp {}", bb_asm_label(fn_sym, default_bb)).unwrap();
             }
+            Terminator::SwitchInt {
+                scrutinee,
+                cases,
+                default_bb,
+            } => {
+                self.load_operand_into_reg(scrutinee, "rax", slots)?;
+                for (val, target_bb) in cases {
+                    writeln!(self.text, "    mov rcx, {val}").unwrap();
+                    writeln!(self.text, "    cmp rax, rcx").unwrap();
+                    writeln!(self.text, "    je {}", bb_asm_label(fn_sym, target_bb)).unwrap();
+                }
+                writeln!(self.text, "    jmp {}", bb_asm_label(fn_sym, default_bb)).unwrap();
+            }
             Terminator::Return(Some(op)) => {
                 self.load_operand_into_reg(op, "rax", slots)?;
                 writeln!(self.text, "    mov rsp, rbp").unwrap();
