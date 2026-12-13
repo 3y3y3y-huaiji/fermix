@@ -23,7 +23,7 @@
    RUSTFLAGS="-D warnings" cargo test --workspace
    python scripts/verify-governance.py
    ```
-4. 使用英文 Conventional Commits 填写 PR 标题（如 `feat(check): enforce definition-site generic bounds`），按 `.github/PULL_REQUEST_TEMPLATE.md` 在顶部（`## Summary` 之前）展开填写 `<details open><summary>简体中文</summary>` 摘要并如实勾选实跑验证项。
+4. 使用英文 Conventional Commits 填写 PR 标题（如 `feat(check): enforce definition-site generic bounds`），按 `.github/PULL_REQUEST_TEMPLATE.md` 在顶部（`## Summary` 之前）直接使用 `## 简体中文` 章节填写中文摘要（勿套 `<details>`）并如实勾选实跑验证项。
 
 ## 联系方式
 
