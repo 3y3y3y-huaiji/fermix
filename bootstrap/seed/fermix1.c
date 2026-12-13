@@ -69,24 +69,6 @@ static const int64_t TOK_DOT = 37;
 static const int64_t TOK_AT = 38;
 static const int64_t TOK_QUESTION = 39;
 static const int64_t TOK_PIPE = 40;
-static const int64_t CLEANUP_DEFER = 1;
-static const int64_t CLEANUP_INOUT = 2;
-static const int64_t CLEANUP_DROP = 3;
-static const int64_t PROOF_UNKNOWN = 0;
-static const int64_t PROOF_PROVEN = 1;
-static const int64_t PROOF_VIOLATED = 2;
-static const int64_t CTX_PAYLOAD_ENUMS = 0;
-static const int64_t CTX_DROP_TYPES = 1;
-static const int64_t CTX_INTERFACES = 2;
-static const int64_t CTX_GENERIC_FNS = 3;
-static const int64_t CTX_MONO_INSTS = 4;
-static const int64_t CTX_FN_PARAMS = 5;
-static const int64_t CTX_RES_TYPES = 6;
-static const int64_t CTX_STRUCT_DEFS = 7;
-static const int64_t CTX_ENUM_DEFS = 8;
-static const int64_t LINK_STATIC = 0;
-static const int64_t LINK_EXTERN = 1;
-static const int64_t LINK_EXPORT = 2;
 [[maybe_unused]] static bool is_ws(int64_t c);
 [[maybe_unused]] static bool is_digit(int64_t c);
 [[maybe_unused]] static bool is_alpha(int64_t c);
@@ -104,8 +86,22 @@ static const int64_t LINK_EXPORT = 2;
 [[maybe_unused]] static int64_t resolve_import_path(int64_t base_file, int64_t rel_path);
 [[maybe_unused]] static int64_t path_basename(const char * path_str);
 [[maybe_unused]] static bool visited_contains(int64_t visited_buf, int64_t path_h);
+[[maybe_unused]] static int64_t skip_dot_import_tail(int64_t toks, int64_t start_pos);
+[[maybe_unused]] static int64_t build_dot_import_rel(int64_t toks, int64_t file_src, int64_t start_pos);
 [[maybe_unused]] static int64_t load_file_recursive(int64_t path_h, int64_t visited_buf, int64_t out_src);
 [[maybe_unused]] static int64_t load_source_with_imports(const char * in_path);
+static const int64_t CTX_PAYLOAD_ENUMS = 0;
+static const int64_t CTX_DROP_TYPES = 1;
+static const int64_t CTX_INTERFACES = 2;
+static const int64_t CTX_GENERIC_FNS = 3;
+static const int64_t CTX_MONO_INSTS = 4;
+static const int64_t CTX_FN_PARAMS = 5;
+static const int64_t CTX_RES_TYPES = 6;
+static const int64_t CTX_STRUCT_DEFS = 7;
+static const int64_t CTX_ENUM_DEFS = 8;
+static const int64_t LINK_STATIC = 0;
+static const int64_t LINK_EXTERN = 1;
+static const int64_t LINK_EXPORT = 2;
 [[maybe_unused]] static int64_t skip_balanced(int64_t toks, int64_t pos, int64_t open_tok, int64_t close_tok);
 [[maybe_unused]] static int64_t skip_fn_ret(int64_t toks, int64_t src, int64_t pos);
 [[maybe_unused]] static int64_t skip_using_clause(int64_t toks, int64_t src, int64_t pos);
@@ -149,6 +145,12 @@ static const int64_t LINK_EXPORT = 2;
 [[maybe_unused]] static int64_t emit_and_ctx(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top);
 [[maybe_unused]] static int64_t emit_expr_ctx(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top);
 [[maybe_unused]] static int64_t emit_expr(int64_t toks, int64_t src, int64_t out, int64_t pos);
+static const int64_t CLEANUP_DEFER = 1;
+static const int64_t CLEANUP_INOUT = 2;
+static const int64_t CLEANUP_DROP = 3;
+static const int64_t PROOF_UNKNOWN = 0;
+static const int64_t PROOF_PROVEN = 1;
+static const int64_t PROOF_VIOLATED = 2;
 [[maybe_unused]] static int64_t cleanup_entry_scope(int64_t cleanups, int64_t entry_id);
 [[maybe_unused]] static int64_t cleanup_push_defer(int64_t cleanups, int64_t top, int64_t scope_depth, int64_t defer_pos);
 [[maybe_unused]] static int64_t cleanup_push_drop(int64_t cleanups, int64_t top, int64_t scope_depth, int64_t name_pos, int64_t type_pos);
@@ -621,6 +623,41 @@ static const int64_t LINK_EXPORT = 2;
     return false;
 }
 
+[[maybe_unused]] static int64_t skip_dot_import_tail(int64_t toks, int64_t start_pos) {
+    int64_t q = start_pos + 1;
+    while (tok_kind(toks, q) == TOK_DOT && tok_kind(toks, q + 1) == TOK_IDENT) {
+        q += 2;
+    }
+    if (tok_kind(toks, q) == TOK_DOT && tok_kind(toks, q + 1) == TOK_LBRACE) {
+        q += 2;
+        int64_t depth = 1;
+        while (tok_kind(toks, q) != TOK_EOF && depth > 0) {
+            int64_t tk = tok_kind(toks, q);
+            if (tk == TOK_LBRACE) {
+                depth += 1;
+            } else if (tk == TOK_RBRACE) {
+                depth -= 1;
+            }
+            q += 1;
+        }
+    }
+    return q;
+}
+
+[[maybe_unused]] static int64_t build_dot_import_rel(int64_t toks, int64_t file_src, int64_t start_pos) {
+    int64_t rel_h = fmx_str_new();
+    int64_t q = start_pos;
+    emit_tok_text(toks, file_src, rel_h, q);
+    q += 1;
+    while (tok_kind(toks, q) == TOK_DOT && tok_kind(toks, q + 1) == TOK_IDENT) {
+        fmx_str_push_byte(rel_h, 47);
+        emit_tok_text(toks, file_src, rel_h, q + 1);
+        q += 2;
+    }
+    fmx_str_push_cstr(rel_h, ".fmx");
+    return rel_h;
+}
+
 [[maybe_unused]] static int64_t load_file_recursive(int64_t path_h, int64_t visited_buf, int64_t out_src) {
     int64_t norm = normalize_path(path_h);
     if (visited_contains(visited_buf, norm)) {
@@ -637,10 +674,35 @@ static const int64_t LINK_EXPORT = 2;
     int64_t toks = fmx_ast_new();
     lex_source(file_src, toks);
     int64_t p = 0;
-    bool has_imports = false;
+    int64_t brace_depth = 0;
+    bool has_strip = false;
     while (tok_kind(toks, p) != TOK_EOF) {
-        if (tok_is_kw(toks, file_src, p, "import") && tok_kind(toks, p + 1) == TOK_STR) {
-            has_imports = true;
+        int64_t tk = tok_kind(toks, p);
+        if (tk == TOK_LBRACE) {
+            brace_depth += 1;
+            p += 1;
+            continue;
+        }
+        if (tk == TOK_RBRACE) {
+            if (brace_depth > 0) {
+                brace_depth -= 1;
+            }
+            p += 1;
+            continue;
+        }
+        if (brace_depth == 0 && tok_is_kw(toks, file_src, p, "module") && tok_kind(toks, p + 1) == TOK_IDENT) {
+            has_strip = true;
+            p += 1;
+            while (tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF) {
+                p += 1;
+            }
+            if (tok_kind(toks, p) == TOK_SEMI) {
+                p += 1;
+            }
+            continue;
+        }
+        if (brace_depth == 0 && tok_is_kw(toks, file_src, p, "import") && tok_kind(toks, p + 1) == TOK_STR) {
+            has_strip = true;
             int64_t raw_a = fmx_ast_a(toks, p + 1) + 1;
             int64_t raw_b = fmx_ast_b(toks, p + 1) - 1;
             if (raw_b >= raw_a) {
@@ -662,17 +724,69 @@ static const int64_t LINK_EXPORT = 2;
             }
             continue;
         }
+        if (brace_depth == 0 && tok_is_kw(toks, file_src, p, "import") && tok_kind(toks, p + 1) == TOK_IDENT) {
+            has_strip = true;
+            int64_t rel_h = build_dot_import_rel(toks, file_src, p + 1);
+            int64_t dep_path = resolve_import_path(norm, rel_h);
+            fmx_str_free(rel_h);
+            int64_t rc = load_file_recursive(dep_path, visited_buf, out_src);
+            fmx_str_free(dep_path);
+            if (rc < 0) {
+                fmx_ast_free(toks);
+                fmx_str_free(file_src);
+                fmx_str_free(norm);
+                return (-1);
+            }
+            p = skip_dot_import_tail(toks, p + 1);
+            if (tok_kind(toks, p) == TOK_SEMI) {
+                p += 1;
+            }
+            continue;
+        }
         p += 1;
     }
-    if ((!has_imports)) {
+    if ((!has_strip)) {
         fmx_str_push_handle(out_src, file_src);
         fmx_str_push_byte(out_src, 10);
     } else {
         int64_t flen = fmx_str_len(file_src);
         int64_t copy_pos = 0;
         p = 0;
+        brace_depth = 0;
         while (tok_kind(toks, p) != TOK_EOF) {
-            if (tok_is_kw(toks, file_src, p, "import") && tok_kind(toks, p + 1) == TOK_STR) {
+            int64_t tk = tok_kind(toks, p);
+            if (tk == TOK_LBRACE) {
+                brace_depth += 1;
+                p += 1;
+                continue;
+            }
+            if (tk == TOK_RBRACE) {
+                if (brace_depth > 0) {
+                    brace_depth -= 1;
+                }
+                p += 1;
+                continue;
+            }
+            if (brace_depth == 0 && tok_is_kw(toks, file_src, p, "module") && tok_kind(toks, p + 1) == TOK_IDENT) {
+                int64_t mod_start = fmx_ast_a(toks, p);
+                if (mod_start > copy_pos) {
+                    int64_t chunk = fmx_str_slice(file_src, copy_pos, mod_start);
+                    fmx_str_push_handle(out_src, chunk);
+                    fmx_str_free(chunk);
+                }
+                p += 1;
+                while (tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF) {
+                    p += 1;
+                }
+                int64_t mod_end = fmx_ast_b(toks, p - 1);
+                if (tok_kind(toks, p) == TOK_SEMI) {
+                    mod_end = fmx_ast_b(toks, p);
+                    p += 1;
+                }
+                copy_pos = mod_end;
+                continue;
+            }
+            if (brace_depth == 0 && tok_is_kw(toks, file_src, p, "import") && tok_kind(toks, p + 1) == TOK_STR) {
                 int64_t imp_start = fmx_ast_a(toks, p);
                 if (imp_start > copy_pos) {
                     int64_t chunk = fmx_str_slice(file_src, copy_pos, imp_start);
@@ -680,6 +794,22 @@ static const int64_t LINK_EXPORT = 2;
                     fmx_str_free(chunk);
                 }
                 p += 2;
+                int64_t imp_end = fmx_ast_b(toks, p - 1);
+                if (tok_kind(toks, p) == TOK_SEMI) {
+                    imp_end = fmx_ast_b(toks, p);
+                    p += 1;
+                }
+                copy_pos = imp_end;
+                continue;
+            }
+            if (brace_depth == 0 && tok_is_kw(toks, file_src, p, "import") && tok_kind(toks, p + 1) == TOK_IDENT) {
+                int64_t imp_start = fmx_ast_a(toks, p);
+                if (imp_start > copy_pos) {
+                    int64_t chunk = fmx_str_slice(file_src, copy_pos, imp_start);
+                    fmx_str_push_handle(out_src, chunk);
+                    fmx_str_free(chunk);
+                }
+                p = skip_dot_import_tail(toks, p + 1);
                 int64_t imp_end = fmx_ast_b(toks, p - 1);
                 if (tok_kind(toks, p) == TOK_SEMI) {
                     imp_end = fmx_ast_b(toks, p);

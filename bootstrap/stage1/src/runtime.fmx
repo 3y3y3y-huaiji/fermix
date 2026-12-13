@@ -1,0 +1,32 @@
+module runtime;
+
+// Stage-1 C runtime FFI declarations (`fermix_std`).
+
+extern "C" fn fermix_os_argc() -> i64;
+extern "C" fn fermix_os_argv(idx: i64) -> str;
+extern "C" fn fermix_os_exec(cmd: str) -> i32;
+extern "C" fn fermix_os_getenv(name: str) -> str;
+
+extern "C" fn fmx_str_new() -> i64;
+extern "C" fn fmx_str_from_cstr(s: str) -> i64;
+extern "C" fn fmx_str_len(h: i64) -> i64;
+extern "C" fn fmx_str_byte_at(h: i64, idx: i64) -> i64;
+extern "C" fn fmx_str_push_byte(h: i64, byte_val: i64);
+extern "C" fn fmx_str_push_cstr(h: i64, s: str);
+extern "C" fn fmx_str_push_i64(h: i64, val: i64);
+extern "C" fn fmx_str_push_handle(dst_h: i64, src_h: i64);
+extern "C" fn fmx_str_eq_cstr(h: i64, s: str) -> i64;
+extern "C" fn fmx_str_slice(h: i64, start: i64, end: i64) -> i64;
+extern "C" fn fmx_str_as_cstr(h: i64) -> str;
+extern "C" fn fmx_str_free(h: i64);
+
+extern "C" fn fmx_file_read(path: str) -> i64;
+extern "C" fn fmx_file_write(path: str, str_h: i64) -> i64;
+
+extern "C" fn fmx_ast_new() -> i64;
+extern "C" fn fmx_ast_push(arena_h: i64, tag: i64, a: i64, b: i64, c: i64) -> i64;
+extern "C" fn fmx_ast_tag(arena_h: i64, node_id: i64) -> i64;
+extern "C" fn fmx_ast_a(arena_h: i64, node_id: i64) -> i64;
+extern "C" fn fmx_ast_b(arena_h: i64, node_id: i64) -> i64;
+extern "C" fn fmx_ast_c(arena_h: i64, node_id: i64) -> i64;
+extern "C" fn fmx_ast_free(arena_h: i64);
