@@ -885,7 +885,11 @@ fn test_7_vwt_move_witnesses_c23_abi_layout_and_zero_copy_semantics() {
 
     let vwt = &exported.value_witness_tables[0];
     assert!(exported.header_source.contains(&vwt.init_with_take_symbol));
-    assert!(exported.header_source.contains(&vwt.assign_with_take_symbol));
+    assert!(
+        exported
+            .header_source
+            .contains(&vwt.assign_with_take_symbol)
+    );
 
     let rust_size = core::mem::size_of::<FermixValueWitnessTable>();
     let rust_align = core::mem::align_of::<FermixValueWitnessTable>();

@@ -159,7 +159,11 @@ fn resilient_vwt_preserves_symbols_across_minor_evolution() {
         vwt_1_0.assign_with_take_symbol,
         vwt_1_0.assign_with_copy_symbol
     );
-    assert!(vwt_1_0.flags.contains(ValueWitnessFlags::HAS_MOVE_WITNESSES));
+    assert!(
+        vwt_1_0
+            .flags
+            .contains(ValueWitnessFlags::HAS_MOVE_WITNESSES)
+    );
     assert_eq!(
         vwt_1_0.public_fields[0].getter_symbol,
         vwt_1_1.public_fields[0].getter_symbol
@@ -319,9 +323,8 @@ fn vwt_move_witnesses_zero_copy_init_and_assign_with_take() {
         }
     }
 
-    let vwt = FermixValueWitnessTable::for_type::<TrackedResource>(
-        FERMIX_VWT_MOVE_WITNESS_ABI_VERSION,
-    );
+    let vwt =
+        FermixValueWitnessTable::for_type::<TrackedResource>(FERMIX_VWT_MOVE_WITNESS_ABI_VERSION);
     assert_eq!(vwt.magic, FERMIX_VWT_MAGIC);
     assert_eq!((vwt.abi_major, vwt.abi_minor), (1, 1));
     assert!(vwt.has_move_witnesses());
@@ -356,7 +359,10 @@ fn vwt_move_witnesses_zero_copy_init_and_assign_with_take() {
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     let moved_heap_ptr: *const u64 = unsafe { &*dst_slot.assume_init_ref().payload };
     assert_eq!(moved_heap_ptr, orig_heap_ptr);
-    assert_eq!(unsafe { *dst_slot.assume_init_ref().payload }, 0xDEAD_BEEF_CAFE_BABEu64);
+    assert_eq!(
+        unsafe { *dst_slot.assume_init_ref().payload },
+        0xDEAD_BEEF_CAFE_BABEu64
+    );
 
     // 2. Test `assign_with_take`: drops old `dst`, moves `src2` without cloning.
     let mut src2_slot = MaybeUninit::new(TrackedResource {
@@ -377,7 +383,10 @@ fn vwt_move_witnesses_zero_copy_init_and_assign_with_take() {
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     let assigned_heap_ptr: *const u64 = unsafe { &*dst_slot.assume_init_ref().payload };
     assert_eq!(assigned_heap_ptr, src2_heap_ptr);
-    assert_eq!(unsafe { *dst_slot.assume_init_ref().payload }, 0x1122_3344_5566_7788u64);
+    assert_eq!(
+        unsafe { *dst_slot.assume_init_ref().payload },
+        0x1122_3344_5566_7788u64
+    );
 
     // 3. Test self-move `assign_with_take(dst, dst)`: must be a safe no-op.
     unsafe {
@@ -386,7 +395,10 @@ fn vwt_move_witnesses_zero_copy_init_and_assign_with_take() {
     }
     assert_eq!(clones.load(Ordering::SeqCst), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(unsafe { *dst_slot.assume_init_ref().payload }, 0x1122_3344_5566_7788u64);
+    assert_eq!(
+        unsafe { *dst_slot.assume_init_ref().payload },
+        0x1122_3344_5566_7788u64
+    );
 
     // 4. Destroy final live value: total drops = 2 (initial dst + src2), zero double-frees.
     unsafe {
@@ -432,10 +444,8 @@ fn vwt_move_witnesses_fallback_on_v1_0_table_without_take_slots() {
     let mut src = MaybeUninit::new(Pair { a: 77, b: -99 });
     let mut dst = MaybeUninit::<Pair>::uninit();
     unsafe {
-        legacy_vwt.call_init_with_take(
-            dst.as_mut_ptr().cast::<u8>(),
-            src.as_mut_ptr().cast::<u8>(),
-        );
+        legacy_vwt
+            .call_init_with_take(dst.as_mut_ptr().cast::<u8>(), src.as_mut_ptr().cast::<u8>());
         assert_eq!(dst.assume_init_read(), Pair { a: 77, b: -99 });
     }
 

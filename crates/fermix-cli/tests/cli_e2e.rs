@@ -1076,8 +1076,7 @@ fn main() -> i32 {
     let stdout = String::from_utf8_lossy(&run.stdout);
     // 15 & 6 = 6; 6 | 8 = 14; 14 ^ 3 = 13; 13 << 1 = 26; 26 >> 2 = 6
     assert_eq!(
-        stdout,
-        "and=8\nor=14\nxor=6\nshl=16\nshr=8\nacc=6\n",
+        stdout, "and=8\nor=14\nxor=6\nshl=16\nshr=8\nacc=6\n",
         "unexpected stdout:\n{stdout}"
     );
 }

@@ -865,8 +865,7 @@ fn e2e_rust_resilient_move_witnesses_zero_copy() {
     let vwt = &generated.value_witness_tables[0];
     let rust_abi_size = core::mem::size_of::<fermix_abi::FermixValueWitnessTable>();
     let rust_abi_align = core::mem::align_of::<fermix_abi::FermixValueWitnessTable>();
-    let off_init_take =
-        core::mem::offset_of!(fermix_abi::FermixValueWitnessTable, init_with_take);
+    let off_init_take = core::mem::offset_of!(fermix_abi::FermixValueWitnessTable, init_with_take);
     let off_assign_take =
         core::mem::offset_of!(fermix_abi::FermixValueWitnessTable, assign_with_take);
 
