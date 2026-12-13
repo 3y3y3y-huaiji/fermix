@@ -55,6 +55,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx",
     "bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx",
     "bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx",
+    "bootstrap/stage1/tests/test_narrow_int_layout.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -91,6 +92,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_narrow_int_layout.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -709,6 +711,167 @@ def verify_safety_p0_g1_g2_g4(
     print(f"[PASS] stage1 P0 safety G1/G2/G4 negative checks ({len(neg_cases)} cases verified)")
 
 
+
+
+def verify_narrow_int_layout_and_e1006(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify narrow-int compact struct layout, C23 ABI headers, and E1006 parity."""
+    src = root / "bootstrap/stage1/tests/test_narrow_int_layout.fmx"
+    lib_prefix = work / "narrow_layout_lib"
+    run_cmd([str(stage1), "emit", "--lib", str(src), str(lib_prefix)], cwd=root, env=env)
+    hdr_path = work / "narrow_layout_lib.h"
+    c_path = work / "narrow_layout_lib.c"
+    hdr = hdr_path.read_text(encoding="utf-8")
+
+    required_tokens = (
+        "uint8_t magic;",
+        "uint8_t flags;",
+        "uint8_t payload[4];",
+        "uint16_t crc;",
+        "int8_t status;",
+        "int16_t temp_c;",
+        "uint32_t ticks;",
+        "int32_t bias;",
+        "int16_t samples[4];",
+        "uint16_t adc[4];",
+        "uint16_t uart_checksum(UartFrame f);",
+    )
+    for tok in required_tokens:
+        if tok not in hdr:
+            raise RuntimeError(f"Expected `{tok}` in Stage-1 narrow-int header, got:\n{hdr}")
+
+    host_c = work / "narrow_layout_host.c"
+    host_c.write_text(
+        r"""#include <stdalign.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "narrow_layout_lib.h"
+
+_Static_assert(sizeof(UartFrame) == 8, "UartFrame must be compact 8 bytes");
+_Static_assert(alignof(UartFrame) == 2, "UartFrame alignment must be 2 bytes");
+_Static_assert(sizeof(SensorSample) == 28, "SensorSample must be compact 28 bytes");
+_Static_assert(alignof(SensorSample) == 4, "SensorSample alignment must be 4 bytes");
+
+int main(void) {
+    UartFrame f = { .magic = 0xAAu, .flags = 0x05u, .payload = {1u, 2u, 3u, 4u}, .crc = 0u };
+    uint16_t crc = uart_checksum(f);
+    if (crc != 185u) {
+        fprintf(stderr, "unexpected crc=%u\n", (unsigned)crc);
+        return 1;
+    }
+    int64_t rt = narrow_roundtrip(-128, -40, -50000, 0xAAu, 65535u, 100000u);
+    int64_t expected = (int64_t)-128 - 40 - 50000 + 170 + 65535 + 100000;
+    if (rt != expected) {
+        fprintf(stderr, "unexpected rt=%lld expected=%lld\n", (long long)rt, (long long)expected);
+        return 2;
+    }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    lib_obj = work / "narrow_layout_lib.o"
+    host_bin = work / f"narrow_layout_host{exe_suffix}"
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd(
+        [cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Dmain=fermix_test_main", "-I", str(work), *san_flags, "-c", str(c_path), "-o", str(lib_obj)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd(
+        [cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(work), *san_flags, str(host_c), str(lib_obj), "-o", str(host_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(host_bin)], cwd=root, env=env)
+    print("[PASS] stage1 narrow-int compact layout & C23 ABI host (sizeof(UartFrame)=8B, sizeof(SensorSample)=28B, ASan+UBSan)")
+
+    neg_cases = (
+        (
+            "narrow_init_i64_to_u8",
+            "module n1; fn bad(w: i64) -> u8 { let b: u8 = w; return b; }\n",
+        ),
+        (
+            "narrow_assign_u32_to_u16",
+            "module n2; fn bad(w: u32) -> u16 { var v: u16 = 0; v = w; return v; }\n",
+        ),
+        (
+            "narrow_return_i32_to_i8",
+            "module n3; fn bad(w: i32) -> i8 { return w; }\n",
+        ),
+        (
+            "narrow_call_i64_to_u16",
+            "module n4; fn take_u16(x: u16) -> u16 { return x; } fn bad(w: i64) -> u16 { return take_u16(w); }\n",
+        ),
+        (
+            "narrow_signed_unsigned_i8_to_u8",
+            "module n5; fn bad(s: i8) -> u8 { let u: u8 = s; return u; }\n",
+        ),
+        (
+            "narrow_signed_unsigned_u16_to_i16",
+            "module n6; fn bad(u: u16) -> i16 { var s: i16 = 0; s = u; return s; }\n",
+        ),
+        (
+            "narrow_lit_u8_256",
+            "module n7; fn bad() -> u8 { let b: u8 = 256; return b; }\n",
+        ),
+        (
+            "narrow_lit_u8_neg1",
+            "module n8; fn bad() -> u8 { let b: u8 = -1; return b; }\n",
+        ),
+        (
+            "narrow_lit_i8_128",
+            "module n9; fn bad() -> i8 { let s: i8 = 128; return s; }\n",
+        ),
+        (
+            "narrow_lit_i8_neg129",
+            "module n10; fn bad() -> i8 { let s: i8 = -129; return s; }\n",
+        ),
+    )
+    for name, code in neg_cases:
+        fmx_file = work / f"neg_{name}.fmx"
+        diag_file = work / f"neg_{name}.diag"
+        fmx_file.write_text(code, encoding="utf-8")
+        proc = run_cmd(
+            [str(stage1), "check", str(fmx_file), str(diag_file)],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        diag_text = diag_file.read_text(encoding="utf-8") if diag_file.is_file() else ""
+        if proc.returncode == 0 or "E1006" not in diag_text:
+            raise RuntimeError(
+                f"Negative narrow-int case `{name}` failed: expected non-zero + E1006, "
+                f"got rc={proc.returncode}, diag={diag_text!r}"
+            )
+
+    pos_file = work / "pos_narrow_explicit_casts.fmx"
+    pos_file.write_text(
+        """module pos_narrow;
+fn take_u8(x: u8) -> u8 { return x; }
+fn ok(w: i64, u: u32, s: i32) -> i8 {
+    let b: u8 = 0xAA;
+    let t: i16 = -40;
+    let lo: i8 = -128;
+    var v: u16 = u as u16;
+    v = (w as u16) + (b as u16);
+    let _c: u8 = take_u8(w as u8);
+    let _k: i16 = t + (v as i16);
+    return (s as i8) + lo;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_file)], cwd=root, env=env)
+    print(f"[PASS] stage1 narrow-int E1006 checks ({len(neg_cases)} negative cases + explicit `as` positive verified)")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -750,6 +913,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_library_export(stage1, cc, root, work, env)
             verify_inout_inplace_and_e1008(stage1, cc, root, work, env, exe_suffix)
             verify_safety_p0_g1_g2_g4(stage1, cc, root, work, env, exe_suffix)
+            verify_narrow_int_layout_and_e1006(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
