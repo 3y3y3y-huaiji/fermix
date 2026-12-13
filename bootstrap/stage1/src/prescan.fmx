@@ -13,6 +13,7 @@ const CTX_FN_PARAMS: i64 = 5;
 const CTX_RES_TYPES: i64 = 6;
 const CTX_STRUCT_DEFS: i64 = 7;
 const CTX_ENUM_DEFS: i64 = 8;
+const CTX_FN_RETS: i64 = 9;
 
 const LINK_STATIC: i64 = 0;
 const LINK_EXTERN: i64 = 1;
@@ -384,6 +385,8 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
     var sd_count: i64 = 0;
     let enum_defs: i64 = fmx_ast_new();
     var ed_count: i64 = 0;
+    let fn_rets: i64 = fmx_ast_new();
+    var fr_count: i64 = 0;
 
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -404,7 +407,26 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
                 p += 1;
             }
         }
-        if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") {
+        if tok_is_kw(toks, src, p, "extern") {
+            var ep: i64 = p + 1;
+            if tok_kind(toks, ep) == TOK_STR {
+                ep += 1;
+            }
+            if tok_is_kw(toks, src, ep, "fn") && tok_kind(toks, ep + 1) == TOK_IDENT {
+                let ename: i64 = ep + 1;
+                var elp: i64 = ename + 1;
+                if tok_kind(toks, elp) == TOK_LPAREN {
+                    let eafter: i64 = skip_balanced(toks, elp, TOK_LPAREN, TOK_RPAREN);
+                    if tok_kind(toks, eafter) == TOK_ARROW {
+                        fmx_ast_push(fn_rets, 1, ename, eafter + 1, 0);
+                        fr_count += 1;
+                    }
+                }
+            }
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") {
             p = skip_extern_decl(toks, p + 1);
             continue;
         }
@@ -540,6 +562,10 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
                 cur = end_par;
             } else {
                 cur = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN);
+            }
+            if tok_kind(toks, cur) == TOK_ARROW {
+                fmx_ast_push(fn_rets, 1, name_pos, cur + 1, 0);
+                fr_count += 1;
             }
             if tok_kind(toks, cur) == TOK_ARROW && tok_kind(toks, cur + 2) == TOK_BANG {
                 let ok_p: i64 = cur + 1;
@@ -678,7 +704,36 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
     fmx_ast_push(ctx, res_types, rt_count, 0, 0);
     fmx_ast_push(ctx, struct_defs, sd_count, 0, 0);
     fmx_ast_push(ctx, enum_defs, ed_count, 0, 0);
+    fmx_ast_push(ctx, fn_rets, fr_count, 0, 0);
     return ctx;
+}
+
+fn ctx_find_fn_ret(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    if ctx < 0 || name_pos < 0 {
+        return -1;
+    }
+    let arr: i64 = fmx_ast_tag(ctx, CTX_FN_RETS);
+    let n: i64 = fmx_ast_a(ctx, CTX_FN_RETS);
+    var i: i64 = 0;
+    while i < n {
+        if tok_eq_tok(toks, src, fmx_ast_a(arr, i), name_pos) {
+            return fmx_ast_b(arr, i);
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn ctx_free(ctx: i64) using (FFI) {
+    if ctx < 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i <= CTX_FN_RETS {
+        fmx_ast_free(fmx_ast_tag(ctx, i));
+        i += 1;
+    }
+    fmx_ast_free(ctx);
 }
 
 // ---- Per-function context (`fc`) helpers ----
@@ -761,16 +816,20 @@ fn locals_lookup(locals: i64, src: i64, head: i64, start: i64, end: i64) -> i64 
     return -1;
 }
 
-fn is_drop_local(toks: i64, src: i64, cleanups: i64, top: i64, ident_pos: i64) -> bool using (FFI) {
+fn find_drop_local_type(toks: i64, src: i64, cleanups: i64, top: i64, ident_pos: i64) -> i64 using (FFI) {
     var cur: i64 = top;
     while cur >= 0 {
         let kind: i64 = fmx_ast_tag(cleanups, cur) % 4;
         if kind == CLEANUP_DROP {
             if tok_eq_tok(toks, src, fmx_ast_a(cleanups, cur), ident_pos) {
-                return true;
+                return fmx_ast_b(cleanups, cur);
             }
         }
         cur = fmx_ast_c(cleanups, cur);
     }
-    return false;
+    return -1;
+}
+
+fn is_drop_local(toks: i64, src: i64, cleanups: i64, top: i64, ident_pos: i64) -> bool using (FFI) {
+    return find_drop_local_type(toks, src, cleanups, top, ident_pos) >= 0;
 }

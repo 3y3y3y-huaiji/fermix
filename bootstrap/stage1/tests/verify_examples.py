@@ -54,6 +54,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx",
     "bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx",
     "bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx",
+    "bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -89,6 +90,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -459,6 +461,201 @@ def verify_inout_inplace_and_e1008(
     print("[PASS] stage1 E1008 immutable struct field mutation check")
 
 
+
+
+def verify_safety_p0_g1_g2_g4(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify P0 safety gaps G1 (MVS exclusivity), G2 (loop sink/Drop/drop flags), and G4 (caps/Send)."""
+    src = root / "bootstrap/stage1/tests/test_safety_p0_g1_g2_g4.fmx"
+    out_c = work / "test_safety_p0_g1_g2_g4_audit.c"
+    run_cmd([str(stage1), "emit", str(src), str(out_c)], cwd=root, env=env, expect_success=True)
+    emitted = out_c.read_text(encoding="utf-8")
+
+    # 1. Audit C23 runtime drop flags for conditional sink & reassignment
+    for expected in (
+        "bool _fmx_drop_b = true;",
+        "(_fmx_drop_b = false, b)",
+        "if (_fmx_drop_b) { TrackedBox_drop(b); }",
+        "_fmx_drop_b = true;",
+    ):
+        if expected not in emitted:
+            raise RuntimeError(f"Expected drop-flag C23 pattern missing: {expected!r}")
+
+    # 2. Execute positive G1/G2/G4 suite under ASan+UBSan (zero double-free, zero leak)
+    if os.name != "nt":
+        san_bin = work / f"test_safety_p0_san{exe_suffix}"
+        run_cmd(
+            [
+                cc,
+                "-std=c23",
+                "-O1",
+                "-g",
+                "-fwrapv",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(out_c),
+                "-o",
+                str(san_bin),
+            ],
+            cwd=root,
+            env=env,
+            expect_success=True,
+        )
+        proc = run_cmd([str(san_bin)], cwd=root, env=env, expect_success=True)
+        if "p0_safety_g1_g2_g4_passed" not in proc.stdout:
+            raise RuntimeError(f"Unexpected stdout from ASan+UBSan P0 safety test: {proc.stdout!r}")
+        print("[PASS] stage1 P0 safety G1/G2/G4 drop-flag runtime (ASan+UBSan)")
+
+    # 3. Negative regression cases covering every sub-requirement of G1, G2, and G4
+    neg_cases: tuple[tuple[str, str, str], ...] = (
+        # G1: MVS exclusivity (inout x let, receiver alias, dynamic/duplicate array indices)
+        (
+            "g1_inout_let_same",
+            "E1003",
+            "module g1_a; fn f(inout a: i64, b: i64) {} fn bad() { var x: i64 = 1; f(inout x, x); }\n",
+        ),
+        (
+            "g1_let_inout_reversed",
+            "E1003",
+            "module g1_b; fn f(a: i64, inout b: i64) {} fn bad() { var x: i64 = 1; f(x, inout x); }\n",
+        ),
+        (
+            "g1_inout_field_vs_parent",
+            "E1003",
+            "module g1_c; struct S { a: i64, b: i64 } fn f(inout a: i64, s: S) {} fn bad() { var s: S = S.{ a: 1, b: 2 }; f(inout s.a, s); }\n",
+        ),
+        (
+            "g1_inout_parent_vs_field",
+            "E1003",
+            "module g1_d; struct S { a: i64, b: i64 } fn f(inout s: S, a: i64) {} fn bad() { var s: S = S.{ a: 1, b: 2 }; f(inout s, s.a); }\n",
+        ),
+        (
+            "g1_receiver_alias_same",
+            "E1003",
+            "module g1_e; struct S { a: i64 } fn bad() { var x: S = S.{ a: 1 }; x.m(inout x); }\n",
+        ),
+        (
+            "g1_receiver_alias_field",
+            "E1003",
+            "module g1_f; struct S { a: i64, b: i64 } fn bad() { var s: S = S.{ a: 1, b: 2 }; s.m(inout s.a); }\n",
+        ),
+        (
+            "g1_dynamic_array_index_inout",
+            "E1003",
+            "module g1_g; fn f(inout a: i64, inout b: i64) {} fn bad(i: i64, j: i64) { var a: [i64; 4] = [0, 1, 2, 3]; f(inout a[i], inout a[j]); }\n",
+        ),
+        (
+            "g1_same_const_array_index_inout",
+            "E1003",
+            "module g1_h; fn f(inout a: i64, inout b: i64) {} fn bad() { var a: [i64; 4] = [0, 1, 2, 3]; f(inout a[0], inout a[0]); }\n",
+        ),
+        (
+            "g1_dynamic_array_inout_read",
+            "E1003",
+            "module g1_i; fn f(inout a: i64, b: i64) {} fn bad(i: i64, j: i64) { var a: [i64; 4] = [0, 1, 2, 3]; f(inout a[i], a[j]); }\n",
+        ),
+        # G2: Loop sink fixpoint + Drop implicit shallow copy prevention
+        (
+            "g2_while_loop_sink_witness",
+            "E1002",
+            "module g2_a; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} fn bad() { var x: G = G.{ id: 1 }; var i: i64 = 0; while i < 2 { eat(sink x); i += 1; } }\n",
+        ),
+        (
+            "g2_for_loop_sink_witness",
+            "E1002",
+            "module g2_b; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} fn bad() { var x: G = G.{ id: 1 }; for i in 0..2 { eat(sink x); } }\n",
+        ),
+        (
+            "g2_while_branch_sink_witness",
+            "E1002",
+            "module g2_c; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} fn bad(flag: bool) { var x: G = G.{ id: 1 }; var i: i64 = 0; while i < 2 { if flag { eat(sink x); } i += 1; } }\n",
+        ),
+        (
+            "g2_drop_shallow_copy_let",
+            "E1002",
+            "module g2_d; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn bad() { let x: G = G.{ id: 1 }; let y: G = x; }\n",
+        ),
+        (
+            "g2_drop_shallow_copy_inferred_var",
+            "E1002",
+            "module g2_e; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn mk() -> G { return G.{ id: 1 }; } fn bad() { let x = mk(); var y = x; }\n",
+        ),
+        (
+            "g2_drop_by_value_twice",
+            "E1002",
+            "module g2_f; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn take_val(g: G) {} fn bad() { let x: G = G.{ id: 1 }; take_val(x); take_val(x); }\n",
+        ),
+        # G4: Complete capability propagation + enum/inferred-type Send check
+        (
+            "g4_transitive_mem",
+            "E2007",
+            "module g4_a; fn mem_fn() using (Mem) { raw(Mem) { let a: i64 = 1; a; } } fn bad() { mem_fn(); }\n",
+        ),
+        (
+            "g4_transitive_asm",
+            "E2007",
+            "module g4_b; fn asm_fn() using (Asm) { raw(Asm) { let a: i64 = 1; a; } } fn bad() { asm_fn(); }\n",
+        ),
+        (
+            "g4_transitive_spawn",
+            "E5002",
+            "module g4_c; fn sp_fn() using (Spawn) {} fn bad() { sp_fn(); }\n",
+        ),
+        (
+            "g4_enum_raw_ptr_not_send",
+            "E5001",
+            "module g4_d; enum RawHandle { None, Ptr(*u8) } fn bad(h: RawHandle) using (Spawn) { spawn(worker, h); }\n",
+        ),
+        (
+            "g4_struct_wrapping_non_send_enum",
+            "E5001",
+            "module g4_e; enum RawHandle { None, Ptr(*var i64) } struct Wrap { h: RawHandle } fn bad(w: Wrap) using (Spawn) { spawn(worker, w); }\n",
+        ),
+        (
+            "g4_inferred_let_non_send",
+            "E5001",
+            "module g4_f; struct VecI64 { p: *var i64 } fn make_vec() -> VecI64 { return VecI64.{ p: 0 }; } fn bad() using (Spawn) { let v = make_vec(); spawn(worker, v); }\n",
+        ),
+        (
+            "g4_call_expr_arg_non_send",
+            "E5001",
+            "module g4_g; struct VecI64 { p: *var i64 } fn make_vec() -> VecI64 { return VecI64.{ p: 0 }; } fn bad() using (Spawn) { spawn(worker, make_vec()); }\n",
+        ),
+        (
+            "g4_enum_variant_arg_non_send",
+            "E5001",
+            "module g4_h; enum RawHandle { None, Ptr(*u8) } fn bad(p: *u8) using (Spawn) { spawn(worker, RawHandle.Ptr(p)); }\n",
+        ),
+    )
+
+    for name, expected_code, code in neg_cases:
+        fmx_file = work / f"neg_{name}.fmx"
+        diag_file = work / f"neg_{name}.diag"
+        fmx_file.write_text(code, encoding="utf-8")
+        proc = run_cmd(
+            [str(stage1), "check", str(fmx_file), str(diag_file)],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        diag_text = diag_file.read_text(encoding="utf-8") if diag_file.is_file() else ""
+        if proc.returncode == 0 or expected_code not in diag_text:
+            raise RuntimeError(
+                f"Negative P0 safety case `{name}` failed: expected non-zero + {expected_code}, "
+                f"got rc={proc.returncode}, diag={diag_text!r}"
+            )
+    print(f"[PASS] stage1 P0 safety G1/G2/G4 negative checks ({len(neg_cases)} cases verified)")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -499,6 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_emit_compile_run(stage1, cc, root, work, env, exe_suffix)
             verify_library_export(stage1, cc, root, work, env)
             verify_inout_inplace_and_e1008(stage1, cc, root, work, env, exe_suffix)
+            verify_safety_p0_g1_g2_g4(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

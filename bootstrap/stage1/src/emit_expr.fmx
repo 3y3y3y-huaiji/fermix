@@ -675,7 +675,7 @@ fn emit_call_args(
         } else if tok_is_kw(toks, src, p, "sink") {
             let arg_p: i64 = p + 1;
             if fc >= 0 && tok_kind(toks, arg_p) == TOK_IDENT && (tok_kind(toks, arg_p + 1) == TOK_COMMA || tok_kind(toks, arg_p + 1) == TOK_RPAREN) && is_drop_local(toks, src, fc_cleanups(fc), cur_top, arg_p) {
-                fmx_str_push_cstr(out, "(__fmx_alive_");
+                fmx_str_push_cstr(out, "(_fmx_drop_");
                 emit_tok_text(toks, src, out, arg_p);
                 fmx_str_push_cstr(out, " = false, ");
                 emit_tok_text(toks, src, out, arg_p);
@@ -828,11 +828,11 @@ fn emit_primary_ctx(
         return p;
     }
     if k == TOK_IDENT {
-        // Move expression `sink ident` -> `(__fmx_alive_ident = false, ident)` when drop-tracked
+        // Move expression `sink ident` -> `(_fmx_drop_ident = false, ident)` when drop-tracked
         if tok_is_kw(toks, src, p, "sink") {
             let arg_p: i64 = p + 1;
             if fc >= 0 && tok_kind(toks, arg_p) == TOK_IDENT && tok_kind(toks, arg_p + 1) != TOK_DOT && tok_kind(toks, arg_p + 1) != TOK_LPAREN && is_drop_local(toks, src, fc_cleanups(fc), cur_top, arg_p) {
-                fmx_str_push_cstr(out, "(__fmx_alive_");
+                fmx_str_push_cstr(out, "(_fmx_drop_");
                 emit_tok_text(toks, src, out, arg_p);
                 fmx_str_push_cstr(out, " = false, ");
                 emit_tok_text(toks, src, out, arg_p);
