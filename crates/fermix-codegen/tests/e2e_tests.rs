@@ -3995,8 +3995,8 @@ fn e2e_c23_explicit_casts() {
 #[test]
 fn e2e_c23_resilient_vwt_destroy_cascades_field_drops_asan() {
     use fermix_abi::{
-        compute_frozen_layout, AbiType, PrimitiveType, TargetAbi,
-        StructResilience, ValueWitnessFlags,
+        AbiType, PrimitiveType, StructResilience, TargetAbi, ValueWitnessFlags,
+        compute_frozen_layout,
     };
 
     let dir = fresh_temp_dir("resilient_vwt_cascade_drop");
@@ -4043,7 +4043,10 @@ fn e2e_c23_resilient_vwt_destroy_cascades_field_drops_asan() {
         name: "__impl_Drop_SafeString_drop".to_string(),
         linkage: Linkage::Internal,
         export_c: false,
-        params: vec![MirParam::new("self", MirType::FrozenStruct("SafeString".to_string()))],
+        params: vec![MirParam::new(
+            "self",
+            MirType::FrozenStruct("SafeString".to_string()),
+        )],
         ret_ty: MirType::Unit,
         locals: vec![MirLocal::new("p", MirType::Ptr)],
         blocks: vec![BasicBlock {
@@ -4069,7 +4072,10 @@ fn e2e_c23_resilient_vwt_destroy_cascades_field_drops_asan() {
         name: "__impl_Drop_VecI64_drop".to_string(),
         linkage: Linkage::Internal,
         export_c: false,
-        params: vec![MirParam::new("self", MirType::FrozenStruct("VecI64".to_string()))],
+        params: vec![MirParam::new(
+            "self",
+            MirType::FrozenStruct("VecI64".to_string()),
+        )],
         ret_ty: MirType::Unit,
         locals: vec![MirLocal::new("d", MirType::Ptr)],
         blocks: vec![BasicBlock {
@@ -4103,8 +4109,14 @@ fn e2e_c23_resilient_vwt_destroy_cascades_field_drops_asan() {
         },
         default_inits: Vec::new(),
         field_mir_types: vec![
-            ("name".to_string(), MirType::FrozenStruct("SafeString".to_string())),
-            ("items".to_string(), MirType::FrozenStruct("VecI64".to_string())),
+            (
+                "name".to_string(),
+                MirType::FrozenStruct("SafeString".to_string()),
+            ),
+            (
+                "items".to_string(),
+                MirType::FrozenStruct("VecI64".to_string()),
+            ),
         ],
     });
 

@@ -14,10 +14,10 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use fermix_abi::{
-    AbiType, EnumDef, EnumLayout, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError,
-    PrimitiveType, StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi,
-    ValueWitnessTable, build_value_witness_table, compute_enum_layout, compute_frozen_layout,
-    compute_result_layout, compute_slice_layout, mangle_symbol,
+    AbiType, EnumDef, EnumLayout, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError, PrimitiveType,
+    StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi, ValueWitnessTable,
+    build_value_witness_table, compute_enum_layout, compute_frozen_layout, compute_result_layout,
+    compute_slice_layout, mangle_symbol,
 };
 
 use crate::types::{CHeaderConfig, ExportedFn, ExportedParam, ParamPassMode};

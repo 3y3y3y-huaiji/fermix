@@ -1538,7 +1538,9 @@ int64_t err_score(fermix_enum_HttpErr e) {
     fs::write(&c_path, c_src).expect("write http_proto.c");
 
     let cc_out = cc_command()
-        .args(["-std=c23", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-o"])
+        .args([
+            "-std=c23", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-o",
+        ])
         .arg(&so_path)
         .arg(&c_path)
         .output()

@@ -8186,7 +8186,6 @@ fn trusted_std_encapsulates_ffi_while_user_code_still_requires_using_ffi() {
     );
 }
 
-
 #[test]
 fn catch_diverging_fallback_blocks_and_non_diverging_e1006() {
     use fermix_check::{

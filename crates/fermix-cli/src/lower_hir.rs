@@ -2190,14 +2190,20 @@ impl<'a> HirCtx<'a> {
                     for s in &blk.stmts {
                         self.lower_stmt(s, &mut stmts);
                     }
-                    let tail = blk.tail.as_ref().map(|t| Box::new(self.lower_expr(t, hint)));
+                    let tail = blk
+                        .tail
+                        .as_ref()
+                        .map(|t| Box::new(self.lower_expr(t, hint)));
                     h::Expr::Block { stmts, tail, span }
                 }
             }
             a::ExprKind::Return { value } => {
                 let hval = value.as_ref().map(|e| self.lower_return_value(e));
                 h::Expr::Block {
-                    stmts: vec![h::Stmt::Return { value: hval, span: span.clone() }],
+                    stmts: vec![h::Stmt::Return {
+                        value: hval,
+                        span: span.clone(),
+                    }],
                     tail: None,
                     span,
                 }

@@ -1185,7 +1185,12 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
     }
 
     let config = CHeaderConfig::new(&extracted.module_name, target);
-    let exported = match export_c_header_with_enums(&config, &extracted.structs, &extracted.enums, &exported_fns) {
+    let exported = match export_c_header_with_enums(
+        &config,
+        &extracted.structs,
+        &extracted.enums,
+        &exported_fns,
+    ) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("error: C header export failed: {e}");

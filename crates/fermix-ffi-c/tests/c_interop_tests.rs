@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use fermix_abi::{
-    AbiType, EnumDef, EnumVariantDef, compute_enum_layout, AbiVersion, FieldDef, PrimitiveType, StructDef, StructResilience, TargetAbi,
-    compute_frozen_layout,
+    AbiType, AbiVersion, EnumDef, EnumVariantDef, FieldDef, PrimitiveType, StructDef,
+    StructResilience, TargetAbi, compute_enum_layout, compute_frozen_layout,
 };
 use fermix_ffi_c::{
     CConstValue, CHeaderConfig, CType, DiagnosticSeverity, ExportedFn, ExportedParam,
@@ -1114,8 +1114,16 @@ fn test_8_enum_abi_c23_header_and_static_asserts() {
         .expect("export_c_header_with_enums");
     assert!(exported.header_source.contains("typedef struct HttpMethod"));
     assert!(exported.header_source.contains("typedef struct HttpErr"));
-    assert!(exported.header_source.contains("#define HttpMethod_Post UINT32_C(1)"));
-    assert!(exported.header_source.contains("#define HttpErr_TooLarge UINT32_C(2)"));
+    assert!(
+        exported
+            .header_source
+            .contains("#define HttpMethod_Post UINT32_C(1)")
+    );
+    assert!(
+        exported
+            .header_source
+            .contains("#define HttpErr_TooLarge UINT32_C(2)")
+    );
 
     let dir = make_temp_dir("test8_enum_c23");
     let header_path = dir.join("http_codec.h");

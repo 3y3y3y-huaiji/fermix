@@ -2571,7 +2571,9 @@ impl<'a> Checker<'a> {
                                 if k == *err_binding {
                                     continue;
                                 }
-                                if let (Some(cur), Some(fb)) = (ctx.vars.get(&k), fb_ctx.vars.get(&k)) {
+                                if let (Some(cur), Some(fb)) =
+                                    (ctx.vars.get(&k), fb_ctx.vars.get(&k))
+                                {
                                     let merged_ownership = match (&cur.ownership, &fb.ownership) {
                                         (OwnershipState::Moved { moved_at }, _) => {
                                             OwnershipState::Moved {
@@ -2583,16 +2585,19 @@ impl<'a> Checker<'a> {
                                                 moved_at: moved_at.clone(),
                                             }
                                         }
-                                        (OwnershipState::Initialized, OwnershipState::Initialized) => {
-                                            OwnershipState::Initialized
-                                        }
+                                        (
+                                            OwnershipState::Initialized,
+                                            OwnershipState::Initialized,
+                                        ) => OwnershipState::Initialized,
                                     };
                                     let merged_buf = match (&cur.buf_state, &fb.buf_state) {
                                         (Some(a), Some(b)) => Some(a.join(b)),
                                         _ => cur.buf_state.clone(),
                                     };
-                                    let merged_unhandled =
-                                        cur.unhandled_err.clone().or_else(|| fb.unhandled_err.clone());
+                                    let merged_unhandled = cur
+                                        .unhandled_err
+                                        .clone()
+                                        .or_else(|| fb.unhandled_err.clone());
                                     if let Some(dst) = ctx.vars.get_mut(&k) {
                                         dst.ownership = merged_ownership;
                                         dst.buf_state = merged_buf;
@@ -3700,7 +3705,8 @@ impl<'a> Checker<'a> {
                         ctx.env = ctx.env.join(&then_ctx.env);
                         let existing_keys: Vec<String> = ctx.vars.keys().cloned().collect();
                         for k in existing_keys {
-                            if let (Some(cur), Some(t_info)) = (ctx.vars.get(&k), then_ctx.vars.get(&k))
+                            if let (Some(cur), Some(t_info)) =
+                                (ctx.vars.get(&k), then_ctx.vars.get(&k))
                             {
                                 let mo = match (&cur.ownership, &t_info.ownership) {
                                     (OwnershipState::Moved { moved_at }, _) => {
@@ -3804,8 +3810,9 @@ impl<'a> Checker<'a> {
                     if src_res.ty == Type::Bool {
                         Interval::range(0, 1).meet(target_bounds)
                     } else if src_res.ty.is_int() {
-                        let src_interval =
-                            src_res.interval.meet(default_interval_for_type(&src_res.ty));
+                        let src_interval = src_res
+                            .interval
+                            .meet(default_interval_for_type(&src_res.ty));
                         if interval_contained_in(src_interval, target_bounds) {
                             src_interval
                         } else {
@@ -4794,8 +4801,7 @@ fn expr_always_terminates(expr: &Expr) -> bool {
     match expr {
         Expr::Fail { .. } => true,
         Expr::Block { stmts, tail, .. } => {
-            block_always_terminates(stmts)
-                || tail.as_deref().is_some_and(expr_always_terminates)
+            block_always_terminates(stmts) || tail.as_deref().is_some_and(expr_always_terminates)
         }
         Expr::If {
             then_branch,

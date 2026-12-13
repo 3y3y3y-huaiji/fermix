@@ -4,8 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::types::{
-    AbiType, EnumDef, FieldDef, FieldVisibility, StructDef, StructResilience, TargetAbi,
-    TypeLayout,
+    AbiType, EnumDef, FieldDef, FieldVisibility, StructDef, StructResilience, TargetAbi, TypeLayout,
 };
 
 /// Errors returned by the ABI layout engine.

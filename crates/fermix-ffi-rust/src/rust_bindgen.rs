@@ -1197,13 +1197,17 @@ fn emit_enum_type(
         } else if v.is_tuple {
             let mut tys = Vec::with_capacity(v.fields.len());
             for f in &v.fields {
-                tys.push(rust_safe_enum_field_type(&f.ty, &format!("{name}::{}", v.name))?);
+                tys.push(rust_safe_enum_field_type(
+                    &f.ty,
+                    &format!("{name}::{}", v.name),
+                )?);
             }
             let _ = writeln!(out, "    {}({}),", v.name, tys.join(", "));
         } else {
             let mut fields = Vec::with_capacity(v.fields.len());
             for f in &v.fields {
-                let fty = rust_safe_enum_field_type(&f.ty, &format!("{name}::{}.{}", v.name, f.name))?;
+                let fty =
+                    rust_safe_enum_field_type(&f.ty, &format!("{name}::{}.{}", v.name, f.name))?;
                 fields.push(format!("{}: {fty}", f.name));
             }
             let _ = writeln!(out, "    {} {{ {} }},", v.name, fields.join(", "));
@@ -1239,7 +1243,10 @@ fn emit_enum_type(
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    let _ = writeln!(out, "/// C23-ABI-compatible tagged representation of `{name}`.");
+    let _ = writeln!(
+        out,
+        "/// C23-ABI-compatible tagged representation of `{name}`."
+    );
     let _ = writeln!(out, "#[repr(C)]");
     let _ = writeln!(out, "#[derive(Clone, Copy)]");
     let _ = writeln!(out, "pub struct {raw_name} {{");
@@ -1283,7 +1290,11 @@ fn emit_enum_type(
             let _ = writeln!(out, "            {} => {name}::{},", v.tag, v.name);
         } else if v.is_tuple {
             let _ = writeln!(out, "            {} => {{", v.tag);
-            let _ = writeln!(out, "                let v = unsafe {{ self.payload.v_{} }};", v.name);
+            let _ = writeln!(
+                out,
+                "                let v = unsafe {{ self.payload.v_{} }};",
+                v.name
+            );
             let args: Vec<String> = v
                 .fields
                 .iter()
@@ -1295,11 +1306,20 @@ fn emit_enum_type(
                     }
                 })
                 .collect();
-            let _ = writeln!(out, "                {name}::{}({})", v.name, args.join(", "));
+            let _ = writeln!(
+                out,
+                "                {name}::{}({})",
+                v.name,
+                args.join(", ")
+            );
             let _ = writeln!(out, "            }}");
         } else {
             let _ = writeln!(out, "            {} => {{", v.tag);
-            let _ = writeln!(out, "                let v = unsafe {{ self.payload.v_{} }};", v.name);
+            let _ = writeln!(
+                out,
+                "                let v = unsafe {{ self.payload.v_{} }};",
+                v.name
+            );
             let args: Vec<String> = v
                 .fields
                 .iter()
@@ -1311,7 +1331,12 @@ fn emit_enum_type(
                     }
                 })
                 .collect();
-            let _ = writeln!(out, "                {name}::{} {{ {} }}", v.name, args.join(", "));
+            let _ = writeln!(
+                out,
+                "                {name}::{} {{ {} }}",
+                v.name,
+                args.join(", ")
+            );
             let _ = writeln!(out, "            }}");
         }
     }

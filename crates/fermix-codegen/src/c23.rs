@@ -1164,11 +1164,8 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                     } else {
                         writeln!(self.out, "    {sym}({expr});").unwrap();
                     }
-                } else if let Some(sdef) = self
-                    .module
-                    .frozen_structs
-                    .iter()
-                    .find(|s| s.name == *sname)
+                } else if let Some(sdef) =
+                    self.module.frozen_structs.iter().find(|s| s.name == *sname)
                 {
                     let mut visited = HashSet::new();
                     for f in sdef.fields.iter().rev() {
@@ -1673,11 +1670,8 @@ static inline void fermix_resilient_free(const FermixValueWitnessTable *vwt, voi
                         let dst_is_int = is_int_mir_type(target_ty);
                         let src_is_int = src_ty.as_ref().is_some_and(is_int_mir_type);
                         if (dst_is_ptr && src_is_int) || (dst_is_int && src_is_ptr) {
-                            writeln!(
-                                self.out,
-                                "{pad}{dst_lval} = ({c_ty})(uintptr_t)({val_c});"
-                            )
-                            .unwrap();
+                            writeln!(self.out, "{pad}{dst_lval} = ({c_ty})(uintptr_t)({val_c});")
+                                .unwrap();
                         } else {
                             writeln!(self.out, "{pad}{dst_lval} = ({c_ty})({val_c});").unwrap();
                         }
@@ -3645,11 +3639,7 @@ fn mir_type_needs_drop_inner(
     }
 }
 
-fn abi_type_needs_drop(
-    ty: &AbiType,
-    module: &MirModule,
-    visited: &mut HashSet<String>,
-) -> bool {
+fn abi_type_needs_drop(ty: &AbiType, module: &MirModule, visited: &mut HashSet<String>) -> bool {
     match ty {
         AbiType::FrozenStruct(sdef) => {
             if !visited.insert(sdef.name.clone()) {
