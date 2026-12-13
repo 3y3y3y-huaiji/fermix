@@ -1142,7 +1142,10 @@ fn good[T](x: i64) -> i64
         panic!("expected fn item");
     };
     assert_eq!(f.where_clause.len(), 6);
-    assert!(matches!(f.where_clause[0], WherePredicate::TypeBound { .. }));
+    assert!(matches!(
+        f.where_clause[0],
+        WherePredicate::TypeBound { .. }
+    ));
     assert!(matches!(f.where_clause[1], WherePredicate::Requires { .. }));
     assert!(matches!(
         f.where_clause[2],
@@ -1153,7 +1156,10 @@ fn good[T](x: i64) -> i64
         f.where_clause[4],
         WherePredicate::StaticEnsures { .. }
     ));
-    assert!(matches!(f.where_clause[5], WherePredicate::Invariant { .. }));
+    assert!(matches!(
+        f.where_clause[5],
+        WherePredicate::Invariant { .. }
+    ));
 }
 
 #[test]
