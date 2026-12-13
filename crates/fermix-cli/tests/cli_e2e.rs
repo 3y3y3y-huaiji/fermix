@@ -3521,3 +3521,231 @@ fn main() -> i32 { return 0; }
         "expected E1008, E1003, and E1006, got:\n{text}"
     );
 }
+
+#[test]
+fn narrow_int_compact_layout_and_c23_abi() {
+    let dir = std::env::temp_dir().join(format!("fermix_narrow_layout_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let src_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bootstrap/stage1/tests/test_narrow_int_layout.fmx");
+    let bin_path = dir.join("test_narrow_int_layout");
+
+    // 1. Stage-0 check + build + run
+    let chk = fermix_cmd()
+        .args(["check", src_path.to_str().unwrap()])
+        .output()
+        .expect("run fermix check");
+    assert!(
+        chk.status.success(),
+        "Stage-0 check failed:\n{}\n{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let bld = fermix_cmd()
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run fermix build");
+    assert!(
+        bld.status.success(),
+        "Stage-0 build failed:\n{}\n{}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("run compiled narrow_int binary");
+    assert!(
+        run.status.success(),
+        "compiled narrow_int binary exited with {:?}",
+        run.status.code()
+    );
+
+    // 2. Stage-0 export-h emits exact C23 fixed-width types and compact arrays
+    let hdr_path = dir.join("narrow_layout.h");
+    let exp = fermix_cmd()
+        .args([
+            "export-h",
+            src_path.to_str().unwrap(),
+            "-o",
+            hdr_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run fermix export-h");
+    assert!(
+        exp.status.success(),
+        "Stage-0 export-h failed:\n{}\n{}",
+        String::from_utf8_lossy(&exp.stdout),
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let hdr = std::fs::read_to_string(&hdr_path).expect("read exported header");
+    for expected in [
+        "uint8_t magic;",
+        "uint8_t flags;",
+        "uint8_t payload[4];",
+        "uint16_t crc;",
+        "int8_t status;",
+        "int16_t temp_c;",
+        "uint32_t ticks;",
+        "int32_t bias;",
+        "int16_t samples[4];",
+        "uint16_t adc[4];",
+    ] {
+        assert!(
+            hdr.contains(expected),
+            "expected `{expected}` in exported C23 header, got:\n{hdr}"
+        );
+    }
+
+    // 3. Verify sizeof/alignof in C23 host with -Wall -Wextra -Werror
+    let host_c = dir.join("check_layout.c");
+    std::fs::write(
+        &host_c,
+        r#"#include <stdalign.h>
+#include "narrow_layout.h"
+
+_Static_assert(sizeof(UartFrame) == 8, "UartFrame must be 8 bytes");
+_Static_assert(alignof(UartFrame) == 2, "UartFrame align must be 2 bytes");
+_Static_assert(sizeof(SensorSample) == 28, "SensorSample must be 28 bytes");
+_Static_assert(alignof(SensorSample) == 4, "SensorSample align must be 4 bytes");
+
+int main(void) { return 0; }
+"#,
+    )
+    .expect("write check_layout.c");
+    let host_bin = dir.join("check_layout");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "gcc".to_string());
+    let cc_out = Command::new(&cc)
+        .args([
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            dir.to_str().unwrap(),
+            host_c.to_str().unwrap(),
+            "-o",
+            host_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile C23 layout host");
+    assert!(
+        cc_out.status.success(),
+        "C23 layout static_assert failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn narrow_int_implicit_narrowing_e1006_parity() {
+    let dir =
+        std::env::temp_dir().join(format!("fermix_narrow_e1006_parity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let neg_cases = [
+        (
+            "init_i64_to_u8",
+            "fn bad(w: i64) -> u8 { let b: u8 = w; return b; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "assign_u32_to_u16",
+            "fn bad(w: u32) -> u16 { var v: u16 = 0; v = w; return v; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "return_i32_to_i8",
+            "fn bad(w: i32) -> i8 { return w; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "call_i64_to_u16",
+            "fn take_u16(x: u16) -> u16 { return x; }\nfn bad(w: i64) -> u16 { return take_u16(w); }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "signed_unsigned_i8_to_u8",
+            "fn bad(s: i8) -> u8 { let u: u8 = s; return u; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "signed_unsigned_u16_to_i16",
+            "fn bad(u: u16) -> i16 { var s: i16 = 0; s = u; return s; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "lit_u8_256",
+            "fn bad() -> u8 { let b: u8 = 256; return b; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "lit_u8_neg1",
+            "fn bad() -> u8 { let b: u8 = -1; return b; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "lit_i8_128",
+            "fn bad() -> i8 { let s: i8 = 128; return s; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "lit_i8_neg129",
+            "fn bad() -> i8 { let s: i8 = -129; return s; }\nfn main() -> i32 { return 0; }\n",
+        ),
+    ];
+
+    for (name, code) in neg_cases {
+        let f = dir.join(format!("neg_{name}.fmx"));
+        std::fs::write(&f, code).expect("write negative narrow case");
+        let out = fermix_cmd()
+            .args(["check", f.to_str().unwrap()])
+            .output()
+            .expect("check negative narrow case");
+        assert!(
+            !out.status.success(),
+            "narrow-int case `{name}` must fail with E1006"
+        );
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("E1006"),
+            "expected E1006 for `{name}`, got:\n{text}"
+        );
+    }
+
+    // Positive: in-range literals & explicit `as` casts pass
+    let pos_f = dir.join("pos_narrow_casts.fmx");
+    std::fs::write(
+        &pos_f,
+        r#"fn take_u8(x: u8) -> u8 { return x; }
+fn ok(w: i64, u: u32, s: i32) -> i8 {
+    let b: u8 = 0xAA;
+    let t: i16 = -40;
+    let lo: i8 = -128;
+    var v: u16 = u as u16;
+    v = (w as u16) + (b as u16);
+    let _c: u8 = take_u8(w as u8);
+    let _k: i16 = t + (v as i16);
+    return (s as i8) + lo;
+}
+fn main() -> i32 { return 0; }
+"#,
+    )
+    .expect("write positive narrow case");
+    let pos_out = fermix_cmd()
+        .args(["check", pos_f.to_str().unwrap()])
+        .output()
+        .expect("check positive narrow case");
+    assert!(
+        pos_out.status.success(),
+        "explicit narrow casts & in-range literals must pass:\n{}\n{}",
+        String::from_utf8_lossy(&pos_out.stdout),
+        String::from_utf8_lossy(&pos_out.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
