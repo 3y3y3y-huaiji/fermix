@@ -27,7 +27,7 @@ Install `fermix1` directly from the auditable ISO C23 seed without Rust:
 
 ```bash
 # Remote zero-Rust install
-curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
 
 # Or install from a local repository checkout
 sh install.sh --from-local

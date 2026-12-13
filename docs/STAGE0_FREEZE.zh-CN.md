@@ -27,7 +27,7 @@
 
 ```bash
 # 远程零 Rust 一键安装
-curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
 
 # 或从本地仓库直接安装
 sh install.sh --from-local

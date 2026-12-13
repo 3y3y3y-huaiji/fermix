@@ -3,12 +3,12 @@
 # Builds and installs `fermix1` directly from the C23 seed and runtime.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
 #   sh install.sh [--prefix <dir>] [--from-local] [--cc <compiler>] [--help]
 
 set -eu
 
-REPO_RAW_BASE="${FERMIX_RAW_BASE_URL:-https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main}"
+REPO_RAW_BASE="${FERMIX_RAW_BASE_URL:-https://raw.githubusercontent.com/fermix-lang/fermix/main}"
 PREFIX="${HOME}/.local"
 FROM_LOCAL=0
 USER_CC=""

@@ -2,7 +2,7 @@
 
 # Fermix (v0.2 Stage-0 Compiler)
 
-[![CI](https://github.com/3y3y3y-huaiji/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/3y3y3y-huaiji/fermix/actions/workflows/ci.yml)
+[![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
 [![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE)
 
 **Fermix** (named after *Fermions* and the Pauli exclusion principle — mirroring its core Mutable Value Semantics guarantee that no two exclusive `inout` references may overlap) is a clean-slate systems programming language designed for both humans and AI: zero-UB defaults, `'a`-free local Mutable Value Semantics (`let` / `inout` / `sink`), deterministic automatic `Drop` + `defer` + `@must_use`, non-escaping `subscript`/`yield` borrowed projections, definition-site generic checking, explicit capabilities (`using`), register-carried errors (`! E`), dual-track `where` contracts (`requires` vs `static requires`), fuel-bounded `comptime` metaprogramming, dual-track `frozen` / `resilient` stable ABI, and bidirectional C23 & Rust FFI.
@@ -36,7 +36,7 @@ Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`crates/`) is frozen in
 
 ```bash
 # Zero-Rust one-line install (remote)
-curl -fsSL https://raw.githubusercontent.com/3y3y3y-huaiji/fermix/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
 
 # Or install directly from a local checkout
 sh install.sh --from-local
