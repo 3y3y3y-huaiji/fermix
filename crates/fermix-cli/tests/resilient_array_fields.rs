@@ -7,10 +7,8 @@ fn resilient_struct_array_field_codegen_and_bounds_check() {
     let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
     let fermix_bin = PathBuf::from(env!("CARGO_BIN_EXE_fermix"));
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "fermix_resilient_arr_test_{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("fermix_resilient_arr_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -53,7 +51,9 @@ export "C" fn ring_get(inout r: RingState, idx: i64) -> i64 {
         "expected resilient array load cast, got:\n{c_code}"
     );
     assert!(
-        c_code.contains("if ((size_t)(idx) >= (size_t)4ull) { fermix_trap(\"array index out of bounds\"); }"),
+        c_code.contains(
+            "if ((size_t)(idx) >= (size_t)4ull) { fermix_trap(\"array index out of bounds\"); }"
+        ),
         "expected bounds check on resilient struct array field, got:\n{c_code}"
     );
     assert!(
