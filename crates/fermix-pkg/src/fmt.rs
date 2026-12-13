@@ -204,8 +204,9 @@ impl<'a> Formatter<'a> {
             {
                 let mut depth = 0usize;
                 let mut wraps_entire_expr = true;
-                for k in i..=j {
-                    match self.tokens[k].kind {
+                for (offset, tok) in self.tokens[i..=j].iter().enumerate() {
+                    let k = i + offset;
+                    match tok.kind {
                         TokenKind::LParen => depth += 1,
                         TokenKind::RParen => {
                             depth = depth.saturating_sub(1);
