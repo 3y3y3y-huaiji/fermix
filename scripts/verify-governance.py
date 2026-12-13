@@ -161,7 +161,7 @@ def check_pr_metadata() -> list[str]:
         )
     if pr_body:
         has_zh_heading = bool(re.search(r"(?m)^##\s+简体中文\s*$", pr_body))
-        has_collapsed_zh = "<summary>简体中文</summary>" in pr_body
+        has_collapsed_zh = bool(re.search(r"(?m)^\s*<details\b[^>]*>\s*<summary>\s*简体中文\s*</summary>", pr_body))
         if has_collapsed_zh:
             errors.append(
                 "PR body must use a plain `## 简体中文` heading instead of `<details><summary>简体中文</summary>` (GitHub Mobile collapses `<details open>`)."
