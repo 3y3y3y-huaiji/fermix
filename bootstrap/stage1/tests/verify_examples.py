@@ -1944,6 +1944,280 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+
+def verify_abi_v1_rc_contracts(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify Stage-1 ABI v1.0 RC contracts: pluggable fermix_trap(uint32_t) & ILP32/LP64 layouts."""
+    abi_dir = work / "abi_v1_rc"
+    abi_dir.mkdir(parents=True, exist_ok=True)
+    fixture = root / "bootstrap/stage1/tests/test_abi_v1_rc_contracts.fmx"
+    if not fixture.is_file():
+        raise RuntimeError(f"Missing ABI v1.0 RC fixture: {fixture}")
+
+    banned = ("<stdio.h>", "<stdlib.h>", "<string.h>", "fprintf", "abort")
+    required_hdr = (
+        "void fermix_trap(uint32_t trap_code);",
+        "#define FMX_TRAP_OOB 1",
+        "#define FMX_TRAP_CONTRACT 2",
+        "#define FMX_TRAP_UNREACHABLE 3",
+        "#define FMX_TRAP_AUDIT 4",
+        "#define FMX_TRAP_ARITH 5",
+        "size_t offset;",
+        "ptrdiff_t delta;",
+        "const uint8_t * FMX_RESTRICT data_ptr, size_t data_len",
+        "uint8_t * FMX_RESTRICT data_ptr, size_t data_len",
+    )
+
+    # 1. Verify export-h --profile=freestanding across C89, C99, C23.
+    for std_name in ("c89", "c99", "c23"):
+        h_path = abi_dir / f"abi_rc_{std_name}.h"
+        run_cmd(
+            [
+                str(stage1),
+                "export-h",
+                "--profile=freestanding",
+                f"--c-std={std_name}",
+                str(fixture),
+                "-o",
+                str(h_path),
+            ],
+            cwd=root,
+            env=env,
+        )
+        h_text = h_path.read_text(encoding="utf-8")
+        for tok in banned:
+            if tok in h_text:
+                raise RuntimeError(f"Stage-1 export-h {std_name} leaked hosted libc token `{tok}`")
+        for tok in required_hdr:
+            if tok not in h_text:
+                raise RuntimeError(f"Stage-1 export-h {std_name} missing `{tok}`")
+
+    # 2. Verify bindgen-rust uses usize/isize and usize slice length.
+    rs_path = abi_dir / "abi_rc_bindings.rs"
+    run_cmd([str(stage1), "bindgen-rust", str(fixture), "-o", str(rs_path)], cwd=root, env=env)
+    rs_text = rs_path.read_text(encoding="utf-8")
+    for tok in ("pub offset: usize", "pub delta: isize", "data_len: usize"):
+        if tok not in rs_text:
+            raise RuntimeError(f"Stage-1 bindgen-rust missing `{tok}`")
+
+    # 3. Emit --lib --profile=freestanding C99 & link-time pluggable fermix_trap(uint32_t) test.
+    lib_prefix = abi_dir / "abi_rc_lib_c99"
+    run_cmd(
+        [
+            str(stage1),
+            "emit",
+            "--lib",
+            "--profile=freestanding",
+            "--c-std=c99",
+            str(fixture),
+            str(lib_prefix),
+        ],
+        cwd=root,
+        env=env,
+    )
+    lib_o = abi_dir / "abi_rc_lib_c99.o"
+    run_cmd(
+        [
+            cc,
+            "-std=c99",
+            "-pedantic",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            f"{lib_prefix}.c",
+            "-o",
+            str(lib_o),
+        ],
+        cwd=root,
+        env=env,
+    )
+
+    host_link_c = abi_dir / "host_link_trap.c"
+    host_link_c.write_text(
+        """#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "abi_rc_lib_c99.h"
+
+static jmp_buf g_env;
+static uint32_t g_trap_code = 0u;
+
+void fermix_trap(uint32_t trap_code) {
+    g_trap_code = trap_code;
+    longjmp(g_env, 1);
+}
+
+int main(void) {
+    uint8_t buf[4] = {10u, 20u, 30u, 40u};
+    PtrWidthSpan span = { 4u, -2, 1u };
+    FixedLayoutFrame frame = { 100u, 2u, 3u, 4u, true, {1u, 2u, 3u, 4u} };
+
+    if (abi_slice_sum(buf, 4u) != 100u) return 1;
+    if (abi_slice_xor(buf, 4u, 0xFFu) != 4u) return 2;
+    if (buf[0] != (uint8_t)(10u ^ 0xFFu)) return 3;
+    if (abi_bump_span(&span, 8u) != AbiStatus_Ok || span.offset != 12u || span.count != 2u) return 4;
+    if (abi_frame_lane_sum(frame) != 120u) return 5;
+    if (abi_contract_guard(50u) != 100u) return 6;
+
+    g_trap_code = 0u;
+    if (setjmp(g_env) == 0) {
+        (void)abi_checked_index(buf, 4u, 9u);
+        return 10;
+    }
+    if (g_trap_code != (uint32_t)FMX_TRAP_OOB || g_trap_code != 1u) return 11;
+
+    g_trap_code = 0u;
+    if (setjmp(g_env) == 0) {
+        (void)abi_contract_guard(101u);
+        return 12;
+    }
+    if (g_trap_code != (uint32_t)FMX_TRAP_CONTRACT || g_trap_code != 2u) return 13;
+
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    host_bin = abi_dir / f"host_link_trap{exe_suffix}"
+    run_cmd(
+        [
+            cc,
+            "-std=c99",
+            "-pedantic",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{abi_dir}",
+            str(host_link_c),
+            str(lib_o),
+            "-o",
+            str(host_bin),
+        ],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(host_bin)], cwd=root, env=env)
+
+    # 4. Cross-width ILP32 & LP64 compile-time layout assertions (C99 & C23 freestanding).
+    layout_c = abi_dir / "abi_width_asserts.c"
+    layout_c.write_text(
+        """#include "abi_rc_c99.h"
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define FMX_SA(cond, msg) _Static_assert((cond), msg)
+#else
+#define FMX_SA_JOIN2(a, b) a##b
+#define FMX_SA_JOIN(a, b) FMX_SA_JOIN2(a, b)
+#define FMX_SA(cond, msg) typedef char FMX_SA_JOIN(fmx_sa_, __LINE__)[(cond) ? 1 : -1]
+#endif
+
+FMX_SA(sizeof(int8_t) == 1 && sizeof(uint8_t) == 1, "8-bit width");
+FMX_SA(sizeof(int16_t) == 2 && sizeof(uint16_t) == 2, "16-bit width");
+FMX_SA(sizeof(int32_t) == 4 && sizeof(uint32_t) == 4, "32-bit width");
+FMX_SA(sizeof(int64_t) == 8 && sizeof(uint64_t) == 8, "64-bit width");
+FMX_SA(sizeof(float) == 4 && sizeof(double) == 8, "float width");
+FMX_SA(sizeof(bool) == 1, "bool width");
+FMX_SA(sizeof(size_t) == sizeof(void *), "size_t == void*");
+FMX_SA(sizeof(ptrdiff_t) == sizeof(void *), "ptrdiff_t == void*");
+
+FMX_SA(sizeof(FixedLayoutFrame) == 32, "FixedLayoutFrame size == 32");
+FMX_SA(offsetof(FixedLayoutFrame, ts_ns) == 0, "ts_ns offset");
+FMX_SA(offsetof(FixedLayoutFrame, seq) == 8, "seq offset");
+FMX_SA(offsetof(FixedLayoutFrame, flags) == 12, "flags offset");
+FMX_SA(offsetof(FixedLayoutFrame, tag) == 14, "tag offset");
+FMX_SA(offsetof(FixedLayoutFrame, active) == 15, "active offset");
+FMX_SA(offsetof(FixedLayoutFrame, lanes) == 16, "lanes offset");
+
+FMX_SA(
+    (sizeof(void *) == 4 && sizeof(PtrWidthSpan) == 12 &&
+     offsetof(PtrWidthSpan, delta) == 4 && offsetof(PtrWidthSpan, count) == 8) ||
+    (sizeof(void *) == 8 && sizeof(PtrWidthSpan) == 24 &&
+     offsetof(PtrWidthSpan, delta) == 8 && offsetof(PtrWidthSpan, count) == 16),
+    "PtrWidthSpan ILP32/LP64 layout"
+);
+""",
+        encoding="utf-8",
+    )
+    run_cmd(
+        [
+            cc,
+            "-std=c99",
+            "-pedantic",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{abi_dir}",
+            "-c",
+            str(layout_c),
+            "-o",
+            str(abi_dir / "abi_width_c99.o"),
+        ],
+        cwd=root,
+        env=env,
+    )
+    run_cmd(
+        [
+            cc,
+            "-std=c23",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{abi_dir}",
+            "-c",
+            str(layout_c),
+            "-o",
+            str(abi_dir / "abi_width_c23.o"),
+        ],
+        cwd=root,
+        env=env,
+    )
+
+    m32_status = "skipped"
+    m32_res = subprocess.run(
+        [
+            cc,
+            "-m32",
+            "-std=c23",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{abi_dir}",
+            "-c",
+            str(layout_c),
+            "-o",
+            str(abi_dir / "abi_width_ilp32_c23.o"),
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if m32_res.returncode == 0:
+        m32_status = "PASS (-m32)"
+    elif (
+        "unrecognized command-line option" not in m32_res.stderr
+        and "gnu/stubs-32.h" not in m32_res.stderr
+        and "cannot find" not in m32_res.stderr
+    ):
+        raise RuntimeError(f"Stage-1 ILP32 (-m32) ABI width gate failed:\n{m32_res.stderr}")
+
+    print(
+        f"[PASS] stage1 ABI v1.0 RC (export-h C89/C99/C23, link-time fermix_trap(uint32_t), bindgen-rust, LP64 + ILP32={m32_status})"
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -1975,6 +2249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
             verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
+            verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

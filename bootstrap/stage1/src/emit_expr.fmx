@@ -575,15 +575,20 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     fmx_str_push_cstr(out, "#ifndef FMX_TRAP_AUDIT\n");
     fmx_str_push_cstr(out, "#define FMX_TRAP_AUDIT 4\n");
     fmx_str_push_cstr(out, "#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_TRAP_ARITH\n");
+    fmx_str_push_cstr(out, "#define FMX_TRAP_ARITH 5\n");
+    fmx_str_push_cstr(out, "#endif\n");
     if ctx_is_freestanding(ctx) {
+        fmx_str_push_cstr(out, "#ifndef FMX_TRAP_DECLARED\n");
+        fmx_str_push_cstr(out, "#define FMX_TRAP_DECLARED\n");
+        fmx_str_push_cstr(out, "extern void fermix_trap(uint32_t trap_code);\n");
+        fmx_str_push_cstr(out, "#endif\n");
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP\n");
-        fmx_str_push_cstr(out, "#if defined(__GNUC__) || defined(__clang__)\n");
-        fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { (void)(code); __builtin_trap(); } while (0)\n");
-        fmx_str_push_cstr(out, "#else\n");
-        fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { (void)(code); for (;;) {} } while (0)\n");
+        fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n");
         fmx_str_push_cstr(out, "#endif\n");
-        fmx_str_push_cstr(out, "#endif\n");
+        fmx_str_push_cstr(out, "#ifndef FMX_TRAP_MSG\n");
         fmx_str_push_cstr(out, "#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n");
+        fmx_str_push_cstr(out, "#endif\n");
     } else {
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP\n");
         fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { fprintf(stderr, \"FERMIX TRAP: code %d\\n\", (int)(code)); fflush(stderr); abort(); } while (0)\n");

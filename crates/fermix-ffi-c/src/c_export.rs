@@ -315,7 +315,21 @@ fn export_c_header_impl(
     let _ = writeln!(out);
     let _ = writeln!(out, "#include <stdint.h>");
     let _ = writeln!(out, "#include <stddef.h>");
-    let _ = writeln!(out, "#include <stdbool.h>");
+    if config.c_std == CHeaderStandard::C89 {
+        let _ = writeln!(
+            out,
+            "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L"
+        );
+        let _ = writeln!(out, "#include <stdbool.h>");
+        let _ = writeln!(out, "#elif !defined(__cplusplus) && !defined(bool)");
+        let _ = writeln!(out, "typedef unsigned char fmx_bool;");
+        let _ = writeln!(out, "#define bool fmx_bool");
+        let _ = writeln!(out, "#define true 1");
+        let _ = writeln!(out, "#define false 0");
+        let _ = writeln!(out, "#endif");
+    } else {
+        let _ = writeln!(out, "#include <stdbool.h>");
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "#ifndef FMX_RESTRICT");
     let _ = writeln!(
@@ -335,6 +349,30 @@ fn export_c_header_impl(
     let _ = writeln!(out, "extern \"C\" {{");
     let _ = writeln!(out, "#endif");
     let _ = writeln!(out);
+
+    if config.freestanding {
+        let _ = writeln!(out, "/* Fermix ABI v1.0 RC freestanding trap contract */");
+        let _ = writeln!(out, "#ifndef FMX_TRAP_OOB");
+        let _ = writeln!(out, "#define FMX_TRAP_OOB 1");
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out, "#ifndef FMX_TRAP_CONTRACT");
+        let _ = writeln!(out, "#define FMX_TRAP_CONTRACT 2");
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out, "#ifndef FMX_TRAP_UNREACHABLE");
+        let _ = writeln!(out, "#define FMX_TRAP_UNREACHABLE 3");
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out, "#ifndef FMX_TRAP_AUDIT");
+        let _ = writeln!(out, "#define FMX_TRAP_AUDIT 4");
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out, "#ifndef FMX_TRAP_ARITH");
+        let _ = writeln!(out, "#define FMX_TRAP_ARITH 5");
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out, "#ifndef FMX_TRAP_DECLARED");
+        let _ = writeln!(out, "#define FMX_TRAP_DECLARED");
+        let _ = writeln!(out, "void fermix_trap(uint32_t trap_code);");
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out);
+    }
 
     // Emit canonical `fermix_vwt_t` when resilient structs are present or explicitly requested.
     if config.always_emit_vwt_typedef || !value_witness_tables.is_empty() {
