@@ -1,0 +1,120 @@
+module test_native_asm_and_bare_metal;
+
+// Native inline assembly (`@asm` under `raw(Asm)` + `using (Asm)`),
+// bare-metal attributes (`@section`, `@align` / `@aligned`, `@interrupt`),
+// and explicit atomic memory orderings (`@atomic_fence`, `@atomic_load`,
+// `@atomic_store`, `@atomic_fetch_add`) (#32).
+
+@align(64)
+struct CacheLine {
+    head: u64,
+    tail: u64,
+}
+
+@aligned(32)
+struct AlignedBlock {
+    tag: u32,
+    payload: u32,
+}
+
+@section(".text.boot")
+@align(16)
+fn boot_asm_add(base: u64, delta: u64) -> u64 using (Asm) {
+    var acc: u64 = base;
+    raw(Asm) {
+        @asm("nop");
+        @asm("pause");
+        @asm("add %1, %0", inout("+r", acc), in("r", delta), clobber("cc"));
+        @asm("", clobber("memory"));
+    }
+    return acc;
+}
+
+@align(16)
+fn asm_bswap32(v: u32) -> u32 using (Asm) {
+    var out_v: u32 = v;
+    raw(Asm) {
+        @asm("bswap %0", inout("+r", out_v));
+    }
+    return out_v;
+}
+
+fn asm_read_tsc() -> u64 using (Asm) {
+    var lo: u32 = 0;
+    var hi: u32 = 0;
+    raw(Asm) {
+        @asm("rdtsc", out("=a", lo), out("=d", hi));
+    }
+    return ((hi as u64) << 32) | (lo as u64);
+}
+
+@interrupt
+fn irq_noop_handler() using (Asm) {
+    raw(Asm) {
+        @asm("nop");
+    }
+}
+
+fn test_atomics() -> u64 {
+    var counter: u64 = 0;
+    var flag: u32 = 0;
+
+    @atomic_fence(SeqCst);
+    @atomic_fence(Acquire);
+    @atomic_fence(Release);
+    @atomic_fence(AcqRel);
+    @atomic_fence(Relaxed);
+
+    @atomic_store(@ptr_mut(counter), 40, Release);
+    let prev: u64 = @atomic_fetch_add(@ptr_mut(counter), 2, AcqRel);
+    let cur: u64 = @atomic_load(@ptr_of(counter), Acquire);
+
+    @atomic_store.[u32](@ptr_mut(flag), 7, Relaxed);
+    let fval: u32 = @atomic_load.[u32](@ptr_of(flag), Relaxed);
+
+    if prev != 40 || cur != 42 || fval != 7 {
+        return 0;
+    }
+    return cur + (fval as u64);
+}
+
+fn main() -> i32 using (Asm) {
+    let cl: CacheLine = CacheLine.{ head: 10, tail: 32 };
+    let ab: AlignedBlock = AlignedBlock.{ tag: 1, payload: 2 };
+    if @sizeof.[CacheLine]() < 64 {
+        return 1;
+    }
+    if @sizeof.[AlignedBlock]() < 32 {
+        return 2;
+    }
+
+    let sum: u64 = boot_asm_add(cl.head, cl.tail);
+    if sum != 42 {
+        return 3;
+    }
+
+    let swapped: u32 = asm_bswap32(305419896);
+    if swapped != 2018915346 {
+        return 4;
+    }
+
+    let t0: u64 = asm_read_tsc();
+    let t1: u64 = asm_read_tsc();
+    if t1 < t0 {
+        return 5;
+    }
+
+    irq_noop_handler();
+
+    let atomic_sum: u64 = test_atomics();
+    if atomic_sum != 49 {
+        return 6;
+    }
+
+    if ab.tag + ab.payload != 3 {
+        return 7;
+    }
+
+    @print("native_asm_and_bare_metal_passed");
+    return 0;
+}

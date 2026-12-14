@@ -383,6 +383,78 @@ fn emit_print_stmt(
     return p;
 }
 
+fn emit_asm_stmt(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    depth: i64
+) -> i64 using (FFI) {
+    var _once: bool = true;
+    while _once {
+        _once = false;
+    let lp: i64 = pos + 2;
+    if tok_kind(toks, lp) != TOK_LPAREN {
+        return lp;
+    }
+    let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+    let lim: i64 = rp_end - 1;
+    let a0_s: i64 = lp + 1;
+    let a0_e: i64 = find_expr_arg_end(toks, a0_s, lim);
+    emit_indent(out, depth);
+    fmx_str_push_cstr(out, "__asm__ __volatile__(");
+    emit_tok_text(toks, src, out, a0_s);
+    if a0_e < lim && tok_kind(toks, a0_e) == TOK_COMMA {
+        var pass: i64 = 0;
+        while pass < 3 {
+            fmx_str_push_cstr(out, " : ");
+            var first: bool = true;
+            var cur: i64 = a0_e;
+            while cur < lim && tok_kind(toks, cur) == TOK_COMMA {
+                let cs: i64 = cur + 1;
+                let ce: i64 = find_expr_arg_end(toks, cs, lim);
+                var matched: bool = false;
+                if pass == 0 && (tok_is_kw(toks, src, cs, "out") || tok_is_kw(toks, src, cs, "inout")) {
+                    matched = true;
+                } else if pass == 1 && tok_is_kw(toks, src, cs, "in") {
+                    matched = true;
+                } else if pass == 2 && tok_is_kw(toks, src, cs, "clobber") {
+                    matched = true;
+                }
+                if matched && tok_kind(toks, cs + 1) == TOK_LPAREN {
+                    let cl_rp: i64 = skip_balanced(toks, cs + 1, TOK_LPAREN, TOK_RPAREN);
+                    let c0_s: i64 = cs + 2;
+                    let c0_e: i64 = find_expr_arg_end(toks, c0_s, cl_rp - 1);
+                    if !first {
+                        fmx_str_push_cstr(out, ", ");
+                    }
+                    first = false;
+                    emit_tok_text(toks, src, out, c0_s);
+                    if pass < 2 && tok_kind(toks, c0_e) == TOK_COMMA {
+                        fmx_str_push_cstr(out, "(");
+                        emit_expr_ctx(toks, src, out, c0_e + 1, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, ")");
+                    }
+                }
+                cur = ce;
+            }
+            pass += 1;
+        }
+    }
+    fmx_str_push_cstr(out, ");\n");
+    var next_p: i64 = rp_end;
+    if tok_kind(toks, next_p) == TOK_SEMI {
+        next_p += 1;
+    }
+    return next_p;
+    }
+    return 0;
+}
+
 fn emit_while_invariants(toks: i64, src: i64, out: i64, inv_start: i64, inv_end: i64, ctx: i64, fc: i64, locals_head: i64, cur_top: i64, depth: i64) using (FFI) {
     if !ctx_is_audit(ctx) || inv_end <= inv_start {
         return;
@@ -419,6 +491,10 @@ fn emit_stmt(
     // `@print(...)` intrinsic
     if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "print") {
         return emit_print_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+    }
+    // `@asm(...)` native inline assembly (#32)
+    if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "asm") {
+        return emit_asm_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
     }
 
     // `let x: T = expr;` or `var x: T = expr;`
@@ -1971,6 +2047,9 @@ fn emit_fn_sig_full_2(
         fmx_str_push_cstr(out, "extern ");
     } else if linkage == LINK_STATIC {
         fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static ");
+    }
+    if linkage != LINK_EXTERN && name_pos > 0 {
+        emit_decl_attrs(toks, src, out, name_pos - 1, false);
     }
 
     if tok_kind(toks, after_params) == TOK_ARROW {
