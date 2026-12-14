@@ -663,9 +663,26 @@ fn abi_project_c_param(amod: AbiModule, toks: i64, src: i64, out: i64, pname_pos
             fmx_str_push_cstr(out, "_len");
         }
         AbiTypeKind.Inout => {
-            abi_project_c_type(amod, toks, src, out, a);
-            fmx_str_push_cstr(out, " * FMX_RESTRICT ");
-            emit_tok_text(toks, src, out, pname_pos);
+            let inner_kind: AbiTypeKind = abi_type_kind_from_id(fmx_ast_tag(amod.types, a));
+            if abi_type_kind_to_id(inner_kind) == 1 {
+                let fa_elem: i64 = fmx_ast_a(amod.types, a);
+                let fa_len: i64 = fmx_ast_b(amod.types, a);
+                let fa_lpos: i64 = fmx_ast_c(amod.types, a);
+                abi_project_c_type(amod, toks, src, out, fa_elem);
+                fmx_str_push_cstr(out, " ");
+                emit_tok_text(toks, src, out, pname_pos);
+                fmx_str_push_cstr(out, "[");
+                if fa_len >= 0 {
+                    fmx_str_push_i64(out, fa_len);
+                } else {
+                    emit_tok_text(toks, src, out, fa_lpos);
+                }
+                fmx_str_push_cstr(out, "]");
+            } else {
+                abi_project_c_type(amod, toks, src, out, a);
+                fmx_str_push_cstr(out, " * FMX_RESTRICT ");
+                emit_tok_text(toks, src, out, pname_pos);
+            }
         }
         AbiTypeKind.Prim => {
             abi_project_c_type(amod, toks, src, out, tid);
@@ -673,9 +690,17 @@ fn abi_project_c_param(amod: AbiModule, toks: i64, src: i64, out: i64, pname_pos
             emit_tok_text(toks, src, out, pname_pos);
         }
         AbiTypeKind.FixedArray => {
-            abi_project_c_type(amod, toks, src, out, tid);
+            fmx_str_push_cstr(out, "const ");
+            abi_project_c_type(amod, toks, src, out, a);
             fmx_str_push_cstr(out, " ");
             emit_tok_text(toks, src, out, pname_pos);
+            fmx_str_push_cstr(out, "[");
+            if b >= 0 {
+                fmx_str_push_i64(out, b);
+            } else {
+                emit_tok_text(toks, src, out, fmx_ast_c(amod.types, tid));
+            }
+            fmx_str_push_cstr(out, "]");
         }
         AbiTypeKind.Enum => {
             abi_project_c_type(amod, toks, src, out, tid);

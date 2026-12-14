@@ -3,6 +3,8 @@ module checker;
 import runtime;
 import lexer;
 import prescan;
+import core_ir;
+import lower_core;
 
 // ============================================================================
 // Integrated Stage-1 Semantic Checker (E1010, E2006, E2007, E2004, E1007, E1008, E1002, E1003)
@@ -858,7 +860,7 @@ fn check_call_inout_args(
                         let prev_dot: bool = sq > 0 && tok_kind(toks, sq - 1) == TOK_DOT;
                         let prev_at: bool = sq > 0 && tok_kind(toks, sq - 1) == TOK_AT;
                         let next_colon: bool = sq + 1 < arg_end && tok_kind(toks, sq + 1) == TOK_COLON && (sq + 2 >= arg_end || tok_kind(toks, sq + 2) != TOK_COLON);
-                        let is_struct_lit: bool = sq + 2 < arg_end && tok_kind(toks, sq + 1) == TOK_DOT && tok_kind(toks, sq + 2) == TOK_LBRACE;
+                        let is_struct_lit: bool = core_struct_lit_lbrace(toks, src, sq, arg_end) >= 0;
                         if !prev_dot && !prev_at && !next_colon && !is_struct_lit {
                             let pe: i64 = parse_place_end(toks, sq, arg_end);
                             read_head = fmx_ast_push(read_list, 1, sq, pe, read_head);
@@ -1346,7 +1348,7 @@ fn infer_rhs_is_drop(
     if p >= end_p || tok_kind(toks, p) != TOK_IDENT {
         return 0;
     }
-    if p + 2 < end_p && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACE {
+    if core_struct_lit_lbrace(toks, src, p, end_p) >= 0 {
         if ctx_is_drop_type(ctx, toks, src, p) {
             return 1;
         }
@@ -1940,7 +1942,7 @@ fn infer_expr_type_class(
             return -2;
         }
         // Struct literal `TypeName.{ ... }`
-        if ep + 2 < end_limit && tok_kind(toks, ep + 1) == TOK_DOT && tok_kind(toks, ep + 2) == TOK_LBRACE {
+        if core_struct_lit_lbrace(toks, src, ep, end_limit) >= 0 {
             return ep;
         }
         // Enum variant `EnumName.Variant` or `EnumName.Variant(...)`
@@ -4680,6 +4682,58 @@ fn check_comptime_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -> i
     return 0;
 }
 
+
+// ============================================================================
+// Check 12: F-Core Lowering & Unsupported Expression Validation (`E1007`, `E1004`)
+// ============================================================================
+fn check_core_lowering_and_exprs(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    while true {
+        let errs_arr: i64 = fmx_ast_new();
+        let n_errs: i64 = core_validate_module_exprs(toks, src, errs_arr);
+        var i: i64 = 0;
+        while i < n_errs {
+            let ekind: i64 = fmx_ast_tag(errs_arr, i);
+            let epos: i64 = fmx_ast_a(errs_arr, i);
+            let fn_pos: i64 = fmx_ast_b(errs_arr, i);
+            if ekind == CORE_ERR_MALFORMED_CLOSURE {
+                emit_diag_with_hint(
+                    diag_out, src, toks, epos, "E1007", fn_pos,
+                    "malformed or unsupported closure expression; expected typed parameters and `=> expr` or `{ ... }` body",
+                    "write `fn(x: i64) -> i64 => expr` or `fn(x: i64) -> i64 { ... }`"
+                );
+            } else if ekind == CORE_ERR_UNSUPPORTED_CAPTURE {
+                emit_diag_with_hint(
+                    diag_out, src, toks, epos, "E1004", fn_pos,
+                    "closure cannot capture `inout`, slice, or fixed-array binding by value",
+                    "pass the slice/array as an explicit parameter or extract a scalar value before capturing"
+                );
+            } else if ekind == CORE_ERR_PIPE_CLOSURE {
+                emit_diag_with_hint(
+                    diag_out, src, toks, epos, "E1007", fn_pos,
+                    "unsupported pipe closure syntax `|...|`",
+                    "use Fermix closure syntax `fn(x: T) -> R => expr`"
+                );
+            } else if ekind == CORE_ERR_MALFORMED_STRUCT_LIT {
+                emit_diag_with_hint(
+                    diag_out, src, toks, epos, "E1007", fn_pos,
+                    "malformed struct literal; fields must use explicit `field: expr` initializers",
+                    "write `Type { field: value }` or `Type.{ field: value }`"
+                );
+            } else if ekind == CORE_ERR_INVALID_ARRAY_PARAM {
+                emit_diag_with_hint(
+                    diag_out, src, toks, epos, "E1006", fn_pos,
+                    "fixed-size array parameter `[T; N]` requires a positive integer constant length `N > 0`",
+                    "specify a positive constant array length such as `[u8; 256]`"
+                );
+            }
+            i += 1;
+        }
+        fmx_ast_free(errs_arr);
+        return n_errs;
+    }
+    return 0;
+}
+
 fn check_module_with_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     let ctx: i64 = prescan_module(toks, src, false);
     var errs: i64 = 0;
@@ -4695,6 +4749,7 @@ fn check_module_with_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -
     errs += check_arith_intrinsics(toks, src, diag_out);
     errs += check_p32_p33(toks, src, diag_out);
     errs += check_closures_and_aliases(toks, src, diag_out);
+    errs += check_core_lowering_and_exprs(toks, src, diag_out);
     errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);
     ctx_free(ctx);
     return errs;

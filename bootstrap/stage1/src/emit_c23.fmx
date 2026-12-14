@@ -5,6 +5,8 @@ import lexer;
 import prescan;
 import emit_expr;
 import lowering;
+import core_ir;
+import lower_core;
 
 // ---- Statement emitters: match, raw, @print, and general statements ----
 fn match_uses_payload_enum(toks: i64, src: i64, ctx: i64, lbrace_pos: i64) -> bool using (FFI) {
@@ -1079,6 +1081,8 @@ fn emit_block_body(
             continue;
         }
         if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
+            let is_immut_let: bool = tok_is_kw(toks, src, p, "let");
+            let let_start_p: i64 = p;
             let name_pos: i64 = p + 1;
             var type_pos: i64 = -1;
             var arr_len: i64 = -1;
@@ -1098,7 +1102,7 @@ fn emit_block_body(
                     if type_pos < 0 {
                         type_pos = find_drop_local_type(toks, src, cleanups, cur_top, rhs_p + 1);
                     }
-                } else if tok_kind(toks, rhs_p) == TOK_IDENT && tok_kind(toks, rhs_p + 1) == TOK_DOT && tok_kind(toks, rhs_p + 2) == TOK_LBRACE {
+                } else if core_struct_lit_lbrace(toks, src, rhs_p, -1) >= 0 {
                     type_pos = rhs_p;
                 } else if tok_kind(toks, rhs_p) == TOK_IDENT && tok_kind(toks, rhs_p + 1) == TOK_DOT && tok_kind(toks, rhs_p + 2) == TOK_LBRACKET && tok_kind(toks, rhs_p + 3) == TOK_IDENT {
                     let ca1: i64 = resolve_type_pos(toks, src, fc, rhs_p + 3);
@@ -1253,6 +1257,35 @@ fn emit_block_body(
                 locals_head = fmx_ast_push(locals, -10 - arr_len, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
             } else if tok_kind(toks, name_pos) == TOK_IDENT {
                 locals_head = fmx_ast_push(locals, -2, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
+            }
+            // F-Core bitmask upper-bound propagation across immutable `let` bindings
+            if is_immut_let && tok_kind(toks, name_pos) == TOK_IDENT {
+                var eq_p: i64 = let_start_p + 2;
+                while eq_p < p && tok_kind(toks, eq_p) != TOK_EQ && tok_kind(toks, eq_p) != TOK_EOF {
+                    if tok_kind(toks, eq_p) == TOK_LPAREN {
+                        eq_p = skip_balanced(toks, eq_p, TOK_LPAREN, TOK_RPAREN);
+                    } else if tok_kind(toks, eq_p) == TOK_LBRACKET {
+                        eq_p = skip_balanced(toks, eq_p, TOK_LBRACKET, TOK_RBRACKET);
+                    } else {
+                        eq_p += 1;
+                    }
+                }
+                if eq_p < p && tok_kind(toks, eq_p) == TOK_EQ {
+                    let rhs_s: i64 = eq_p + 1;
+                    var rhs_e: i64 = p;
+                    if rhs_e > rhs_s && tok_kind(toks, rhs_e - 1) == TOK_SEMI {
+                        rhs_e -= 1;
+                    }
+                    if rhs_e > rhs_s {
+                        var bm_ub: i64 = core_eval_bitmask_upper_bound(toks, src, rhs_s, rhs_e);
+                        if bm_ub < 0 && rhs_e - rhs_s == 1 && tok_kind(toks, rhs_s) == TOK_IDENT {
+                            bm_ub = bounds_lookup_bitmask_max(locals, src, locals_head, fmx_ast_a(toks, rhs_s), fmx_ast_b(toks, rhs_s));
+                        }
+                        if bm_ub >= 0 {
+                            locals_head = push_bound_bitmask_max(locals, locals_head, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), bm_ub);
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -1762,6 +1795,22 @@ fn emit_inout_param(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, 
         fmx_str_push_cstr(out, "_len");
         return skip_slice_type(toks, src, p);
     }
+    if core_is_fixed_array_type(toks, src, p) {
+        let elem_pos: i64 = core_fixed_array_elem_pos(toks, src, p);
+        let len_pos: i64 = core_fixed_array_len_pos(toks, src, p);
+        if !is_inout && !is_mut_or_sink {
+            fmx_str_push_cstr(out, "const ");
+        }
+        emit_c_type_subst(toks, src, out, elem_pos, fc);
+        fmx_str_push_cstr(out, " ");
+        emit_tok_text(toks, src, out, name_pos);
+        fmx_str_push_cstr(out, "[");
+        if len_pos >= 0 {
+            emit_tok_text(toks, src, out, len_pos);
+        }
+        fmx_str_push_cstr(out, "]");
+        return core_skip_fixed_array_type(toks, src, p);
+    }
     let is_const_ptr: bool = allow_const_ptr && !is_mut_or_sink && ctx >= 0 && tok_kind(toks, p) == TOK_IDENT && !(tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN) && ctx_is_large_struct(ctx, toks, src, p);
     if is_const_ptr {
         fmx_str_push_cstr(out, "const ");
@@ -1820,6 +1869,15 @@ fn emit_export_c_audit_checks(
             emit_tok_text(toks, src, out, fn_name_pos);
             fmx_str_push_cstr(out, "`\"); }\n");
             p = skip_slice_type(toks, src, p);
+        } else if core_is_fixed_array_type(toks, src, p) {
+            fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(!(");
+            emit_tok_text(toks, src, out, pname_pos);
+            fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: null array pointer for `");
+            emit_tok_text(toks, src, out, pname_pos);
+            fmx_str_push_cstr(out, "` in `");
+            emit_tok_text(toks, src, out, fn_name_pos);
+            fmx_str_push_cstr(out, "`\"); }\n");
+            p = core_skip_fixed_array_type(toks, src, p);
         } else {
             let is_ptr: bool = tok_kind(toks, eff_type_pos) == TOK_STAR;
             let dummy: i64 = fmx_str_new();
@@ -1908,6 +1966,8 @@ fn emit_fn_prologue(
         }
         if is_slice_type(toks, src, p) {
             p = skip_slice_type(toks, src, p);
+        } else if core_is_fixed_array_type(toks, src, p) {
+            p = core_skip_fixed_array_type(toks, src, p);
         } else {
             let dummy: i64 = fmx_str_new();
             p = emit_c_type_subst(toks, src, dummy, p, fc);
@@ -1953,11 +2013,15 @@ fn register_param_locals(toks: i64, src: i64, params_lparen: i64, ctx: i64, fc: 
         }
         var eff_tp: i64 = -1;
         var pkind: i64 = PARAM_VAL;
+        var fa_len: i64 = -1;
         if is_slice_type(toks, src, p) {
             let elem_tp: i64 = slice_elem_type_pos(toks, src, p);
             eff_tp = resolve_type_pos(toks, src, fc, elem_tp);
             pkind = PARAM_SLICE;
             p = skip_slice_type(toks, src, p);
+        } else if core_is_fixed_array_type(toks, src, p) {
+            fa_len = core_fixed_array_len_val(toks, src, p);
+            p = core_skip_fixed_array_type(toks, src, p);
         } else {
             let raw_tp: i64 = p;
             if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {
@@ -1973,7 +2037,9 @@ fn register_param_locals(toks: i64, src: i64, params_lparen: i64, ctx: i64, fc: 
                 pkind = PARAM_CONST_PTR;
             }
         }
-        if eff_tp >= 0 || pkind == PARAM_INOUT || pkind == PARAM_SLICE {
+        if fa_len > 0 {
+            head = fmx_ast_push(locals, -10 - fa_len, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), head);
+        } else if eff_tp >= 0 || pkind == PARAM_INOUT || pkind == PARAM_SLICE {
             head = fmx_ast_push(locals, encode_local_tag(eff_tp, pkind), fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), head);
         }
         while tok_kind(toks, p) != TOK_COMMA && tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
@@ -3031,83 +3097,166 @@ fn emit_one_lifted_closure(
     return cl_pos + 1;
 }
 
-fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI) {
-    var p: i64 = 0;
-    while tok_kind(toks, p) != TOK_EOF {
-        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
-            var q: i64 = p + 2;
-            if tok_kind(toks, q) == TOK_LBRACKET {
-                q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
-            }
-            if tok_kind(toks, q) != TOK_LPAREN {
-                p += 1;
-                continue;
-            }
-            let plp: i64 = q;
-            let prp: i64 = skip_balanced(toks, plp, TOK_LPAREN, TOK_RPAREN);
-            q = prp;
-            while tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
-                q += 1;
-            }
-            if tok_kind(toks, q) != TOK_LBRACE {
-                p = q + 1;
-                continue;
-            }
-            let brb: i64 = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
-            let outer_locals: i64 = fmx_ast_new();
-            var outer_n: i64 = 0;
-            // Collect enclosing fn parameters (excluding slices & inout pointers)
-            var pp: i64 = plp + 1;
-            while pp < prp - 1 && tok_kind(toks, pp) != TOK_EOF {
-                var is_inout_p: bool = false;
-                if tok_is_kw(toks, src, pp, "inout") {
-                    is_inout_p = true;
-                    pp += 1;
-                } else if tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
-                    pp += 1;
-                }
-                if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
-                    let pname: i64 = pp;
-                    let ptype: i64 = pp + 2;
-                    if !is_inout_p && !is_slice_type(toks, src, ptype) {
-                        fmx_ast_push(outer_locals, 1, pname, ptype, 0);
-                        outer_n += 1;
-                    }
-                    pp = skip_c_type_tokens(toks, src, ptype);
-                } else {
-                    pp += 1;
-                }
-                if tok_kind(toks, pp) == TOK_COMMA {
-                    pp += 1;
-                }
-            }
-            // Scan function body for local bindings and closure expressions
-            var bp: i64 = q + 1;
-            while bp < brb - 1 {
-                if (tok_is_kw(toks, src, bp, "let") || tok_is_kw(toks, src, bp, "var")) && tok_kind(toks, bp + 1) == TOK_IDENT && tok_kind(toks, bp + 2) == TOK_COLON {
-                    if !is_slice_type(toks, src, bp + 3) && tok_kind(toks, bp + 3) != TOK_LBRACKET {
-                        fmx_ast_push(outer_locals, 1, bp + 1, bp + 3, 0);
-                        outer_n += 1;
-                    }
-                }
-                if tok_is_kw(toks, src, bp, "fn") && tok_kind(toks, bp + 1) == TOK_LPAREN {
-                    var after_cl: i64 = skip_balanced(toks, bp + 1, TOK_LPAREN, TOK_RPAREN);
-                    if tok_kind(toks, after_cl) == TOK_ARROW {
-                        after_cl = skip_c_type_tokens(toks, src, after_cl + 1);
-                    }
-                    if tok_kind(toks, after_cl) == TOK_LBRACE || (tok_kind(toks, after_cl) == TOK_EQ && tok_kind(toks, after_cl + 1) == TOK_GT) {
-                        bp = emit_one_lifted_closure(toks, src, out, ctx, bp, outer_locals, outer_n);
-                        continue;
-                    }
-                }
-                bp += 1;
-            }
-            fmx_ast_free(outer_locals);
-            p = brb;
-            continue;
-        }
-        p += 1;
+fn emit_fcore_lifted_closure(
+    toks: i64,
+    src: i64,
+    out: i64,
+    ctx: i64,
+    cl_pos: i64,
+    body_s: i64,
+    is_block: bool,
+    ret_pos: i64,
+    cl_params_all: i64,
+    p_start: i64,
+    cp_n: i64,
+    cl_caps_all: i64,
+    c_start: i64,
+    cap_n: i64
+) using (FFI) {
+    var _w: i64 = 0;
+    while _w == 0 {
+        _w = 1;
+
+    // Build dedicated caps arena slice for ctx_register_closure
+    let caps: i64 = fmx_ast_new();
+    var ci: i64 = 0;
+    while ci < cap_n {
+        let cname: i64 = fmx_ast_a(cl_caps_all, c_start + ci);
+        let ctype: i64 = fmx_ast_b(cl_caps_all, c_start + ci);
+        fmx_ast_push(caps, 1, cname, ctype, 0);
+        ci += 1;
     }
+
+    // Emit capture env struct if captures > 0
+    if cap_n > 0 {
+        fmx_str_push_cstr(out, "typedef struct {\n");
+        ci = 0;
+        while ci < cap_n {
+            fmx_str_push_cstr(out, "    ");
+            emit_c_type(toks, src, out, fmx_ast_b(caps, ci));
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, fmx_ast_a(caps, ci));
+            fmx_str_push_cstr(out, ";\n");
+            ci += 1;
+        }
+        fmx_str_push_cstr(out, "} __fmx_cenv_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, ";\n");
+    }
+
+    // Emit lifted static closure function
+    fmx_str_push_cstr(out, "static ");
+    var is_void_ret: bool = true;
+    if ret_pos >= 0 && !tok_is_kw(toks, src, ret_pos, "unit") && !tok_is_kw(toks, src, ret_pos, "void") {
+        emit_c_type(toks, src, out, ret_pos);
+        is_void_ret = false;
+    } else {
+        fmx_str_push_cstr(out, "void");
+    }
+    fmx_str_push_cstr(out, " __fmx_cl_");
+    fmx_str_push_i64(out, cl_pos);
+    fmx_str_push_cstr(out, "(void *__fmx_env_raw");
+    var pi: i64 = 0;
+    while pi < cp_n {
+        fmx_str_push_cstr(out, ", ");
+        emit_c_type(toks, src, out, fmx_ast_b(cl_params_all, p_start + pi));
+        fmx_str_push_cstr(out, " ");
+        emit_tok_text(toks, src, out, fmx_ast_a(cl_params_all, p_start + pi));
+        pi += 1;
+    }
+    fmx_str_push_cstr(out, ") {\n");
+
+    let cl_locals: i64 = fmx_ast_new();
+    let cl_cleanups: i64 = fmx_ast_new();
+    let cl_fc: i64 = make_fn_ctx(-1, -1, -1, -1, cl_locals, cl_cleanups);
+    var cl_lhead: i64 = -1;
+    pi = 0;
+    while pi < cp_n {
+        let pn: i64 = fmx_ast_a(cl_params_all, p_start + pi);
+        let pt: i64 = fmx_ast_b(cl_params_all, p_start + pi);
+        cl_lhead = fmx_ast_push(cl_locals, encode_local_tag(pt, PARAM_VAL), fmx_ast_a(toks, pn), fmx_ast_b(toks, pn), cl_lhead);
+        pi += 1;
+    }
+    if cap_n > 0 {
+        fmx_str_push_cstr(out, "    const __fmx_cenv_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, " *__fmx_env = (const __fmx_cenv_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, " *)__fmx_env_raw;\n");
+        ci = 0;
+        while ci < cap_n {
+            let cn: i64 = fmx_ast_a(caps, ci);
+            let ct_p: i64 = fmx_ast_b(caps, ci);
+            fmx_str_push_cstr(out, "    FMX_MAYBE_UNUSED ");
+            emit_c_type(toks, src, out, ct_p);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, cn);
+            fmx_str_push_cstr(out, " = __fmx_env->");
+            emit_tok_text(toks, src, out, cn);
+            fmx_str_push_cstr(out, ";\n");
+            cl_lhead = fmx_ast_push(cl_locals, encode_local_tag(ct_p, PARAM_VAL), fmx_ast_a(toks, cn), fmx_ast_b(toks, cn), cl_lhead);
+            ci += 1;
+        }
+    } else {
+        fmx_str_push_cstr(out, "    (void)__fmx_env_raw;\n");
+    }
+
+    if is_block {
+        emit_block_body(toks, src, out, body_s, ctx, cl_fc, cl_lhead, -1, 1, 1);
+    } else {
+        if !is_void_ret {
+            fmx_str_push_cstr(out, "    return ");
+        } else {
+            fmx_str_push_cstr(out, "    ");
+        }
+        emit_expr_ctx(toks, src, out, body_s, ctx, cl_fc, cl_lhead, -1);
+        fmx_str_push_cstr(out, ";\n");
+    }
+    fmx_str_push_cstr(out, "}\n\n");
+
+    if ctx_is_c89(ctx) && cap_n == 0 {
+        fmx_str_push_cstr(out, "static FmxClosure __fmx_mkcl_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, "(void) { FmxClosure c; c.fn = (FmxClosureFn)__fmx_cl_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, "; c.env = NULL; return c; }\n\n");
+    }
+
+    ctx_register_closure(ctx, cl_pos, caps, cap_n);
+    fmx_ast_free(cl_fc);
+    fmx_ast_free(cl_cleanups);
+    fmx_ast_free(cl_locals);
+
+    }
+}
+
+fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI) {
+    let cl_out: i64 = fmx_ast_new();
+    let cl_meta: i64 = fmx_ast_new();
+    let cl_ranges: i64 = fmx_ast_new();
+    let cl_params: i64 = fmx_ast_new();
+    let cl_caps: i64 = fmx_ast_new();
+    var ignore_errs: i64 = 0;
+    let cl_n: i64 = core_collect_module_closures(toks, src, cl_out, cl_meta, cl_ranges, cl_params, cl_caps, -1, inout ignore_errs);
+    var i: i64 = 0;
+    while i < cl_n {
+        let cl_pos: i64 = fmx_ast_tag(cl_out, i);
+        let body_s: i64 = fmx_ast_a(cl_out, i);
+        let meta_idx: i64 = fmx_ast_c(cl_out, i);
+        let is_block: bool = fmx_ast_tag(cl_meta, meta_idx) != 0;
+        let ret_pos: i64 = fmx_ast_a(cl_meta, meta_idx);
+        let cp_n: i64 = fmx_ast_b(cl_meta, meta_idx);
+        let cap_n: i64 = fmx_ast_c(cl_meta, meta_idx);
+        let p_start: i64 = fmx_ast_tag(cl_ranges, meta_idx);
+        let c_start: i64 = fmx_ast_a(cl_ranges, meta_idx);
+        emit_fcore_lifted_closure(toks, src, out, ctx, cl_pos, body_s, is_block, ret_pos, cl_params, p_start, cp_n, cl_caps, c_start, cap_n);
+        i += 1;
+    }
+    fmx_ast_free(cl_caps);
+    fmx_ast_free(cl_params);
+    fmx_ast_free(cl_ranges);
+    fmx_ast_free(cl_meta);
+    fmx_ast_free(cl_out);
 }
 
 fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: bool) using (FFI) {

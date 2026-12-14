@@ -5,6 +5,11 @@ module test_syntax_expressiveness_e2_e4;
 // - Capability set aliases (`E4`: `type BareMetal = using(Mem, Asm);`)
 // - Non-escaping stack closures (`E2`: `fn(x: i64) -> i64 => ...` & block bodies)
 
+struct Point2D {
+    x: i64,
+    y: i64,
+}
+
 type PhysAddr = u64;
 type BareMetal = using(Mem, Asm);
 type KernelCaps = using(BareMetal, FFI);
@@ -101,6 +106,24 @@ fn main() -> i32 using (KernelCaps) {
     let r4: i64 = call_thunk(fn() -> i64 => base + 7);
     if r4 != 100 {
         return 7;
+    }
+
+    // 7. Nested non-escaping stack closures (outer capture & outer param forwarded to inner closure)
+    let nested1: i64 = apply_i64(4, fn(a: i64) -> i64 => apply_i64(a + bias, fn(b: i64) -> i64 => b * 2));
+    // (4 + 5) * 2 = 18
+    if nested1 != 18 {
+        return 8;
+    }
+    let nested2: i64 = apply_i64(3, fn(a: i64) -> i64 => apply_i64(a + bias, fn(b: i64) -> i64 => (b + a) * factor));
+    // ((3 + 5) + 3) * 2 = 22
+    if nested2 != 22 {
+        return 9;
+    }
+
+    // 8. Single-line struct literal syntax `Point2D { x: 10, y: 20 }`
+    let pt: Point2D = Point2D { x: 10, y: 20 };
+    if pt.x + pt.y != 30 {
+        return 10;
     }
 
     @print("syntax_expressiveness_e2_e4_passed");
