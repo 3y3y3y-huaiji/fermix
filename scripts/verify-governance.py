@@ -191,6 +191,22 @@ def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
                         "is undocumented"
                     )
 
+    # 1a. Stage-1 stdlib module inventory (bootstrap/stage1/stdlib_*.fmx <-> README*.md)
+    stage1_dir = root / "bootstrap" / "stage1"
+    if stage1_dir.is_dir():
+        stdlib_files = sorted(p.name for p in stage1_dir.glob("stdlib_*.fmx"))
+        for rel in ("README.md", "README.zh-CN.md"):
+            doc = root / rel
+            if not doc.is_file():
+                continue
+            text = doc.read_text(encoding="utf-8")
+            for mod in stdlib_files:
+                if mod not in text:
+                    errors.append(
+                        f"{rel}: Stage-1 stdlib module `{mod}` from bootstrap/stage1/ "
+                        "is undocumented"
+                    )
+
     # 1b. SPEC.md ABI version <-> README*.md SSOT sync
     spec_md = root / "SPEC.md"
     if spec_md.is_file():
