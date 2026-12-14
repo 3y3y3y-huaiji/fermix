@@ -1,5 +1,9 @@
 module test_slice_views;
 
+pub enum SliceErr {
+    LengthMismatch,
+}
+
 export "C" fn xor_checksum(buf: [u8]) -> u8 {
     var acc: u8 = 0;
     var i: usize = 0;
@@ -51,6 +55,61 @@ export "C" fn scale_and_sum(inout buf: [u8], mask: u8) -> u8 {
     return xor_checksum(buf);
 }
 
+// #62: Early-exit slice-length equality & inequality guard propagation into loop BCE
+export "C" fn xor_copy_early_fail(src: [u8], inout dst: [u8], xor_key: u8) -> i64 ! SliceErr {
+    if src.len != dst.len {
+        fail SliceErr.LengthMismatch;
+    }
+    var i: usize = 0;
+    while i < src.len {
+        let b: u8 = src[i] ^ xor_key;
+        dst[i] = b;
+        i += 1;
+    }
+    return src.len as i64;
+}
+
+export "C" fn xor_copy_early_return(src: [u8], inout dst: [u8], xor_key: u8) -> i64 {
+    if dst.len < src.len {
+        return -1;
+    }
+    var i: usize = 0;
+    while i < src.len {
+        dst[i] = src[i] ^ xor_key;
+        i += 1;
+    }
+    return src.len as i64;
+}
+
+export "C" fn xor_copy_for_early_return(src: [u8], inout dst: [u8], xor_key: u8) -> i64 {
+    if src.len != dst.len || src.len < 4 {
+        return -1;
+    }
+    let head_xor: u8 = src[0] ^ src[3];
+    for i in 0..src.len {
+        dst[i] = src[i] ^ xor_key;
+    }
+    return head_xor as i64;
+}
+
+export "C" fn xor_copy_where_eq(src: [u8], inout dst: [u8], xor_key: u8)
+where requires(src.len == dst.len)
+{
+    var i: usize = 0;
+    while i < src.len {
+        dst[i] = src[i] ^ xor_key;
+        i += 1;
+    }
+}
+
+export "C" fn xor_copy_unguarded_keeps_check(src: [u8], inout dst: [u8], xor_key: u8) {
+    var i: usize = 0;
+    while i < src.len {
+        dst[i] = src[i] ^ xor_key;
+        i += 1;
+    }
+}
+
 fn main() -> i32 {
     var frame: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
     let hdr: u32 = parse_frame_hdr(frame);
@@ -73,6 +132,23 @@ fn main() -> i32 {
     let samples: [u16; 3] = [100, 200, 350];
     if sum_u16_slice(samples) != 650 {
         return 5;
+    }
+    var out4: [u8; 4] = [0, 0, 0, 0];
+    let n_ok: i64 = xor_copy_early_fail(frame, inout out4, 0x5A) catch _e => -1;
+    if n_ok != 4 || out4[0] != (0xED ^ 0x5A) || out4[3] != (0x87 ^ 0x5A) {
+        return 6;
+    }
+    let n_ret: i64 = xor_copy_early_return(frame, inout out4, 0xA5);
+    if n_ret != 4 || out4[0] != (0xED ^ 0xA5) {
+        return 7;
+    }
+    let hx: i64 = xor_copy_for_early_return(frame, inout out4, 0x0F);
+    if hx != ((0xED ^ 0x87) as i64) || out4[3] != (0x87 ^ 0x0F) {
+        return 8;
+    }
+    xor_copy_where_eq(frame, inout out4, 0xFF);
+    if out4[0] != 0x12 || out4[3] != 0x78 {
+        return 9;
     }
     return 0;
 }

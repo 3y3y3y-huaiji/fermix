@@ -1178,6 +1178,10 @@ def verify_slice_views_and_bounds_elim(
         "parse_frame_hdr",
         "read_at_proven",
         "sum_u16_slice",
+        "xor_copy_early_fail",
+        "xor_copy_early_return",
+        "xor_copy_for_early_return",
+        "xor_copy_where_eq",
     )
     for fn_name in proven_fns:
         body = _extract_c_fn_body(c_text, fn_name)
@@ -1192,6 +1196,15 @@ def verify_slice_views_and_bounds_elim(
         raise RuntimeError(
             f"Unproven dynamic slice function `read_at_unchecked_dynamic` expected 1 fmx_idx_check, got:\n{unchecked_body}"
         )
+
+    unguarded_body = _extract_c_fn_body(c_text, "xor_copy_unguarded_keeps_check")
+    if unguarded_body.count("fmx_idx_check(") != 1:
+        raise RuntimeError(
+            f"Unguarded slice copy `xor_copy_unguarded_keeps_check` must retain 1 fmx_idx_check on dst[i], got:\n{unguarded_body}"
+        )
+
+    if "(uint64_t)idx >= (uint64_t)len" not in c_text:
+        raise RuntimeError("Expected unsigned single-compare fmx_idx_check (`(uint64_t)idx >= (uint64_t)len`) in emitted C")
 
     host_c = work / "slice_views_host.c"
     host_c.write_text(

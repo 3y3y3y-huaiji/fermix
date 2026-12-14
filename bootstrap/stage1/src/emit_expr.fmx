@@ -759,7 +759,7 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
 
 fn emit_idx_check_helper(out: i64, ctx: i64) using (FFI) {
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE int64_t fmx_idx_check(int64_t idx, int64_t len) {\n");
-    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(idx < 0 || idx >= len)) {\n");
+    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY((uint64_t)idx >= (uint64_t)len)) {\n");
     if ctx_is_freestanding(ctx) {
         fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
     } else {
