@@ -66,6 +66,8 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_lean_code_extraction.fmx",
     "bootstrap/stage1/tests/test_native_asm_and_bare_metal.fmx",
     "bootstrap/stage1/tests/test_syntax_expressiveness_e2_e4.fmx",
+    "bootstrap/stage1/tests/test_core_ir_lowering.fmx",
+    "bootstrap/stage1/tests/test_core_ir_unit.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -108,6 +110,8 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_slice_views.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_verify_triple_check.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_lean_code_extraction.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_core_ir_lowering.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_core_ir_unit.fmx", link_std=True),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -3366,6 +3370,74 @@ def verify_cli_ux_bitmask_bce_and_comptime_fuel(
     print("[PASS] stage1 CLI UX (--help/version/flag validation/cache JSON), pure bitmask BCE, and --comptime-fuel")
 
 
+def verify_core_ir_lowering(
+    stage1: Path,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+) -> None:
+    """Verify F-Core IR orthogonal primitives, desugaring, tautological assert elimination, and TCB isolation."""
+    fixture = root / "bootstrap/stage1/tests/test_core_ir_lowering.fmx"
+    raw_out = work / "core_ir_raw.fcore"
+    opt_out1 = work / "core_ir_opt1.fcore"
+    opt_out2 = work / "core_ir_opt2.fcore"
+
+    run_cmd([str(stage1), "emit-core", "--no-opt", str(fixture), str(raw_out)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-core", str(fixture), str(opt_out1)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-core", str(fixture), str(opt_out2)], cwd=root, env=env)
+
+    raw_text = raw_out.read_text(encoding="utf-8")
+    opt_text = opt_out1.read_text(encoding="utf-8")
+    if opt_text != opt_out2.read_text(encoding="utf-8"):
+        raise RuntimeError("F-Core IR dump is not deterministic across repeated invocations")
+
+    # Verify all 9 orthogonal primitives and reserved abi_mode header appear
+    for token in (
+        "; F-Core IR v1 (orthogonal primitives <= 10)",
+        "abi_mode=static",
+        "CORE_LET",
+        "CORE_BRANCH[if]",
+        "CORE_BRANCH[match]",
+        "CORE_BRANCH[catch]",
+        "CORE_BOUNDED_LOOP[max=16]",
+        "CORE_BOUNDED_LOOP[max=unbounded]",
+        "CORE_VALUE",
+        "CORE_INOUT[borrow]",
+        "CORE_INOUT[assign]",
+        "CORE_INOUT[compound]",
+        "CORE_DROP[defer]",
+        "CORE_DROP[auto]",
+        "CORE_ASSERT[contract,unknown] (x >= 0)",
+        "CORE_ASSERT[bounds,unknown]",
+        "CORE_ASSERT[overflow,unknown]",
+        "CORE_TAGGED_RET[plain]",
+        "CORE_TAGGED_RET[ok]",
+        "CORE_TAGGED_RET[err]",
+        "CORE_EFFECT_CALL[Mem]",
+        "CORE_EFFECT_CALL[FFI]",
+    ):
+        if token not in opt_text:
+            raise RuntimeError(f"Missing expected F-Core IR primitive `{token}` in emit-core output")
+
+    # Verify tautological CORE_ASSERT(2 + 3 == 5) existed pre-opt and was eliminated post-opt
+    if "CORE_ASSERT[contract,unknown] (2 + 3 == 5)" not in raw_text:
+        raise RuntimeError("Expected pre-opt raw F-Core IR to contain tautological contract assert")
+    if "CORE_ASSERT[contract,unknown] (2 + 3 == 5)" in opt_text:
+        raise RuntimeError("Tautological CORE_ASSERT (2 + 3 == 5) was not eliminated by optimizer pass")
+    if "eliminated_asserts=1" not in opt_text:
+        raise RuntimeError("Expected `eliminated_asserts=1` in optimized F-Core IR stats")
+    if "CORE_LET folded = const_i64(14)" not in opt_text:
+        raise RuntimeError("Expected constant-folded `folded = const_i64(14)` in optimized F-Core IR")
+
+    # Verify TCB boundary isolation in tcb_boundary vs pure functions
+    if "fn tcb_boundary(effects=Mem|FFI)" not in opt_text:
+        raise RuntimeError("Expected `tcb_boundary(effects=Mem|FFI)` in F-Core IR dump")
+    if "fn control_and_match(effects=none)" not in opt_text:
+        raise RuntimeError("Expected pure function `control_and_match(effects=none)` in F-Core IR dump")
+
+    print("[PASS] stage1 F-Core IR: 9 orthogonal primitives, desugaring, tautological assert elimination & TCB isolation")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -3403,6 +3475,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
             verify_native_asm_and_bare_metal(stage1, cc, root, work, env, exe_suffix)
             verify_syntax_expressiveness_e2_e4(stage1, cc, root, work, env, exe_suffix)
+            verify_core_ir_lowering(stage1, root, work, env)
             verify_json_diagnostics_and_hints(stage1, root, work, env)
             verify_cli_ux_bitmask_bce_and_comptime_fuel(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)

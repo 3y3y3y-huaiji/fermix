@@ -33,6 +33,8 @@ import src.runtime;
 import src.lexer;
 import src.cache;
 import src.cli;
+import src.core_ir;
+import src.lower_core;
 
 fn main() -> i32 {
     while true {
@@ -88,6 +90,9 @@ fn main() -> i32 {
     }
     if cstr_eq(cmd, "emit-lean") {
         return run_emit_lean_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "emit-core") {
+        return run_emit_core_cmd(arg_count);
     }
     if cstr_starts_with_dash(cmd) {
         eprint_cli_err("unknown option '", cmd, "'", "");

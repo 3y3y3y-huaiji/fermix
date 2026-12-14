@@ -51,7 +51,7 @@ python3 scripts/verify-bootstrap.py --from-seed
 python3 scripts/verify-abi-v1-rc.py
 ```
 
-### Stage-1 CLI Usage (`fermix1 build|run|test|check|emit|emit-lean|export-h|bindgen-rust|cache|version`)
+### Stage-1 CLI Usage (`fermix1 build|run|test|check|emit|emit-lean|emit-core|export-h|bindgen-rust|cache|version`)
 
 ```bash
 # Build and run with the ADR-08 content-addressed build cache
@@ -64,6 +64,7 @@ fermix1 check bootstrap/stage1/fermix1.fmx
 fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
 fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
 fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
+fermix1 emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
 
 # Emit ISO C23/C99/C89 (`hosted`, bare-metal `--profile=freestanding`, `--profile=audit`, or `--profile=verify`)
 fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
