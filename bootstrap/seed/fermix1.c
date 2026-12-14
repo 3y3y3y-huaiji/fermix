@@ -418,6 +418,7 @@ FMX_MAYBE_UNUSED static int64_t lean_int_type_code(int64_t toks, int64_t src, in
 FMX_MAYBE_UNUSED static void lean_emit_type_lo(int64_t out, int64_t code);
 FMX_MAYBE_UNUSED static void lean_emit_type_hi(int64_t out, int64_t code);
 FMX_MAYBE_UNUSED static void lean_emit_ident(int64_t toks, int64_t src, int64_t out, int64_t pos);
+FMX_MAYBE_UNUSED static bool lean_is_unit_enum(const AbiModule * FMX_RESTRICT amod, int64_t toks, int64_t src, int64_t ename_pos);
 FMX_MAYBE_UNUSED static bool lean_abi_type_supported(const AbiModule * FMX_RESTRICT amod, int64_t toks, int64_t src, int64_t tid);
 FMX_MAYBE_UNUSED static void lean_emit_abi_field_type(const AbiModule * FMX_RESTRICT amod, int64_t toks, int64_t src, int64_t out, int64_t tid);
 FMX_MAYBE_UNUSED static int64_t lean_lookup_param_kind(int64_t ptab, int64_t pn, int64_t toks, int64_t src, int64_t name_pos);
@@ -7716,6 +7717,18 @@ FMX_MAYBE_UNUSED static void lean_emit_ident(int64_t toks, int64_t src, int64_t 
     emit_tok_text(toks, src, out, pos);
 }
 
+FMX_MAYBE_UNUSED static bool lean_is_unit_enum(const AbiModule * FMX_RESTRICT amod, int64_t toks, int64_t src, int64_t ename_pos) {
+    int64_t ei = 0;
+    while (ei < amod->n_enums) {
+        int64_t eflags = fmx_ast_tag(amod->enums, ei);
+        if ((((eflags) & (ABI_FLAG_PAYLOAD_ENUM))) == 0 && tok_eq_tok(toks, src, fmx_ast_a(amod->enums, ei), ename_pos)) {
+            return true;
+        }
+        ei += 1;
+    }
+    return false;
+}
+
 FMX_MAYBE_UNUSED static bool lean_abi_type_supported(const AbiModule * FMX_RESTRICT amod, int64_t toks, int64_t src, int64_t tid) {
     AbiTypeKind kind = abi_type_kind_from_id(fmx_ast_tag(amod->types, tid));
     bool ok = false;
@@ -7729,14 +7742,7 @@ FMX_MAYBE_UNUSED static bool lean_abi_type_supported(const AbiModule * FMX_RESTR
         }
         case AbiTypeKind_Enum: {
             int64_t ename_pos = fmx_ast_a(amod->types, tid);
-            int64_t ei = 0;
-            while (ei < amod->n_enums) {
-                int64_t eflags = fmx_ast_tag(amod->enums, ei);
-                if ((((eflags) & (ABI_FLAG_PAYLOAD_ENUM))) == 0 && tok_eq_tok(toks, src, fmx_ast_a(amod->enums, ei), ename_pos)) {
-                    ok = true;
-                }
-                ei += 1;
-            }
+            ok = lean_is_unit_enum(amod, toks, src, ename_pos);
             break;
         }
         case AbiTypeKind_FixedArray: {

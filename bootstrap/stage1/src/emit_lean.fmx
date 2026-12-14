@@ -66,6 +66,18 @@ fn lean_emit_ident(toks: i64, src: i64, out: i64, pos: i64) using (FFI) {
     emit_tok_text(toks, src, out, pos);
 }
 
+fn lean_is_unit_enum(amod: AbiModule, toks: i64, src: i64, ename_pos: i64) -> bool using (FFI) {
+    var ei: i64 = 0;
+    while ei < amod.n_enums {
+        let eflags: i64 = fmx_ast_tag(amod.enums, ei);
+        if (eflags & ABI_FLAG_PAYLOAD_ENUM) == 0 && tok_eq_tok(toks, src, fmx_ast_a(amod.enums, ei), ename_pos) {
+            return true;
+        }
+        ei += 1;
+    }
+    return false;
+}
+
 fn lean_abi_type_supported(amod: AbiModule, toks: i64, src: i64, tid: i64) -> bool using (FFI) {
     let kind: AbiTypeKind = abi_type_kind_from_id(fmx_ast_tag(amod.types, tid));
     var ok: bool = false;
@@ -78,14 +90,7 @@ fn lean_abi_type_supported(amod: AbiModule, toks: i64, src: i64, tid: i64) -> bo
         }
         AbiTypeKind.Enum => {
             let ename_pos: i64 = fmx_ast_a(amod.types, tid);
-            var ei: i64 = 0;
-            while ei < amod.n_enums {
-                let eflags: i64 = fmx_ast_tag(amod.enums, ei);
-                if (eflags & ABI_FLAG_PAYLOAD_ENUM) == 0 && tok_eq_tok(toks, src, fmx_ast_a(amod.enums, ei), ename_pos) {
-                    ok = true;
-                }
-                ei += 1;
-            }
+            ok = lean_is_unit_enum(amod, toks, src, ename_pos);
         }
         AbiTypeKind.FixedArray => { ok = false; }
         AbiTypeKind.Slice => { ok = false; }
