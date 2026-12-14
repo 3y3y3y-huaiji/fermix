@@ -1,0 +1,45 @@
+module test_verify_and_audit;
+
+// Verification & Audit profile fixture (`--profile=verify` / `emit-lean` + `--profile=audit`).
+
+pub enum SensorState {
+    Idle,
+    Active,
+    Fault,
+}
+
+pub frozen struct Sample {
+    temp_c: i32,
+    state: SensorState,
+}
+
+export "C" fn add_safe(a: u32, b: u32) -> u32
+where requires(a <= 1000 && b <= 1000), ensures(result <= 2000)
+{
+    return a + b;
+}
+
+export "C" fn always_valid(x: u8) -> u16
+where requires(x <= 200), static requires(x <= 250)
+{
+    return (x as u16) + 10;
+}
+
+export "C" fn check_state(st: SensorState, buf: [u8]) -> u32
+where requires(buf.len >= 2)
+{
+    var base: u32 = 0;
+    match st {
+        SensorState.Idle => { base = 10; },
+        SensorState.Active => { base = 20; },
+        SensorState.Fault => { base = 30; },
+    }
+    return base + (buf[0] as u32) + (buf[1] as u32);
+}
+
+export "C" fn bump_sample(inout s: Sample, delta: i32) -> i32
+where requires(delta >= 0 && delta <= 100)
+{
+    s.temp_c = s.temp_c + delta;
+    return s.temp_c;
+}

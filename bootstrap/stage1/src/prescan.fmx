@@ -18,6 +18,8 @@ const CTX_CONFIG: i64 = 10;
 
 const PROFILE_HOSTED: i64 = 0;
 const PROFILE_FREESTANDING: i64 = 1;
+const PROFILE_AUDIT: i64 = 2;
+const PROFILE_VERIFY: i64 = 3;
 const C_STD_C23: i64 = 23;
 const C_STD_C99: i64 = 99;
 const C_STD_C89: i64 = 89;
@@ -185,6 +187,48 @@ fn ctx_is_enum(ctx: i64, toks: i64, src: i64, name_pos: i64) -> bool using (FFI)
         i += 1;
     }
     return false;
+}
+
+fn ctx_enum_variant_count(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    if ctx < 0 {
+        return 0;
+    }
+    let arr: i64 = fmx_ast_tag(ctx, CTX_ENUM_DEFS);
+    let n: i64 = fmx_ast_a(ctx, CTX_ENUM_DEFS);
+    var i: i64 = 0;
+    while i < n {
+        if tok_eq_tok(toks, src, fmx_ast_a(arr, i), name_pos) {
+            let lb: i64 = fmx_ast_b(arr, i);
+            let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE) - 1;
+            var p: i64 = lb + 1;
+            var cnt: i64 = 0;
+            while p < rb && tok_kind(toks, p) != TOK_EOF {
+                if tok_kind(toks, p) == TOK_IDENT {
+                    cnt += 1;
+                    p += 1;
+                    if tok_kind(toks, p) == TOK_LPAREN {
+                        p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                    } else if tok_kind(toks, p) == TOK_LBRACE {
+                        p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                    }
+                    if tok_kind(toks, p) == TOK_EQ {
+                        p += 1;
+                        while p < rb && tok_kind(toks, p) != TOK_COMMA && tok_kind(toks, p) != TOK_EOF {
+                            p += 1;
+                        }
+                    }
+                    if tok_kind(toks, p) == TOK_COMMA {
+                        p += 1;
+                    }
+                } else {
+                    p += 1;
+                }
+            }
+            return cnt;
+        }
+        i += 1;
+    }
+    return 0;
 }
 
 fn ctx_is_drop_type(ctx: i64, toks: i64, src: i64, type_pos: i64) -> bool using (FFI) {
@@ -454,6 +498,13 @@ fn ctx_is_freestanding(ctx: i64) -> bool using (FFI) {
         return false;
     }
     return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_FREESTANDING;
+}
+
+fn ctx_is_audit(ctx: i64) -> bool using (FFI) {
+    if ctx < 0 {
+        return false;
+    }
+    return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_AUDIT;
 }
 
 fn ctx_c_std(ctx: i64) -> i64 using (FFI) {

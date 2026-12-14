@@ -18,12 +18,13 @@ pub enum ArtifactKind {
     ObjectFile,
 }
 
-/// Runtime profile controlling hosted (`libc`) vs bare-metal freestanding code generation.
+/// Runtime profile controlling hosted (`libc`), bare-metal freestanding, or audit code generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CodegenProfile {
     #[default]
     Hosted,
     Freestanding,
+    Audit,
 }
 
 /// Target ISO C language standard for emitted C source code.

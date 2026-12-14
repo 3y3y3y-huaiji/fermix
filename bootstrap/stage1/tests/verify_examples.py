@@ -1601,6 +1601,137 @@ int main(void) {
     print("[PASS] stage1 freestanding + C23/C99/C89 compiler gates, FMX_RESTRICT, window bounds elim & FMX_TRAP override (OOB=1, CONTRACT=2)")
 
 
+def verify_verify_and_audit_profiles(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify Stage-1 `--profile=verify` (`emit-lean` `fmx-lean-v1`) and `--profile=audit`."""
+    fixture = root / "bootstrap/stage1/tests/test_verify_and_audit.fmx"
+    va_dir = work / "verify_and_audit"
+    va_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Verify `--profile=verify` and `emit-lean` parity and `fmx-lean-v1` schema.
+    lean_prof = va_dir / "stage1_profile.lean"
+    lean_cmd = va_dir / "stage1_subcmd.lean"
+    run_cmd([str(stage1), "emit", "--profile=verify", str(fixture), str(lean_prof)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-lean", str(fixture), str(lean_cmd)], cwd=root, env=env)
+    t_prof = lean_prof.read_text(encoding="utf-8")
+    t_cmd = lean_cmd.read_text(encoding="utf-8")
+    if t_prof != t_cmd:
+        raise RuntimeError("Stage-1 `emit --profile=verify` and `emit-lean` outputs diverged")
+    for expected in (
+        "-- fermix1 emit-lean schema: fmx-lean-v1",
+        "namespace FermixObligation",
+        "inductive SensorState where",
+        "structure Sample where",
+        "theorem obligation_0",
+        "#print axioms obligation_0",
+        "end FermixObligation",
+    ):
+        if expected not in t_prof:
+            raise RuntimeError(f"Stage-1 emit-lean missing `{expected}`:\n{t_prof}")
+    if "\nimport " in t_prof or "sorry" in t_prof:
+        raise RuntimeError(f"Stage-1 emit-lean must be zero-import and zero-sorry:\n{t_prof}")
+
+    lean_bin = shutil.which("lean")
+    if lean_bin:
+        run_cmd([lean_bin, "-D", "warningAsError=true", str(lean_prof)], cwd=root, env=env)
+
+    # 2. Verify `--profile=audit` across C23 / C99 / C89 and live FMX_TRAP_AUDIT (4) checks.
+    for tag, std_flag, cc_flags in (
+        ("audit_c23", "c23", ["-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("audit_c99", "c99", ["-std=c99", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("audit_c89", "c89", ["-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+    ):
+        prefix = va_dir / tag
+        run_cmd(
+            [str(stage1), "emit", "--lib", "--profile=audit", f"--c-std={std_flag}", str(fixture), str(prefix)],
+            cwd=root,
+            env=env,
+        )
+        c_text = (va_dir / f"{tag}.c").read_text(encoding="utf-8")
+        for needle in (
+            "#define FMX_TRAP_AUDIT 4",
+            "audit: null slice pointer for `buf`",
+            "audit: invalid enum discriminant for `st`",
+            "audit: null pointer for `s`",
+            "FMX_TRAP_MSG(FMX_TRAP_AUDIT",
+        ):
+            if needle not in c_text:
+                raise RuntimeError(f"Stage-1 {tag}.c missing audit assertion `{needle}`")
+        run_cmd([cc, *cc_flags, str(va_dir / f"{tag}.c"), "-o", str(va_dir / f"{tag}.o")], cwd=root, env=env)
+
+    host_c = va_dir / "host_audit_test.c"
+    host_c.write_text(
+        """#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static jmp_buf g_env;
+static int g_code = 0;
+
+#define FMX_TRAP(code) do { g_code = (int)(code); longjmp(g_env, 1); } while (0)
+
+#include "audit_c99.c"
+
+int main(void) {
+    uint8_t buf[2] = {3, 4};
+    Sample s;
+    s.temp_c = 25;
+    s.state = SensorState_Active;
+
+    if (add_safe(100u, 200u) != 300u) return 1;
+    if (always_valid(50u) != 60u) return 2;
+    if (check_state(SensorState_Active, buf, 2) != 27u) return 3;
+    if (bump_sample(&s, 10) != 35) return 4;
+
+    g_code = 0;
+    if (setjmp(g_env) == 0) {
+        (void)check_state((SensorState)99, buf, 2);
+        return 10;
+    }
+    if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 11;
+
+    g_code = 0;
+    if (setjmp(g_env) == 0) {
+        (void)check_state(SensorState_Idle, NULL, 2);
+        return 12;
+    }
+    if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 13;
+
+    g_code = 0;
+    if (setjmp(g_env) == 0) {
+        (void)bump_sample(NULL, 5);
+        return 14;
+    }
+    if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 15;
+
+    g_code = 0;
+    if (setjmp(g_env) == 0) {
+        (void)add_safe(1001u, 1u);
+        return 16;
+    }
+    if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 17;
+
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    host_bin = va_dir / f"host_audit_test{exe_suffix}"
+    run_cmd(
+        [cc, "-std=c99", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{va_dir}", str(host_c), "-o", str(host_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(host_bin)], cwd=root, env=env)
+    print("[PASS] stage1 --profile=verify (emit-lean fmx-lean-v1) & --profile=audit (C23/C99/C89 + FMX_TRAP_AUDIT=4)")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -1647,6 +1778,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_slice_views_and_bounds_elim(stage1, cc, root, work, env, exe_suffix)
             verify_abi_ssot_rust_parity(stage1, cc, root, work, env, exe_suffix)
             verify_freestanding_and_c_std(stage1, cc, root, work, env, exe_suffix)
+            verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

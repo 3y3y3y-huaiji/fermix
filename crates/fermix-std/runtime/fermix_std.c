@@ -837,9 +837,11 @@ void fermix_io_println_f64(double value) {
 
 uint64_t fermix_os_time_ns(void) {
     struct timespec ts = { 0, 0 };
+#if !defined(_WIN32)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }
+#endif
     if (timespec_get(&ts, TIME_UTC) != 0) {
         return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }

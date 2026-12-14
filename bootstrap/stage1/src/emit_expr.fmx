@@ -569,6 +569,9 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     fmx_str_push_cstr(out, "#ifndef FMX_TRAP_UNREACHABLE\n");
     fmx_str_push_cstr(out, "#define FMX_TRAP_UNREACHABLE 3\n");
     fmx_str_push_cstr(out, "#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_TRAP_AUDIT\n");
+    fmx_str_push_cstr(out, "#define FMX_TRAP_AUDIT 4\n");
+    fmx_str_push_cstr(out, "#endif\n");
     if ctx_is_freestanding(ctx) {
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP\n");
         fmx_str_push_cstr(out, "#if defined(__GNUC__) || defined(__clang__)\n");
