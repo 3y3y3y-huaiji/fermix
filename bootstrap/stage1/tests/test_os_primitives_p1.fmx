@@ -1,0 +1,100 @@
+module test_os_primitives_p1;
+
+// Stage-1 P1 bare-metal & OS syntax primitives (#77):
+// - module-level `static var` with optional `@align(...)` / `@section(...)` and `@zeroed`
+// - `@packed` struct layout (`FMX_PACKED` / `__attribute__((packed))`)
+// - `@offset_of(Type, field)` / `@offset_of.[Type](field)` and `@alignof(Type)` / `@alignof.[Type]()`
+
+@packed
+struct PackedHeader {
+    magic: u8,
+    len: u32,
+    flags: u16,
+}
+
+@packed
+pub frozen struct IdtEntry {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    type_attr: u8,
+    offset_mid: u16,
+    offset_high: u32,
+    zero: u32,
+}
+
+struct NaturalLayout {
+    tag: u8,
+    val: u64,
+    tail: u16,
+}
+
+const HDR_LEN_OFF: usize = @offset_of(PackedHeader, len);
+const HDR_FLAGS_OFF: usize = @offset_of.[PackedHeader](flags);
+const IDT_HIGH_OFF: usize = @offset_of.[IdtEntry](offset_high);
+const HDR_ALIGN: usize = @alignof(PackedHeader);
+const NAT_ALIGN: usize = @alignof.[NaturalLayout]();
+
+@align(64)
+static var g_counter: u64 = 10;
+
+@align(16)
+static var g_idt: [IdtEntry; 4] = @zeroed;
+
+@section(".bss.test_p1")
+@align(64)
+static var g_scratch: [u8; 64] = @zeroed;
+
+pub static var g_pub_ticks: u64 = 0;
+
+fn bump_static(delta: u64) -> u64 using (Mem) {
+    var out_v: u64 = 0;
+    raw(Mem) {
+        g_counter += delta;
+        g_pub_ticks += 1;
+        g_scratch[0] = 0x5A;
+        g_scratch[63] = 0xA5;
+        g_idt[2].offset_low = 0x1234;
+        g_idt[2].selector = 0x08;
+        g_idt[2].type_attr = 0x8E;
+        out_v = g_counter;
+    }
+    return out_v;
+}
+
+fn atomic_bump_ticks() -> u64 {
+    let prev: u64 = @atomic_fetch_add(@ptr_mut(g_pub_ticks), 5, AcqRel);
+    let cur: u64 = @atomic_load(@ptr_of(g_pub_ticks), Acquire);
+    return prev + cur;
+}
+
+fn main() -> i32 using (Mem) {
+    if @sizeof.[PackedHeader]() != 7 { return 1; }
+    if @sizeof(PackedHeader) != 7 { return 2; }
+    if @sizeof.[IdtEntry]() != 16 { return 3; }
+
+    if HDR_LEN_OFF != 1 { return 4; }
+    if HDR_FLAGS_OFF != 5 { return 5; }
+    if IDT_HIGH_OFF != 8 { return 6; }
+    if HDR_ALIGN != 1 { return 7; }
+    if @alignof.[IdtEntry]() != 1 { return 8; }
+    if NAT_ALIGN != 8 { return 9; }
+    if @offset_of(NaturalLayout, val) != 8 { return 10; }
+
+    let c1: u64 = bump_static(32);
+    if c1 != 42 { return 11; }
+
+    var check_ok: bool = false;
+    raw(Mem) {
+        if g_scratch[0] == 0x5A && g_scratch[63] == 0xA5 && g_idt[2].offset_low == 0x1234 && g_idt[2].type_attr == 0x8E {
+            check_ok = true;
+        }
+    }
+    if !check_ok { return 12; }
+
+    // g_pub_ticks was 1 -> atomic_fetch_add(+5) returns prev=1, cur=6 => 7
+    if atomic_bump_ticks() != 7 { return 13; }
+
+    @print("os_primitives_p1_passed");
+    return 0;
+}

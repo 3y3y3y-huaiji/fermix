@@ -65,6 +65,8 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_verify_triple_check.fmx",
     "bootstrap/stage1/tests/test_lean_code_extraction.fmx",
     "bootstrap/stage1/tests/test_native_asm_and_bare_metal.fmx",
+    "bootstrap/stage1/tests/test_os_primitives_p1.fmx",
+    "bootstrap/stage1/tests/test_os_primitives_p1_lib.fmx",
     "bootstrap/stage1/tests/test_syntax_expressiveness_e2_e4.fmx",
     "bootstrap/stage1/tests/test_core_ir_lowering.fmx",
     "bootstrap/stage1/tests/test_core_ir_unit.fmx",
@@ -3450,6 +3452,121 @@ def verify_flagship_demos_triple_check(
     print("[PASS] flagship verify demos + golden fixtures triple-check (Tracks A, B, C)")
 
 
+
+def verify_os_primitives_p1_and_lib_headers(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify P1 bare-metal OS primitives (#77) and `emit --lib` header fixes."""
+    p1_dir = work / "os_primitives_p1"
+    p1_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Standalone executable (C23, C99, C89)
+    src_p1 = root / "bootstrap/stage1/tests/test_os_primitives_p1.fmx"
+    run_cmd([str(stage1), "check", str(src_p1)], cwd=root, env=env)
+    for c_std in ("c23", "c99", "c89"):
+        out_c = p1_dir / f"test_p1_{c_std}.c"
+        out_bin = p1_dir / f"test_p1_{c_std}{exe_suffix}"
+        run_cmd([str(stage1), "emit", f"--c-std={c_std}", str(src_p1), str(out_c)], cwd=root, env=env)
+        cflags = [cc, f"-std={c_std}", "-O2", "-Wall", "-Wextra", str(out_c), "-o", str(out_bin)]
+        if c_std != "c89":
+            cflags.insert(4, "-Werror")
+        run_cmd(cflags, cwd=root, env=env)
+        res = run_cmd([str(out_bin)], cwd=root, env=env)
+        if "os_primitives_p1_passed" not in res.stdout:
+            raise RuntimeError(f"test_os_primitives_p1 ({c_std}) unexpected stdout: {res.stdout!r}")
+
+    # 2. `emit --lib` header + C23 host linking (`FmxClosure`, `type` aliases, `@packed`, `extern "C" static`)
+    lib_src = root / "bootstrap/stage1/tests/test_os_primitives_p1_lib.fmx"
+    lib_prefix = p1_dir / "p1_lib"
+    run_cmd([str(stage1), "check", str(lib_src)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit", "--lib", str(lib_src), str(lib_prefix)], cwd=root, env=env)
+    lib_h = p1_dir / "p1_lib.h"
+    lib_c = p1_dir / "p1_lib.c"
+    h_text = lib_h.read_text(encoding="utf-8")
+    for expected in (
+        "typedef void (*FmxClosureFn)(void);",
+        "typedef struct { FmxClosureFn fn; void *env; } FmxClosure;",
+        "typedef uint64_t PhysAddr;",
+        "typedef uint8_t ScratchBytes[8];",
+        "typedef FmxClosure TransformFn;",
+        "typedef PackedDesc* PackedDescPtr;",
+        "FMX_PACKED",
+        "extern uint64_t g_lib_ticks;",
+    ):
+        if expected not in h_text:
+            raise RuntimeError(f"p1_lib.h missing expected declaration: {expected!r}")
+
+    host_c = p1_dir / "p1_host.c"
+    host_c.write_text(
+        r"""#include <stdalign.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "p1_lib.h"
+
+_Static_assert(sizeof(PackedDesc) == 11, "PackedDesc must be 11 bytes");
+_Static_assert(alignof(PackedDesc) == 1, "PackedDesc align must be 1");
+_Static_assert(offsetof(PackedDesc, addr) == 1, "PackedDesc.addr offset must be 1");
+_Static_assert(offsetof(PackedDesc, flags) == 9, "PackedDesc.flags offset must be 9");
+
+uint8_t __test_kernel_start[16] = {0};
+uint32_t g_ext_hw_reg = 0;
+
+static int64_t double_cb(void *env, int64_t x) {
+    (void)env;
+    return x * 2;
+}
+
+int main(void) {
+    if (lib_packed_layout_ok() != 0) return 1;
+    if (lib_touch_statics(21u) != 42u) return 2;
+    if (g_ext_hw_reg != 21u || g_lib_ticks != 21u) return 3;
+    if (lib_run_lifted_closure(10, 32) != 42) return 4;
+    TransformFn cb = { (FmxClosureFn)double_cb, NULL };
+    if (lib_apply_direct_cb(21, cb) != 42) return 5;
+    PackedDesc d = { 0x7Fu, (PhysAddr)0x1000u, 0x0003u };
+    uint16_t old_f = lib_update_desc_flags(&d, 0x00AAu);
+    if (old_f != 0x0003u || d.flags != 0x00AAu) return 6;
+    PackedDescPtr dp = lib_identity_ptr(&d);
+    if (dp != &d) return 7;
+    printf("p1_lib_host_passed\n");
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    host_bin = p1_dir / f"p1_host{exe_suffix}"
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{p1_dir}", str(lib_c), str(host_c), "-o", str(host_bin)], cwd=root, env=env)
+    host_res = run_cmd([str(host_bin)], cwd=root, env=env)
+    if "p1_lib_host_passed" not in host_res.stdout:
+        raise RuntimeError(f"p1_host unexpected stdout: {host_res.stdout!r}")
+
+    # 3. Negative diagnostics: `static var` outside `raw(Mem)` -> E2007; `@packed(1)` -> E1006
+    bad_sv = p1_dir / "bad_static_var.fmx"
+    bad_sv.write_text(
+        "module bad_static_var;\nstatic var g_val: u64 = 0;\nfn pure_bad() -> u64 { return g_val; }\n",
+        encoding="utf-8",
+    )
+    sv_res = subprocess.run([str(stage1), "check", str(bad_sv)], cwd=str(root), env=env, capture_output=True, text=True)
+    if sv_res.returncode == 0 or "E2007" not in (sv_res.stdout + sv_res.stderr):
+        raise RuntimeError(f"expected E2007 for static var outside raw(Mem), got rc={sv_res.returncode}: {sv_res.stderr!r}")
+
+    bad_pk = p1_dir / "bad_packed.fmx"
+    bad_pk.write_text(
+        "module bad_packed;\n@packed(1)\nstruct Bad { a: u8 }\n",
+        encoding="utf-8",
+    )
+    pk_res = subprocess.run([str(stage1), "check", str(bad_pk)], cwd=str(root), env=env, capture_output=True, text=True)
+    if pk_res.returncode == 0 or "E1006" not in (pk_res.stdout + pk_res.stderr):
+        raise RuntimeError(f"expected E1006 for @packed(1), got rc={pk_res.returncode}: {pk_res.stderr!r}")
+
+    print("[PASS] stage1 P1 bare-metal OS primitives (static var, extern static, @packed, @offset_of, @alignof) & --lib header fixes")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -3487,6 +3604,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
             verify_native_asm_and_bare_metal(stage1, cc, root, work, env, exe_suffix)
+            verify_os_primitives_p1_and_lib_headers(stage1, cc, root, work, env, exe_suffix)
             verify_syntax_expressiveness_e2_e4(stage1, cc, root, work, env, exe_suffix)
             verify_core_ir_lowering(stage1, root, work, env)
             verify_json_diagnostics_and_hints(stage1, root, work, env)

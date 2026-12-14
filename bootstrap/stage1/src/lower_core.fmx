@@ -885,7 +885,7 @@ fn core_lower_module(toks: i64, src: i64) -> CoreModule using (FFI) {
             }
             continue;
         }
-        if tok_is_kw(toks, src, p, "extern") {
+        if tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") || tok_is_kw(toks, src, p, "type") {
             while tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
                 p += 1;
             }

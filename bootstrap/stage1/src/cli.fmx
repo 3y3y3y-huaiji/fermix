@@ -365,6 +365,15 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
         if module_uses_bitfield_intrinsics(toks, src) {
             emit_bitfield_helpers(c_out);
         }
+        if module_uses_bytes_intrinsics(toks, src) {
+            emit_bytes_helpers(c_out);
+        }
+        if fmx_ast_a(ctx, CTX_CLOSURES) > 0 {
+            fmx_str_push_cstr(c_out, "#ifndef FMX_CLOSURE_DEFINED\n#define FMX_CLOSURE_DEFINED\n");
+            fmx_str_push_cstr(c_out, "typedef void (*FmxClosureFn)(void);\n");
+            fmx_str_push_cstr(c_out, "typedef struct { FmxClosureFn fn; void *env; } FmxClosure;\n");
+            fmx_str_push_cstr(c_out, "#endif\n\n");
+        }
         if emit_os_args && !ctx_is_freestanding(ctx) {
             fmx_str_push_cstr(c_out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
         }
@@ -380,6 +389,7 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
             pei += 1;
         }
         emit_protos_pass(toks, src, c_out, ctx, true, false);
+        emit_lifted_closures_pass(toks, src, c_out, ctx);
         emit_definitions_pass(toks, src, c_out, ctx, emit_os_args, true);
         free_ctx(ctx);
     }
@@ -1204,7 +1214,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
                 }
                 continue;
             }
-            if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") {
+            if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") {
                 p = skip_extern_decl(toks, p + 1);
                 continue;
             }

@@ -178,10 +178,19 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Native Inline Assembly (`@asm(...)` under `raw(Asm)` + `using(Asm)`):**
   - `@asm("template")` and `@asm("template", out("=r", dst), in("r", src), inout("+r", acc), clobber("memory"), clobber("cc"))` lower directly to strict-ISO-safe GNU extended inline assembly (`__asm__ __volatile__(...)`).
   - `@asm(...)` must appear inside an enclosing `raw(Asm)` block (in a function declaring `using(Asm)`, `E2007`); template and constraint/clobber arguments must be string literals (`E1006`), and `out(...)`/`inout(...)` target bindings must be mutable `var` places (`E1008`).
-- **Bare-Metal Layout & Linker Attributes (`@section`, `@align` / `@aligned`, `@interrupt`):**
-  - `@section(".text.boot")` on `fn` lowers to `__attribute__((section(".text.boot")))` (string literal required, `E1006`).
-  - `@align(N)` / `@aligned(N)` on `fn` and `struct` lowers to `__attribute__((aligned(N)))` with static positive power-of-two validation (`E3003`).
+- **Bare-Metal Layout & Linker Attributes (`@section`, `@align` / `@aligned`, `@packed`, `@interrupt`):**
+  - `@section(".text.boot")` on `fn`, `const`, and `static var` lowers to `__attribute__((section("...")))` (string literal required, `E1006`).
+  - `@align(N)` / `@aligned(N)` on `fn`, `struct`, `const`, and `static var` lowers to `__attribute__((aligned(N)))` with static positive power-of-two validation (`E3003`).
+  - `@packed` on `struct` (no arguments permitted, `E1006`) emits `FMX_PACKED` (`__attribute__((packed))` under GCC/Clang, portable macro fallback) in both emitted C sources and `export-h` / `emit --lib` headers, eliminating inter-field padding and setting struct alignment to `1`.
   - `@interrupt` on `fn` lowers via the guarded `FMX_INTERRUPT` macro (`__attribute__((interrupt))` on bare-metal targets with target-safe override support).
+- **Module-Level Mutable Static Storage (`static var`) & External Linker Symbols (`extern "C" static`):**
+  - `[pub | export "C"] static var NAME: TYPE [= EXPR];` declares file-scope mutable static storage (with optional `@section(...)`, `@align(...)`, fixed-size arrays `[T; N]`, and `@zeroed` zero-initialization); non-exported declarations emit `static` internal linkage, while `pub`/`export "C"` declarations emit external linkage and matching `extern` declarations in C headers (`emit --lib` / `export-h`).
+  - `extern "C" static [var] NAME: TYPE;` declares external C or linker-script symbols (zero-length `[T; 0]` arrays lower to ISO C `extern T NAME[];`).
+  - Accessing a mutable `static var` (or `extern "C" static var`) outside an enclosing `raw(Mem)` block (in a function declaring `using(Mem)`) or `@atomic_*` intrinsic is statically rejected (`E2007`), preserving pure-function and `const` guarantees.
+- **Compile-Time Layout Intrinsics (`@offset_of`, `@alignof`):**
+  - `@offset_of(Type, field)` / `@offset_of.[Type](field)` lowers to `((size_t)offsetof(Type, field))` returning `usize`.
+  - `@alignof(Type)` / `@alignof.[Type]()` lowers to `((size_t)FMX_ALIGNOF(Type))` (`_Alignof(Type)` on C11/C23 and `offsetof(struct { char c; T x; }, x)` on C89/C99) returning `usize`.
+  - Both intrinsics are valid in module-level `const` initializers and runtime expressions across C23, C99, C89, and `--profile=freestanding`.
 - **Explicit Atomic Memory Orderings (`@atomic_fence`, `@atomic_load`, `@atomic_store`, `@atomic_fetch_add`):**
   - Ordering identifiers `Relaxed`, `Acquire`, `Release`, `AcqRel`, and `SeqCst` (`E1006` on invalid ordering) lower directly to compiler built-ins (`__atomic_thread_fence`, `__atomic_load_n`, `__atomic_store_n`, `__atomic_fetch_add` with `__ATOMIC_*` constants) requiring zero `<stdatomic.h>` or C runtime glue in `--profile=freestanding`.
 - **Bounded Loops (`loop(max = N)`), `@no_recursion`, & Static Budgets:**

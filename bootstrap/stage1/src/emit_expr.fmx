@@ -352,6 +352,8 @@ fn emit_decl_attrs(toks: i64, src: i64, out: i64, decl_pos: i64, is_struct: bool
             fmx_str_push_cstr(out, "__attribute__((aligned(");
             fmx_str_push_i64(out, fmx_ast_c(toks, ap + 3));
             fmx_str_push_cstr(out, "))) ");
+        } else if is_struct && tok_is_kw(toks, src, ap + 1, "packed") {
+            fmx_str_push_cstr(out, "FMX_PACKED ");
         } else if !is_struct && tok_is_kw(toks, src, ap + 1, "interrupt") {
             fmx_str_push_cstr(out, "FMX_INTERRUPT ");
         }
@@ -753,6 +755,7 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     fmx_str_push_cstr(out, "#endif\n");
     fmx_str_push_cstr(out, "#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_INTERRUPT\n#if (defined(__GNUC__) || defined(__clang__)) && !defined(__x86_64__) && !defined(__i386__)\n#define FMX_INTERRUPT __attribute__((interrupt))\n#else\n#define FMX_INTERRUPT\n#endif\n#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_PACKED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_PACKED __attribute__((packed))\n#else\n#define FMX_PACKED\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_ALIGNOF\n");
     fmx_str_push_cstr(out, "#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)\n");
     fmx_str_push_cstr(out, "#define FMX_ALIGNOF(T) _Alignof(T)\n");
@@ -1876,8 +1879,61 @@ fn emit_primary_ctx(
                 fmx_str_push_cstr(out, "((int64_t)sizeof(");
                 if tp >= 0 {
                     emit_c_type_subst(toks, src, out, tp, fc);
+                } else if tok_kind(toks, lp + 1) != TOK_RPAREN {
+                    emit_c_type_subst(toks, src, out, lp + 1, fc);
                 } else {
                     fmx_str_push_cstr(out, "int64_t");
+                }
+                fmx_str_push_cstr(out, "))");
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "alignof") {
+            var lp: i64 = p + 2;
+            var tp: i64 = -1;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET {
+                tp = lp + 2;
+                lp = skip_balanced(toks, lp + 1, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                fmx_str_push_cstr(out, "((size_t)FMX_ALIGNOF(");
+                if tp >= 0 {
+                    emit_c_type_subst(toks, src, out, tp, fc);
+                } else if tok_kind(toks, lp + 1) != TOK_RPAREN {
+                    emit_c_type_subst(toks, src, out, lp + 1, fc);
+                } else {
+                    fmx_str_push_cstr(out, "int64_t");
+                }
+                fmx_str_push_cstr(out, "))");
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "offset_of") {
+            var lp: i64 = p + 2;
+            var tp: i64 = -1;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET {
+                tp = lp + 2;
+                lp = skip_balanced(toks, lp + 1, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                fmx_str_push_cstr(out, "((size_t)offsetof(");
+                var fp: i64 = lp + 1;
+                if tp >= 0 {
+                    emit_c_type_subst(toks, src, out, tp, fc);
+                } else {
+                    fp = emit_c_type_subst(toks, src, out, fp, fc);
+                    if tok_kind(toks, fp) == TOK_COMMA {
+                        fp += 1;
+                    }
+                }
+                fmx_str_push_cstr(out, ", ");
+                while fp < rp_end - 1 && tok_kind(toks, fp) != TOK_EOF {
+                    emit_tok_text(toks, src, out, fp);
+                    fp += 1;
                 }
                 fmx_str_push_cstr(out, "))");
                 return rp_end;
