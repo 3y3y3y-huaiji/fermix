@@ -9,7 +9,7 @@
 3. **跨平台工具链中性**：严禁在源码、测试或脚本中硬编码宿主机绝对路径（如 `/tmp/tools/gcc15`、`/usr/bin/as`）；C23 后端必须通过环境变量与 `PATH` 跨平台探测 `CC` / `gcc` / `clang` / `zig cc`。
 4. **编译管线语义顺序**：必须坚持**定义点泛型检查在单态化之前**（ADR-02）；禁止退回“先单态化再做类型检查”的 C++ 模板式延迟报错路径。
 5. **进度与基线治理**：禁止根目录 `TODO.md`（进度统一维护在 GitHub Issue / Discussion）；保持 `.gitattributes` 统一 `eol=lf`；PowerShell 写 UTF-8 禁用 `>` 重定向。
-6. **门禁与安全底线**：GitHub Actions 第三方 Action 必须锁定 40 位完整 Commit SHA，最小权限 `permissions: contents: read`；禁止静默吞错或用 `#[ignore]` / 宽泛放宽掩盖失败测试。
+6. **门禁与安全底线**：GitHub Actions 第三方 Action 必须锁定 40 位（SHA-1）或 64 位（SHA-256）完整 Commit SHA，最小权限 `permissions: contents: read`；禁止静默吞错或用 `#[ignore]` / 宽泛放宽掩盖失败测试。
 7. **分支与范围**：自动化与 AI Agent 仅可在独立分支（`agent/*`、`feat/*`、`exp/*`）工作，严禁直推或擅自合并 `main`；PR 必须使用英文 Conventional Commits 标题并在顶部（`## Summary` 之前）使用原生 `## 简体中文` 章节（禁止套 `<details>` 折叠标签，避免 GitHub Mobile 强制折叠）。
 8. **双语文档与双协议**：面向用户的顶层文档（`README`、`CONTRIBUTING`、`docs/DECISIONS`）保持中英文双语成对互链；仓库严格保留 `LICENSE`（Apache-2.0）与 `LICENSE-MULAN`（MulanPSL-2.0）。
 
