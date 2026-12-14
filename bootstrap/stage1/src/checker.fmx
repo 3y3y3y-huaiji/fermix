@@ -2776,6 +2776,10 @@ fn check_narrow_int_types(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 u
             let cname: i64 = cp + 1;
             let ctype: i64 = cp + 3;
             base_head = fmx_ast_push(base_tenv, ctype, fmx_ast_a(toks, cname), fmx_ast_b(toks, cname), base_head);
+        } else if tok_is_kw(toks, src, cp, "static") && tok_is_kw(toks, src, cp + 1, "var") && tok_kind(toks, cp + 2) == TOK_IDENT && tok_kind(toks, cp + 3) == TOK_COLON {
+            let sname: i64 = cp + 2;
+            let stype: i64 = cp + 4;
+            base_head = fmx_ast_push(base_tenv, stype, fmx_ast_a(toks, sname), fmx_ast_b(toks, sname), base_head);
         }
         if tok_kind(toks, cp) == TOK_LBRACE {
             cp = skip_balanced(toks, cp, TOK_LBRACE, TOK_RBRACE);
@@ -3247,6 +3251,10 @@ fn check_match_exhaustiveness(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i
             let cname: i64 = cp + 1;
             let ctype: i64 = cp + 3;
             base_head = fmx_ast_push(base_tenv, ctype, fmx_ast_a(toks, cname), fmx_ast_b(toks, cname), base_head);
+        } else if tok_is_kw(toks, src, cp, "static") && tok_is_kw(toks, src, cp + 1, "var") && tok_kind(toks, cp + 2) == TOK_IDENT && tok_kind(toks, cp + 3) == TOK_COLON {
+            let sname: i64 = cp + 2;
+            let stype: i64 = cp + 4;
+            base_head = fmx_ast_push(base_tenv, stype, fmx_ast_a(toks, sname), fmx_ast_b(toks, sname), base_head);
         }
         if tok_kind(toks, cp) == TOK_LBRACE {
             cp = skip_balanced(toks, cp, TOK_LBRACE, TOK_RBRACE);
@@ -3492,6 +3500,11 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
             } else if tok_is_kw(toks, src, p + 1, "section") {
                 if !(tok_kind(toks, p + 2) == TOK_LPAREN && tok_kind(toks, p + 3) == TOK_STR && tok_kind(toks, p + 4) == TOK_RPAREN) {
                     emit_diag(diag_out, src, toks, p, "E1006", -1, "`@section` requires a string literal section name");
+                    errs += 1;
+                }
+            } else if tok_is_kw(toks, src, p + 1, "packed") {
+                if tok_kind(toks, p + 2) == TOK_LPAREN {
+                    emit_diag(diag_out, src, toks, p, "E1006", -1, "`@packed` does not take arguments");
                     errs += 1;
                 }
             }
@@ -4103,10 +4116,130 @@ fn check_no_recursion_cycles(toks: i64, src: i64, diag_out: i64) -> i64 using (F
     return errs;
 }
 
+fn check_static_var_block(
+    toks: i64,
+    src: i64,
+    diag_out: i64,
+    block_start: i64,
+    block_end: i64,
+    fn_pos: i64,
+    raw_mem_depth: i64,
+    static_vars: i64,
+    sv_count: i64,
+    local_env: i64,
+    lhead: i64
+) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var cur_head: i64 = lhead;
+    var q: i64 = block_start + 1;
+    while q < block_end - 1 && tok_kind(toks, q) != TOK_EOF {
+        if tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var") {
+            if q + 1 < block_end && tok_kind(toks, q + 1) == TOK_IDENT {
+                cur_head = fmx_ast_push(local_env, 1, fmx_ast_a(toks, q + 1), fmx_ast_b(toks, q + 1), cur_head);
+            }
+            q += 1;
+            continue;
+        }
+        if tok_is_kw(toks, src, q, "raw") && tok_kind(toks, q + 1) == TOK_LPAREN {
+            let rp_end: i64 = skip_balanced(toks, q + 1, TOK_LPAREN, TOK_RPAREN);
+            var add_mem: i64 = 0;
+            var cp: i64 = q + 2;
+            while cp < rp_end - 1 {
+                if tok_is_kw(toks, src, cp, "Mem") { add_mem = 1; }
+                cp += 1;
+            }
+            if tok_kind(toks, rp_end) == TOK_LBRACE {
+                let sub_end: i64 = skip_balanced(toks, rp_end, TOK_LBRACE, TOK_RBRACE);
+                errs += check_static_var_block(toks, src, diag_out, rp_end, sub_end, fn_pos, raw_mem_depth + add_mem, static_vars, sv_count, local_env, cur_head);
+                q = sub_end;
+                continue;
+            }
+        }
+        if tok_kind(toks, q) == TOK_LBRACE {
+            let sub_end: i64 = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+            errs += check_static_var_block(toks, src, diag_out, q, sub_end, fn_pos, raw_mem_depth, static_vars, sv_count, local_env, cur_head);
+            q = sub_end;
+            continue;
+        }
+        if tok_kind(toks, q) == TOK_AT && (tok_is_kw(toks, src, q + 1, "atomic_load") || tok_is_kw(toks, src, q + 1, "atomic_store") || tok_is_kw(toks, src, q + 1, "atomic_fetch_add")) {
+            var lp: i64 = q + 2;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp + 1, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                q = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                continue;
+            }
+        }
+        if raw_mem_depth == 0 && tok_kind(toks, q) == TOK_IDENT && (q == 0 || tok_kind(toks, q - 1) != TOK_DOT) && tok_kind(toks, q + 1) != TOK_LPAREN {
+            if env_lookup(local_env, src, cur_head, fmx_ast_a(toks, q), fmx_ast_b(toks, q)) < 0 {
+                var si: i64 = 0;
+                while si < sv_count {
+                    if tok_eq_tok(toks, src, fmx_ast_a(static_vars, si), q) {
+                        emit_diag_ident_with_hint(
+                            diag_out,
+                            src,
+                            toks,
+                            q,
+                            "E2007",
+                            fn_pos,
+                            "access to mutable `static var` `",
+                            q,
+                            "` requires an enclosing `raw(Mem)` block",
+                            "wrap the access inside `raw(Mem) { ... }` and declare `using (Mem)` (or use `@atomic_*`)"
+                        );
+                        errs += 1;
+                        break;
+                    }
+                    si += 1;
+                }
+            }
+        }
+        q += 1;
+    }
+    return errs;
+}
+
 fn check_p32_p33(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
     errs += check_p32_decls(toks, src, diag_out);
     errs += check_no_recursion_cycles(toks, src, diag_out);
+    let static_vars: i64 = fmx_ast_new();
+    var sv_count: i64 = 0;
+    var sp: i64 = 0;
+    while tok_kind(toks, sp) != TOK_EOF {
+        if tok_kind(toks, sp) == TOK_AT {
+            sp = skip_decorator(toks, sp);
+            continue;
+        }
+        if tok_is_kw(toks, src, sp, "pub") { sp += 1; continue; }
+        if tok_is_kw(toks, src, sp, "export") {
+            sp += 1;
+            if tok_kind(toks, sp) == TOK_STR { sp += 1; }
+            continue;
+        }
+        if tok_is_kw(toks, src, sp, "extern") {
+            var ep: i64 = sp + 1;
+            if tok_kind(toks, ep) == TOK_STR { ep += 1; }
+            if tok_is_kw(toks, src, ep, "static") && tok_is_kw(toks, src, ep + 1, "var") && tok_kind(toks, ep + 2) == TOK_IDENT {
+                fmx_ast_push(static_vars, 1, ep + 2, 0, 0);
+                sv_count += 1;
+            }
+            sp = skip_extern_decl(toks, sp + 1);
+            continue;
+        }
+        if tok_is_kw(toks, src, sp, "static") && tok_is_kw(toks, src, sp + 1, "var") && tok_kind(toks, sp + 2) == TOK_IDENT {
+            fmx_ast_push(static_vars, 1, sp + 2, 0, 0);
+            sv_count += 1;
+            sp = skip_extern_decl(toks, sp + 1);
+            continue;
+        }
+        if tok_kind(toks, sp) == TOK_LBRACE {
+            sp = skip_balanced(toks, sp, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        sp += 1;
+    }
     let mmio_env: i64 = fmx_ast_new();
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -4131,6 +4264,12 @@ fn check_p32_p33(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
             if tok_kind(toks, cur) == TOK_LBRACE {
                 let body_end: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
                 errs += check_p32_p33_block(toks, src, diag_out, cur, body_end, name_pos, 0, 0, mmio_env, -1);
+                if sv_count > 0 {
+                    let sv_env: i64 = fmx_ast_new();
+                    let phead: i64 = bind_fn_params(toks, src, lp, sv_env);
+                    errs += check_static_var_block(toks, src, diag_out, cur, body_end, name_pos, 0, static_vars, sv_count, sv_env, phead);
+                    fmx_ast_free(sv_env);
+                }
                 p = body_end;
                 continue;
             }
@@ -4138,6 +4277,7 @@ fn check_p32_p33(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
         p += 1;
     }
     fmx_ast_free(mmio_env);
+    fmx_ast_free(static_vars);
     return errs;
 }
 

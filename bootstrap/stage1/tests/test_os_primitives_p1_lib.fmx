@@ -1,0 +1,65 @@
+module test_os_primitives_p1_lib;
+
+// Tests `fermix1 emit --lib` header & C emission for:
+// - top-level `type` aliases (`typedef`, including primitive, array, closure, and struct-pointer aliases)
+// - `FmxClosure` typedefs in `.h` and lifted closures in `.c`
+// - `@packed` structs in `.h`
+// - `extern "C" static` linker symbols and `export "C" static var` globals
+
+pub type PhysAddr = u64;
+type ScratchBytes = [u8; 8];
+pub type TransformFn = fn(i64) -> i64;
+
+@packed
+pub frozen struct PackedDesc {
+    tag: u8,
+    addr: PhysAddr,
+    flags: u16,
+}
+
+pub type PackedDescPtr = *var PackedDesc;
+
+extern "C" static __test_kernel_start: [u8; 0];
+extern "C" static var g_ext_hw_reg: u32;
+
+@align(16)
+export "C" static var g_lib_ticks: u64 = 0;
+
+export "C" fn lib_touch_statics(val: u32) -> u64 using (Mem) {
+    var out_v: u64 = 0;
+    raw(Mem) {
+        g_ext_hw_reg = val;
+        g_lib_ticks += (val as u64);
+        let base_ptr: *u8 = @ptr_of(__test_kernel_start[0]);
+        if base_ptr != @null_ptr.[u8]() {
+            out_v = g_lib_ticks + (g_ext_hw_reg as u64);
+        }
+    }
+    return out_v;
+}
+
+export "C" fn lib_packed_layout_ok() -> i32 {
+    if @sizeof(PackedDesc) != 11 { return 1; }
+    if @alignof(PackedDesc) != 1 { return 2; }
+    if @offset_of(PackedDesc, addr) != 1 { return 3; }
+    if @offset_of.[PackedDesc](flags) != 9 { return 4; }
+    return 0;
+}
+
+export "C" fn lib_apply_direct_cb(x: i64, f: fn(i64) -> i64) -> i64 {
+    return f(x);
+}
+
+export "C" fn lib_run_lifted_closure(base: i64, delta: i64) -> i64 {
+    return lib_apply_direct_cb(base, fn(v: i64) -> i64 => v + delta);
+}
+
+export "C" fn lib_update_desc_flags(inout d: PackedDesc, new_flags: u16) -> u16 {
+    let prev: u16 = d.flags;
+    d.flags = new_flags;
+    return prev;
+}
+
+export "C" fn lib_identity_ptr(p: PackedDescPtr) -> PackedDescPtr {
+    return p;
+}
