@@ -4408,7 +4408,139 @@ fn check_closures_and_aliases(toks: i64, src: i64, diag_out: i64) -> i64 using (
     return errs;
 }
 
-fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+// ============================================================================
+// Check 11: Deterministic Comptime / Constant-Evaluation Fuel Budget (`E0401`)
+// ============================================================================
+
+fn is_comptime_step_tok(k: i64) -> bool {
+    while true {
+        if k == TOK_INT || k == TOK_FLOAT || k == TOK_IDENT || (k >= TOK_EQEQ && k <= TOK_PERCENT) || k == TOK_BANG || (k >= TOK_PIPE && k <= TOK_SHR) || k == TOK_TILDE {
+            return true;
+        }
+        break;
+    }
+    return false;
+}
+
+fn emit_comptime_fuel_diag(diag_out: i64, src: i64, toks: i64, pos: i64, fn_pos: i64, fuel_limit: i64) using (FFI) {
+    while true {
+    let msg: i64 = fmx_str_new();
+    fmx_str_push_cstr(msg, "comptime fuel limit exhausted (limit: ");
+    fmx_str_push_i64(msg, fuel_limit);
+    fmx_str_push_cstr(msg, ")");
+    emit_diag_with_hint(
+        diag_out,
+        src,
+        toks,
+        pos,
+        "E0401",
+        fn_pos,
+        fmx_str_as_cstr(msg),
+        "raise --comptime-fuel=<N> or simplify compile-time expressions"
+    );
+    fmx_str_free(msg);
+    break;
+    }
+}
+
+fn check_comptime_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+    var fuel_used: i64 = 0;
+    var p: i64 = 0;
+    var cur_fn_pos: i64 = -1;
+    var fn_body_end: i64 = -1;
+
+    while tok_kind(toks, p) != TOK_EOF {
+        if fn_body_end >= 0 && p >= fn_body_end {
+            cur_fn_pos = -1;
+            fn_body_end = -1;
+        }
+        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+            cur_fn_pos = p + 1;
+            var bp: i64 = p + 2;
+            while tok_kind(toks, bp) != TOK_LBRACE && tok_kind(toks, bp) != TOK_SEMI && tok_kind(toks, bp) != TOK_EOF {
+                bp += 1;
+            }
+            if tok_kind(toks, bp) == TOK_LBRACE {
+                fn_body_end = skip_balanced(toks, bp, TOK_LBRACE, TOK_RBRACE);
+            }
+            p += 2;
+            continue;
+        }
+        // `[comptime] const <ident> [: <type>] = <expr>;`
+        if tok_is_kw(toks, src, p, "const") && tok_kind(toks, p + 1) == TOK_IDENT {
+            let cpos: i64 = p + 1;
+            var q: i64 = p + 2;
+            while tok_kind(toks, q) != TOK_EQ && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
+                q += 1;
+            }
+            if tok_kind(toks, q) == TOK_EQ {
+                q += 1;
+                while tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
+                    if is_comptime_step_tok(tok_kind(toks, q)) {
+                        fuel_used += 1;
+                        if fuel_used > fuel_limit {
+                            emit_comptime_fuel_diag(diag_out, src, toks, cpos, cur_fn_pos, fuel_limit);
+                            return 1;
+                        }
+                    }
+                    q += 1;
+                }
+            }
+            p = q + 1;
+            continue;
+        }
+        // `comptime { ... }`
+        if tok_is_kw(toks, src, p, "comptime") && tok_kind(toks, p + 1) == TOK_LBRACE {
+            let bend: i64 = skip_balanced(toks, p + 1, TOK_LBRACE, TOK_RBRACE);
+            var q: i64 = p + 2;
+            while q < bend - 1 && tok_kind(toks, q) != TOK_EOF {
+                if is_comptime_step_tok(tok_kind(toks, q)) {
+                    fuel_used += 1;
+                    if fuel_used > fuel_limit {
+                        emit_comptime_fuel_diag(diag_out, src, toks, p, cur_fn_pos, fuel_limit);
+                        return 1;
+                    }
+                }
+                q += 1;
+            }
+            p = bend;
+            continue;
+        }
+        // `where [static] requires(...)` / `where [static] ensures(...)`
+        if tok_is_kw(toks, src, p, "where") {
+            var q: i64 = p + 1;
+            while tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
+                if tok_is_kw(toks, src, q, "requires") || tok_is_kw(toks, src, q, "ensures") {
+                    let wpos: i64 = q;
+                    q += 1;
+                    if tok_kind(toks, q) == TOK_LPAREN {
+                        let wend: i64 = skip_balanced(toks, q, TOK_LPAREN, TOK_RPAREN);
+                        var kq: i64 = q + 1;
+                        while kq < wend - 1 && tok_kind(toks, kq) != TOK_EOF {
+                            if is_comptime_step_tok(tok_kind(toks, kq)) {
+                                fuel_used += 1;
+                                if fuel_used > fuel_limit {
+                                    emit_comptime_fuel_diag(diag_out, src, toks, wpos, cur_fn_pos, fuel_limit);
+                                    return 1;
+                                }
+                            }
+                            kq += 1;
+                        }
+                        q = wend;
+                        continue;
+                    }
+                }
+                q += 1;
+            }
+            p = q;
+            continue;
+        }
+        p += 1;
+    }
+    return 0;
+}
+
+fn check_module_with_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     let ctx: i64 = prescan_module(toks, src, false);
     var errs: i64 = 0;
     errs += check_syntax_ergonomics(toks, src, diag_out);
@@ -4423,14 +4555,19 @@ fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     errs += check_arith_intrinsics(toks, src, diag_out);
     errs += check_p32_p33(toks, src, diag_out);
     errs += check_closures_and_aliases(toks, src, diag_out);
+    errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);
     ctx_free(ctx);
     return errs;
 }
 
-fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 using (FFI) {
+fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    return check_module_with_fuel(toks, src, diag_out, DEFAULT_COMPTIME_FUEL);
+}
+
+fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     let raw_buf: i64 = fmx_str_new();
     fmx_str_push_byte(raw_buf, 1);
-    let errs: i64 = check_module(toks, src, raw_buf);
+    let errs: i64 = check_module_with_fuel(toks, src, raw_buf, fuel_limit);
     let n: i64 = fmx_str_len(raw_buf);
     fmx_str_push_cstr(json_out, "[");
     var i: i64 = 1;
@@ -4492,4 +4629,8 @@ fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 
     }
     fmx_str_free(raw_buf);
     return errs;
+}
+
+fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 using (FFI) {
+    return check_module_json_with_fuel(toks, src, file_path, json_out, DEFAULT_COMPTIME_FUEL);
 }

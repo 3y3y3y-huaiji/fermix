@@ -69,8 +69,10 @@ fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligati
 fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
 fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
 fermix1 emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
-fermix1 cache status   # 同样支持：cache gc | cache clean
-fermix1 version
+fermix1 cache status --format=json   # 同样支持：cache status | cache gc | cache clean
+fermix1 version --format=json        # 同样支持：fermix1 --version | -V
+fermix1 help                         # 同样支持：fermix1 --help | -h | fermix1 <cmd> --help
+fermix1 check --comptime-fuel=1000000 examples/hello.fmx
 ```
 
 ### 跨版本弹性 ABI 热升级演示（零 `unsafe` Rust 调用方）

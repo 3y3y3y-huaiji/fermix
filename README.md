@@ -69,8 +69,10 @@ fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligati
 fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
 fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
 fermix1 emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
-fermix1 cache status   # also: cache gc | cache clean
-fermix1 version
+fermix1 cache status --format=json   # also: cache status | cache gc | cache clean
+fermix1 version --format=json        # also: fermix1 --version | -V
+fermix1 help                         # also: fermix1 --help | -h | fermix1 <cmd> --help
+fermix1 check --comptime-fuel=1000000 examples/hello.fmx
 ```
 
 ### Resilient ABI Hot-Upgrade Showcase (Zero-`unsafe` Rust Caller)

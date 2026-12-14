@@ -5,19 +5,22 @@ module fermix1;
 //
 // Unified CLI Subcommands:
 //   fermix1 <in.fmx> <out.c>                               (legacy/bootstrap emit)
-//   fermix1 emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] <in.fmx> <out>
+//   fermix1 emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] [--comptime-fuel=<N>] <in.fmx> <out>
 //                                                          (explicit C23/C99/C89 emit, <prefix>.h + <prefix>.c, or Lean 4 `fmx-lean-v1`)
 //   fermix1 emit-lean <in.fmx> <out.lean>                  (export standalone Lean 4 `fmx-lean-v1` proof obligations)
-//   fermix1 check <in.fmx> [diag_out.txt]                  (semantic checker)
-//   fermix1 build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache]
+//   fermix1 check [--format=text|json] [--comptime-fuel=<N>] <in.fmx> [diag_out.txt]
+//                                                          (semantic checker)
+//   fermix1 build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache] [--comptime-fuel=<N>]
 //                                                          (ADR-08 cached C23 build or C emit)
-//   fermix1 run <in.fmx> [--std] [--no-cache]              (build & execute)
-//   fermix1 test <in.fmx> [--std]                          (discover & run test_*())
+//   fermix1 run <in.fmx> [--std] [--no-cache] [--comptime-fuel=<N>]
+//                                                          (build & execute)
+//   fermix1 test <in.fmx> [--std] [--comptime-fuel=<N>]    (discover & run test_*())
 //   fermix1 export-h <in.fmx> [-o <out.h>] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89]
 //                                                          (emit C23/C99/C89 public ABI header)
 //   fermix1 bindgen-rust <in.fmx> [-o <out.rs>]            (emit Rust FFI bindings)
-//   fermix1 cache <status|gc|clean>                        (manage ADR-08 build cache)
-//   fermix1 version                                        (print/exit 0)
+//   fermix1 cache [status|gc|clean] [--format=text|json]   (manage ADR-08 build cache)
+//   fermix1 version [--format=text|json]                   (print compiler & ABI version)
+//   fermix1 help [subcommand]                              (print usage help)
 //
 // Self-hosting fixed-point chain:
 //   Seed (`bootstrap/seed/fermix1.c`) compiles `fermix1.fmx` -> `s1.c` -> `s1`
@@ -32,13 +35,32 @@ import src.cache;
 import src.cli;
 
 fn main() -> i32 {
+    while true {
     let arg_count: i64 = fermix_os_argc();
     if arg_count < 2 {
+        eprintln_cstr("error: missing command or input file");
+        eprint_usage_hint("");
         return 2;
     }
     let cmd: str = fermix_os_argv(1);
-    if cstr_eq(cmd, "version") {
+    if cstr_eq(cmd, "--help") || cstr_eq(cmd, "-h") {
+        print_global_help();
         return 0;
+    }
+    if cstr_eq(cmd, "help") {
+        if arg_count >= 3 {
+            let sub: str = fermix_os_argv(2);
+            if print_subcmd_help(sub) {
+                return 0;
+            }
+            eprint_cli_err("unknown command '", sub, "'", "");
+            return 2;
+        }
+        print_global_help();
+        return 0;
+    }
+    if cstr_eq(cmd, "version") || cstr_eq(cmd, "--version") || cstr_eq(cmd, "-V") {
+        return run_version_cmd(arg_count);
     }
     if cstr_eq(cmd, "check") {
         return run_check_cmd(arg_count);
@@ -67,8 +89,18 @@ fn main() -> i32 {
     if cstr_eq(cmd, "emit-lean") {
         return run_emit_lean_cmd(arg_count);
     }
-    if arg_count < 3 {
+    if cstr_starts_with_dash(cmd) {
+        eprint_cli_err("unknown option '", cmd, "'", "");
         return 2;
     }
-    return compile_file_to_c(fermix_os_argv(1), fermix_os_argv(2));
+    if arg_count == 3 && cstr_ends_with(cmd, ".fmx") {
+        let out_arg: str = fermix_os_argv(2);
+        if !cstr_starts_with_dash(out_arg) && cstr_ends_with(out_arg, ".c") {
+            return compile_file_to_c(cmd, out_arg);
+        }
+    }
+    eprint_cli_err("unknown command '", cmd, "'", "");
+    break;
+    }
+    return 2;
 }
