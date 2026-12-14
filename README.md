@@ -1,6 +1,6 @@
 <h3>English | <a href="README.zh-CN.md">简体中文</a></h3>
 
-# Fermix (v0.2 Stage-0 Compiler)
+# Fermix (v0.2 Self-Hosted Compiler)
 
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
 [![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE)
@@ -46,7 +46,7 @@ sh install.sh --from-local
 python3 scripts/verify-bootstrap.py --from-seed
 ```
 
-### Stage-1 CLI Usage (`fermix1 build|run|test|check|export-h|bindgen-rust|cache`)
+### Stage-1 CLI Usage (`fermix1 build|run|test|check|emit|export-h|bindgen-rust|cache|version`)
 
 ```bash
 # Build and run with the ADR-08 content-addressed build cache

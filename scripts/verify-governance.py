@@ -50,6 +50,15 @@ SHA_PIN_RE = re.compile(r"^[^@]+@(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 CONVENTIONAL_TITLE_RE = re.compile(
     r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+"
 )
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+STAGE1_CMD_RE = re.compile(r'cstr_eq\(cmd,\s*"([a-z0-9-]+)"\)')
+STALE_SHA40_EN_RE = re.compile(r"40-char(?![^\n]*64-char)", re.IGNORECASE)
+STALE_SHA40_ZH_RE = re.compile(r"40\s*位(?![^\n]*64\s*位)")
+STALE_STAGE0_TITLE_RE = re.compile(
+    r"(?m)^#\s+Fermix\b[^\n]*Stage-0\s*(?:Compiler|编译器)"
+)
 
 
 def check_required_and_forbidden_files() -> list[str]:
@@ -154,6 +163,86 @@ def check_spec_diagnostic_codes() -> list[str]:
     return errors
 
 
+
+def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
+    """Verify doc links, Stage-1 CLI subcommand inventory, README titles, and SHA wording."""
+    errors: list[str] = []
+
+    # 1. Stage-1 CLI subcommand inventory (bootstrap/stage1/fermix1.fmx <-> README*.md)
+    fermix1 = root / "bootstrap" / "stage1" / "fermix1.fmx"
+    if fermix1.is_file():
+        subcmds = sorted(set(STAGE1_CMD_RE.findall(fermix1.read_text(encoding="utf-8"))))
+        for rel in ("README.md", "README.zh-CN.md"):
+            doc = root / rel
+            if not doc.is_file():
+                continue
+            text = doc.read_text(encoding="utf-8")
+            if STALE_STAGE0_TITLE_RE.search(text):
+                errors.append(
+                    f"{rel}: stale Stage-0 compiler H1 title (Stage-0 is frozen per ADR-10)"
+                )
+            for cmd in subcmds:
+                if f"fermix1 {cmd}" not in text and f"|{cmd}" not in text and f"{cmd}|" not in text:
+                    errors.append(
+                        f"{rel}: Stage-1 CLI subcommand `{cmd}` from bootstrap/stage1/fermix1.fmx "
+                        "is undocumented"
+                    )
+
+    # 2. No stale 40-char-only SHA pinning wording in governance docs
+    sha_docs = (
+        "AGENTS.md",
+        "README.md",
+        "README.zh-CN.md",
+        "docs/DECISIONS.md",
+        "docs/DECISIONS.en.md",
+        "docs/STAGE0_FREEZE.md",
+        "docs/STAGE0_FREEZE.zh-CN.md",
+    )
+    for rel in sha_docs:
+        doc = root / rel
+        if not doc.is_file():
+            continue
+        for lineno, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), start=1):
+            if STALE_SHA40_EN_RE.search(line) or STALE_SHA40_ZH_RE.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: stale 40-char-only SHA wording "
+                    "(must document both 40-char SHA-1 and 64-char SHA-256)"
+                )
+
+    # 3. Relative local markdown links resolve
+    link_docs: list[Path] = []
+    for rel in (
+        "README.md",
+        "README.zh-CN.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "CONTRIBUTING.en.md",
+        "SPEC.md",
+    ):
+        p = root / rel
+        if p.is_file():
+            link_docs.append(p)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        link_docs.extend(sorted(docs_dir.glob("*.md")))
+
+    for doc in link_docs:
+        rel = doc.relative_to(root).as_posix()
+        stripped = INLINE_CODE_RE.sub("", FENCED_CODE_RE.sub("", doc.read_text(encoding="utf-8")))
+        for raw_target in LINK_RE.findall(stripped):
+            target = raw_target.strip().strip("<>").split()[0] if raw_target.strip() else ""
+            target = target.split("#", 1)[0]
+            if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                continue
+            if "/" not in target and "." not in target:
+                continue
+            candidate = Path(target.lstrip("/"))
+            if not (root / candidate).exists() and not (doc.parent / candidate).exists():
+                errors.append(f"{rel}: broken local markdown link `{target}`")
+
+    return errors
+
+
 def check_pr_metadata() -> list[str]:
     errors: list[str] = []
     pr_title = os.environ.get("PR_TITLE", "").strip()
@@ -195,6 +284,7 @@ def main() -> int:
     all_errors.extend(check_crates_hygiene())
     all_errors.extend(check_actions_sha_pinning())
     all_errors.extend(check_spec_diagnostic_codes())
+    all_errors.extend(check_doc_ssot_invariants())
     if "--check-pr" in sys.argv[1:]:
         all_errors.extend(check_pr_metadata())
 

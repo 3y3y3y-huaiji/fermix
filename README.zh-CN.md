@@ -1,6 +1,6 @@
 <h3><a href="README.md">English</a> | 简体中文</h3>
 
-# Fermix 编程语言（v0.2 Stage-0 编译器）
+# Fermix 编程语言（v0.2 自举编译器）
 
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
 [![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
@@ -46,7 +46,7 @@ sh install.sh --from-local
 python3 scripts/verify-bootstrap.py --from-seed
 ```
 
-### Stage-1 命令行用法（`fermix1 build|run|test|check|export-h|bindgen-rust|cache`）
+### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|export-h|bindgen-rust|cache|version`）
 
 ```bash
 # 使用 ADR-08 内容寻址构建缓存进行编译、运行、测试与检查

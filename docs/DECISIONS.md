@@ -40,7 +40,7 @@
 
 - **决定**：仓库正式纳入 Apache-2.0（`LICENSE`）与木兰宽松许可证 v2（`LICENSE-MULAN`）双协议、双语顶层文档、`AGENTS.md`、全 SHA 锁定 CI 与 PR 治理门禁（`scripts/verify-governance.py`），并将 `SPEC.md` 作为语法、诊断码与 ABI 规则的单一事实来源。
 - **原因**：语言与编译器演进极易出现“文档、实现、报错文案与跨平台行为四处漂移”的问题，必须用独立、确定性的机械门禁而非口头约定锁定质量底线。
-- **禁止回退的方案**：禁止在未同步更新 `SPEC.md` 与测试的情况下改动语言文法/诊断码，禁止使用未锁定 40 位 SHA 的 GitHub Actions，禁止在根目录创建 `TODO.md`。
+- **禁止回退的方案**：禁止在未同步更新 `SPEC.md` 与测试的情况下改动语言文法/诊断码，禁止使用未锁定 40 位（SHA-1）或 64 位（SHA-256）SHA 的 GitHub Actions，禁止在根目录创建 `TODO.md`。
 
 ## ADR-07：正式定名为 Fermix，统一源码后缀 `.fmx`、清单 `fermix.toml` 与 `"FMX1"` ABI 标识 {#adr-07}
 

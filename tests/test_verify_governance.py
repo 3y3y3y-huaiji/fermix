@@ -82,5 +82,36 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
         self.assertEqual(gov.check_actions_sha_pinning(ROOT), [])
 
 
+    def test_doc_ssot_invariants_pass_on_repo(self) -> None:
+        self.assertEqual(gov.check_doc_ssot_invariants(ROOT), [])
+
+    def test_doc_ssot_invariants_catches_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bootstrap" / "stage1").mkdir(parents=True)
+            (root / "bootstrap" / "stage1" / "fermix1.fmx").write_text(
+                'if cstr_eq(cmd, "build") {}\nif cstr_eq(cmd, "emit") {}\n',
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "# Fermix (v0.2 Stage-0 Compiler)\n"
+                "fermix1 build\n"
+                "[broken](docs/does_not_exist.md)\n",
+                encoding="utf-8",
+            )
+            (root / "README.zh-CN.md").write_text(
+                "# Fermix 编程语言（v0.2 Stage-0 编译器）\nfermix1 build\n",
+                encoding="utf-8",
+            )
+            (root / "AGENTS.md").write_text("锁定 40 位完整 Commit SHA\n", encoding="utf-8")
+
+            errors = gov.check_doc_ssot_invariants(root)
+            self.assertTrue(any("README.md" in e and "stale Stage-0" in e for e in errors))
+            self.assertTrue(any("README.zh-CN.md" in e and "stale Stage-0" in e for e in errors))
+            self.assertTrue(any("`emit`" in e and "README.md" in e for e in errors))
+            self.assertTrue(any("AGENTS.md" in e and "40-char-only" in e for e in errors))
+            self.assertTrue(any("broken local markdown link" in e for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
