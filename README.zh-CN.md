@@ -11,6 +11,7 @@
 - **项目路线图与公开待办**：[Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **架构决策记录（ADR）**：[docs/DECISIONS.md](docs/DECISIONS.md)（[English](docs/DECISIONS.en.md)）
 - **Stage-0 冻结与零 Rust 自举**：[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）
+- **生态关联仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化证明） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（12 个纯 Fermix 系统轮子） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` OS 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织控制面）
 - **贡献、Agent 协作与安全政策**：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## 仓库架构（11 个零外部依赖 Rust Crate）
@@ -46,7 +47,7 @@ sh install.sh --from-local
 python3 scripts/verify-bootstrap.py --from-seed
 ```
 
-### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|export-h|bindgen-rust|cache|version`）
+### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|emit-lean|export-h|bindgen-rust|cache|version`）
 
 ```bash
 # 使用 ADR-08 内容寻址构建缓存进行编译、运行、测试与检查
@@ -55,13 +56,15 @@ fermix1 run examples/enum_match.fmx
 fermix1 test bootstrap/stage1/tests/test_stdlib_core.fmx
 fermix1 check bootstrap/stage1/fermix1.fmx
 
-# 导出 C23 头文件与调用侧零 unsafe Rust 绑定
+# 导出 C23 头文件、调用侧零 unsafe Rust 绑定与独立 Lean 4（fmx-lean-v1）证明义务
 fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
 fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
+fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
 
-# 发射 ISO C23/C99/C89 源码（支持 hosted / --profile=freestanding 裸机无 libc 模式）并管理 ADR-08 构建缓存
+# 发射 ISO C23/C99/C89 源码（支持 hosted / --profile=freestanding / --profile=audit / --profile=verify）
 fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
 fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
+fermix1 emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
 fermix1 cache status   # 同样支持：cache gc | cache clean
 fermix1 version
 ```

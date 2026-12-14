@@ -1,5 +1,6 @@
 //! Unified compiler driver and CLI (`fermix`) for the Fermix systems programming language.
 
+mod emit_lean;
 mod lower_hir;
 mod lower_mir;
 mod module_loader;
@@ -39,9 +40,10 @@ const VERSION: &str = "fermix 0.2.0 (Stage-0 Rust bootstrap)";
 fn usage() -> &'static str {
     "Usage:
   fermix check [--json] <file.fmx|fermix.toml>    Parse and run ownership/capability/contract checks
-  fermix emit [--lib] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89] <in.fmx> <out>
-                                            Emit C source (or `<prefix>.h` + `<prefix>.c` with `--lib`)
-  fermix build <file.fmx|fermix.toml> [-o <out>] [--release] [--lib] [--std] [--emit-c] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89] [-L <dir>] [-l <lib>]
+  fermix emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] <in.fmx> <out>
+                                            Emit C source (or `<prefix>.h` + `<prefix>.c` with `--lib`, or `.lean` with `--profile=verify`)
+  fermix emit-lean <in.fmx> <out.lean>      Export standalone Lean 4 (`fmx-lean-v1`) proof obligations and data models
+  fermix build <file.fmx|fermix.toml> [-o <out>] [--release] [--lib] [--std] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [-L <dir>] [-l <lib>]
                                             Compile a .fmx file or project to a native binary or .so
   fermix run [--release] [--std] <file.fmx|fermix.toml> [-L <dir>] [-l <lib>]
                                             Compile and immediately execute a .fmx file or project
@@ -75,6 +77,7 @@ fn main() -> ExitCode {
         }
         "check" => cmd_check(&args[1..]),
         "emit" => cmd_emit(&args[1..]),
+        "emit-lean" => cmd_emit_lean(&args[1..]),
         "build" => cmd_build(&args[1..], false, false),
         "run" => cmd_build(&args[1..], true, false),
         "test" => cmd_build(&args[1..], true, true),
@@ -292,10 +295,24 @@ fn parse_profile_str(val: &str) -> Result<CodegenProfile, String> {
     match val {
         "hosted" => Ok(CodegenProfile::Hosted),
         "freestanding" => Ok(CodegenProfile::Freestanding),
+        "audit" => Ok(CodegenProfile::Audit),
         other => Err(format!(
-            "unknown `--profile` value `{other}` (expected `hosted` or `freestanding`)"
+            "unknown `--profile` value `{other}` (expected `hosted`, `freestanding`, or `audit`)"
         )),
     }
+}
+
+fn cmd_emit_lean(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!(
+            "error: `emit-lean` requires `<in.fmx>` and `<out.lean>`\n\n{}",
+            usage()
+        );
+        return ExitCode::from(2);
+    }
+    let mut forwarded = vec!["--profile=verify".to_string()];
+    forwarded.extend_from_slice(args);
+    cmd_emit(&forwarded)
 }
 
 fn parse_c_std_str(val: &str) -> Result<CStandard, String> {
@@ -319,6 +336,7 @@ fn c_std_to_header_std(c_std: CStandard) -> CHeaderStandard {
 
 fn cmd_emit(args: &[String]) -> ExitCode {
     let mut lib_mode = false;
+    let mut verify_mode = false;
     let mut profile = CodegenProfile::Hosted;
     let mut c_std = CStandard::C23;
     let mut positionals: Vec<String> = Vec::new();
@@ -333,24 +351,35 @@ fn cmd_emit(args: &[String]) -> ExitCode {
             profile = CodegenProfile::Freestanding;
             i += 1;
         } else if let Some(val) = arg.strip_prefix("--profile=") {
-            match parse_profile_str(val) {
-                Ok(p) => profile = p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
+            if val == "verify" {
+                verify_mode = true;
+            } else {
+                match parse_profile_str(val) {
+                    Ok(p) => profile = p,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
                 }
             }
             i += 1;
         } else if arg == "--profile" {
             if i + 1 >= args.len() {
-                eprintln!("error: `--profile` requires `hosted` or `freestanding`");
+                eprintln!(
+                    "error: `--profile` requires `hosted`, `freestanding`, `verify`, or `audit`"
+                );
                 return ExitCode::from(2);
             }
-            match parse_profile_str(&args[i + 1]) {
-                Ok(p) => profile = p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
+            let val = args[i + 1].as_str();
+            if val == "verify" {
+                verify_mode = true;
+            } else {
+                match parse_profile_str(val) {
+                    Ok(p) => profile = p,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
                 }
             }
             i += 2;
@@ -439,7 +468,30 @@ fn cmd_emit(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mir_mod = match lower_mir::lower_module_to_mir(&source_file, &module_ast, &report) {
+    if verify_mode {
+        let target = TargetAbi::host();
+        let abi_module =
+            match extract_abi_module(&resolved.entry_path, &module_ast, &item_origins, &target) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+        let lean_src = emit_lean::emit_lean_module(&source_file, &module_ast, &abi_module);
+        if let Err(e) = fs::write(out_raw, &lean_src) {
+            eprintln!("error: cannot write `{out_raw}`: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let mir_mod = match lower_mir::lower_module_to_mir_with_audit(
+        &source_file,
+        &module_ast,
+        &report,
+        profile == CodegenProfile::Audit,
+    ) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: MIR lowering failed: {e}");
@@ -725,7 +777,12 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut mir_mod = match lower_mir::lower_module_to_mir(&source_file, &module_ast, &report) {
+    let mut mir_mod = match lower_mir::lower_module_to_mir_with_audit(
+        &source_file,
+        &module_ast,
+        &report,
+        profile == CodegenProfile::Audit,
+    ) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: MIR lowering failed: {e}");

@@ -11,6 +11,7 @@
 - **Roadmap & Public TODO**: [Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **Architecture Decisions (ADR)**: [docs/DECISIONS.en.md](docs/DECISIONS.en.md) ([简体中文](docs/DECISIONS.md))
 - **Stage-0 Freeze & Zero-Rust Self-Hosting**: [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md))
+- **Ecosystem Repositories**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 metatheory) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (12 pure-Fermix systems wheels) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` OS kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
 - **Contributor & Agent Guides**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## Workspace Layout (11 Zero-External-Dependency Crates)
@@ -46,7 +47,7 @@ sh install.sh --from-local
 python3 scripts/verify-bootstrap.py --from-seed
 ```
 
-### Stage-1 CLI Usage (`fermix1 build|run|test|check|emit|export-h|bindgen-rust|cache|version`)
+### Stage-1 CLI Usage (`fermix1 build|run|test|check|emit|emit-lean|export-h|bindgen-rust|cache|version`)
 
 ```bash
 # Build and run with the ADR-08 content-addressed build cache
@@ -55,13 +56,15 @@ fermix1 run examples/enum_match.fmx
 fermix1 test bootstrap/stage1/tests/test_stdlib_core.fmx
 fermix1 check bootstrap/stage1/fermix1.fmx
 
-# Export C23 headers and zero-unsafe Rust bindings
+# Export C23 headers, zero-unsafe Rust bindings, and standalone Lean 4 (`fmx-lean-v1`) proofs
 fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
 fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
+fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
 
-# Emit ISO C23/C99/C89 (hosted or bare-metal --profile=freestanding / --freestanding) and manage the ADR-08 build cache
+# Emit ISO C23/C99/C89 (`hosted`, bare-metal `--profile=freestanding`, `--profile=audit`, or `--profile=verify`)
 fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
 fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
+fermix1 emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
 fermix1 cache status   # also: cache gc | cache clean
 fermix1 version
 ```

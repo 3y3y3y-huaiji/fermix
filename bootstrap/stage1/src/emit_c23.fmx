@@ -1298,6 +1298,107 @@ fn emit_inout_param(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, 
     return p;
 }
 
+fn emit_export_c_audit_checks(
+    toks: i64,
+    src: i64,
+    out: i64,
+    params_lparen: i64,
+    ctx: i64,
+    fc: i64,
+    fn_name_pos: i64
+) using (FFI) {
+    var p: i64 = params_lparen;
+    if tok_kind(toks, p) == TOK_LPAREN {
+        p += 1;
+    }
+    while tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
+        var is_inout: bool = false;
+        if tok_is_kw(toks, src, p, "inout") {
+            is_inout = true;
+            p += 1;
+        } else if tok_is_kw(toks, src, p, "sink") || tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
+            p += 1;
+        }
+        let pname_pos: i64 = p;
+        p += 1;
+        if tok_kind(toks, p) == TOK_COLON {
+            p += 1;
+        }
+        let raw_type_pos: i64 = p;
+        let eff_type_pos: i64 = resolve_type_pos(toks, src, fc, raw_type_pos);
+        if is_slice_type(toks, src, p) {
+            fmx_str_push_cstr(out, "    if (FMX_UNLIKELY((");
+            emit_tok_text(toks, src, out, pname_pos);
+            fmx_str_push_cstr(out, "_len) > 0 && !(");
+            emit_tok_text(toks, src, out, pname_pos);
+            fmx_str_push_cstr(out, "_ptr))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: null slice pointer for `");
+            emit_tok_text(toks, src, out, pname_pos);
+            fmx_str_push_cstr(out, "` in `");
+            emit_tok_text(toks, src, out, fn_name_pos);
+            fmx_str_push_cstr(out, "`\"); }\n");
+            p = skip_slice_type(toks, src, p);
+        } else {
+            let is_ptr: bool = tok_kind(toks, eff_type_pos) == TOK_STAR;
+            let dummy: i64 = fmx_str_new();
+            p = emit_c_type_subst(toks, src, dummy, p, fc);
+            fmx_str_free(dummy);
+            if is_inout || is_ptr {
+                fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(!(");
+                emit_tok_text(toks, src, out, pname_pos);
+                fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: null pointer for `");
+                emit_tok_text(toks, src, out, pname_pos);
+                fmx_str_push_cstr(out, "` in `");
+                emit_tok_text(toks, src, out, fn_name_pos);
+                fmx_str_push_cstr(out, "`\"); }\n");
+            }
+            if ctx >= 0 && tok_kind(toks, eff_type_pos) == TOK_IDENT && ctx_is_enum(ctx, toks, src, eff_type_pos) {
+                let vcnt: i64 = ctx_enum_variant_count(ctx, toks, src, eff_type_pos);
+                if vcnt > 0 {
+                    let is_pe: bool = ctx_is_payload_enum(ctx, toks, src, eff_type_pos);
+                    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY((int64_t)(");
+                    if is_pe {
+                        emit_tok_text(toks, src, out, pname_pos);
+                        if is_inout {
+                            fmx_str_push_cstr(out, "->tag");
+                        } else {
+                            fmx_str_push_cstr(out, ".tag");
+                        }
+                    } else if is_inout {
+                        fmx_str_push_cstr(out, "*");
+                        emit_tok_text(toks, src, out, pname_pos);
+                    } else {
+                        emit_tok_text(toks, src, out, pname_pos);
+                    }
+                    fmx_str_push_cstr(out, ") < 0 || (int64_t)(");
+                    if is_pe {
+                        emit_tok_text(toks, src, out, pname_pos);
+                        if is_inout {
+                            fmx_str_push_cstr(out, "->tag");
+                        } else {
+                            fmx_str_push_cstr(out, ".tag");
+                        }
+                    } else if is_inout {
+                        fmx_str_push_cstr(out, "*");
+                        emit_tok_text(toks, src, out, pname_pos);
+                    } else {
+                        emit_tok_text(toks, src, out, pname_pos);
+                    }
+                    fmx_str_push_cstr(out, ") >= ");
+                    fmx_str_push_i64(out, vcnt);
+                    fmx_str_push_cstr(out, ")) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: invalid enum discriminant for `");
+                    emit_tok_text(toks, src, out, pname_pos);
+                    fmx_str_push_cstr(out, "` in `");
+                    emit_tok_text(toks, src, out, fn_name_pos);
+                    fmx_str_push_cstr(out, "`\"); }\n");
+                }
+            }
+        }
+        if tok_kind(toks, p) == TOK_COMMA {
+            p += 1;
+        }
+    }
+}
+
 fn emit_fn_prologue(
     toks: i64,
     src: i64,
@@ -1975,7 +2076,10 @@ fn emit_single_fn_body(
     var locals_head: i64 = register_param_locals(toks, src, lparen_pos, ctx, fc, allow_const_ptr);
     let init_top: i64 = emit_fn_prologue(toks, src, out, lparen_pos, ctx, fc, is_drop_method);
     locals_head = collect_where_slice_bounds(toks, src, p, fc, locals_head);
-    let has_where_c89: bool = ctx_is_c89(ctx) && tok_is_kw(toks, src, p, "where");
+    let has_where_c89: bool = ctx_is_c89(ctx) && ((ctx_is_audit(ctx) && linkage == LINK_EXPORT) || tok_is_kw(toks, src, p, "where"));
+    if ctx_is_audit(ctx) && linkage == LINK_EXPORT {
+        emit_export_c_audit_checks(toks, src, out, lparen_pos, ctx, fc, name_pos);
+    }
     p = lower_where_clauses(toks, src, out, p, ctx, fc, locals_head, 1);
     if has_where_c89 {
         fmx_str_push_cstr(out, "    {\n");

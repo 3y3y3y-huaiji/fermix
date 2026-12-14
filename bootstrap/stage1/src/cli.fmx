@@ -7,6 +7,7 @@ import prescan;
 import emit_expr;
 import emit_c23;
 import abi_ir;
+import emit_lean;
 import checker;
 import cache;
 
@@ -74,6 +75,12 @@ fn parse_profile_flag_val(val: str) -> i64 using (FFI) {
     }
     if cstr_eq(val, "freestanding") {
         return PROFILE_FREESTANDING;
+    }
+    if cstr_eq(val, "audit") {
+        return PROFILE_AUDIT;
+    }
+    if cstr_eq(val, "verify") {
+        return PROFILE_VERIFY;
     }
     return -1;
 }
@@ -335,6 +342,38 @@ fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool)
     return rc;
 }
 
+fn compile_file_to_lean(in_path: str, out_path: str) -> i32 using (FFI) {
+    let src: i64 = load_source_with_imports(in_path);
+    if src < 0 {
+        return 3;
+    }
+    let toks: i64 = fmx_ast_new();
+    let tok_count: i64 = lex_source(src, toks);
+    let out: i64 = fmx_str_new();
+    if tok_count >= 0 {
+        let ctx: i64 = prescan_module(toks, src, true);
+        let amod: AbiModule = extract_abi_module(toks, src, ctx);
+        abi_emit_lean_verify(amod, toks, src, out, in_path);
+        free_abi_module(amod);
+        free_ctx(ctx);
+    }
+    let wr: i64 = fmx_file_write(out_path, out);
+    fmx_str_free(out);
+    fmx_ast_free(toks);
+    fmx_str_free(src);
+    if wr != 0 {
+        return 4;
+    }
+    return 0;
+}
+
+fn run_emit_lean_cmd(argc: i64) -> i32 using (FFI) {
+    if argc < 4 {
+        return 2;
+    }
+    return compile_file_to_lean(fermix_os_argv(2), fermix_os_argv(3));
+}
+
 fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
     var lib_mode: bool = false;
     var profile: i64 = PROFILE_HOSTED;
@@ -359,6 +398,16 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=audit") {
+            profile = PROFILE_AUDIT;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=verify") {
+            profile = PROFILE_VERIFY;
             i += 1;
             continue;
         }
@@ -407,6 +456,9 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
 
     if !has_in || !has_out {
         return 2;
+    }
+    if profile == PROFILE_VERIFY {
+        return compile_file_to_lean(in_path, out_path);
     }
     if lib_mode {
         return compile_file_to_lib_with_config(in_path, out_path, profile, c_std);
@@ -459,6 +511,16 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=audit") {
+            profile = PROFILE_AUDIT;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=verify") {
+            profile = PROFILE_VERIFY;
             i += 1;
             continue;
         }
@@ -845,6 +907,16 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=audit") {
+            profile = PROFILE_AUDIT;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=verify") {
+            profile = PROFILE_VERIFY;
             i += 1;
             continue;
         }

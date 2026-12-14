@@ -34,10 +34,11 @@ struct TypeCatalog {
     int_consts: HashMap<String, i128>,
 }
 
-pub fn lower_module_to_mir(
+pub fn lower_module_to_mir_with_audit(
     source: &SourceFile,
     file: &a::ModuleFile,
     report: &CheckReport,
+    audit_contracts: bool,
 ) -> Result<m::MirModule, LowerError> {
     let mod_name = file
         .module_decl
@@ -393,6 +394,7 @@ pub fn lower_module_to_mir(
                     &fn_param_types,
                     &extern_c_fns,
                     report,
+                    audit_contracts,
                 )?;
                 mir_mod.functions.push(mir_fn);
             }
@@ -435,6 +437,7 @@ pub fn lower_module_to_mir(
                     &fn_param_types,
                     &extern_c_fns,
                     report,
+                    audit_contracts,
                 )?;
                 mir_mod.functions.push(mir_fn);
             }
@@ -473,6 +476,7 @@ pub fn lower_module_to_mir(
                                 &fn_param_types,
                                 &extern_c_fns,
                                 report,
+                                audit_contracts,
                             )?;
                             mir_mod.functions.push(mir_fn);
                             method_impls.push((f.name.name.clone(), mir_fn_name));
@@ -3908,6 +3912,7 @@ fn lower_fn(
     fn_param_types: &HashMap<String, Vec<m::MirType>>,
     extern_c_fns: &HashSet<String>,
     report: &CheckReport,
+    audit_contracts: bool,
 ) -> Result<m::MirFunction, LowerError> {
     let mut params = Vec::new();
     let mut sink_drop_params: Vec<(String, m::MirType)> = Vec::new();
@@ -3959,7 +3964,7 @@ fn lower_fn(
     }
 
     // Lower `where` clauses: omit runtime trap when `fermix-check` statically proved the contract!
-    // `where static requires` is guaranteed statically proven by `E3007` and emits zero trap.
+    // In `--profile=audit` mode, enforce BOTH `requires` and `static requires` unconditionally.
     let mut requires_exprs: Vec<&a::Expr> = Vec::new();
     for wp in &f.where_clause {
         let cond_and_span = match wp {
@@ -3967,9 +3972,13 @@ fn lower_fn(
                 requires_exprs.push(expr);
                 Some((expr, *span))
             }
-            a::WherePredicate::StaticRequires { expr, .. } => {
+            a::WherePredicate::StaticRequires { expr, span } => {
                 requires_exprs.push(expr);
-                None
+                if audit_contracts {
+                    Some((expr, *span))
+                } else {
+                    None
+                }
             }
             a::WherePredicate::StaticEnsures { .. }
             | a::WherePredicate::Ensures { .. }
@@ -3979,7 +3988,7 @@ fn lower_fn(
         if let Some((expr, span)) = cond_and_span {
             let lc = source.line_col(span.start);
             let hspan = HSpan::new(source.name(), span.start, span.end, lc.line, lc.column);
-            if !report.is_contract_statically_proven(&hspan) {
+            if audit_contracts || !report.is_contract_statically_proven(&hspan) {
                 let (cond_op, _) = lowerer.lower_expr(expr, Some(&m::MirType::Bool))?;
                 lowerer.cur_stmts.push(m::Statement::WhereTrap {
                     condition: cond_op,

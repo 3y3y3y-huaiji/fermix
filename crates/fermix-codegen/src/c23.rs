@@ -584,6 +584,10 @@ impl<'a> LoweringCtx<'a> {
         self.options.profile == CodegenProfile::Freestanding
     }
 
+    fn is_audit(&self) -> bool {
+        self.options.profile == CodegenProfile::Audit
+    }
+
     fn is_c89(&self) -> bool {
         self.options.c_std == CStandard::C89
     }
@@ -740,6 +744,9 @@ impl<'a> LoweringCtx<'a> {
 #endif
 #ifndef FMX_TRAP_UNREACHABLE
 #define FMX_TRAP_UNREACHABLE 3
+#endif
+#ifndef FMX_TRAP_AUDIT
+#define FMX_TRAP_AUDIT 4
 #endif
 "#,
         );
@@ -1752,6 +1759,89 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
                                 .unwrap();
                             writeln!(self.out, "    {c_name}.len = {c_name}_len;").unwrap();
                         }
+                    }
+                }
+            }
+            if self.is_audit() && func.export_c {
+                for p in &func.params {
+                    let c_name = sanitize_c_ident(&p.name);
+                    match &p.ty {
+                        MirType::Slice(_) => {
+                            let msg = format!(
+                                "audit: null slice pointer for `{}` in `{}`",
+                                p.name, func.name
+                            );
+                            writeln!(
+                                self.out,
+                                "    if (FMX_UNLIKELY(({c_name}_len) > 0 && !({c_name}_ptr))) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
+                                escape_c_str(&msg)
+                            )
+                            .unwrap();
+                        }
+                        MirType::Ptr | MirType::MutPtr(_) => {
+                            let msg =
+                                format!("audit: null pointer for `{}` in `{}`", p.name, func.name);
+                            writeln!(
+                                self.out,
+                                "    if (FMX_UNLIKELY(!({c_name}))) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
+                                escape_c_str(&msg)
+                            )
+                            .unwrap();
+                        }
+                        MirType::Enum(enum_name) => {
+                            if p.is_inout {
+                                let msg = format!(
+                                    "audit: null inout pointer for `{}` in `{}`",
+                                    p.name, func.name
+                                );
+                                writeln!(
+                                    self.out,
+                                    "    if (FMX_UNLIKELY(!({c_name}))) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
+                                    escape_c_str(&msg)
+                                )
+                                .unwrap();
+                            }
+                            if let Some(edef) =
+                                self.module.enums.iter().find(|e| e.name == *enum_name)
+                            {
+                                let n = edef.variants.len();
+                                let is_unit = edef.variants.iter().all(|v| v.payload.is_empty());
+                                let tag_expr = if is_unit {
+                                    if p.is_inout {
+                                        format!("(*{c_name})")
+                                    } else {
+                                        c_name.clone()
+                                    }
+                                } else if p.is_inout {
+                                    format!("({c_name}->tag)")
+                                } else {
+                                    format!("({c_name}.tag)")
+                                };
+                                let msg = format!(
+                                    "audit: invalid enum discriminant for `{}` in `{}`",
+                                    p.name, func.name
+                                );
+                                writeln!(
+                                    self.out,
+                                    "    if (FMX_UNLIKELY((int64_t)({tag_expr}) < 0 || (int64_t)({tag_expr}) >= {n})) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
+                                    escape_c_str(&msg)
+                                )
+                                .unwrap();
+                            }
+                        }
+                        _ if p.is_inout => {
+                            let msg = format!(
+                                "audit: null inout pointer for `{}` in `{}`",
+                                p.name, func.name
+                            );
+                            writeln!(
+                                self.out,
+                                "    if (FMX_UNLIKELY(!({c_name}))) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
+                                escape_c_str(&msg)
+                            )
+                            .unwrap();
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -3123,16 +3213,21 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
             }
             Statement::WhereTrap { condition, message } => {
                 let cond_expr = emit_operand(condition, inout_params);
+                let trap_code = if self.is_audit() {
+                    "FMX_TRAP_AUDIT"
+                } else {
+                    "FMX_TRAP_CONTRACT"
+                };
                 if self.is_freestanding() {
                     writeln!(
                         self.out,
-                        "{pad}if (FMX_UNLIKELY(!({cond_expr}))) {{ FMX_TRAP(FMX_TRAP_CONTRACT); }}"
+                        "{pad}if (FMX_UNLIKELY(!({cond_expr}))) {{ FMX_TRAP({trap_code}); }}"
                     )
                     .unwrap();
                 } else {
                     writeln!(
                         self.out,
-                        "{pad}if (FMX_UNLIKELY(!({cond_expr}))) {{ FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"{}\"); }}",
+                        "{pad}if (FMX_UNLIKELY(!({cond_expr}))) {{ FMX_TRAP_MSG({trap_code}, \"{}\"); }}",
                         escape_c_str(message)
                     )
                     .unwrap();
