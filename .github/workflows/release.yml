@@ -1,0 +1,209 @@
+name: Release · Build & Publish Fermix Compiler
+
+run-name: Release · ${{ github.ref_name }} · ${{ github.event_name }}
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 fermix1, Seed Tarball & VS Code VSIX
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify C23 compiler
+        run: gcc --version
+
+      - name: Verify zero-Rust Stage-1 fixed-point bootstrap
+        run: python3 scripts/verify-bootstrap.py --from-seed
+
+      - name: Build fermix1 (Linux x86_64) & package seed tarball
+        run: |
+          set -euo pipefail
+          rm -rf dist stage-linux stage-seed
+          mkdir -p dist stage-linux stage-seed/bootstrap/seed stage-seed/crates/fermix-std/runtime
+
+          gcc -std=c23 -O2 -Wall -Wextra -Werror \
+            bootstrap/seed/fermix1.c \
+            crates/fermix-std/runtime/fermix_std.c \
+            -Icrates/fermix-std/runtime \
+            -o stage-linux/fermix1
+          chmod +x stage-linux/fermix1
+          cp LICENSE LICENSE-MULAN stage-linux/
+          tar -czf dist/fermix1-linux-x86_64.tar.gz -C stage-linux fermix1 LICENSE LICENSE-MULAN
+
+          cp bootstrap/seed/fermix1.c stage-seed/bootstrap/seed/
+          cp crates/fermix-std/runtime/fermix_std.c crates/fermix-std/runtime/fermix_std.h stage-seed/crates/fermix-std/runtime/
+          cp LICENSE LICENSE-MULAN stage-seed/
+          tar -czf dist/fermix-seed-c23.tar.gz -C stage-seed bootstrap crates LICENSE LICENSE-MULAN
+
+      - name: Package vscode-fermix VSIX (if present)
+        run: |
+          set -euo pipefail
+          if [ -f editors/vscode-fermix/package.json ]; then
+            vsix_version="$(python3 -c 'import json; print(json.load(open("editors/vscode-fermix/package.json", encoding="utf-8"))["version"])')"
+            (
+              cd editors/vscode-fermix
+              node --test test/*.test.mjs
+              npx --yes @vscode/vsce package --no-dependencies --out "../../dist/vscode-fermix-${vsix_version}.vsix"
+            )
+          fi
+
+      - name: Upload Linux & seed release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fermix-release-linux
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x86_64 fermix1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify C23 compiler (Windows)
+        shell: pwsh
+        run: gcc --version
+
+      - name: Build fermix1.exe (Windows x86_64) & package ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+          if (Test-Path stage-windows) { Remove-Item -Recurse -Force stage-windows }
+          New-Item -ItemType Directory -Force -Path dist, stage-windows | Out-Null
+
+          gcc -std=c23 -O2 -Wall -Wextra -Werror `
+            bootstrap/seed/fermix1.c `
+            crates/fermix-std/runtime/fermix_std.c `
+            -Icrates/fermix-std/runtime `
+            -o stage-windows/fermix1.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item LICENSE, LICENSE-MULAN -Destination stage-windows/
+          Compress-Archive -Path stage-windows/fermix1.exe, stage-windows/LICENSE, stage-windows/LICENSE-MULAN `
+            -DestinationPath dist/fermix1-windows-x86_64.zip -Force
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fermix-release-windows
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Stage, Attest & Publish GitHub Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate & verify deterministic SHA256SUMS
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            rm -f SHA256SUMS
+            mapfile -t staged_files < <(find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | LC_ALL=C sort)
+            if [ "${#staged_files[@]}" -eq 0 ]; then
+              echo "::error::No staged release assets found in release-assets/." >&2
+              exit 1
+            fi
+            sha256sum "${staged_files[@]}" > SHA256SUMS
+            cat SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_SHA: ${{ github.sha }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in release-assets/." >&2
+            exit 1
+          fi
+
+          short_sha="${GH_SHA:0:7}"
+
+          if [ "${GH_REF_TYPE}" = "tag" ] && [[ "${GH_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            tag="${GH_REF_NAME}"
+            if gh release view -R "${GH_REPOSITORY}" "${tag}" >/dev/null 2>&1; then
+              echo "::error::SemVer release '${tag}' already exists and is immutable." >&2
+              exit 1
+            fi
+            gh release create -R "${GH_REPOSITORY}" "${tag}" "${assets[@]}" \
+              --title "Fermix ${tag}" \
+              --target "${GH_SHA}" \
+              --verify-tag \
+              --generate-notes
+          else
+            tag="nightly"
+            notes_file="$(mktemp)"
+            trap 'rm -f "${notes_file}"' EXIT
+            {
+              echo "## Fermix Nightly (${short_sha})"
+              echo ""
+              echo "Rolling Stage-1 \`fermix1\` compiler binaries (Linux x86_64, Windows x86_64), zero-Rust C23 seed tarball (\`bootstrap/seed/fermix1.c\`), and VS Code extension (\`.vsix\`) built from commit \`${short_sha}\` (\`${GH_SHA}\`)."
+              echo ""
+              echo "- Workflow run: https://github.com/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
+              echo "- Checksums: \`SHA256SUMS\` (SHA-256)"
+            } > "${notes_file}"
+
+            if gh release view -R "${GH_REPOSITORY}" "${tag}" >/dev/null 2>&1; then
+              gh release upload -R "${GH_REPOSITORY}" "${tag}" "${assets[@]}" --clobber
+              gh release edit -R "${GH_REPOSITORY}" "${tag}" \
+                --title "Fermix Nightly (${short_sha})" \
+                --notes-file "${notes_file}" \
+                --prerelease \
+                --target "${GH_SHA}"
+            else
+              gh release create -R "${GH_REPOSITORY}" "${tag}" "${assets[@]}" \
+                --title "Fermix Nightly (${short_sha})" \
+                --notes-file "${notes_file}" \
+                --prerelease \
+                --target "${GH_SHA}"
+            fi
+          fi
