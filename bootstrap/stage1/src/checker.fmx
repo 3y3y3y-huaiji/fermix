@@ -528,7 +528,7 @@ fn is_non_call_kw(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_is_kw(toks, src, pos, "for") || tok_is_kw(toks, src, pos, "return") {
         return true;
     }
-    if tok_is_kw(toks, src, pos, "raw") || tok_is_kw(toks, src, pos, "using") {
+    if tok_is_kw(toks, src, pos, "raw") || tok_is_kw(toks, src, pos, "using") || tok_is_kw(toks, src, pos, "invariant") {
         return true;
     }
     return false;
