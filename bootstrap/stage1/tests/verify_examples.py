@@ -62,6 +62,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_narrow_int_layout.fmx",
     "bootstrap/stage1/tests/test_unit_enum_match.fmx",
     "bootstrap/stage1/tests/test_slice_views.fmx",
+    "bootstrap/stage1/tests/test_verify_triple_check.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -102,6 +103,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_narrow_int_layout.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_unit_enum_match.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_slice_views.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_verify_triple_check.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -2479,6 +2481,169 @@ def verify_json_diagnostics_and_hints(
     print(f"[PASS] stage1 --format=json & targeted hint: diagnostics (#52 O4/O5, {len(jitems)} hints verified)")
 
 
+def verify_triple_check(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify same-IR golden triple-check (#68): BitVec/bv_decide, loop invariants, slice .len, and audit traps."""
+    fixture = root / "bootstrap/stage1/tests/test_verify_triple_check.fmx"
+    tc_dir = work / "triple_check"
+    tc_dir.mkdir(parents=True, exist_ok=True)
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+
+    # (a) Stage-1 C23 compilation + ASan/UBSan execution (default and --profile=audit).
+    for profile_tag, extra in (("default", []), ("audit", ["--profile=audit"])):
+        out_c = tc_dir / f"triple_{profile_tag}.c"
+        out_bin = tc_dir / f"triple_{profile_tag}{exe_suffix}"
+        run_cmd([str(stage1), "emit", *extra, str(fixture), str(out_c)], cwd=root, env=env)
+        run_cmd([cc, *C23_FLAGS, *san_flags, str(out_c), "-o", str(out_bin)], cwd=root, env=env)
+        run_cmd([str(out_bin)], cwd=root, env=env)
+
+    # Also verify --lib --profile=audit compiles cleanly across C23 / C99 / C89.
+    for tag, std_flag, cc_flags in (
+        ("tc_c23", "c23", ["-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("tc_c99", "c99", ["-std=c99", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("tc_c89", "c89", ["-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+    ):
+        prefix = tc_dir / tag
+        run_cmd(
+            [str(stage1), "emit", "--lib", "--profile=audit", f"--c-std={std_flag}", str(fixture), str(prefix)],
+            cwd=root,
+            env=env,
+        )
+        c_text = (tc_dir / f"{tag}.c").read_text(encoding="utf-8")
+        if "audit: loop invariant violated" not in c_text:
+            raise RuntimeError(f"Stage-1 {tag}.c missing loop invariant audit trap")
+        run_cmd([cc, *cc_flags, str(tc_dir / f"{tag}.c"), "-o", str(tc_dir / f"{tag}.o")], cwd=root, env=env)
+
+    # (b) Stage-1 emit-lean deterministic fmx-lean-v1 theorem output (BitVec, invariant, slice .len, zero sorry).
+    lean_prof = tc_dir / "triple_profile.lean"
+    lean_cmd = tc_dir / "triple_subcmd.lean"
+    run_cmd([str(stage1), "emit", "--profile=verify", str(fixture), str(lean_prof)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-lean", str(fixture), str(lean_cmd)], cwd=root, env=env)
+    t_prof = lean_prof.read_text(encoding="utf-8")
+    t_cmd = lean_cmd.read_text(encoding="utf-8")
+    if t_prof != t_cmd:
+        raise RuntimeError("Stage-1 `emit --profile=verify` and `emit-lean` diverged on triple-check fixture")
+    for expected in (
+        "-- fermix1 emit-lean schema: fmx-lean-v1",
+        "import Std.Tactic.BVDecide",
+        "namespace FermixObligation",
+        "(head : BitVec 64)",
+        "&&& (63 : BitVec 64)) < (64 : BitVec 64)",
+        "desc >>> (12 : BitVec 64)",
+        "bv_decide",
+        "(buf_len : Nat)",
+        "(Int.ofNat buf_len)",
+        "-- loop invariant (entry)",
+        "-- loop invariant (preservation)",
+        "omega",
+        "#print axioms obligation_0",
+        "#print axioms obligation_7",
+        "end FermixObligation",
+    ):
+        if expected not in t_prof:
+            raise RuntimeError(f"Stage-1 triple-check emit-lean missing `{expected}`:\n{t_prof}")
+    if "sorry" in t_prof:
+        raise RuntimeError(f"Stage-1 triple-check emit-lean must contain zero sorry:\n{t_prof}")
+
+    lean_bin = shutil.which("lean")
+    lean_status = "skipped (lean not on PATH)"
+    if lean_bin:
+        lproc = run_cmd([lean_bin, "-D", "warningAsError=true", str(lean_prof)], cwd=root, env=env)
+        if "sorryAx" in lproc.stdout or "sorryAx" in lproc.stderr:
+            raise RuntimeError(f"Lean proof unexpectedly depends on sorryAx:\n{lproc.stdout}")
+        lean_status = "PASS (lean -D warningAsError=true)"
+
+    # (c) Negative contract & loop-invariant violation rejection (runtime --profile=audit + Lean).
+    neg_fmx = tc_dir / "neg_bad_invariant.fmx"
+    neg_fmx.write_text(
+        """module neg_bad_invariant;
+
+export "C" fn bad_inv_loop(buf: [u8], limit: u64) -> u64
+where requires(limit <= buf.len)
+{
+    var i: u64 = 0;
+    var acc: u64 = 0;
+    while i < limit invariant(i < 2) {
+        acc = @wrap_add.[u64](acc, buf[i] as u64);
+        i = i + 1;
+    }
+    return acc;
+}
+""",
+        encoding="utf-8",
+    )
+    neg_prefix = tc_dir / "neg_bad_inv"
+    run_cmd(
+        [str(stage1), "emit", "--lib", "--profile=audit", "--c-std=c99", str(neg_fmx), str(neg_prefix)],
+        cwd=root,
+        env=env,
+    )
+    neg_host = tc_dir / "host_neg_triple.c"
+    neg_host.write_text(
+        """#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static jmp_buf g_env;
+static int g_code = 0;
+
+#define FMX_TRAP(code) do { g_code = (int)(code); longjmp(g_env, 1); } while (0)
+
+#include "neg_bad_inv.c"
+
+int main(void) {
+    uint8_t buf[4] = {10, 20, 30, 40};
+
+    // Valid call: limit=1 keeps i < 2 on entry (0 < 2) and after step (1 < 2).
+    if (bad_inv_loop(buf, 4, 1) != 10u) return 1;
+
+    // Violation 1: requires(limit <= buf.len) fails for limit=5 > 4 -> FMX_TRAP_AUDIT (4).
+    g_code = 0;
+    if (setjmp(g_env) == 0) {
+        (void)bad_inv_loop(buf, 4, 5);
+        return 2;
+    }
+    if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 3;
+
+    // Violation 2: loop invariant(i < 2) fails after second iteration (i becomes 2) -> FMX_TRAP_AUDIT (4).
+    g_code = 0;
+    if (setjmp(g_env) == 0) {
+        (void)bad_inv_loop(buf, 4, 3);
+        return 4;
+    }
+    if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 5;
+
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    neg_bin = tc_dir / f"host_neg_triple{exe_suffix}"
+    run_cmd(
+        [cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *san_flags, f"-I{tc_dir}", str(neg_host), "-o", str(neg_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(neg_bin)], cwd=root, env=env)
+
+    if lean_bin:
+        neg_lean = tc_dir / "neg_bad_inv.lean"
+        run_cmd([str(stage1), "emit-lean", str(neg_fmx), str(neg_lean)], cwd=root, env=env)
+        neg_lproc = run_cmd([lean_bin, "-D", "warningAsError=true", str(neg_lean)], cwd=root, env=env, expect_success=False)
+        if neg_lproc.returncode == 0:
+            raise RuntimeError("Lean unexpectedly accepted invalid loop invariant in negative triple-check fixture")
+
+    print(
+        f"[PASS] stage1 same-IR golden triple-check (#68: BitVec/bv_decide + loop invariant + slice .len + audit traps, lean={lean_status})"
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -2508,6 +2673,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_abi_ssot_rust_parity(stage1, cc, root, work, env, exe_suffix)
             verify_freestanding_and_c_std(stage1, cc, root, work, env, exe_suffix)
             verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
+            verify_triple_check(stage1, cc, root, work, env, exe_suffix)
             verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)

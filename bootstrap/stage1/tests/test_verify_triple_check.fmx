@@ -1,0 +1,62 @@
+module test_verify_triple_check;
+
+// Same-IR Golden Triple-Check Fixture (#68):
+// Exercises native `BitVec 64` + `bv_decide` (bitwise masks, shifts, wrapping),
+// `while ... invariant(...)` entry + preservation obligations, slice `.len`
+// (`<name>_len : Nat`), and linear `.toInt` + `omega` bounds in one module.
+
+export "C" fn ring_next_slot(head: u64) -> u64
+where ensures(result < 64)
+{
+    return @wrap_add.[u64](head, 1) & 63;
+}
+
+export "C" fn pte_flags(desc: u64) -> u64
+where ensures(result <= 4095)
+{
+    return (desc >> 12) & 4095;
+}
+
+export "C" fn mask_combine_u32(a: u32, b: u32) -> u32
+where requires(a <= 255 && b <= 255), ensures(result <= 255)
+{
+    return (a | b) & 255;
+}
+
+export "C" fn clamp_delta(x: u32, d: u32) -> u32
+where requires(x <= 1000 && d <= 200), ensures(result <= 1200)
+{
+    return x + d;
+}
+
+export "C" fn sum_prefix(buf: [u8], limit: u64) -> u64
+where requires(limit <= buf.len)
+{
+    var i: u64 = 0;
+    var acc: u64 = 0;
+    while i < limit invariant(i <= limit && i <= buf.len) {
+        acc = @wrap_add.[u64](acc, buf[i] as u64);
+        i = i + 1;
+    }
+    return acc;
+}
+
+export "C" fn triple_check_self_test() -> i64 {
+    if ring_next_slot(0) != 1 { return 1; }
+    if ring_next_slot(63) != 0 { return 2; }
+    if ring_next_slot(127) != 0 { return 3; }
+    if pte_flags(0xABC000) != 0xABC { return 4; }
+    if pte_flags(0xFFFFF000) != 0xFFF { return 5; }
+    if mask_combine_u32(0x0F, 0xF0) != 0xFF { return 6; }
+    if clamp_delta(500, 120) != 620 { return 7; }
+
+    let data: [u8; 4] = [10, 20, 30, 40];
+    if sum_prefix(data, 0) != 0 { return 8; }
+    if sum_prefix(data, 3) != 60 { return 9; }
+    if sum_prefix(data, 4) != 100 { return 10; }
+    return 0;
+}
+
+fn main() -> i64 {
+    return triple_check_self_test();
+}

@@ -383,6 +383,25 @@ fn emit_print_stmt(
     return p;
 }
 
+fn emit_while_invariants(toks: i64, src: i64, out: i64, inv_start: i64, inv_end: i64, ctx: i64, fc: i64, locals_head: i64, cur_top: i64, depth: i64) using (FFI) {
+    if !ctx_is_audit(ctx) || inv_end <= inv_start {
+        return;
+    }
+    var ip: i64 = inv_start;
+    while ip < inv_end {
+        if tok_is_kw(toks, src, ip, "invariant") && tok_kind(toks, ip + 1) == TOK_LPAREN {
+            let after_inv: i64 = skip_balanced(toks, ip + 1, TOK_LPAREN, TOK_RPAREN);
+            emit_indent(out, depth);
+            fmx_str_push_cstr(out, "if (FMX_UNLIKELY(!(");
+            emit_expr_ctx(toks, src, out, ip + 2, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: loop invariant violated\"); }\n");
+            ip = after_inv;
+        } else {
+            ip += 1;
+        }
+    }
+}
+
 fn emit_stmt(
     toks: i64,
     src: i64,
@@ -792,18 +811,37 @@ fn emit_stmt(
         return p;
     }
 
-    // `while cond { ... }`
+    // `while cond [where] [invariant(expr)...] { ... }`
     if tok_is_kw(toks, src, p, "while") {
-        let cond_pos: i64 = p + 1;
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "while (");
-        p = emit_expr_ctx(toks, src, out, cond_pos, ctx, fc, locals_head, cur_top);
-        fmx_str_push_cstr(out, ") {\n");
-        let body_locals: i64 = collect_cond_slice_bounds(toks, src, cond_pos, p, fc, locals_head);
-        p = emit_block_body(toks, src, out, p, ctx, fc, body_locals, cur_top, scope_depth + 1, depth + 1);
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "}\n");
-        return p;
+        var res_p: i64 = p;
+        while res_p == p {
+            let cond_pos: i64 = p + 1;
+            let cond_buf: i64 = fmx_str_new();
+            res_p = emit_expr_ctx(toks, src, cond_buf, cond_pos, ctx, fc, locals_head, cur_top);
+            let cond_end: i64 = res_p;
+            let inv_start: i64 = res_p;
+            while tok_is_kw(toks, src, res_p, "where") || tok_is_kw(toks, src, res_p, "invariant") || tok_kind(toks, res_p) == TOK_COMMA {
+                if tok_is_kw(toks, src, res_p, "invariant") && tok_kind(toks, res_p + 1) == TOK_LPAREN {
+                    res_p = skip_balanced(toks, res_p + 1, TOK_LPAREN, TOK_RPAREN);
+                } else {
+                    res_p += 1;
+                }
+            }
+            let inv_end: i64 = res_p;
+            emit_while_invariants(toks, src, out, inv_start, inv_end, ctx, fc, locals_head, cur_top, depth);
+            emit_indent(out, depth);
+            fmx_str_push_cstr(out, "while (");
+            fmx_str_push_handle(out, cond_buf);
+            fmx_str_free(cond_buf);
+            fmx_str_push_cstr(out, ") {\n");
+            let body_locals: i64 = collect_cond_slice_bounds(toks, src, cond_pos, cond_end, fc, locals_head);
+            res_p = emit_block_body(toks, src, out, res_p, ctx, fc, body_locals, cur_top, scope_depth + 1, depth + 1);
+            emit_while_invariants(toks, src, out, inv_start, inv_end, ctx, fc, body_locals, cur_top, depth + 1);
+            emit_indent(out, depth);
+            fmx_str_push_cstr(out, "}\n");
+            return res_p;
+        }
+        return res_p;
     }
 
     // `for ident in lo..hi { ... }`

@@ -263,7 +263,7 @@ fn lean_emit_int_lit(toks: i64, src: i64, out: i64, pos: i64) -> bool using (FFI
 // Project a token slice `[start, end)` representing a linear integer expression or
 // boolean/comparison proposition into Lean 4 syntax (`Int` / `Prop`).
 // Returns true on success.
-fn lean_project_tokens(
+fn lean_project_tokens_ex(
     toks: i64,
     src: i64,
     out: i64,
@@ -271,7 +271,9 @@ fn lean_project_tokens(
     end_pos: i64,
     ptab: i64,
     pn: i64,
-    result_buf: i64
+    result_buf: i64,
+    step_var_pos: i64,
+    bv_mode: bool
 ) -> bool using (FFI) {
     if start_pos >= end_pos {
         return false;
@@ -286,7 +288,7 @@ fn lean_project_tokens(
                 return false;
             }
             fmx_str_push_cstr(out, "(");
-            if !lean_project_tokens(toks, src, out, p + 1, close_p - 1, ptab, pn, result_buf) {
+            if !lean_project_tokens_ex(toks, src, out, p + 1, close_p - 1, ptab, pn, result_buf, step_var_pos, bv_mode) {
                 return false;
             }
             fmx_str_push_cstr(out, ")");
@@ -318,12 +320,28 @@ fn lean_project_tokens(
                             let w_v: i64 = fmx_ast_c(toks, a2_s);
                             if off_v >= 0 && off_v < 64 && w_v >= 1 && w_v <= 64 {
                                 let b0: i64 = fmx_str_new();
-                                let ok0: bool = lean_project_tokens(toks, src, b0, a0_s, a0_e, ptab, pn, result_buf);
+                                let ok0: bool = lean_project_tokens_ex(toks, src, b0, a0_s, a0_e, ptab, pn, result_buf, step_var_pos, bv_mode);
                                 if !ok0 {
                                     fmx_str_free(b0);
                                     return false;
                                 }
-                                if off_v == 0 {
+                                if bv_mode {
+                                    if off_v == 0 {
+                                        fmx_str_push_cstr(out, "((");
+                                        fmx_str_push_handle(out, b0);
+                                        fmx_str_push_cstr(out, ") &&& (");
+                                        lean_pow2_minus1_str(out, w_v);
+                                        fmx_str_push_cstr(out, " : BitVec 64))");
+                                    } else {
+                                        fmx_str_push_cstr(out, "(((");
+                                        fmx_str_push_handle(out, b0);
+                                        fmx_str_push_cstr(out, ") >>> (");
+                                        fmx_str_push_i64(out, off_v);
+                                        fmx_str_push_cstr(out, " : BitVec 64)) &&& (");
+                                        lean_pow2_minus1_str(out, w_v);
+                                        fmx_str_push_cstr(out, " : BitVec 64))");
+                                    }
+                                } else if off_v == 0 {
                                     fmx_str_push_cstr(out, "((");
                                     fmx_str_push_handle(out, b0);
                                     fmx_str_push_cstr(out, ") % (");
@@ -371,8 +389,8 @@ fn lean_project_tokens(
                 }
                 let b0: i64 = fmx_str_new();
                 let b1: i64 = fmx_str_new();
-                let ok0: bool = lean_project_tokens(toks, src, b0, a0_s, a0_e, ptab, pn, result_buf);
-                let ok1: bool = lean_project_tokens(toks, src, b1, a1_s, a1_e, ptab, pn, result_buf);
+                let ok0: bool = lean_project_tokens_ex(toks, src, b0, a0_s, a0_e, ptab, pn, result_buf, step_var_pos, bv_mode);
+                let ok1: bool = lean_project_tokens_ex(toks, src, b1, a1_s, a1_e, ptab, pn, result_buf, step_var_pos, bv_mode);
                 if !ok0 || !ok1 {
                     fmx_str_free(b0);
                     fmx_str_free(b1);
@@ -387,7 +405,7 @@ fn lean_project_tokens(
                     let a2_s: i64 = a1_e + 1;
                     let a2_e: i64 = lean_find_arg_end(toks, a2_s, lim);
                     let b2: i64 = fmx_str_new();
-                    let ok2: bool = lean_project_tokens(toks, src, b2, a2_s, a2_e, ptab, pn, result_buf);
+                    let ok2: bool = lean_project_tokens_ex(toks, src, b2, a2_s, a2_e, ptab, pn, result_buf, step_var_pos, bv_mode);
                     if !ok2 {
                         fmx_str_free(b0);
                         fmx_str_free(b1);
@@ -445,6 +463,16 @@ fn lean_project_tokens(
                         fmx_str_push_cstr(out, " : Int) else ");
                         fmx_str_push_handle(out, expr_b);
                         fmx_str_push_cstr(out, ")");
+                    } else if bv_mode && (tcode == 1 || tcode == 2 || tcode == 3 || tcode == 8) {
+                        if tcode == 8 {
+                            fmx_str_push_handle(out, expr_b);
+                        } else {
+                            fmx_str_push_cstr(out, "(");
+                            fmx_str_push_handle(out, expr_b);
+                            fmx_str_push_cstr(out, " &&& (");
+                            lean_emit_type_hi(out, tcode);
+                            fmx_str_push_cstr(out, " : BitVec 64))");
+                        }
                     } else if tcode == 1 || tcode == 2 || tcode == 3 || tcode == 8 {
                         fmx_str_push_cstr(out, "(");
                         fmx_str_push_handle(out, expr_b);
@@ -472,9 +500,11 @@ fn lean_project_tokens(
             }
         }
         if k == TOK_INT {
+            if bv_mode { fmx_str_push_cstr(out, "("); }
             if !lean_emit_int_lit(toks, src, out, p) {
                 return false;
             }
+            if bv_mode { fmx_str_push_cstr(out, " : BitVec 64)"); }
             p += 1;
             prev_atom = true;
             continue;
@@ -502,8 +532,16 @@ fn lean_project_tokens(
             }
             let pk: i64 = lean_lookup_param_kind(ptab, pn, toks, src, p);
             if pk == 1 {
-                lean_emit_ident(toks, src, out, p);
-                fmx_str_push_cstr(out, ".toInt");
+                if bv_mode {
+                    lean_emit_ident(toks, src, out, p);
+                } else if step_var_pos >= 0 && tok_eq_tok(toks, src, p, step_var_pos) {
+                    fmx_str_push_cstr(out, "(");
+                    lean_emit_ident(toks, src, out, p);
+                    fmx_str_push_cstr(out, ".toInt + 1)");
+                } else {
+                    lean_emit_ident(toks, src, out, p);
+                    fmx_str_push_cstr(out, ".toInt");
+                }
                 p += 1;
                 prev_atom = true;
                 continue;
@@ -517,8 +555,12 @@ fn lean_project_tokens(
                 continue;
             }
             if pk == 3 && p + 2 < end_pos && tok_kind(toks, p + 1) == TOK_DOT && tok_is_kw(toks, src, p + 2, "len") {
+                if bv_mode {
+                    return false;
+                }
+                fmx_str_push_cstr(out, "(Int.ofNat ");
                 lean_emit_ident(toks, src, out, p);
-                fmx_str_push_cstr(out, "_len.toInt");
+                fmx_str_push_cstr(out, "_len)");
                 p += 3;
                 prev_atom = true;
                 continue;
@@ -601,7 +643,48 @@ fn lean_project_tokens(
             prev_atom = false;
             continue;
         }
+        if bv_mode {
+            if k == TOK_AMP { fmx_str_push_cstr(out, " &&& "); p += 1; prev_atom = false; continue; }
+            if k == TOK_PIPE { fmx_str_push_cstr(out, " ||| "); p += 1; prev_atom = false; continue; }
+            if k == TOK_CARET { fmx_str_push_cstr(out, " ^^^ "); p += 1; prev_atom = false; continue; }
+            if k == TOK_SHL { fmx_str_push_cstr(out, " <<< "); p += 1; prev_atom = false; continue; }
+            if k == TOK_SHR { fmx_str_push_cstr(out, " >>> "); p += 1; prev_atom = false; continue; }
+            if k == TOK_TILDE { fmx_str_push_cstr(out, "~~~"); p += 1; prev_atom = false; continue; }
+        }
         return false;
+    }
+    return true;
+}
+
+fn lean_project_tokens(toks: i64, src: i64, out: i64, s: i64, e: i64, ptab: i64, pn: i64, result_buf: i64) -> bool using (FFI) {
+    return lean_project_tokens_ex(toks, src, out, s, e, ptab, pn, result_buf, -1, false);
+}
+
+fn lean_range_has_bv_ops(toks: i64, src: i64, s: i64, e: i64) -> bool using (FFI) {
+    var p: i64 = s;
+    while p < e && tok_kind(toks, p) != TOK_EOF {
+        let k: i64 = tok_kind(toks, p);
+        if k == TOK_AMP || k == TOK_PIPE || k == TOK_CARET || k == TOK_SHL || k == TOK_SHR || k == TOK_TILDE {
+            return true;
+        }
+        if k == TOK_AT && p + 1 < e {
+            let ak: i64 = arith_intrinsic_kind(toks, src, p + 1);
+            if ak >= 5 && ak <= 7 { return true; }
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn lean_params_bv_ok(ptab: i64, pn: i64, ret_icode: i64) -> bool using (FFI) {
+    var i: i64 = 0;
+    while i <= pn {
+        var ic: i64 = ret_icode;
+        if i < pn {
+            if fmx_ast_tag(ptab, i) == 1 { ic = fmx_ast_b(ptab, i); } else { ic = 0; }
+        }
+        if ic > 0 && ic != 1 && ic != 2 && ic != 3 && ic != 8 { return false; }
+        i += 1;
     }
     return true;
 }
@@ -616,8 +699,12 @@ fn lean_emit_theorem_header(
     ptab: i64,
     pn: i64,
     req_strs: i64,
-    n_reqs: i64
+    n_reqs: i64,
+    bv_mode: bool
 ) using (FFI) {
+    var _once: i64 = 0;
+    while _once == 0 {
+    _once = 1;
     fmx_str_push_cstr(out, "-- function: ");
     if mod_name_pos >= 0 {
         emit_tok_text(toks, src, out, mod_name_pos);
@@ -639,7 +726,7 @@ fn lean_emit_theorem_header(
         if pk == 1 {
             fmx_str_push_cstr(out, "    (");
             lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, " : I64)\n");
+            if bv_mode { fmx_str_push_cstr(out, " : BitVec 64)\n"); } else { fmx_str_push_cstr(out, " : I64)\n"); }
         } else if pk == 2 {
             fmx_str_push_cstr(out, "    (");
             lean_emit_ident(toks, src, out, ppos);
@@ -647,7 +734,7 @@ fn lean_emit_theorem_header(
         } else if pk == 3 {
             fmx_str_push_cstr(out, "    (");
             lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, "_len : I64)\n");
+            fmx_str_push_cstr(out, "_len : Nat)\n");
         }
         i += 1;
     }
@@ -658,26 +745,32 @@ fn lean_emit_theorem_header(
         let ppos: i64 = fmx_ast_a(ptab, i);
         let icode: i64 = fmx_ast_b(ptab, i);
         if pk == 1 {
-            fmx_str_push_cstr(out, "    (_h_");
-            lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, "_lo : (");
-            lean_emit_type_lo(out, icode);
-            fmx_str_push_cstr(out, " : Int) <= ");
-            lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, ".toInt)\n");
-            fmx_str_push_cstr(out, "    (_h_");
-            lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, "_hi : ");
-            lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, ".toInt <= ");
-            lean_emit_type_hi(out, icode);
-            fmx_str_push_cstr(out, ")\n");
-        } else if pk == 3 {
-            fmx_str_push_cstr(out, "    (_h_");
-            lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, "_len_lo : (0 : Int) <= ");
-            lean_emit_ident(toks, src, out, ppos);
-            fmx_str_push_cstr(out, "_len.toInt)\n");
+            if bv_mode {
+                if icode >= 1 && icode <= 3 {
+                    fmx_str_push_cstr(out, "    (_h_");
+                    lean_emit_ident(toks, src, out, ppos);
+                    fmx_str_push_cstr(out, "_hi : ");
+                    lean_emit_ident(toks, src, out, ppos);
+                    fmx_str_push_cstr(out, " <= (");
+                    lean_emit_type_hi(out, icode);
+                    fmx_str_push_cstr(out, " : BitVec 64))\n");
+                }
+            } else {
+                fmx_str_push_cstr(out, "    (_h_");
+                lean_emit_ident(toks, src, out, ppos);
+                fmx_str_push_cstr(out, "_lo : (");
+                lean_emit_type_lo(out, icode);
+                fmx_str_push_cstr(out, " : Int) <= ");
+                lean_emit_ident(toks, src, out, ppos);
+                fmx_str_push_cstr(out, ".toInt)\n");
+                fmx_str_push_cstr(out, "    (_h_");
+                lean_emit_ident(toks, src, out, ppos);
+                fmx_str_push_cstr(out, "_hi : ");
+                lean_emit_ident(toks, src, out, ppos);
+                fmx_str_push_cstr(out, ".toInt <= ");
+                lean_emit_type_hi(out, icode);
+                fmx_str_push_cstr(out, ")\n");
+            }
         }
         i += 1;
     }
@@ -692,9 +785,189 @@ fn lean_emit_theorem_header(
         fmx_str_push_cstr(out, ")\n");
         ri += 1;
     }
+    }
+}
+
+fn lean_range_uses_ident(toks: i64, src: i64, s: i64, e: i64, name_pos: i64) -> bool using (FFI) {
+    var p: i64 = s;
+    while p < e && tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_IDENT && tok_eq_tok(toks, src, p, name_pos) { return true; }
+        p += 1;
+    }
+    return false;
+}
+
+fn lean_find_loop_step_var(toks: i64, src: i64, lb: i64, rb: i64, inv_s: i64, inv_e: i64, inits: i64, n_inits: i64) -> i64 using (FFI) {
+    var step_var: i64 = -1;
+    var p: i64 = lb + 1;
+    while p < rb - 1 && tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_IDENT {
+            let nk: i64 = tok_kind(toks, p + 1);
+            let is_assign: bool = nk == TOK_EQ || nk == TOK_PLUS_EQ || nk == TOK_MINUS_EQ || nk == TOK_AMP_EQ || nk == TOK_PIPE_EQ || nk == TOK_CARET_EQ || nk == TOK_SHL_EQ || nk == TOK_SHR_EQ;
+            if is_assign && lean_range_uses_ident(toks, src, inv_s, inv_e, p) {
+                var is_inc1: bool = false;
+                if nk == TOK_PLUS_EQ && tok_kind(toks, p + 2) == TOK_INT && fmx_ast_c(toks, p + 2) == 1 && tok_kind(toks, p + 3) == TOK_SEMI {
+                    is_inc1 = true;
+                } else if nk == TOK_EQ && tok_kind(toks, p + 2) == TOK_IDENT && tok_eq_tok(toks, src, p + 2, p) && tok_kind(toks, p + 3) == TOK_PLUS && tok_kind(toks, p + 4) == TOK_INT && fmx_ast_c(toks, p + 4) == 1 && tok_kind(toks, p + 5) == TOK_SEMI {
+                    is_inc1 = true;
+                }
+                if !is_inc1 || step_var >= 0 { return -1; }
+                var found: bool = false;
+                var ii: i64 = 0;
+                while ii < n_inits {
+                    if tok_eq_tok(toks, src, fmx_ast_a(inits, ii), p) { found = true; break; }
+                    ii += 1;
+                }
+                if !found { return -1; }
+                step_var = p;
+            }
+        }
+        p += 1;
+    }
+    return step_var;
+}
+
+fn lean_emit_body_loop_obligations(toks: i64, src: i64, out: i64, mod_name_pos: i64, fn_name_pos: i64, ob_id_in: i64, ptab: i64, pn_in: i64, req_strs: i64, n_reqs: i64, body_start: i64, body_end: i64) -> i64 using (FFI) {
+    var ob_id: i64 = ob_id_in;
+    var pn: i64 = pn_in;
+    let inits: i64 = fmx_ast_new();
+    var n_inits: i64 = 0;
+    var p: i64 = body_start + 1;
+    while p < body_end - 1 && tok_kind(toks, p) != TOK_EOF {
+        if (tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "let")) && tok_kind(toks, p + 1) == TOK_IDENT && tok_kind(toks, p + 2) == TOK_COLON {
+            let vpos: i64 = p + 1;
+            let icode: i64 = lean_int_type_code(toks, src, p + 3);
+            if icode > 0 && tok_kind(toks, p + 4) == TOK_EQ {
+                var se: i64 = p + 5;
+                while se < body_end - 1 && tok_kind(toks, se) != TOK_SEMI && tok_kind(toks, se) != TOK_EOF { se += 1; }
+                let ibuf: i64 = fmx_str_new();
+                if lean_project_tokens(toks, src, ibuf, p + 5, se, ptab, pn, -1) {
+                    fmx_ast_push(ptab, 1, vpos, icode, 0);
+                    pn += 1;
+                    fmx_ast_push(inits, 1, vpos, ibuf, 0);
+                    n_inits += 1;
+                } else {
+                    fmx_str_free(ibuf);
+                }
+                p = se + 1;
+                continue;
+            }
+        }
+        if tok_is_kw(toks, src, p, "loop") && tok_kind(toks, p + 1) == TOK_LPAREN && tok_is_kw(toks, src, p + 2, "max") && tok_kind(toks, p + 3) == TOK_EQ && tok_kind(toks, p + 4) == TOK_INT {
+            let max_n: i64 = fmx_ast_c(toks, p + 4);
+            if max_n > 0 {
+                fmx_str_push_cstr(out, "-- function: ");
+                if mod_name_pos >= 0 { emit_tok_text(toks, src, out, mod_name_pos); } else { fmx_str_push_cstr(out, "main"); }
+                fmx_str_push_cstr(out, "::");
+                emit_tok_text(toks, src, out, fn_name_pos);
+                fmx_str_push_cstr(out, "\n-- obligation_id: ");
+                fmx_str_push_i64(out, ob_id);
+                fmx_str_push_cstr(out, "\ntheorem obligation_");
+                fmx_str_push_i64(out, ob_id);
+                fmx_str_push_cstr(out, "\n    (iter : I64)\n    (_h_iter_lo : (0 : Int) <= iter.toInt)\n    (_h_iter_hi : iter.toInt < (");
+                fmx_str_push_i64(out, max_n);
+                fmx_str_push_cstr(out, " : Int))\n    : (((");
+                fmx_str_push_i64(out, max_n);
+                fmx_str_push_cstr(out, " : Int) - (iter.toInt + 1)) < ((");
+                fmx_str_push_i64(out, max_n);
+                fmx_str_push_cstr(out, " : Int) - iter.toInt) /\\ (0 : Int) <= ((");
+                fmx_str_push_i64(out, max_n);
+                fmx_str_push_cstr(out, " : Int) - (iter.toInt + 1))) := by\n  omega\n\n#print axioms obligation_");
+                fmx_str_push_i64(out, ob_id);
+                fmx_str_push_cstr(out, "\n\n");
+                ob_id += 1;
+            }
+            p += 5;
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "while") {
+            let cond_s: i64 = p + 1;
+            var q: i64 = cond_s;
+            var cond_e: i64 = -1;
+            while q < body_end - 1 && tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_EOF {
+                if (tok_is_kw(toks, src, q, "invariant") || tok_is_kw(toks, src, q, "where")) && cond_e < 0 { cond_e = q; }
+                if tok_kind(toks, q) == TOK_LPAREN { q = skip_balanced(toks, q, TOK_LPAREN, TOK_RPAREN); }
+                else if tok_kind(toks, q) == TOK_LBRACKET { q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET); }
+                else { q += 1; }
+            }
+            if cond_e > cond_s && tok_kind(toks, q) == TOK_LBRACE {
+                let loop_lb: i64 = q;
+                let loop_rb: i64 = skip_balanced(toks, loop_lb, TOK_LBRACE, TOK_RBRACE);
+                var ip: i64 = cond_e;
+                while ip < loop_lb {
+                    if tok_is_kw(toks, src, ip, "invariant") && tok_kind(toks, ip + 1) == TOK_LPAREN {
+                        let after_inv: i64 = skip_balanced(toks, ip + 1, TOK_LPAREN, TOK_RPAREN);
+                        let inv_s: i64 = ip + 2;
+                        let inv_e: i64 = after_inv - 1;
+                        let inv_buf: i64 = fmx_str_new();
+                        if lean_project_tokens(toks, src, inv_buf, inv_s, inv_e, ptab, pn, -1) {
+                            fmx_str_push_cstr(out, "-- loop invariant (entry)\n");
+                            lean_emit_theorem_header(toks, src, out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, false);
+                            var ii: i64 = 0;
+                            while ii < n_inits {
+                                fmx_str_push_cstr(out, "    (_hinit_");
+                                lean_emit_ident(toks, src, out, fmx_ast_a(inits, ii));
+                                fmx_str_push_cstr(out, " : ");
+                                lean_emit_ident(toks, src, out, fmx_ast_a(inits, ii));
+                                fmx_str_push_cstr(out, ".toInt = (");
+                                fmx_str_push_handle(out, fmx_ast_b(inits, ii));
+                                fmx_str_push_cstr(out, "))\n");
+                                ii += 1;
+                            }
+                            fmx_str_push_cstr(out, "    : ");
+                            fmx_str_push_handle(out, inv_buf);
+                            fmx_str_push_cstr(out, " := by\n  omega\n\n#print axioms obligation_");
+                            fmx_str_push_i64(out, ob_id);
+                            fmx_str_push_cstr(out, "\n\n");
+                            ob_id += 1;
+
+                            let step_v: i64 = lean_find_loop_step_var(toks, src, loop_lb, loop_rb, inv_s, inv_e, inits, n_inits);
+                            if step_v >= 0 {
+                                let cond_buf: i64 = fmx_str_new();
+                                let inv_step_buf: i64 = fmx_str_new();
+                                if lean_project_tokens(toks, src, cond_buf, cond_s, cond_e, ptab, pn, -1) && lean_project_tokens_ex(toks, src, inv_step_buf, inv_s, inv_e, ptab, pn, -1, step_v, false) {
+                                    fmx_str_push_cstr(out, "-- loop invariant (preservation)\n");
+                                    lean_emit_theorem_header(toks, src, out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, false);
+                                    fmx_str_push_cstr(out, "    (_h_cond : ");
+                                    fmx_str_push_handle(out, cond_buf);
+                                    fmx_str_push_cstr(out, ")\n    (_h_inv : ");
+                                    fmx_str_push_handle(out, inv_buf);
+                                    fmx_str_push_cstr(out, ")\n    : ");
+                                    fmx_str_push_handle(out, inv_step_buf);
+                                    fmx_str_push_cstr(out, " := by\n  omega\n\n#print axioms obligation_");
+                                    fmx_str_push_i64(out, ob_id);
+                                    fmx_str_push_cstr(out, "\n\n");
+                                    ob_id += 1;
+                                }
+                                fmx_str_free(cond_buf);
+                                fmx_str_free(inv_step_buf);
+                            }
+                        }
+                        fmx_str_free(inv_buf);
+                        ip = after_inv;
+                    } else {
+                        ip += 1;
+                    }
+                }
+                p = loop_rb;
+                continue;
+            }
+        }
+        p += 1;
+    }
+    var fi_init: i64 = 0;
+    while fi_init < n_inits {
+        fmx_str_free(fmx_ast_b(inits, fi_init));
+        fi_init += 1;
+    }
+    fmx_ast_free(inits);
+    return ob_id;
 }
 
 fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path: str) using (FFI) {
+    var _vonce: i64 = 0;
+    while _vonce == 0 {
+    _vonce = 1;
     // Locate `module <name>;` if present.
     var mod_name_pos: i64 = -1;
     var scan: i64 = 0;
@@ -714,7 +987,9 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
     }
     fmx_str_push_cstr(out, "\n-- source: ");
     fmx_str_push_cstr(out, in_path);
-    fmx_str_push_cstr(out, "\n-- Zero external dependencies (Lean 4 standard library only).\n\nnamespace FermixObligation\n\nabbrev I64 := BitVec 64\n\n");
+    fmx_str_push_cstr(out, "\n-- Zero external dependencies (Lean 4 standard library only).\n\n");
+    let body_out: i64 = fmx_str_new();
+    var used_bv: bool = false;
 
     // 1. Emit unit enums from `AbiModule`.
     var ei: i64 = 0;
@@ -725,17 +1000,17 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
             let first_v: i64 = fmx_ast_b(amod.enums, ei);
             let vcount: i64 = fmx_ast_c(amod.enums, ei);
             if vcount > 0 {
-                fmx_str_push_cstr(out, "inductive ");
-                emit_tok_text(toks, src, out, ename_pos);
-                fmx_str_push_cstr(out, " where\n");
+                fmx_str_push_cstr(body_out, "inductive ");
+                emit_tok_text(toks, src, body_out, ename_pos);
+                fmx_str_push_cstr(body_out, " where\n");
                 var vi: i64 = 0;
                 while vi < vcount {
-                    fmx_str_push_cstr(out, "  | ");
-                    emit_tok_text(toks, src, out, fmx_ast_a(amod.variants, first_v + vi));
-                    fmx_str_push_cstr(out, "\n");
+                    fmx_str_push_cstr(body_out, "  | ");
+                    emit_tok_text(toks, src, body_out, fmx_ast_a(amod.variants, first_v + vi));
+                    fmx_str_push_cstr(body_out, "\n");
                     vi += 1;
                 }
-                fmx_str_push_cstr(out, "  deriving DecidableEq, Repr\n\n");
+                fmx_str_push_cstr(body_out, "  deriving DecidableEq, Repr\n\n");
             }
         }
         ei += 1;
@@ -757,26 +1032,26 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
             fi += 1;
         }
         if all_ok {
-            fmx_str_push_cstr(out, "structure ");
-            emit_tok_text(toks, src, out, sname_pos);
-            fmx_str_push_cstr(out, " where\n");
+            fmx_str_push_cstr(body_out, "structure ");
+            emit_tok_text(toks, src, body_out, sname_pos);
+            fmx_str_push_cstr(body_out, " where\n");
             fi = 0;
             while fi < fcount {
                 let fname_pos: i64 = fmx_ast_a(amod.fields, first_f + fi);
                 let ftid: i64 = fmx_ast_b(amod.fields, first_f + fi);
-                fmx_str_push_cstr(out, "  ");
-                lean_emit_ident(toks, src, out, fname_pos);
-                fmx_str_push_cstr(out, " : ");
-                lean_emit_abi_field_type(amod, toks, src, out, ftid);
-                fmx_str_push_cstr(out, "\n");
+                fmx_str_push_cstr(body_out, "  ");
+                lean_emit_ident(toks, src, body_out, fname_pos);
+                fmx_str_push_cstr(body_out, " : ");
+                lean_emit_abi_field_type(amod, toks, src, body_out, ftid);
+                fmx_str_push_cstr(body_out, "\n");
                 fi += 1;
             }
-            fmx_str_push_cstr(out, "  deriving DecidableEq, Repr\n\n");
+            fmx_str_push_cstr(body_out, "  deriving DecidableEq, Repr\n\n");
         }
         si += 1;
     }
 
-    // 3. Scan top-level functions with `where` clauses and emit Lean 4 proof obligations.
+    // 3. Scan top-level functions and emit Lean 4 proof obligations (omega + BitVec/bv_decide + loop invariants).
     var ob_id: i64 = 0;
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -787,116 +1062,50 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
             let fn_name_pos: i64 = p + 1;
             var cur: i64 = fn_name_pos + 1;
-            if tok_kind(toks, cur) == TOK_LBRACKET {
-                cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET);
-            }
-            if tok_kind(toks, cur) != TOK_LPAREN {
-                p += 1;
-                continue;
-            }
+            if tok_kind(toks, cur) == TOK_LBRACKET { cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET); }
+            if tok_kind(toks, cur) != TOK_LPAREN { p += 1; continue; }
             let lparen: i64 = cur;
-            let after_params: i64 = skip_balanced(toks, lparen, TOK_LPAREN, TOK_RPAREN);
-            cur = after_params;
-
+            cur = skip_balanced(toks, lparen, TOK_LPAREN, TOK_RPAREN);
             var ret_icode: i64 = 0;
             if tok_kind(toks, cur) == TOK_ARROW {
                 ret_icode = lean_int_type_code(toks, src, cur + 1);
                 cur += 2;
-                if tok_kind(toks, cur) == TOK_BANG {
-                    ret_icode = 0;
-                    cur += 2;
-                }
+                if tok_kind(toks, cur) == TOK_BANG { ret_icode = 0; cur += 2; }
             }
             if tok_is_kw(toks, src, cur, "using") && tok_kind(toks, cur + 1) == TOK_LPAREN {
                 cur = skip_balanced(toks, cur + 1, TOK_LPAREN, TOK_RPAREN);
             }
-            if !tok_is_kw(toks, src, cur, "where") {
-                if tok_kind(toks, cur) == TOK_LBRACE {
-                    let body_end_nw: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
-                    var lq_nw: i64 = cur + 1;
-                    while lq_nw < body_end_nw - 1 && tok_kind(toks, lq_nw) != TOK_EOF {
-                        if tok_is_kw(toks, src, lq_nw, "loop") && tok_kind(toks, lq_nw + 1) == TOK_LPAREN && tok_is_kw(toks, src, lq_nw + 2, "max") && tok_kind(toks, lq_nw + 3) == TOK_EQ && tok_kind(toks, lq_nw + 4) == TOK_INT {
-                            let max_n: i64 = fmx_ast_c(toks, lq_nw + 4);
-                            if max_n > 0 {
-                                fmx_str_push_cstr(out, "-- function: ");
-                                if mod_name_pos >= 0 {
-                                    emit_tok_text(toks, src, out, mod_name_pos);
-                                } else {
-                                    fmx_str_push_cstr(out, "main");
-                                }
-                                fmx_str_push_cstr(out, "::");
-                                emit_tok_text(toks, src, out, fn_name_pos);
-                                fmx_str_push_cstr(out, "\n-- obligation_id: ");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\ntheorem obligation_");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\n    (iter : I64)\n    (_h_iter_lo : (0 : Int) <= iter.toInt)\n    (_h_iter_hi : iter.toInt < (");
-                                fmx_str_push_i64(out, max_n);
-                                fmx_str_push_cstr(out, " : Int))\n    : (((");
-                                fmx_str_push_i64(out, max_n);
-                                fmx_str_push_cstr(out, " : Int) - (iter.toInt + 1)) < ((");
-                                fmx_str_push_i64(out, max_n);
-                                fmx_str_push_cstr(out, " : Int) - iter.toInt) /\\ (0 : Int) <= ((");
-                                fmx_str_push_i64(out, max_n);
-                                fmx_str_push_cstr(out, " : Int) - (iter.toInt + 1))) := by\n  omega\n\n#print axioms obligation_");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\n\n");
-                                ob_id += 1;
-                            }
-                        }
-                        lq_nw += 1;
-                    }
-                    p = body_end_nw;
-                    continue;
-                }
-                p = cur;
-                continue;
-            }
+            let has_where: bool = tok_is_kw(toks, src, cur, "where");
 
-            // Collect parameters.
             let ptab: i64 = fmx_ast_new();
             var pn: i64 = 0;
             var pp: i64 = lparen + 1;
             while tok_kind(toks, pp) != TOK_RPAREN && tok_kind(toks, pp) != TOK_EOF {
-                if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
-                    pp += 1;
-                }
+                if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") { pp += 1; }
                 let pname: i64 = pp;
                 pp += 1;
-                if tok_kind(toks, pp) == TOK_COLON {
-                    pp += 1;
-                }
+                if tok_kind(toks, pp) == TOK_COLON { pp += 1; }
                 if is_slice_type(toks, src, pp) {
                     fmx_ast_push(ptab, 3, pname, 0, 0);
                     pn += 1;
                     pp = skip_slice_type(toks, src, pp);
                 } else {
                     let ic: i64 = lean_int_type_code(toks, src, pp);
-                    if ic > 0 {
-                        fmx_ast_push(ptab, 1, pname, ic, 0);
-                        pn += 1;
-                    } else if tok_is_kw(toks, src, pp, "bool") {
-                        fmx_ast_push(ptab, 2, pname, 0, 0);
-                        pn += 1;
-                    }
+                    if ic > 0 { fmx_ast_push(ptab, 1, pname, ic, 0); pn += 1; }
+                    else if tok_is_kw(toks, src, pp, "bool") { fmx_ast_push(ptab, 2, pname, 0, 0); pn += 1; }
                     while tok_kind(toks, pp) != TOK_COMMA && tok_kind(toks, pp) != TOK_RPAREN && tok_kind(toks, pp) != TOK_EOF {
-                        if tok_kind(toks, pp) == TOK_LBRACKET {
-                            pp = skip_balanced(toks, pp, TOK_LBRACKET, TOK_RBRACKET);
-                        } else if tok_kind(toks, pp) == TOK_LPAREN {
-                            pp = skip_balanced(toks, pp, TOK_LPAREN, TOK_RPAREN);
-                        } else {
-                            pp += 1;
-                        }
+                        if tok_kind(toks, pp) == TOK_LBRACKET { pp = skip_balanced(toks, pp, TOK_LBRACKET, TOK_RBRACKET); }
+                        else if tok_kind(toks, pp) == TOK_LPAREN { pp = skip_balanced(toks, pp, TOK_LPAREN, TOK_RPAREN); }
+                        else { pp += 1; }
                     }
                 }
-                if tok_kind(toks, pp) == TOK_COMMA {
-                    pp += 1;
-                }
+                if tok_kind(toks, pp) == TOK_COMMA { pp += 1; }
             }
 
-            // Parse `where` predicates into req / static_req / ensures token ranges.
             let req_strs: i64 = fmx_ast_new();
             var n_reqs: i64 = 0;
+            let req_ranges: i64 = fmx_ast_new();
+            var n_req_ranges: i64 = 0;
             let sreq_strs: i64 = fmx_ast_new();
             var n_sreqs: i64 = 0;
             let ens_ranges: i64 = fmx_ast_new();
@@ -906,18 +1115,10 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
                 cur += 1;
                 while tok_kind(toks, cur) != TOK_LBRACE && tok_kind(toks, cur) != TOK_SEMI && tok_kind(toks, cur) != TOK_EOF {
                     var is_static: bool = false;
-                    if tok_is_kw(toks, src, cur, "static") {
-                        is_static = true;
-                        cur += 1;
-                    }
+                    if tok_is_kw(toks, src, cur, "static") { is_static = true; cur += 1; }
                     var pred_kind: i64 = 0;
-                    if tok_is_kw(toks, src, cur, "requires") {
-                        pred_kind = 1;
-                        cur += 1;
-                    } else if tok_is_kw(toks, src, cur, "ensures") {
-                        pred_kind = 2;
-                        cur += 1;
-                    }
+                    if tok_is_kw(toks, src, cur, "requires") { pred_kind = 1; cur += 1; }
+                    else if tok_is_kw(toks, src, cur, "ensures") { pred_kind = 2; cur += 1; }
                     if pred_kind > 0 {
                         var expr_s: i64 = cur;
                         var expr_e: i64 = cur;
@@ -928,151 +1129,150 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
                             cur = after_p;
                         } else {
                             while tok_kind(toks, cur) != TOK_COMMA && tok_kind(toks, cur) != TOK_LBRACE && tok_kind(toks, cur) != TOK_SEMI && tok_kind(toks, cur) != TOK_EOF {
-                                if tok_kind(toks, cur) == TOK_LPAREN {
-                                    cur = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN);
-                                } else {
-                                    cur += 1;
-                                }
+                                if tok_kind(toks, cur) == TOK_LPAREN { cur = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN); }
+                                else { cur += 1; }
                             }
                             expr_e = cur;
                         }
                         if pred_kind == 1 {
+                            var st_flag: i64 = 0;
+                            if is_static { st_flag = 1; }
+                            fmx_ast_push(req_ranges, st_flag, expr_s, expr_e, 0);
+                            n_req_ranges += 1;
                             let buf: i64 = fmx_str_new();
                             if lean_project_tokens(toks, src, buf, expr_s, expr_e, ptab, pn, -1) {
-                                if is_static {
-                                    fmx_ast_push(sreq_strs, 1, buf, 0, 0);
-                                    n_sreqs += 1;
-                                } else {
-                                    fmx_ast_push(req_strs, 1, buf, 0, 0);
-                                    n_reqs += 1;
-                                }
-                            } else {
-                                fmx_str_free(buf);
-                            }
+                                if is_static { fmx_ast_push(sreq_strs, 1, buf, 0, 0); n_sreqs += 1; }
+                                else { fmx_ast_push(req_strs, 1, buf, 0, 0); n_reqs += 1; }
+                            } else { fmx_str_free(buf); }
                         } else {
                             fmx_ast_push(ens_ranges, 1, expr_s, expr_e, 0);
                             n_ens += 1;
                         }
                     } else {
-                        while tok_kind(toks, cur) != TOK_COMMA && tok_kind(toks, cur) != TOK_LBRACE && tok_kind(toks, cur) != TOK_SEMI && tok_kind(toks, cur) != TOK_EOF {
-                            cur += 1;
-                        }
+                        while tok_kind(toks, cur) != TOK_COMMA && tok_kind(toks, cur) != TOK_LBRACE && tok_kind(toks, cur) != TOK_SEMI && tok_kind(toks, cur) != TOK_EOF { cur += 1; }
                     }
-                    if tok_kind(toks, cur) == TOK_COMMA {
-                        cur += 1;
-                    } else {
-                        break;
-                    }
+                    if tok_kind(toks, cur) == TOK_COMMA { cur += 1; } else { break; }
                 }
             }
 
             if tok_kind(toks, cur) == TOK_LBRACE {
                 let body_end: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
 
-                // (a) Emit explicit `static requires` obligations.
                 var si_req: i64 = 0;
                 while si_req < n_sreqs {
-                    let goal_buf: i64 = fmx_ast_a(sreq_strs, si_req);
-                    lean_emit_theorem_header(toks, src, out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs);
-                    fmx_str_push_cstr(out, "    : ");
-                    fmx_str_push_handle(out, goal_buf);
-                    fmx_str_push_cstr(out, " := by\n  omega\n\n#print axioms obligation_");
-                    fmx_str_push_i64(out, ob_id);
-                    fmx_str_push_cstr(out, "\n\n");
+                    lean_emit_theorem_header(toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, false);
+                    fmx_str_push_cstr(body_out, "    : ");
+                    fmx_str_push_handle(body_out, fmx_ast_a(sreq_strs, si_req));
+                    fmx_str_push_cstr(body_out, " := by\n  omega\n\n#print axioms obligation_");
+                    fmx_str_push_i64(body_out, ob_id);
+                    fmx_str_push_cstr(body_out, "\n\n");
                     ob_id += 1;
                     si_req += 1;
                 }
 
-                // (b) Detect single-statement `return <expr>;` body for ensures & no-overflow checks.
-                if tok_is_kw(toks, src, cur + 1, "return") && body_end >= cur + 4 && tok_kind(toks, body_end - 2) == TOK_SEMI {
+                if has_where && tok_is_kw(toks, src, cur + 1, "return") && body_end >= cur + 4 && tok_kind(toks, body_end - 2) == TOK_SEMI {
                     var has_inner_semi: bool = false;
                     var ck: i64 = cur + 2;
                     while ck < body_end - 2 {
-                        if tok_kind(toks, ck) == TOK_SEMI {
-                            has_inner_semi = true;
-                        }
+                        if tok_kind(toks, ck) == TOK_SEMI { has_inner_semi = true; }
                         ck += 1;
                     }
                     if !has_inner_semi {
-                        let ret_buf: i64 = fmx_str_new();
-                        if lean_project_tokens(toks, src, ret_buf, cur + 2, body_end - 2, ptab, pn, -1) {
-                            // Append static requires into combined hyps for postconditions & range checks.
-                            var s_add: i64 = 0;
-                            while s_add < n_sreqs {
-                                fmx_ast_push(req_strs, 0, fmx_ast_a(sreq_strs, s_add), 0, 0);
-                                n_reqs += 1;
-                                s_add += 1;
+                        let ret_s: i64 = cur + 2;
+                        let ret_e: i64 = body_end - 2;
+                        var emitted_bv: bool = false;
+                        if lean_range_has_bv_ops(toks, src, ret_s, ret_e) && lean_params_bv_ok(ptab, pn, ret_icode) {
+                            let bv_ret: i64 = fmx_str_new();
+                            if lean_project_tokens_ex(toks, src, bv_ret, ret_s, ret_e, ptab, pn, -1, -1, true) {
+                                let bv_reqs: i64 = fmx_ast_new();
+                                var n_bv_reqs: i64 = 0;
+                                var rri: i64 = 0;
+                                while rri < n_req_ranges {
+                                    let bbuf: i64 = fmx_str_new();
+                                    if lean_project_tokens_ex(toks, src, bbuf, fmx_ast_a(req_ranges, rri), fmx_ast_b(req_ranges, rri), ptab, pn, -1, -1, true) {
+                                        fmx_ast_push(bv_reqs, 1, bbuf, 0, 0);
+                                        n_bv_reqs += 1;
+                                    } else { fmx_str_free(bbuf); }
+                                    rri += 1;
+                                }
+                                var ei_bv: i64 = 0;
+                                while ei_bv < n_ens {
+                                    let ebuf: i64 = fmx_str_new();
+                                    if lean_project_tokens_ex(toks, src, ebuf, fmx_ast_a(ens_ranges, ei_bv), fmx_ast_b(ens_ranges, ei_bv), ptab, pn, bv_ret, -1, true) {
+                                        lean_emit_theorem_header(toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, bv_reqs, n_bv_reqs, true);
+                                        fmx_str_push_cstr(body_out, "    : ");
+                                        fmx_str_push_handle(body_out, ebuf);
+                                        fmx_str_push_cstr(body_out, " := by\n  bv_decide\n\n#print axioms obligation_");
+                                        fmx_str_push_i64(body_out, ob_id);
+                                        fmx_str_push_cstr(body_out, "\n\n");
+                                        ob_id += 1;
+                                        used_bv = true;
+                                        emitted_bv = true;
+                                    }
+                                    fmx_str_free(ebuf);
+                                    ei_bv += 1;
+                                }
+                                if ret_icode >= 1 && ret_icode <= 3 {
+                                    lean_emit_theorem_header(toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, bv_reqs, n_bv_reqs, true);
+                                    fmx_str_push_cstr(body_out, "    : (");
+                                    fmx_str_push_handle(body_out, bv_ret);
+                                    fmx_str_push_cstr(body_out, ") <= (");
+                                    lean_emit_type_hi(body_out, ret_icode);
+                                    fmx_str_push_cstr(body_out, " : BitVec 64) := by\n  bv_decide\n\n#print axioms obligation_");
+                                    fmx_str_push_i64(body_out, ob_id);
+                                    fmx_str_push_cstr(body_out, "\n\n");
+                                    ob_id += 1;
+                                    used_bv = true;
+                                    emitted_bv = true;
+                                }
+                                var bi_free: i64 = 0;
+                                while bi_free < n_bv_reqs { fmx_str_free(fmx_ast_a(bv_reqs, bi_free)); bi_free += 1; }
+                                fmx_ast_free(bv_reqs);
                             }
-                            var ei_ens: i64 = 0;
-                            while ei_ens < n_ens {
-                                let es: i64 = fmx_ast_a(ens_ranges, ei_ens);
-                                let ee: i64 = fmx_ast_b(ens_ranges, ei_ens);
-                                let ebuf: i64 = fmx_str_new();
-                                if lean_project_tokens(toks, src, ebuf, es, ee, ptab, pn, ret_buf) {
-                                    lean_emit_theorem_header(toks, src, out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs);
-                                    fmx_str_push_cstr(out, "    : ");
-                                    fmx_str_push_handle(out, ebuf);
-                                    fmx_str_push_cstr(out, " := by\n  omega\n\n#print axioms obligation_");
-                                    fmx_str_push_i64(out, ob_id);
-                                    fmx_str_push_cstr(out, "\n\n");
+                            fmx_str_free(bv_ret);
+                        }
+                        if !emitted_bv {
+                            let ret_buf: i64 = fmx_str_new();
+                            if lean_project_tokens(toks, src, ret_buf, ret_s, ret_e, ptab, pn, -1) {
+                                var s_add: i64 = 0;
+                                while s_add < n_sreqs { fmx_ast_push(req_strs, 0, fmx_ast_a(sreq_strs, s_add), 0, 0); n_reqs += 1; s_add += 1; }
+                                var ei_ens: i64 = 0;
+                                while ei_ens < n_ens {
+                                    let ebuf: i64 = fmx_str_new();
+                                    if lean_project_tokens(toks, src, ebuf, fmx_ast_a(ens_ranges, ei_ens), fmx_ast_b(ens_ranges, ei_ens), ptab, pn, ret_buf) {
+                                        lean_emit_theorem_header(toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, false);
+                                        fmx_str_push_cstr(body_out, "    : ");
+                                        fmx_str_push_handle(body_out, ebuf);
+                                        fmx_str_push_cstr(body_out, " := by\n  omega\n\n#print axioms obligation_");
+                                        fmx_str_push_i64(body_out, ob_id);
+                                        fmx_str_push_cstr(body_out, "\n\n");
+                                        ob_id += 1;
+                                    }
+                                    fmx_str_free(ebuf);
+                                    ei_ens += 1;
+                                }
+                                if ret_icode > 0 {
+                                    lean_emit_theorem_header(toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, false);
+                                    fmx_str_push_cstr(body_out, "    : ((");
+                                    lean_emit_type_lo(body_out, ret_icode);
+                                    fmx_str_push_cstr(body_out, " : Int) <= (");
+                                    fmx_str_push_handle(body_out, ret_buf);
+                                    fmx_str_push_cstr(body_out, ") /\\ (");
+                                    fmx_str_push_handle(body_out, ret_buf);
+                                    fmx_str_push_cstr(body_out, ") <= ");
+                                    lean_emit_type_hi(body_out, ret_icode);
+                                    fmx_str_push_cstr(body_out, ") := by\n  omega\n\n#print axioms obligation_");
+                                    fmx_str_push_i64(body_out, ob_id);
+                                    fmx_str_push_cstr(body_out, "\n\n");
                                     ob_id += 1;
                                 }
-                                fmx_str_free(ebuf);
-                                ei_ens += 1;
                             }
-                            if ret_icode > 0 {
-                                lean_emit_theorem_header(toks, src, out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs);
-                                fmx_str_push_cstr(out, "    : ((");
-                                lean_emit_type_lo(out, ret_icode);
-                                fmx_str_push_cstr(out, " : Int) <= (");
-                                fmx_str_push_handle(out, ret_buf);
-                                fmx_str_push_cstr(out, ") /\\ (");
-                                fmx_str_push_handle(out, ret_buf);
-                                fmx_str_push_cstr(out, ") <= ");
-                                lean_emit_type_hi(out, ret_icode);
-                                fmx_str_push_cstr(out, ") := by\n  omega\n\n#print axioms obligation_");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\n\n");
-                                ob_id += 1;
-                            }
-                        }
-                        fmx_str_free(ret_buf);
-                    }
-                }
-                // Bounded `loop(max = N)` termination ranking-function obligations (#43 P3.3)
-                var lq: i64 = cur + 1;
-                while lq < body_end - 1 && tok_kind(toks, lq) != TOK_EOF {
-                    if tok_is_kw(toks, src, lq, "loop") && tok_kind(toks, lq + 1) == TOK_LPAREN && tok_is_kw(toks, src, lq + 2, "max") && tok_kind(toks, lq + 3) == TOK_EQ && tok_kind(toks, lq + 4) == TOK_INT {
-                        let max_n: i64 = fmx_ast_c(toks, lq + 4);
-                        if max_n > 0 {
-                            fmx_str_push_cstr(out, "-- function: ");
-                            if mod_name_pos >= 0 {
-                                emit_tok_text(toks, src, out, mod_name_pos);
-                            } else {
-                                fmx_str_push_cstr(out, "main");
-                            }
-                            fmx_str_push_cstr(out, "::");
-                            emit_tok_text(toks, src, out, fn_name_pos);
-                            fmx_str_push_cstr(out, "\n-- obligation_id: ");
-                            fmx_str_push_i64(out, ob_id);
-                            fmx_str_push_cstr(out, "\ntheorem obligation_");
-                            fmx_str_push_i64(out, ob_id);
-                            fmx_str_push_cstr(out, "\n    (iter : I64)\n    (_h_iter_lo : (0 : Int) <= iter.toInt)\n    (_h_iter_hi : iter.toInt < (");
-                            fmx_str_push_i64(out, max_n);
-                            fmx_str_push_cstr(out, " : Int))\n    : (((");
-                            fmx_str_push_i64(out, max_n);
-                            fmx_str_push_cstr(out, " : Int) - (iter.toInt + 1)) < ((");
-                            fmx_str_push_i64(out, max_n);
-                            fmx_str_push_cstr(out, " : Int) - iter.toInt) /\\ (0 : Int) <= ((");
-                            fmx_str_push_i64(out, max_n);
-                            fmx_str_push_cstr(out, " : Int) - (iter.toInt + 1))) := by\n  omega\n\n#print axioms obligation_");
-                            fmx_str_push_i64(out, ob_id);
-                            fmx_str_push_cstr(out, "\n\n");
-                            ob_id += 1;
+                            fmx_str_free(ret_buf);
                         }
                     }
-                    lq += 1;
                 }
+
+                ob_id = lean_emit_body_loop_obligations(toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, cur, body_end);
                 p = body_end;
             } else {
                 p = cur;
@@ -1080,18 +1280,14 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
 
             var fi_free: i64 = 0;
             while fi_free < n_reqs {
-                if fmx_ast_tag(req_strs, fi_free) == 1 {
-                    fmx_str_free(fmx_ast_a(req_strs, fi_free));
-                }
+                if fmx_ast_tag(req_strs, fi_free) == 1 { fmx_str_free(fmx_ast_a(req_strs, fi_free)); }
                 fi_free += 1;
             }
             var si_free: i64 = 0;
-            while si_free < n_sreqs {
-                fmx_str_free(fmx_ast_a(sreq_strs, si_free));
-                si_free += 1;
-            }
+            while si_free < n_sreqs { fmx_str_free(fmx_ast_a(sreq_strs, si_free)); si_free += 1; }
             fmx_ast_free(ens_ranges);
             fmx_ast_free(sreq_strs);
+            fmx_ast_free(req_ranges);
             fmx_ast_free(req_strs);
             fmx_ast_free(ptab);
             continue;
@@ -1129,23 +1325,23 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
                             let off_v: i64 = fmx_ast_c(toks, fp + 3);
                             let w_v: i64 = fmx_ast_c(toks, fp + 5);
                             if off_v >= 0 && w_v >= 1 && w_v < 64 && off_v + w_v <= bf_bits {
-                                fmx_str_push_cstr(out, "-- bitfield: ");
-                                emit_tok_text(toks, src, out, sname);
-                                fmx_str_push_cstr(out, "\n-- obligation_id: ");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\ntheorem obligation_");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\n    (val : I64)\n    (_h_val_lo : (0 : Int) <= val.toInt)\n    (_h_val_hi : val.toInt <= (");
-                                lean_pow2_minus1_str(out, w_v);
-                                fmx_str_push_cstr(out, " : Int))\n    : ((0 : Int) <= val.toInt * (");
-                                lean_pow2_str(out, off_v);
-                                fmx_str_push_cstr(out, " : Int) /\\ val.toInt * (");
-                                lean_pow2_str(out, off_v);
-                                fmx_str_push_cstr(out, " : Int) <= (");
-                                lean_pow2_minus1_str(out, bf_bits);
-                                fmx_str_push_cstr(out, " : Int)) := by\n  omega\n\n#print axioms obligation_");
-                                fmx_str_push_i64(out, ob_id);
-                                fmx_str_push_cstr(out, "\n\n");
+                                fmx_str_push_cstr(body_out, "-- bitfield: ");
+                                emit_tok_text(toks, src, body_out, sname);
+                                fmx_str_push_cstr(body_out, "\n-- obligation_id: ");
+                                fmx_str_push_i64(body_out, ob_id);
+                                fmx_str_push_cstr(body_out, "\ntheorem obligation_");
+                                fmx_str_push_i64(body_out, ob_id);
+                                fmx_str_push_cstr(body_out, "\n    (val : I64)\n    (_h_val_lo : (0 : Int) <= val.toInt)\n    (_h_val_hi : val.toInt <= (");
+                                lean_pow2_minus1_str(body_out, w_v);
+                                fmx_str_push_cstr(body_out, " : Int))\n    : ((0 : Int) <= val.toInt * (");
+                                lean_pow2_str(body_out, off_v);
+                                fmx_str_push_cstr(body_out, " : Int) /\\ val.toInt * (");
+                                lean_pow2_str(body_out, off_v);
+                                fmx_str_push_cstr(body_out, " : Int) <= (");
+                                lean_pow2_minus1_str(body_out, bf_bits);
+                                fmx_str_push_cstr(body_out, " : Int)) := by\n  omega\n\n#print axioms obligation_");
+                                fmx_str_push_i64(body_out, ob_id);
+                                fmx_str_push_cstr(body_out, "\n\n");
                                 ob_id += 1;
                             }
                         }
@@ -1166,7 +1362,14 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
     }
 
     if ob_id == 0 {
-        fmx_str_push_cstr(out, "-- obligation_id: 0\ntheorem obligation_0 : True := by\n  trivial\n\n#print axioms obligation_0\n\n");
+        fmx_str_push_cstr(body_out, "-- obligation_id: 0\ntheorem obligation_0 : True := by\n  trivial\n\n#print axioms obligation_0\n\n");
     }
+    if used_bv {
+        fmx_str_push_cstr(out, "import Std.Tactic.BVDecide\n\n");
+    }
+    fmx_str_push_cstr(out, "namespace FermixObligation\n\nabbrev I64 := BitVec 64\n\n");
+    fmx_str_push_handle(out, body_out);
+    fmx_str_free(body_out);
     fmx_str_push_cstr(out, "end FermixObligation\n");
+    }
 }
