@@ -187,6 +187,9 @@ fn compile_file_to_lib_with_config(in_path: str, out_prefix: str, profile: i64, 
         if module_uses_arith_intrinsics(toks, src) {
             emit_arith_helpers(c_out);
         }
+        if module_uses_bitfield_intrinsics(toks, src) {
+            emit_bitfield_helpers(c_out);
+        }
         if emit_os_args && !ctx_is_freestanding(ctx) {
             fmx_str_push_cstr(c_out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
         }

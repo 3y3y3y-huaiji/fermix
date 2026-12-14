@@ -32,6 +32,7 @@ struct TypeCatalog {
     resilient_names: HashSet<String>,
     consts: HashMap<String, (m::MirType, m::ConstValue)>,
     int_consts: HashMap<String, i128>,
+    mmio_regs: HashMap<String, (u64, m::MirType)>,
 }
 
 pub fn lower_module_to_mir_with_audit(
@@ -59,6 +60,7 @@ pub fn lower_module_to_mir_with_audit(
         resilient_names: HashSet::new(),
         consts: HashMap::new(),
         int_consts: HashMap::new(),
+        mmio_regs: HashMap::new(),
     };
     for item in &file.items {
         match &item.kind {
@@ -79,11 +81,22 @@ pub fn lower_module_to_mir_with_audit(
     for item in &file.items {
         if let a::ItemKind::Const(c) = &item.kind
             && let Ok(cty) = lower_mir_type(&c.ty, &catalog)
-            && let Some((cval, iv)) = eval_mir_const(&c.value, &cty, &catalog)
         {
-            catalog.consts.insert(c.name.name.clone(), (cty, cval));
-            if let Some(v) = iv {
-                catalog.int_consts.insert(c.name.name.clone(), v);
+            if let Some(ma) = item.attrs.iter().find(|at| at.name.name == "mmio")
+                && let Some(addr_expr) = ma.args.first()
+                && let Some((_, Some(addr_i128))) =
+                    eval_mir_const(addr_expr, &m::MirType::U64, &catalog)
+                && let Ok(addr_u64) = u64::try_from(addr_i128)
+            {
+                catalog
+                    .mmio_regs
+                    .insert(c.name.name.clone(), (addr_u64, cty.clone()));
+            }
+            if let Some((cval, iv)) = eval_mir_const(&c.value, &cty, &catalog) {
+                catalog.consts.insert(c.name.name.clone(), (cty, cval));
+                if let Some(v) = iv {
+                    catalog.int_consts.insert(c.name.name.clone(), v);
+                }
             }
         }
     }
@@ -686,6 +699,7 @@ struct FnLowerer<'a> {
     drop_flags: HashMap<String, String>,
     drop_self_struct: Option<String>,
     loop_stack: Vec<(String, String)>,
+    mmio_local_tys: HashMap<String, m::MirType>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -730,6 +744,7 @@ impl<'a> FnLowerer<'a> {
             drop_flags: HashMap::new(),
             drop_self_struct: None,
             loop_stack: Vec::new(),
+            mmio_local_tys: HashMap::new(),
         }
     }
 
@@ -1120,6 +1135,7 @@ impl<'a> FnLowerer<'a> {
                     tail.kind,
                     a::ExprKind::For { .. }
                         | a::ExprKind::While { .. }
+                        | a::ExprKind::Loop { .. }
                         | a::ExprKind::Assign { .. }
                         | a::ExprKind::If { .. }
                         | a::ExprKind::Yield { .. }
@@ -1159,6 +1175,17 @@ impl<'a> FnLowerer<'a> {
                     self.mark_expr_moved(value);
                 }
                 let dst = self.declare_local(&name, final_ty.clone());
+                if let a::ExprKind::BuiltinCall {
+                    name: bname,
+                    type_args,
+                    ..
+                } = &value.kind
+                    && bname.name == "mmio"
+                    && let Some(a::TypeArg::Type(t)) = type_args.first()
+                    && let Ok(mty) = lower_mir_type(t, self.catalog)
+                {
+                    self.mmio_local_tys.insert(name.clone(), mty);
+                }
                 self.cur_stmts.push(m::Statement::Assign {
                     dst: dst.clone(),
                     rvalue: m::Rvalue::Use(op),
@@ -1383,6 +1410,59 @@ impl<'a> FnLowerer<'a> {
                     self.lower_block(body)?;
                     self.loop_stack.pop();
                     self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
+                }
+                a::ExprKind::Loop { max_iters, body } => {
+                    if let Some(mexpr) = max_iters {
+                        let (max_op, _) = self.lower_expr(mexpr, Some(&m::MirType::U64))?;
+                        let idx_var = self.fresh_tmp(m::MirType::U64);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: idx_var.clone(),
+                            rvalue: m::Rvalue::Use(m::Operand::Const(m::ConstValue::U64(0))),
+                        });
+                        let head_bb = self.fresh_bb("lmax_head");
+                        let body_bb = self.fresh_bb("lmax_body");
+                        let step_bb = self.fresh_bb("lmax_step");
+                        let exit_bb = self.fresh_bb("lmax_exit");
+                        self.finish_block(m::Terminator::Goto(head_bb.clone()), head_bb.clone());
+                        let cond_tmp = self.fresh_tmp(m::MirType::Bool);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: cond_tmp.clone(),
+                            rvalue: m::Rvalue::Binary {
+                                op: m::BinOp::Lt,
+                                lhs: m::Operand::Local(idx_var.clone()),
+                                rhs: max_op,
+                            },
+                        });
+                        self.finish_block(
+                            m::Terminator::Branch {
+                                cond: m::Operand::Local(cond_tmp),
+                                then_bb: body_bb.clone(),
+                                else_bb: exit_bb.clone(),
+                            },
+                            body_bb,
+                        );
+                        self.loop_stack.push((exit_bb.clone(), step_bb.clone()));
+                        self.lower_block(body)?;
+                        self.loop_stack.pop();
+                        self.finish_block(m::Terminator::Goto(step_bb.clone()), step_bb);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: idx_var.clone(),
+                            rvalue: m::Rvalue::Binary {
+                                op: m::BinOp::Add,
+                                lhs: m::Operand::Local(idx_var),
+                                rhs: m::Operand::Const(m::ConstValue::U64(1)),
+                            },
+                        });
+                        self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
+                    } else {
+                        let head_bb = self.fresh_bb("loop_head");
+                        let exit_bb = self.fresh_bb("loop_exit");
+                        self.finish_block(m::Terminator::Goto(head_bb.clone()), head_bb.clone());
+                        self.loop_stack.push((exit_bb.clone(), head_bb.clone()));
+                        self.lower_block(body)?;
+                        self.loop_stack.pop();
+                        self.finish_block(m::Terminator::Goto(head_bb), exit_bb);
+                    }
                 }
                 a::ExprKind::BuiltinCall { name, args, .. } if name.name == "parallel" => {
                     let all_straight_line = args.iter().all(|arg| match &arg.expr.kind {
@@ -3612,6 +3692,179 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
             }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if matches!(name.name.as_str(), "bf_get" | "bf_set") => {
+                let int_ty = match type_args.first() {
+                    Some(a::TypeArg::Type(t)) => lower_mir_type(t, self.catalog)?,
+                    _ => {
+                        return Err(LowerError {
+                            message: format!(
+                                "`@{}` requires an unsigned integer type argument `.[T]`",
+                                name.name
+                            ),
+                        });
+                    }
+                };
+                if name.name == "bf_get" {
+                    if args.len() != 3 {
+                        return Err(LowerError {
+                            message: "`@bf_get` requires 3 arguments (raw, offset, width)"
+                                .to_string(),
+                        });
+                    }
+                    let (raw, _) = self.lower_expr(&args[0].expr, Some(&int_ty))?;
+                    let (offset, _) = self.lower_expr(&args[1].expr, Some(&m::MirType::U32))?;
+                    let (width, _) = self.lower_expr(&args[2].expr, Some(&m::MirType::U32))?;
+                    let dst = self.fresh_tmp(int_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::BitfieldGet {
+                            raw,
+                            offset,
+                            width,
+                            int_ty: int_ty.clone(),
+                        },
+                    });
+                    Ok((m::Operand::Local(dst), int_ty))
+                } else {
+                    if args.len() != 4 {
+                        return Err(LowerError {
+                            message: "`@bf_set` requires 4 arguments (raw, offset, width, val)"
+                                .to_string(),
+                        });
+                    }
+                    let (raw, _) = self.lower_expr(&args[0].expr, Some(&int_ty))?;
+                    let (offset, _) = self.lower_expr(&args[1].expr, Some(&m::MirType::U32))?;
+                    let (width, _) = self.lower_expr(&args[2].expr, Some(&m::MirType::U32))?;
+                    let (val, _) = self.lower_expr(&args[3].expr, Some(&int_ty))?;
+                    let dst = self.fresh_tmp(int_ty.clone());
+                    self.cur_stmts.push(m::Statement::Assign {
+                        dst: dst.clone(),
+                        rvalue: m::Rvalue::BitfieldSet {
+                            raw,
+                            offset,
+                            width,
+                            val,
+                            int_ty: int_ty.clone(),
+                        },
+                    });
+                    Ok((m::Operand::Local(dst), int_ty))
+                }
+            }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if matches!(name.name.as_str(), "mmio" | "mmio_read" | "mmio_write") => {
+                match name.name.as_str() {
+                    "mmio" => {
+                        let arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@mmio` requires 2 arguments (addr, RO|WO|RW)".to_string(),
+                        })?;
+                        let (addr_op, _) = self.lower_expr(&arg.expr, Some(&m::MirType::Usize))?;
+                        let dst = self.fresh_tmp(m::MirType::Usize);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: addr_op,
+                                target_ty: m::MirType::Usize,
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), m::MirType::Usize))
+                    }
+                    "mmio_read" => {
+                        let reg_arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@mmio_read` requires 1 register argument".to_string(),
+                        })?;
+                        let reg_name = match &reg_arg.expr.kind {
+                            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                                Some(segments[0].name.as_str())
+                            }
+                            _ => None,
+                        };
+                        let (addr_op, val_ty) = if let Some(rname) = reg_name
+                            && let Some((addr, mty)) = self.catalog.mmio_regs.get(rname)
+                        {
+                            (m::Operand::Const(m::ConstValue::U64(*addr)), mty.clone())
+                        } else {
+                            let vty = match type_args.first() {
+                                Some(a::TypeArg::Type(t)) => lower_mir_type(t, self.catalog)?,
+                                _ => reg_name
+                                    .and_then(|n| self.mmio_local_tys.get(n).cloned())
+                                    .unwrap_or(m::MirType::U32),
+                            };
+                            let (op, _) =
+                                self.lower_expr(&reg_arg.expr, Some(&m::MirType::Usize))?;
+                            (op, vty)
+                        };
+                        let ptr_tmp = self.fresh_tmp(m::MirType::Ptr);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: ptr_tmp.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: addr_op,
+                                target_ty: m::MirType::Ptr,
+                            },
+                        });
+                        let dst = self.fresh_tmp(val_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::VolatileRead {
+                                ptr: m::Operand::Local(ptr_tmp),
+                                val_ty: val_ty.clone(),
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), val_ty))
+                    }
+                    "mmio_write" => {
+                        let reg_arg = args.first().ok_or_else(|| LowerError {
+                            message: "`@mmio_write` requires 2 arguments (reg, val)".to_string(),
+                        })?;
+                        let val_arg = args.get(1).ok_or_else(|| LowerError {
+                            message: "`@mmio_write` requires 2 arguments (reg, val)".to_string(),
+                        })?;
+                        let reg_name = match &reg_arg.expr.kind {
+                            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                                Some(segments[0].name.as_str())
+                            }
+                            _ => None,
+                        };
+                        let (addr_op, val_ty) = if let Some(rname) = reg_name
+                            && let Some((addr, mty)) = self.catalog.mmio_regs.get(rname)
+                        {
+                            (m::Operand::Const(m::ConstValue::U64(*addr)), mty.clone())
+                        } else {
+                            let vty = match type_args.first() {
+                                Some(a::TypeArg::Type(t)) => lower_mir_type(t, self.catalog)?,
+                                _ => reg_name
+                                    .and_then(|n| self.mmio_local_tys.get(n).cloned())
+                                    .unwrap_or(m::MirType::U32),
+                            };
+                            let (op, _) =
+                                self.lower_expr(&reg_arg.expr, Some(&m::MirType::Usize))?;
+                            (op, vty)
+                        };
+                        let ptr_tmp = self.fresh_tmp(m::MirType::Ptr);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: ptr_tmp.clone(),
+                            rvalue: m::Rvalue::Cast {
+                                val: addr_op,
+                                target_ty: m::MirType::Ptr,
+                            },
+                        });
+                        let (val_op, _) = self.lower_expr(&val_arg.expr, Some(&val_ty))?;
+                        self.cur_stmts.push(m::Statement::VolatileWrite {
+                            ptr: m::Operand::Local(ptr_tmp),
+                            val_ty,
+                            value: val_op,
+                        });
+                        Ok((m::Operand::Const(m::ConstValue::U8(0)), m::MirType::Unit))
+                    }
+                    _ => unreachable!(),
+                }
+            }
             a::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty = lower_mir_type(ty, self.catalog)?;
                 let (inner_op, inner_ty) = self.lower_expr(inner, Some(&target_ty))?;
@@ -4188,7 +4441,7 @@ fn expr_references_var(expr: &a::Expr, name: &str) -> bool {
             expr_references_var(value, name) || expr_references_var(count, name)
         }
         a::ExprKind::Block(blk)
-        | a::ExprKind::Loop { body: blk }
+        | a::ExprKind::Loop { body: blk, .. }
         | a::ExprKind::Comptime { body: blk }
         | a::ExprKind::Raw { body: blk, .. } => block_references_var(blk, name),
         a::ExprKind::If {
@@ -4325,6 +4578,7 @@ fn expr_has_control_flow(expr: &a::Expr) -> bool {
     match &expr.kind {
         a::ExprKind::If { .. }
         | a::ExprKind::While { .. }
+        | a::ExprKind::Loop { .. }
         | a::ExprKind::For { .. }
         | a::ExprKind::Match { .. }
         | a::ExprKind::Break { .. }

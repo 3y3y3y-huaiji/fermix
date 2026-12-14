@@ -178,6 +178,9 @@ fn emit_struct_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) 
 
     var field_count: i64 = 0;
     while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
+        while tok_kind(toks, p) == TOK_AT {
+            p = skip_decorator(toks, p);
+        }
         if tok_is_kw(toks, src, p, "pub") {
             p += 1;
         }
@@ -663,6 +666,23 @@ fn emit_arith_helpers(out: i64) using (FFI) {
     fmx_str_push_cstr(out, "FMX_DEF_I_ARITH(i64, int64_t, uint64_t, INT64_MIN, INT64_MAX)\n\n");
 }
 
+fn module_uses_bitfield_intrinsics(toks: i64, src: i64) -> bool using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT && (tok_is_kw(toks, src, p + 1, "bf_get") || tok_is_kw(toks, src, p + 1, "bf_set")) {
+            return true;
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn emit_bitfield_helpers(out: i64) using (FFI) {
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_mask(uint32_t width) { return (width >= 64u) ? UINT64_MAX : (((uint64_t)1 << width) - (uint64_t)1); }\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_get(uint64_t raw, uint32_t off, uint32_t width) { return (raw >> off) & fmx_bf_mask(width); }\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_set(uint64_t raw, uint32_t off, uint32_t width, uint64_t val) { uint64_t m = fmx_bf_mask(width); return (raw & ~(m << off)) | ((val & m) << off); }\n\n");
+}
+
 fn emit_arith_intrinsic_prefix(out: i64, akind: i64) using (FFI) {
     if akind == 1 {
         fmx_str_push_cstr(out, "fmx_sat_add_");
@@ -1026,9 +1046,203 @@ fn emit_primary_ctx(
             }
             return lp;
         }
+        if tok_is_kw(toks, src, p + 1, "bf_get") || tok_is_kw(toks, src, p + 1, "bf_set") {
+            let is_set: bool = tok_is_kw(toks, src, p + 1, "bf_set");
+            var tp: i64 = -1;
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET && tok_kind(toks, lp + 2) == TOK_IDENT && tok_kind(toks, lp + 3) == TOK_RBRACKET {
+                tp = lp + 2;
+                lp += 4;
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let lim: i64 = rp_end - 1;
+                let a0_s: i64 = lp + 1;
+                let a0_e: i64 = find_expr_arg_end(toks, a0_s, lim);
+                let a1_s: i64 = a0_e + 1;
+                let a1_e: i64 = find_expr_arg_end(toks, a1_s, lim);
+                let a2_s: i64 = a1_e + 1;
+                let a2_e: i64 = find_expr_arg_end(toks, a2_s, lim);
+                fmx_str_push_cstr(out, "((");
+                if tp >= 0 {
+                    emit_c_type(toks, src, out, tp);
+                } else {
+                    fmx_str_push_cstr(out, "uint32_t");
+                }
+                if is_set {
+                    let a3_s: i64 = a2_e + 1;
+                    fmx_str_push_cstr(out, ")fmx_bf_set((uint64_t)(");
+                    emit_expr_ctx(toks, src, out, a0_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "), (uint32_t)(");
+                    emit_expr_ctx(toks, src, out, a1_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "), (uint32_t)(");
+                    emit_expr_ctx(toks, src, out, a2_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "), (uint64_t)(");
+                    emit_expr_ctx(toks, src, out, a3_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, ")))");
+                } else {
+                    fmx_str_push_cstr(out, ")fmx_bf_get((uint64_t)(");
+                    emit_expr_ctx(toks, src, out, a0_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "), (uint32_t)(");
+                    emit_expr_ctx(toks, src, out, a1_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "), (uint32_t)(");
+                    emit_expr_ctx(toks, src, out, a2_s, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, ")))");
+                }
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "mmio") {
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp + 1, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                fmx_str_push_cstr(out, "((size_t)(");
+                emit_expr_ctx(toks, src, out, lp + 1, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, "))");
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "mmio_read") || tok_is_kw(toks, src, p + 1, "mmio_write") {
+            let is_write: bool = tok_is_kw(toks, src, p + 1, "mmio_write");
+            var tp: i64 = -1;
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET && tok_kind(toks, lp + 2) == TOK_IDENT && tok_kind(toks, lp + 3) == TOK_RBRACKET {
+                tp = lp + 2;
+                lp += 4;
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let lim: i64 = rp_end - 1;
+                let a0_s: i64 = lp + 1;
+                let a0_e: i64 = find_expr_arg_end(toks, a0_s, lim);
+                var const_at: i64 = -1;
+                if tok_kind(toks, a0_s) == TOK_IDENT && a0_e == a0_s + 1 {
+                    const_at = find_mmio_const_decl(toks, src, a0_s);
+                }
+                if tp < 0 && const_at >= 0 {
+                    tp = mmio_const_type_pos(toks, src, const_at);
+                }
+                if is_write {
+                    fmx_str_push_cstr(out, "((*(volatile ");
+                } else {
+                    fmx_str_push_cstr(out, "(*(volatile ");
+                }
+                if tp >= 0 {
+                    emit_c_type(toks, src, out, tp);
+                } else {
+                    fmx_str_push_cstr(out, "uint32_t");
+                }
+                fmx_str_push_cstr(out, " *)(uintptr_t)(");
+                if const_at >= 0 {
+                    fmx_str_push_i64(out, fmx_ast_c(toks, const_at + 3));
+                } else {
+                    emit_expr_ctx(toks, src, out, a0_s, ctx, fc, locals_head, cur_top);
+                }
+                fmx_str_push_cstr(out, "))");
+                if is_write {
+                    fmx_str_push_cstr(out, " = (");
+                    emit_expr_ctx(toks, src, out, a0_e + 1, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "))");
+                }
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "ptr_of") || tok_is_kw(toks, src, p + 1, "ptr_mut") {
+            let lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                var ap: i64 = lp + 1;
+                if tok_is_kw(toks, src, ap, "inout") {
+                    ap += 1;
+                }
+                fmx_str_push_cstr(out, "(&(");
+                emit_expr_ctx(toks, src, out, ap, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, "))");
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "ptr_to_int") {
+            let lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                fmx_str_push_cstr(out, "((size_t)(uintptr_t)(");
+                emit_expr_ctx(toks, src, out, lp + 1, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, "))");
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "int_to_ptr") {
+            var lp: i64 = p + 2;
+            var tp: i64 = -1;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET {
+                tp = lp + 2;
+                lp = skip_balanced(toks, lp + 1, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                fmx_str_push_cstr(out, "((");
+                if tp >= 0 {
+                    emit_c_type(toks, src, out, tp);
+                } else {
+                    fmx_str_push_cstr(out, "void *");
+                }
+                fmx_str_push_cstr(out, ")(uintptr_t)(");
+                emit_expr_ctx(toks, src, out, lp + 1, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, "))");
+                return rp_end;
+            }
+            return lp;
+        }
+        if tok_is_kw(toks, src, p + 1, "volatile_read") || tok_is_kw(toks, src, p + 1, "volatile_write") {
+            let is_w: bool = tok_is_kw(toks, src, p + 1, "volatile_write");
+            var tp: i64 = -1;
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET {
+                tp = lp + 2;
+                lp = skip_balanced(toks, lp + 1, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let lim: i64 = rp_end - 1;
+                let a0_s: i64 = lp + 1;
+                let a0_e: i64 = find_expr_arg_end(toks, a0_s, lim);
+                if is_w {
+                    fmx_str_push_cstr(out, "((*(volatile ");
+                } else {
+                    fmx_str_push_cstr(out, "(*(volatile ");
+                }
+                if tp >= 0 {
+                    emit_c_type(toks, src, out, tp);
+                } else {
+                    fmx_str_push_cstr(out, "uint32_t");
+                }
+                fmx_str_push_cstr(out, " *)(");
+                emit_expr_ctx(toks, src, out, a0_s, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, "))");
+                if is_w {
+                    fmx_str_push_cstr(out, " = (");
+                    emit_expr_ctx(toks, src, out, a0_e + 1, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, "))");
+                }
+                return rp_end;
+            }
+            return lp;
+        }
     }
     if k == TOK_INT {
-        fmx_str_push_i64(out, fmx_ast_c(toks, p));
+        let iv: i64 = fmx_ast_c(toks, p);
+        fmx_str_push_i64(out, iv);
+        if ctx >= 0 && ctx_is_c89(ctx) && iv > 2147483647 && iv <= 4294967295 {
+            fmx_str_push_cstr(out, "UL");
+        }
         return p + 1;
     }
     if k == TOK_FLOAT {

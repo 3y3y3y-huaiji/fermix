@@ -1,0 +1,118 @@
+module bitfield_mmio_loops;
+
+// ============================================================================
+// Compact Bitfields, Typed MMIO Registers, Bounded Loops & Static Budgets
+// (#43 P3.2 & P3.3)
+// ============================================================================
+
+@bitfield(u8)
+pub frozen struct MotorStatusBits {
+    @bits(0, 1) pub enabled: u8,
+    @bits(1, 3) pub mode: u8,
+    @bits(4, 4) pub fault: u8,
+}
+
+@mmio(0x4000_1000, RO) const HW_STATUS_REG: u32 = 0;
+@mmio(0x4000_1004, WO) const HW_CMD_REG: u32 = 0;
+@mmio(0x4000_1008, RW) const HW_PWM_REG: u32 = 0;
+
+@no_recursion
+export "C" fn status_extract_mode(raw_reg: u8) -> u8
+    where ensures result >= 0,
+          ensures result <= 7
+{
+    return @bf_get.[u8](raw_reg, 1, 3);
+}
+
+@no_recursion
+export "C" fn status_pack_bits(enabled: u8, mode: u8, fault: u8) -> u8 {
+    var reg: u8 = 0;
+    reg = @bf_set.[u8](reg, 0, 1, enabled);
+    reg = @bf_set.[u8](reg, 1, 3, mode);
+    reg = @bf_set.[u8](reg, 4, 4, fault);
+    return reg;
+}
+
+@no_recursion
+export "C" fn hw_poll_and_kick(cmd: u32) -> u32 using (Mem) {
+    let st: u32 = raw(Mem) { @mmio_read(HW_STATUS_REG) };
+    raw(Mem) { @mmio_write(HW_CMD_REG, cmd); }
+    let prev: u32 = raw(Mem) { @mmio_read(HW_PWM_REG) };
+    raw(Mem) { @mmio_write(HW_PWM_REG, prev); }
+    return st;
+}
+
+@no_recursion
+export "C" fn bounded_sum_even(limit: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    loop(max = 16) {
+        if i >= limit {
+            break;
+        }
+        i += 1;
+        if (i & 1) == 1 {
+            continue;
+        }
+        acc += i;
+    }
+    return acc;
+}
+
+@no_recursion
+export "C" fn bounded_cap_10() -> i64 {
+    var count: i64 = 0;
+    loop(max = 10) {
+        count += 1;
+        continue;
+    }
+    return count;
+}
+
+fn self_test_host() -> i64 using (Mem) {
+    // 1. Bitfield pack / unpack roundtrip + @bf_set overwrite
+    let packed: u8 = status_pack_bits(1, 5, 11);
+    if @bf_get.[u8](packed, 0, 1) != 1 { return 1; }
+    if status_extract_mode(packed) != 5 { return 2; }
+    if @bf_get.[u8](packed, 4, 4) != 11 { return 3; }
+
+    let updated: u8 = @bf_set.[u8](packed, 1, 3, 2);
+    if @bf_get.[u8](updated, 0, 1) != 1 { return 4; }
+    if @bf_get.[u8](updated, 1, 3) != 2 { return 5; }
+    if @bf_get.[u8](updated, 4, 4) != 11 { return 6; }
+
+    // 32-bit bitfield check
+    var r32: u32 = 0;
+    r32 = @bf_set.[u32](r32, 8, 12, 0xABC);
+    r32 = @bf_set.[u32](r32, 24, 8, 0x5A);
+    if @bf_get.[u32](r32, 8, 12) != 0xABC { return 7; }
+    if @bf_get.[u32](r32, 24, 8) != 0x5A { return 8; }
+
+    // 2. Host-safe volatile MMIO register test backed by RAM variable
+    var hw_sim: u32 = 0;
+    let addr: usize = raw(Mem) { @ptr_to_int(@ptr_mut(inout hw_sim)) };
+    let reg_rw: usize = @mmio.[u32](addr, RW);
+    let reg_ro: usize = @mmio.[u32](addr, RO);
+    let reg_wo: usize = @mmio.[u32](addr, WO);
+
+    raw(Mem) { @mmio_write.[u32](reg_wo, 0x1234_5678); }
+    let v1: u32 = raw(Mem) { @mmio_read.[u32](reg_ro) };
+    if v1 != 0x1234_5678 { return 10; }
+    raw(Mem) { @mmio_write.[u32](reg_rw, 0xDEAD_BEEF); }
+    let v2: u32 = raw(Mem) { @mmio_read.[u32](reg_rw) };
+    if v2 != 0xDEAD_BEEF { return 11; }
+
+    // 3. Bounded loops with break & continue
+    // limit=10 -> even numbers in 1..=10: 2+4+6+8+10 = 30
+    if bounded_sum_even(10) != 30 { return 20; }
+    // limit=100 capped by max=16 -> even numbers in 1..=16: 2+4+6+8+10+12+14+16 = 72
+    if bounded_sum_even(100) != 72 { return 21; }
+    // `continue` inside loop(max = 10) still increments counter and terminates at 10!
+    if bounded_cap_10() != 10 { return 22; }
+
+    return 0;
+}
+
+fn main() -> i64 using (Mem) {
+    return self_test_host();
+}

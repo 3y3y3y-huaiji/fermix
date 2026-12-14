@@ -733,6 +733,39 @@ FMX_DEF_I_ARITH(i64, int64_t, uint64_t, INT64_MIN, INT64_MAX)
         );
     }
 
+    fn module_uses_bitfield_intrinsics(&self) -> bool {
+        self.module.functions.iter().any(|f| {
+            f.blocks.iter().any(|bb| {
+                bb.statements.iter().any(|s| {
+                    matches!(
+                        s,
+                        Statement::Assign {
+                            rvalue: Rvalue::BitfieldGet { .. } | Rvalue::BitfieldSet { .. },
+                            ..
+                        }
+                    )
+                })
+            })
+        })
+    }
+
+    fn emit_bitfield_helpers(&mut self) {
+        self.out.push_str(
+            r#"
+FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_mask(uint32_t width) {
+    return (width >= 64u) ? UINT64_MAX : (((uint64_t)1 << width) - (uint64_t)1);
+}
+FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_get(uint64_t raw, uint32_t off, uint32_t width) {
+    return (raw >> off) & fmx_bf_mask(width);
+}
+FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_set(uint64_t raw, uint32_t off, uint32_t width, uint64_t val) {
+    uint64_t m = fmx_bf_mask(width);
+    return (raw & ~(m << off)) | ((val & m) << off);
+}
+"#,
+        );
+    }
+
     fn emit_preamble(&mut self) {
         let freestanding = self.is_freestanding();
         let c_std = self.options.c_std;
@@ -938,6 +971,9 @@ FMX_MAYBE_UNUSED FERMIX_NORETURN static FMX_INLINE void fermix_trap(const char *
 
         if self.module_uses_arith_intrinsics() {
             self.emit_arith_helpers();
+        }
+        if self.module_uses_bitfield_intrinsics() {
+            self.emit_bitfield_helpers();
         }
 
         if !freestanding {
@@ -2964,6 +3000,40 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
                         )
                         .unwrap();
                     }
+                    Rvalue::BitfieldGet {
+                        raw,
+                        offset,
+                        width,
+                        int_ty,
+                    } => {
+                        let c_ty = mir_type_to_c(int_ty)?;
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({c_ty})fmx_bf_get((uint64_t)({}), (uint32_t)({}), (uint32_t)({}));",
+                            emit_operand(raw, inout_params),
+                            emit_operand(offset, inout_params),
+                            emit_operand(width, inout_params),
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::BitfieldSet {
+                        raw,
+                        offset,
+                        width,
+                        val,
+                        int_ty,
+                    } => {
+                        let c_ty = mir_type_to_c(int_ty)?;
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({c_ty})fmx_bf_set((uint64_t)({}), (uint32_t)({}), (uint32_t)({}), (uint64_t)({}));",
+                            emit_operand(raw, inout_params),
+                            emit_operand(offset, inout_params),
+                            emit_operand(width, inout_params),
+                            emit_operand(val, inout_params),
+                        )
+                        .unwrap();
+                    }
                     Rvalue::ArrayLit(elems) => {
                         if !elems.is_empty() {
                             if self.is_c89() || self.is_freestanding() {
@@ -4346,6 +4416,25 @@ fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, u
             for op in args {
                 count_operand_mentions(op, counts);
             }
+        }
+        Rvalue::BitfieldGet {
+            raw, offset, width, ..
+        } => {
+            count_operand_mentions(raw, counts);
+            count_operand_mentions(offset, counts);
+            count_operand_mentions(width, counts);
+        }
+        Rvalue::BitfieldSet {
+            raw,
+            offset,
+            width,
+            val,
+            ..
+        } => {
+            count_operand_mentions(raw, counts);
+            count_operand_mentions(offset, counts);
+            count_operand_mentions(width, counts);
+            count_operand_mentions(val, counts);
         }
         Rvalue::ArrayRepeat { value, .. } => {
             count_operand_mentions(value, counts);

@@ -4,9 +4,10 @@
 
 use crate::diag::{CheckReport, ContractRecord, ContractVerdict, Diagnostic, DiagnosticCode};
 use crate::hir::{
-    ArgMode, ArithIntrinsicKind, BinOp, Capability, CmpOp, ContractTerm, EnumDef, Expr,
-    ExtendedModule, FnAbi, FnDef, ImplDef, InterfaceDef, Literal, MatchPattern, MemIntrinsicKind,
-    Module, ParamMode, Place, Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
+    ArgMode, ArithIntrinsicKind, BinOp, BitfieldIntrinsicKind, BitfieldStructSpec, Capability,
+    CmpOp, ContractTerm, EnumDef, Expr, ExtendedModule, FnAbi, FnDef, ImplDef, InterfaceDef,
+    Literal, MatchPattern, MemIntrinsicKind, MmioAccess, MmioIntrinsicKind, MmioRegSpec, Module,
+    ParamMode, Place, Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
 };
 use crate::interval::{AbstractEnv, Interval, substitute_predicate};
 use crate::span::Span;
@@ -303,6 +304,10 @@ struct Checker<'a> {
     static_contract_clauses: &'a BTreeSet<(String, usize)>,
     trusted_std_fns: &'a BTreeSet<String>,
     trusted_std_types: &'a BTreeSet<String>,
+    no_recursion_fns: &'a BTreeSet<String>,
+    bitfield_structs: &'a BTreeMap<String, BitfieldStructSpec>,
+    mmio_regs: &'a BTreeMap<String, MmioRegSpec>,
+    current_mmio_locals: HashMap<String, (MmioAccess, Type)>,
     current_impl_target: Option<String>,
     functions: BTreeMap<String, &'a FnDef>,
     diagnostics: Vec<Diagnostic>,
@@ -353,6 +358,10 @@ impl<'a> Checker<'a> {
             static_contract_clauses: &meta.static_contract_clauses,
             trusted_std_fns: &meta.trusted_std_fns,
             trusted_std_types: &meta.trusted_std_types,
+            no_recursion_fns: &meta.no_recursion_fns,
+            bitfield_structs: &meta.bitfield_structs,
+            mmio_regs: &meta.mmio_regs,
+            current_mmio_locals: HashMap::new(),
             current_impl_target: None,
             functions,
             diagnostics: Vec::new(),
@@ -378,6 +387,10 @@ impl<'a> Checker<'a> {
         for s in &self.module.structs {
             self.check_struct(s);
         }
+
+        // 1b. Validate `@bitfield` / `@packed` bitfield layouts and `@mmio` register declarations (#43 P3.2).
+        self.check_bitfield_structs();
+        self.check_mmio_reg_decls();
 
         // 2. Validate enum definitions and variant payloads.
         let enum_list: Vec<&'a EnumDef> = self.enums.values().copied().collect();
@@ -406,13 +419,144 @@ impl<'a> Checker<'a> {
 
         // 4. Validate each function signature and body.
         for f in &self.module.functions {
+            self.current_mmio_locals.clear();
             self.check_function(f);
         }
+
+        // 4b. Validate `@no_recursion` call-graph acyclicity (#43 P3.3).
+        self.check_no_recursion();
 
         // 5. Validate each non-escaping `subscript` projection.
         for (idx, sub) in self.subscripts.iter().enumerate() {
             if let Some(sig) = self.subscript_sigs.get(idx) {
                 self.check_subscript(sub, sig);
+            }
+        }
+    }
+
+    fn check_bitfield_structs(&mut self) {
+        for spec in self.bitfield_structs.values() {
+            let Some(total_bits) = unsigned_fixed_bits(&spec.backing_ty) else {
+                self.diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::E1006TypeMismatch,
+                    spec.span.clone(),
+                    format!(
+                        "`@bitfield` struct `{}` requires unsigned fixed-width backing type `u8`/`u16`/`u32`/`u64`, found `{}`",
+                        spec.struct_name, spec.backing_ty
+                    ),
+                    "Use `@bitfield(u8)`, `@bitfield(u16)`, `@bitfield(u32)`, or `@bitfield(u64)`.",
+                ));
+                continue;
+            };
+            let mut occupied_mask: u64 = 0;
+            for f in &spec.fields {
+                if f.offset < 0 || f.width <= 0 || f.offset + f.width > total_bits as i64 {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E3003InvalidBufOp,
+                        f.span.clone(),
+                        format!(
+                            "`@bits({}, {})` on `{}.{}` exceeds {total_bits}-bit backing type `{}`",
+                            f.offset, f.width, spec.struct_name, f.field_name, spec.backing_ty
+                        ),
+                        "Bitfield `@bits(offset, width)` must satisfy `offset >= 0`, `width >= 1`, and `offset + width <= bits(T)`.",
+                    ));
+                    continue;
+                }
+                let mask: u64 = if f.width == 64 {
+                    u64::MAX
+                } else {
+                    ((1u64 << (f.width as u32)) - 1) << (f.offset as u32)
+                };
+                if (occupied_mask & mask) != 0 {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E3003InvalidBufOp,
+                        f.span.clone(),
+                        format!(
+                            "`@bits({}, {})` on `{}.{}` overlaps another bitfield",
+                            f.offset, f.width, spec.struct_name, f.field_name
+                        ),
+                        "Bitfield ranges within the same `@bitfield` struct must be disjoint.",
+                    ));
+                }
+                occupied_mask |= mask;
+            }
+        }
+    }
+
+    fn check_mmio_reg_decls(&mut self) {
+        for reg in self.mmio_regs.values() {
+            if !reg.access_valid {
+                self.diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::E1006TypeMismatch,
+                    reg.span.clone(),
+                    format!(
+                        "`@mmio` register `{}` access mode must be `RO`, `WO`, or `RW`",
+                        reg.name
+                    ),
+                    "Declare `@mmio(addr, RO)`, `@mmio(addr, WO)`, or `@mmio(addr, RW)`.",
+                ));
+            }
+            if unsigned_fixed_bits(&reg.val_ty).is_none() {
+                self.diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::E1006TypeMismatch,
+                    reg.span.clone(),
+                    format!(
+                        "`@mmio` register `{}` must have fixed-width unsigned type `u8`/`u16`/`u32`/`u64`, found `{}`",
+                        reg.name, reg.val_ty
+                    ),
+                    "Hardware MMIO registers require fixed-width unsigned scalar types.",
+                ));
+            }
+        }
+    }
+
+    fn check_no_recursion(&mut self) {
+        if self.no_recursion_fns.is_empty() {
+            return;
+        }
+        let mut graph: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for f in &self.module.functions {
+            let mut callees = BTreeSet::new();
+            if let Some(body) = &f.body {
+                collect_direct_callees_stmts(body, &mut callees);
+            }
+            graph.insert(f.name.as_str(), callees);
+        }
+        for f in &self.module.functions {
+            if !self.no_recursion_fns.contains(&f.name) {
+                continue;
+            }
+            // BFS/DFS from `f.name`'s direct callees to see if `f.name` is reachable.
+            let mut visited: BTreeSet<&str> = BTreeSet::new();
+            let mut stack: Vec<&str> = graph
+                .get(f.name.as_str())
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
+            let mut recursive = false;
+            while let Some(cur) = stack.pop() {
+                if cur == f.name.as_str() {
+                    recursive = true;
+                    break;
+                }
+                if !visited.insert(cur) {
+                    continue;
+                }
+                if let Some(nexts) = graph.get(cur) {
+                    for &n in nexts {
+                        stack.push(n);
+                    }
+                }
+            }
+            if recursive {
+                self.diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::E3004ContractViolated,
+                    f.span.clone(),
+                    format!(
+                        "`@no_recursion` function `{}` participates in a direct or mutual recursion cycle",
+                        f.name
+                    ),
+                    "Functions marked `@no_recursion` must have an acyclic static call graph for bounded stack usage.",
+                ));
             }
         }
     }
@@ -1229,6 +1373,20 @@ impl<'a> Checker<'a> {
                     self.current_decl_order.push(name.clone());
                 }
 
+                if let Expr::MmioIntrinsic {
+                    kind:
+                        MmioIntrinsicKind::Bind {
+                            val_ty,
+                            access: Some(acc),
+                            ..
+                        },
+                    ..
+                } = value
+                {
+                    self.current_mmio_locals
+                        .insert(name.clone(), (*acc, val_ty.clone()));
+                }
+
                 ctx.vars.insert(
                     name.clone(),
                     VarInfo {
@@ -1709,6 +1867,81 @@ impl<'a> Checker<'a> {
                     }
                 }
             },
+
+            Stmt::BoundedLoop {
+                max_iters,
+                body,
+                span,
+            } => {
+                if let Some(mexpr) = max_iters {
+                    let mres = self.check_expr(mexpr, ctx);
+                    let valid_bound = mres.ty.is_int()
+                        && matches!(
+                            (mres.interval.min, mres.interval.max),
+                            (Some(lo), Some(hi)) if lo == hi && lo > 0
+                        );
+                    if !valid_bound {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E3003InvalidBufOp,
+                            mexpr.span().clone(),
+                            "`loop(max = N)` requires a positive compile-time constant integer `N > 0`",
+                            "Bounded loops must specify a strictly positive constant upper bound.",
+                        ));
+                    }
+                }
+                let pre_loop_vars = ctx.vars.clone();
+                let mut mutated = BTreeSet::new();
+                collect_mutated_vars(body, &mut mutated);
+                let mut body_env = ctx.env.clone();
+                for var_name in &mutated {
+                    if let Some(info) = ctx.vars.get(var_name)
+                        && info.ty.is_int()
+                    {
+                        body_env
+                            .set_interval(var_name.clone(), default_interval_for_type(&info.ty));
+                    }
+                }
+                let mut body_ctx = FnContext {
+                    func: ctx.func,
+                    vars: ctx.vars.clone(),
+                    env: body_env,
+                    temp_counter: ctx.temp_counter,
+                    loop_depth: ctx.loop_depth + 1,
+                    raw_mem_depth: ctx.raw_mem_depth,
+                };
+                self.check_stmts(body, &mut body_ctx);
+                ctx.temp_counter = body_ctx.temp_counter;
+                for (k, pre_info) in &pre_loop_vars {
+                    if let Some(post_info) = body_ctx.vars.get(k) {
+                        if matches!(pre_info.ownership, OwnershipState::Initialized)
+                            && let OwnershipState::Moved { moved_at } = &post_info.ownership
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E1002UseAfterMove,
+                                    moved_at.clone(),
+                                    format!(
+                                        "variable `{k}` moved inside loop body would be used after move on the next iteration"
+                                    ),
+                                    "Outer variables moved inside a loop cannot be reused across iterations.",
+                                )
+                                .with_related(span.clone(), "enclosing `loop` starts here"),
+                            );
+                        }
+                        if let Some(info) = ctx.vars.get_mut(k) {
+                            info.ownership = post_info.ownership.clone();
+                        }
+                    }
+                }
+                for var_name in &mutated {
+                    if let Some(info) = ctx.vars.get(var_name)
+                        && info.ty.is_int()
+                    {
+                        ctx.env
+                            .set_interval(var_name.clone(), default_interval_for_type(&info.ty));
+                    }
+                }
+            }
 
             Stmt::While { cond, body, span } => {
                 let pre_loop_vars = ctx.vars.clone();
@@ -2307,6 +2540,31 @@ impl<'a> Checker<'a> {
                                 ),
                                 "Struct field initializer does not match field type.",
                             ));
+                        } else if let Some(bf_spec) = self.bitfield_structs.get(struct_name)
+                            && let Some(bf_field) =
+                                bf_spec.fields.iter().find(|bf| &bf.field_name == fname)
+                            && bf_field.width > 0
+                            && bf_field.width <= 64
+                            && let (Some(lo), Some(hi)) =
+                                (val_res.interval.min, val_res.interval.max)
+                            && lo == hi
+                        {
+                            let max_val: i128 = if bf_field.width == 64 {
+                                u64::MAX as i128
+                            } else {
+                                (1i128 << bf_field.width) - 1
+                            };
+                            if lo < 0 || lo > max_val {
+                                self.diagnostics.push(Diagnostic::error(
+                                    DiagnosticCode::E3003InvalidBufOp,
+                                    fexpr.span().clone(),
+                                    format!(
+                                        "constant `{lo}` exceeds {}-bit field `{struct_name}.{fname}` (max {max_val})",
+                                        bf_field.width
+                                    ),
+                                    "Bitfield initializer constants must fit within `[0, 2^width - 1]`.",
+                                ));
+                            }
                         }
                     } else {
                         self.diagnostics.push(Diagnostic::error(
@@ -4356,6 +4614,289 @@ impl<'a> Checker<'a> {
                     ExprResult::new(Type::Never)
                 }
             }
+
+            Expr::BitfieldIntrinsic {
+                kind,
+                int_ty,
+                args,
+                span,
+            } => {
+                let iname = match kind {
+                    BitfieldIntrinsicKind::Get => "@bf_get",
+                    BitfieldIntrinsicKind::Set => "@bf_set",
+                };
+                let backing_bits = unsigned_fixed_bits(int_ty);
+                if backing_bits.is_none() {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1006TypeMismatch,
+                        span.clone(),
+                        format!(
+                            "`{iname}` requires an unsigned fixed-width integer type `.[u8|u16|u32|u64]`, found `{int_ty}`"
+                        ),
+                        "Bitfield backing storage must be unsigned `u8`, `u16`, `u32`, or `u64`.",
+                    ));
+                }
+                let expected_arity = match kind {
+                    BitfieldIntrinsicKind::Get => 3,
+                    BitfieldIntrinsicKind::Set => 4,
+                };
+                if args.len() != expected_arity {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1007CallSignatureMismatch,
+                        span.clone(),
+                        format!(
+                            "`{iname}` expects {expected_arity} argument(s), found {}",
+                            args.len()
+                        ),
+                        "Pass `(raw, offset, width)` to `@bf_get` or `(raw, offset, width, val)` to `@bf_set`.",
+                    ));
+                }
+                let mut res_list: Vec<ExprResult> = Vec::with_capacity(args.len());
+                for arg in args {
+                    res_list.push(self.check_expr(arg, ctx));
+                }
+                if let Some(bits) = backing_bits
+                    && res_list.len() >= 3
+                {
+                    if res_list[0].ty != Type::Never && !types_compatible(int_ty, &res_list[0].ty) {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            args[0].span().clone(),
+                            format!(
+                                "`{iname}.[{int_ty}]` 1st argument expected `{int_ty}`, found `{}`",
+                                res_list[0].ty
+                            ),
+                            "Backing register value must match `T`.",
+                        ));
+                    }
+                    let off_const = match (res_list[1].interval.min, res_list[1].interval.max) {
+                        (Some(a), Some(b)) if a == b => Some(a),
+                        _ => None,
+                    };
+                    let width_const = match (res_list[2].interval.min, res_list[2].interval.max) {
+                        (Some(a), Some(b)) if a == b => Some(a),
+                        _ => None,
+                    };
+                    match (off_const, width_const) {
+                        (Some(off), Some(width))
+                            if off >= 0 && width >= 1 && off + width <= bits as i128 =>
+                        {
+                            let max_val: i128 = if width == 64 {
+                                u64::MAX as i128
+                            } else {
+                                (1i128 << width) - 1
+                            };
+                            if *kind == BitfieldIntrinsicKind::Set && res_list.len() >= 4 {
+                                if res_list[3].ty != Type::Never
+                                    && !types_compatible(int_ty, &res_list[3].ty)
+                                {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        DiagnosticCode::E1006TypeMismatch,
+                                        args[3].span().clone(),
+                                        format!(
+                                            "`@bf_set.[{int_ty}]` value expected `{int_ty}`, found `{}`",
+                                            res_list[3].ty
+                                        ),
+                                        "Bitfield value must match backing integer type `T`.",
+                                    ));
+                                }
+                                if let (Some(vlo), Some(vhi)) =
+                                    (res_list[3].interval.min, res_list[3].interval.max)
+                                    && vlo == vhi
+                                    && (vlo < 0 || vlo > max_val)
+                                {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        DiagnosticCode::E3003InvalidBufOp,
+                                        args[3].span().clone(),
+                                        format!(
+                                            "constant `{vlo}` exceeds {width}-bit field capacity (max {max_val}) in `@bf_set`"
+                                        ),
+                                        "Constant bitfield writes must fit within `[0, 2^width - 1]`.",
+                                    ));
+                                }
+                                return ExprResult::with_interval(
+                                    int_ty.clone(),
+                                    default_interval_for_type(int_ty),
+                                );
+                            }
+                            return ExprResult::with_interval(
+                                int_ty.clone(),
+                                Interval::range(0, max_val),
+                            );
+                        }
+                        _ => {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E3003InvalidBufOp,
+                                span.clone(),
+                                format!(
+                                    "`{iname}.[{int_ty}]` requires constant `offset >= 0`, `width >= 1`, and `offset + width <= {bits}`"
+                                ),
+                                "Bitfield offset and width must be compile-time constants within the backing integer width.",
+                            ));
+                        }
+                    }
+                }
+                if backing_bits.is_some() {
+                    ExprResult::with_interval(int_ty.clone(), default_interval_for_type(int_ty))
+                } else {
+                    ExprResult::new(Type::Never)
+                }
+            }
+
+            Expr::MmioIntrinsic { kind, span } => match kind {
+                MmioIntrinsicKind::Bind {
+                    val_ty,
+                    addr,
+                    access,
+                } => {
+                    if unsigned_fixed_bits(val_ty).is_none() {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            span.clone(),
+                            format!(
+                                "`@mmio` requires an unsigned fixed-width register type `.[u8|u16|u32|u64]`, found `{val_ty}`"
+                            ),
+                            "MMIO registers must use fixed-width unsigned types (`u8`/`u16`/`u32`/`u64`).",
+                        ));
+                    }
+                    if access.is_none() {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            span.clone(),
+                            "`@mmio` access mode must be `RO`, `WO`, or `RW`",
+                            "Specify `RO`, `WO`, or `RW` as the 2nd argument to `@mmio`.",
+                        ));
+                    }
+                    let addr_res = self.check_expr(addr, ctx);
+                    if addr_res.ty != Type::Never && !addr_res.ty.is_int() {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            addr.span().clone(),
+                            format!(
+                                "`@mmio` expects an integer address, found `{}`",
+                                addr_res.ty
+                            ),
+                            "Pass a `usize`/`u64` address to `@mmio`.",
+                        ));
+                    }
+                    ExprResult::with_interval(Type::Usize, default_interval_for_type(&Type::Usize))
+                }
+                MmioIntrinsicKind::Read {
+                    val_ty,
+                    reg_name,
+                    reg_expr,
+                } => {
+                    if ctx.raw_mem_depth == 0 {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E2007MissingRawCapability,
+                            span.clone(),
+                            format!(
+                                "`@mmio_read` requires an enclosing `raw(Mem)` block in `{}`",
+                                ctx.func.name
+                            ),
+                            "Hardware MMIO reads require `raw(Mem)` and `using(Mem)`.",
+                        ));
+                    }
+                    let mut resolved_access: Option<MmioAccess> = None;
+                    let mut resolved_ty: Option<Type> = val_ty.clone();
+                    if let Some(rname) = reg_name {
+                        if let Some(spec) = self.mmio_regs.get(rname) {
+                            resolved_access = Some(spec.access);
+                            if resolved_ty.is_none() {
+                                resolved_ty = Some(spec.val_ty.clone());
+                            }
+                        } else if let Some((acc, rty)) = self.current_mmio_locals.get(rname) {
+                            resolved_access = Some(*acc);
+                            if resolved_ty.is_none() {
+                                resolved_ty = Some(rty.clone());
+                            }
+                            let _ = self.check_expr(reg_expr, ctx);
+                        } else {
+                            let _ = self.check_expr(reg_expr, ctx);
+                        }
+                    } else {
+                        let _ = self.check_expr(reg_expr, ctx);
+                    }
+                    if resolved_access == Some(MmioAccess::Wo) {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1008ImmutableMutation,
+                            span.clone(),
+                            format!(
+                                "cannot read from write-only (`WO`) MMIO register `{}`",
+                                reg_name.as_deref().unwrap_or("<mmio>")
+                            ),
+                            "`WO` MMIO registers forbid reads at compile time.",
+                        ));
+                    }
+                    let ret_ty = resolved_ty.unwrap_or(Type::U32);
+                    ExprResult::with_interval(ret_ty.clone(), default_interval_for_type(&ret_ty))
+                }
+                MmioIntrinsicKind::Write {
+                    val_ty,
+                    reg_name,
+                    reg_expr,
+                    value,
+                } => {
+                    if ctx.raw_mem_depth == 0 {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E2007MissingRawCapability,
+                            span.clone(),
+                            format!(
+                                "`@mmio_write` requires an enclosing `raw(Mem)` block in `{}`",
+                                ctx.func.name
+                            ),
+                            "Hardware MMIO writes require `raw(Mem)` and `using(Mem)`.",
+                        ));
+                    }
+                    let mut resolved_access: Option<MmioAccess> = None;
+                    let mut resolved_ty: Option<Type> = val_ty.clone();
+                    if let Some(rname) = reg_name {
+                        if let Some(spec) = self.mmio_regs.get(rname) {
+                            resolved_access = Some(spec.access);
+                            if resolved_ty.is_none() {
+                                resolved_ty = Some(spec.val_ty.clone());
+                            }
+                        } else if let Some((acc, rty)) = self.current_mmio_locals.get(rname) {
+                            resolved_access = Some(*acc);
+                            if resolved_ty.is_none() {
+                                resolved_ty = Some(rty.clone());
+                            }
+                            let _ = self.check_expr(reg_expr, ctx);
+                        } else {
+                            let _ = self.check_expr(reg_expr, ctx);
+                        }
+                    } else {
+                        let _ = self.check_expr(reg_expr, ctx);
+                    }
+                    if resolved_access == Some(MmioAccess::Ro) {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1008ImmutableMutation,
+                            span.clone(),
+                            format!(
+                                "cannot write to read-only (`RO`) MMIO register `{}`",
+                                reg_name.as_deref().unwrap_or("<mmio>")
+                            ),
+                            "`RO` MMIO registers forbid writes at compile time.",
+                        ));
+                    }
+                    let val_res = self.check_expr(value, ctx);
+                    if let Some(ref exp_ty) = resolved_ty
+                        && val_res.ty != Type::Never
+                        && !expr_compatible_with_type(exp_ty, &val_res)
+                    {
+                        self.diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            value.span().clone(),
+                            format!(
+                                "`@mmio_write` expected `{exp_ty}`, found `{}`",
+                                val_res.ty
+                            ),
+                            "Value written to an MMIO register must match its fixed-width unsigned type.",
+                        ));
+                    }
+                    ExprResult::new(Type::Unit)
+                }
+            },
         }
     }
 
@@ -5271,6 +5812,14 @@ fn collect_mutated_vars(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 collect_mutated_vars_expr(cond, out);
                 collect_mutated_vars(body, out);
             }
+            Stmt::BoundedLoop {
+                max_iters, body, ..
+            } => {
+                if let Some(m) = max_iters {
+                    collect_mutated_vars_expr(m, out);
+                }
+                collect_mutated_vars(body, out);
+            }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
@@ -5336,6 +5885,7 @@ fn stmt_always_terminates(stmt: &Stmt) -> bool {
         | Stmt::IndexAssign { .. }
         | Stmt::Yield { .. }
         | Stmt::While { .. }
+        | Stmt::BoundedLoop { .. }
         | Stmt::ForRange { .. }
         | Stmt::Parallel { .. }
         | Stmt::WhereCheck { .. } => false,
@@ -5479,6 +6029,21 @@ fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_mutated_vars_expr(arg, out);
             }
         }
+        Expr::BitfieldIntrinsic { args, .. } => {
+            for arg in args {
+                collect_mutated_vars_expr(arg, out);
+            }
+        }
+        Expr::MmioIntrinsic { kind, .. } => match kind {
+            MmioIntrinsicKind::Bind { addr, .. } => collect_mutated_vars_expr(addr, out),
+            MmioIntrinsicKind::Read { reg_expr, .. } => collect_mutated_vars_expr(reg_expr, out),
+            MmioIntrinsicKind::Write {
+                reg_expr, value, ..
+            } => {
+                collect_mutated_vars_expr(reg_expr, out);
+                collect_mutated_vars_expr(value, out);
+            }
+        },
         Expr::Lit { .. }
         | Expr::Place(_)
         | Expr::Sink { .. }
@@ -5816,6 +6381,15 @@ fn collect_parallel_accesses_stmts(
                 let mut body_shadow = shadowed.clone();
                 collect_parallel_accesses_stmts(body, outer_vars, &mut body_shadow, out);
             }
+            Stmt::BoundedLoop {
+                max_iters, body, ..
+            } => {
+                if let Some(m) = max_iters {
+                    collect_parallel_accesses_expr(m, outer_vars, shadowed, out);
+                }
+                let mut body_shadow = shadowed.clone();
+                collect_parallel_accesses_stmts(body, outer_vars, &mut body_shadow, out);
+            }
             Stmt::ForRange {
                 var,
                 start,
@@ -6122,6 +6696,25 @@ fn collect_parallel_accesses_expr(
                 }
             }
         }
+        Expr::BitfieldIntrinsic { args, .. } => {
+            for arg in args {
+                collect_parallel_accesses_expr(arg, outer_vars, shadowed, out);
+            }
+        }
+        Expr::MmioIntrinsic { kind, .. } => match kind {
+            MmioIntrinsicKind::Bind { addr, .. } => {
+                collect_parallel_accesses_expr(addr, outer_vars, shadowed, out);
+            }
+            MmioIntrinsicKind::Read { reg_expr, .. } => {
+                collect_parallel_accesses_expr(reg_expr, outer_vars, shadowed, out);
+            }
+            MmioIntrinsicKind::Write {
+                reg_expr, value, ..
+            } => {
+                collect_parallel_accesses_expr(reg_expr, outer_vars, shadowed, out);
+                collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
+            }
+        },
         Expr::Lit { .. } | Expr::UninitBufNew { .. } => {}
     }
 }
@@ -6762,5 +7355,183 @@ fn parse_raw_capability_name(raw: &str) -> Option<Capability> {
         Some(Capability::Ffi)
     } else {
         None
+    }
+}
+
+fn unsigned_fixed_bits(ty: &Type) -> Option<u32> {
+    match ty {
+        Type::U8 => Some(8),
+        Type::U16 => Some(16),
+        Type::U32 => Some(32),
+        Type::U64 => Some(64),
+        _ => None,
+    }
+}
+
+fn collect_direct_callees_stmts<'a>(stmts: &'a [Stmt], out: &mut BTreeSet<&'a str>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Yield { value, .. }
+            | Stmt::Expr { expr: value, .. } => collect_direct_callees_expr(value, out),
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                collect_direct_callees_expr(target, out);
+                collect_direct_callees_expr(index, out);
+                collect_direct_callees_expr(value, out);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                collect_direct_callees_expr(cond, out);
+                collect_direct_callees_stmts(then_branch, out);
+                collect_direct_callees_stmts(else_branch, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_direct_callees_expr(cond, out);
+                collect_direct_callees_stmts(body, out);
+            }
+            Stmt::BoundedLoop {
+                max_iters, body, ..
+            } => {
+                if let Some(m) = max_iters {
+                    collect_direct_callees_expr(m, out);
+                }
+                collect_direct_callees_stmts(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_direct_callees_expr(start, out);
+                collect_direct_callees_expr(end, out);
+                collect_direct_callees_stmts(body, out);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    collect_direct_callees_expr(v, out);
+                }
+            }
+            Stmt::RawBlock { body, .. } => collect_direct_callees_stmts(body, out),
+            Stmt::Parallel { branches, .. } => {
+                for b in branches {
+                    collect_direct_callees_stmts(b, out);
+                }
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::WhereCheck { .. } => {}
+        }
+    }
+}
+
+fn collect_direct_callees_expr<'a>(expr: &'a Expr, out: &mut BTreeSet<&'a str>) {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            out.insert(callee.as_str());
+            for a in args {
+                collect_direct_callees_expr(&a.expr, out);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_direct_callees_expr(lhs, out);
+            collect_direct_callees_expr(rhs, out);
+        }
+        Expr::Unary { operand: e, .. }
+        | Expr::Try { expr: e, .. }
+        | Expr::OkVal { expr: e, .. }
+        | Expr::ErrVal { expr: e, .. }
+        | Expr::Fail { expr: e, .. }
+        | Expr::Cast { expr: e, .. }
+        | Expr::SliceLen { target: e, .. } => collect_direct_callees_expr(e, out),
+        Expr::Catch {
+            expr: e, fallback, ..
+        } => {
+            collect_direct_callees_expr(e, out);
+            collect_direct_callees_expr(fallback, out);
+        }
+        Expr::StructInit { fields, .. } => {
+            for (_, e) in fields {
+                collect_direct_callees_expr(e, out);
+            }
+        }
+        Expr::ArrayLit { elems, .. }
+        | Expr::EnumConstruct { payload: elems, .. }
+        | Expr::ArithIntrinsic { args: elems, .. }
+        | Expr::BitfieldIntrinsic { args: elems, .. } => {
+            for e in elems {
+                collect_direct_callees_expr(e, out);
+            }
+        }
+        Expr::Index { target, index, .. } => {
+            collect_direct_callees_expr(target, out);
+            collect_direct_callees_expr(index, out);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_direct_callees_expr(scrutinee, out);
+            for a in arms {
+                collect_direct_callees_expr(&a.body, out);
+            }
+        }
+        Expr::Block { stmts, tail, .. } | Expr::RawBlock { stmts, tail, .. } => {
+            collect_direct_callees_stmts(stmts, out);
+            if let Some(t) = tail {
+                collect_direct_callees_expr(t, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_direct_callees_expr(cond, out);
+            collect_direct_callees_expr(then_branch, out);
+            if let Some(eb) = else_branch {
+                collect_direct_callees_expr(eb, out);
+            }
+        }
+        Expr::BufWrite { index, value, .. } => {
+            collect_direct_callees_expr(index, out);
+            collect_direct_callees_expr(value, out);
+        }
+        Expr::BufFill { value, .. } => collect_direct_callees_expr(value, out),
+        Expr::BufRead { index, .. } => collect_direct_callees_expr(index, out),
+        Expr::MemIntrinsic { kind, .. } => match kind {
+            MemIntrinsicKind::PtrOf { expr }
+            | MemIntrinsicKind::PtrMut { expr, .. }
+            | MemIntrinsicKind::IntToPtr { addr: expr, .. }
+            | MemIntrinsicKind::PtrToInt { ptr: expr }
+            | MemIntrinsicKind::VolatileRead { ptr: expr, .. } => {
+                collect_direct_callees_expr(expr, out);
+            }
+            MemIntrinsicKind::VolatileWrite { ptr, value, .. } => {
+                collect_direct_callees_expr(ptr, out);
+                collect_direct_callees_expr(value, out);
+            }
+        },
+        Expr::MmioIntrinsic { kind, .. } => match kind {
+            MmioIntrinsicKind::Bind { addr, .. } => collect_direct_callees_expr(addr, out),
+            MmioIntrinsicKind::Read { reg_expr, .. } => collect_direct_callees_expr(reg_expr, out),
+            MmioIntrinsicKind::Write {
+                reg_expr, value, ..
+            } => {
+                collect_direct_callees_expr(reg_expr, out);
+                collect_direct_callees_expr(value, out);
+            }
+        },
+        Expr::Lit { .. }
+        | Expr::Place(_)
+        | Expr::Sink { .. }
+        | Expr::BorrowInout { .. }
+        | Expr::UninitBufNew { .. }
+        | Expr::BufFreeze { .. } => {}
     }
 }

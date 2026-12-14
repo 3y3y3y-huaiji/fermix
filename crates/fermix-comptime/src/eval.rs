@@ -715,16 +715,33 @@ impl ComptimeEngine {
                 }
                 Ok(ControlFlow::Value(ComptimeValue::Unit))
             }
-            ExprKind::Loop { body } => loop {
-                self.consume_fuel(expr.span)?;
-                match self.eval_block_cf(body)? {
-                    ControlFlow::Value(_) | ControlFlow::Continue => {}
-                    ControlFlow::Break(v) => {
-                        return Ok(ControlFlow::Value(v.unwrap_or(ComptimeValue::Unit)));
+            ExprKind::Loop { max_iters, body } => {
+                let limit = match max_iters {
+                    Some(m) => match self.eval_expr(m)? {
+                        ComptimeValue::Int(n) if n > 0 => Some(n as u64),
+                        _ => Some(0),
+                    },
+                    None => None,
+                };
+                let mut iter_count: u64 = 0;
+                loop {
+                    if let Some(max_n) = limit
+                        && iter_count >= max_n
+                    {
+                        break;
                     }
-                    ret @ ControlFlow::Return(_) => return Ok(ret),
+                    iter_count += 1;
+                    self.consume_fuel(expr.span)?;
+                    match self.eval_block_cf(body)? {
+                        ControlFlow::Value(_) | ControlFlow::Continue => {}
+                        ControlFlow::Break(v) => {
+                            return Ok(ControlFlow::Value(v.unwrap_or(ComptimeValue::Unit)));
+                        }
+                        ret @ ControlFlow::Return(_) => return Ok(ret),
+                    }
                 }
-            },
+                Ok(ControlFlow::Value(ComptimeValue::Unit))
+            }
             ExprKind::For {
                 binding,
                 iter,

@@ -386,6 +386,9 @@ fn estimate_struct_size_at(ctx: i64, toks: i64, src: i64, slb: i64, depth: i64) 
     var total: i64 = 0;
     var fp: i64 = slb + 1;
     while tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
+        while tok_kind(toks, fp) == TOK_AT {
+            fp = skip_decorator(toks, fp);
+        }
         if tok_is_kw(toks, src, fp, "pub") {
             fp += 1;
         }
@@ -1209,4 +1212,77 @@ fn is_fixed_arith_int_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
         || tok_is_kw(toks, src, pos, "u16")
         || tok_is_kw(toks, src, pos, "u32")
         || tok_is_kw(toks, src, pos, "u64");
+}
+
+fn unsigned_fixed_bits_at(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    if tok_is_kw(toks, src, pos, "u8") { return 8; }
+    if tok_is_kw(toks, src, pos, "u16") { return 16; }
+    if tok_is_kw(toks, src, pos, "u32") { return 32; }
+    if tok_is_kw(toks, src, pos, "u64") { return 64; }
+    return 0;
+}
+
+// Returns: 1=RO, 2=WO, 3=RW, 0=invalid.
+fn mmio_access_code(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    if tok_is_kw(toks, src, pos, "RO") { return 1; }
+    if tok_is_kw(toks, src, pos, "WO") { return 2; }
+    if tok_is_kw(toks, src, pos, "RW") { return 3; }
+    return 0;
+}
+
+// Scan top-level `@mmio(addr, RO|WO|RW) const NAME: T = ...;` for `name_pos`.
+// Returns token index of `@mmio` if found, or -1.
+fn find_mmio_const_decl(toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "mmio") && tok_kind(toks, p + 2) == TOK_LPAREN {
+            let after_at: i64 = skip_balanced(toks, p + 2, TOK_LPAREN, TOK_RPAREN);
+            var q: i64 = after_at;
+            if tok_is_kw(toks, src, q, "pub") {
+                q += 1;
+            }
+            if tok_is_kw(toks, src, q, "const") && tok_kind(toks, q + 1) == TOK_IDENT && tok_eq_tok(toks, src, q + 1, name_pos) {
+                return p;
+            }
+            p = after_at;
+            continue;
+        }
+        if tok_kind(toks, p) == TOK_LBRACE {
+            p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        p += 1;
+    }
+    return -1;
+}
+
+fn mmio_const_type_pos(toks: i64, src: i64, at_pos: i64) -> i64 using (FFI) {
+    var q: i64 = skip_balanced(toks, at_pos + 2, TOK_LPAREN, TOK_RPAREN);
+    if tok_is_kw(toks, src, q, "pub") {
+        q += 1;
+    }
+    if tok_is_kw(toks, src, q, "const") && tok_kind(toks, q + 2) == TOK_COLON {
+        return q + 3;
+    }
+    return -1;
+}
+
+fn find_expr_arg_end(toks: i64, start: i64, limit: i64) -> i64 using (FFI) {
+    var p: i64 = start;
+    var depth: i64 = 0;
+    while p < limit && tok_kind(toks, p) != TOK_EOF {
+        let k: i64 = tok_kind(toks, p);
+        if k == TOK_LPAREN || k == TOK_LBRACKET || k == TOK_LBRACE {
+            depth += 1;
+        } else if k == TOK_RPAREN || k == TOK_RBRACKET || k == TOK_RBRACE {
+            if depth == 0 {
+                return p;
+            }
+            depth -= 1;
+        } else if k == TOK_COMMA && depth == 0 {
+            return p;
+        }
+        p += 1;
+    }
+    return p;
 }

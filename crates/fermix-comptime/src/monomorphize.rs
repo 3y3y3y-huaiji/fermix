@@ -878,7 +878,11 @@ impl Monomorphizer {
                 iter: Box::new(self.rewrite_expr(*iter)?),
                 body: self.rewrite_block(body)?,
             },
-            ExprKind::Loop { body } => ExprKind::Loop {
+            ExprKind::Loop { max_iters, body } => ExprKind::Loop {
+                max_iters: match max_iters {
+                    Some(m) => Some(Box::new(self.rewrite_expr(*m)?)),
+                    None => None,
+                },
                 body: self.rewrite_block(body)?,
             },
             ExprKind::Match { scrutinee, arms } => {
@@ -1396,7 +1400,8 @@ fn substitute_expr(mut expr: Expr, subst: &HashMap<String, TypeArg>) -> Expr {
             iter: Box::new(substitute_expr(*iter, subst)),
             body: substitute_block(body, subst),
         },
-        ExprKind::Loop { body } => ExprKind::Loop {
+        ExprKind::Loop { max_iters, body } => ExprKind::Loop {
+            max_iters: max_iters.map(|m| Box::new(substitute_expr(*m, subst))),
             body: substitute_block(body, subst),
         },
         ExprKind::Match { scrutinee, arms } => ExprKind::Match {

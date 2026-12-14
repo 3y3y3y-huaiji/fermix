@@ -641,6 +641,7 @@ pub enum ExprKind {
         body: Block,
     },
     Loop {
+        max_iters: Option<Box<Expr>>,
         body: Block,
     },
     Match {

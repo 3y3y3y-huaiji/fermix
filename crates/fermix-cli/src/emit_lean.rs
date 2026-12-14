@@ -218,6 +218,29 @@ fn expr_to_lean_int(expr: &a::Expr, ctx: &LeanExprCtx<'_>) -> Option<String> {
                         ))
                     }
                 }
+                "bf_get" if args.len() == 3 => {
+                    let raw = expr_to_lean_int(&args[0].expr, ctx)?;
+                    let off = match &args[1].expr.kind {
+                        a::ExprKind::Literal(a::Literal::Int(s)) => parse_int_literal(s)?,
+                        _ => return None,
+                    };
+                    let width = match &args[2].expr.kind {
+                        a::ExprKind::Literal(a::Literal::Int(s)) => parse_int_literal(s)?,
+                        _ => return None,
+                    };
+                    if !(0..64).contains(&off) || !(1..=64).contains(&width) {
+                        return None;
+                    }
+                    let mod_pow: i128 = 1i128 << (width as u32);
+                    if off == 0 {
+                        Some(format!("(({raw}) % ({mod_pow} : Int))"))
+                    } else {
+                        let div_pow: i128 = 1i128 << (off as u32);
+                        Some(format!(
+                            "((({raw}) / ({div_pow} : Int)) % ({mod_pow} : Int))"
+                        ))
+                    }
+                }
                 _ => None,
             }
         }
@@ -364,173 +387,290 @@ pub fn emit_lean_module(
         let a::ItemKind::Fn(f) = &item.kind else {
             continue;
         };
-        if f.where_clause.is_empty() || f.body.is_none() {
+        let Some(body) = &f.body else {
+            continue;
+        };
+        let lc = source.line_col(f.span.start);
+
+        if !f.where_clause.is_empty() {
+            let mut int_params: HashSet<String> = HashSet::new();
+            let mut bool_params: HashSet<String> = HashSet::new();
+            let mut slice_params: HashSet<String> = HashSet::new();
+            let mut binders: Vec<String> = Vec::new();
+            let mut hyps: Vec<(String, String)> = Vec::new();
+            let mut param_bounds: HashMap<String, (i128, i128)> = HashMap::new();
+
+            for p in &f.params {
+                let pname = sanitize_lean_ident(&p.name.name);
+                match &p.ty.kind {
+                    a::TypeKind::Slice { .. } => {
+                        slice_params.insert(p.name.name.clone());
+                        let len_ident = format!("{pname}_len");
+                        binders.push(format!("({len_ident} : I64)"));
+                        hyps.push((
+                            format!("_h_{len_ident}_lo"),
+                            format!("(0 : Int) ≤ {len_ident}.toInt"),
+                        ));
+                    }
+                    a::TypeKind::Path(tp) if tp.segments.len() == 1 => {
+                        let tname = tp.segments[0].name.as_str();
+                        if tname == "bool" {
+                            bool_params.insert(p.name.name.clone());
+                            binders.push(format!("({pname} : Bool)"));
+                        } else if let Some((lo, hi)) = int_type_bounds(tname) {
+                            int_params.insert(p.name.name.clone());
+                            param_bounds.insert(p.name.name.clone(), (lo, hi));
+                            binders.push(format!("({pname} : I64)"));
+                            hyps.push((
+                                format!("_h_{pname}_lo"),
+                                format!("({lo} : Int) ≤ {pname}.toInt"),
+                            ));
+                            hyps.push((format!("_h_{pname}_hi"), format!("{pname}.toInt ≤ {hi}")));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let base_ctx = LeanExprCtx {
+                int_params: &int_params,
+                bool_params: &bool_params,
+                slice_params: &slice_params,
+                result_subst: None,
+            };
+
+            let mut req_props: Vec<String> = Vec::new();
+            let mut static_req_props: Vec<String> = Vec::new();
+            let mut ensures_exprs: Vec<&a::Expr> = Vec::new();
+
+            for wp in &f.where_clause {
+                match wp {
+                    a::WherePredicate::Requires { expr, .. } => {
+                        if let Some(prop) = expr_to_lean_prop(expr, &base_ctx) {
+                            req_props.push(prop);
+                        }
+                    }
+                    a::WherePredicate::StaticRequires { expr, .. } => {
+                        if let Some(prop) = expr_to_lean_prop(expr, &base_ctx) {
+                            static_req_props.push(prop);
+                        }
+                    }
+                    a::WherePredicate::Ensures { expr, .. }
+                    | a::WherePredicate::StaticEnsures { expr, .. } => {
+                        ensures_exprs.push(expr);
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut req_hyps = hyps.clone();
+            for (idx, rp) in req_props.iter().enumerate() {
+                req_hyps.push((format!("_hreq_{idx}"), rp.clone()));
+            }
+
+            let emit_thm = |out: &mut String,
+                            ob_id: &mut usize,
+                            emitted_names: &mut Vec<String>,
+                            doc: &str,
+                            extra_hyps: &[(String, String)],
+                            goal: &str| {
+                let thm_name = format!("obligation_{}", *ob_id);
+                writeln!(out, "-- function: {}::{}", abi_mod.module_name, f.name.name).unwrap();
+                writeln!(out, "-- span: {}:{}:{}", source.name(), lc.line, lc.column).unwrap();
+                writeln!(out, "-- obligation_id: {}", *ob_id).unwrap();
+                writeln!(out, "/-- {doc} -/").unwrap();
+                writeln!(out, "theorem {thm_name}").unwrap();
+                for b in &binders {
+                    writeln!(out, "    {b}").unwrap();
+                }
+                for (hname, hprop) in extra_hyps {
+                    writeln!(out, "    ({hname} : {hprop})").unwrap();
+                }
+                writeln!(out, "    : {goal} := by").unwrap();
+                writeln!(out, "  omega").unwrap();
+                writeln!(out).unwrap();
+                writeln!(out, "#print axioms {thm_name}").unwrap();
+                writeln!(out).unwrap();
+                emitted_names.push(thm_name);
+                *ob_id += 1;
+            };
+
+            // (a) Explicit `static requires(...)` obligations discharged from type bounds + `requires`.
+            for sq in &static_req_props {
+                emit_thm(
+                    &mut out,
+                    &mut ob_id,
+                    &mut emitted_names,
+                    &format!("Static requires obligation for `{}`.", f.name.name),
+                    &req_hyps,
+                    sq,
+                );
+            }
+
+            // (b) Explicit `ensures` / `static ensures` + automatic bounded-return no-overflow checks.
+            if let Some(body) = &f.body
+                && let Some(ret_expr) = extract_single_return_expr(body)
+                && let Some(ret_lean) = expr_to_lean_int(ret_expr, &base_ctx)
+            {
+                let mut all_hyps = req_hyps.clone();
+                for (idx, sq) in static_req_props.iter().enumerate() {
+                    all_hyps.push((format!("_hsreq_{idx}"), sq.clone()));
+                }
+
+                if !ensures_exprs.is_empty() {
+                    let ens_ctx = LeanExprCtx {
+                        int_params: &int_params,
+                        bool_params: &bool_params,
+                        slice_params: &slice_params,
+                        result_subst: Some(&ret_lean),
+                    };
+                    for eexpr in &ensures_exprs {
+                        if let Some(goal) = expr_to_lean_prop(eexpr, &ens_ctx) {
+                            emit_thm(
+                                &mut out,
+                                &mut ob_id,
+                                &mut emitted_names,
+                                &format!("Postcondition obligation for `{}`.", f.name.name),
+                                &all_hyps,
+                                &goal,
+                            );
+                        }
+                    }
+                }
+
+                if let Some(ret_ty) = &f.ret_type
+                    && let Some(rname) = type_expr_name(ret_ty)
+                    && let Some((rlo, rhi)) = int_type_bounds(rname)
+                {
+                    let goal = format!("(({rlo} : Int) ≤ {ret_lean} ∧ {ret_lean} ≤ {rhi})");
+                    emit_thm(
+                        &mut out,
+                        &mut ob_id,
+                        &mut emitted_names,
+                        &format!(
+                            "Return range / no-overflow invariant for `{}` (`{rname}`).",
+                            f.name.name
+                        ),
+                        &all_hyps,
+                        &goal,
+                    );
+                }
+            }
+        }
+        // (c) Bounded loop `loop(max = N)` termination ranking-function obligations (#43 P3.3).
+        {
+            let mut loop_bounds = Vec::new();
+            collect_bounded_loop_limits(body, &mut loop_bounds);
+            for (lidx, max_n) in loop_bounds.into_iter().enumerate() {
+                if max_n > 0 {
+                    let thm_name = format!("obligation_{ob_id}");
+                    writeln!(out, "-- function: {}::{}", abi_mod.module_name, f.name.name).unwrap();
+                    writeln!(out, "-- span: {}:{}:{}", source.name(), lc.line, lc.column).unwrap();
+                    writeln!(out, "-- obligation_id: {ob_id}").unwrap();
+                    writeln!(
+                        out,
+                        "/-- Bounded loop #{lidx} termination variant (max = {max_n}) for `{}`. -/",
+                        f.name.name
+                    )
+                    .unwrap();
+                    writeln!(out, "theorem {thm_name}").unwrap();
+                    writeln!(out, "    (iter : I64)").unwrap();
+                    writeln!(out, "    (_h_iter_lo : (0 : Int) ≤ iter.toInt)").unwrap();
+                    writeln!(out, "    (_h_iter_hi : iter.toInt < ({max_n} : Int))").unwrap();
+                    writeln!(
+                        out,
+                        "    : ((({max_n} : Int) - (iter.toInt + 1)) < (({max_n} : Int) - iter.toInt) ∧ (0 : Int) ≤ (({max_n} : Int) - (iter.toInt + 1))) := by"
+                    )
+                    .unwrap();
+                    writeln!(out, "  omega").unwrap();
+                    writeln!(out).unwrap();
+                    writeln!(out, "#print axioms {thm_name}").unwrap();
+                    writeln!(out).unwrap();
+                    emitted_names.push(thm_name);
+                    ob_id += 1;
+                }
+            }
+        }
+    }
+
+    // (d) Bitfield `@bitfield(T)` / `@bits(offset, width)` bit-width range propositions (#43 P3.2).
+    for item in &module_ast.items {
+        let a::ItemKind::Struct(s) = &item.kind else {
+            continue;
+        };
+        let bf_attr = item.attrs.iter().find(|at| at.name.name == "bitfield");
+        let has_bits = s
+            .fields
+            .iter()
+            .any(|fld| fld.attrs.iter().any(|at| at.name.name == "bits"));
+        if bf_attr.is_none() && !has_bits {
             continue;
         }
-
-        let mut int_params: HashSet<String> = HashSet::new();
-        let mut bool_params: HashSet<String> = HashSet::new();
-        let mut slice_params: HashSet<String> = HashSet::new();
-        let mut binders: Vec<String> = Vec::new();
-        let mut hyps: Vec<(String, String)> = Vec::new();
-        let mut param_bounds: HashMap<String, (i128, i128)> = HashMap::new();
-
-        for p in &f.params {
-            let pname = sanitize_lean_ident(&p.name.name);
-            match &p.ty.kind {
-                a::TypeKind::Slice { .. } => {
-                    slice_params.insert(p.name.name.clone());
-                    let len_ident = format!("{pname}_len");
-                    binders.push(format!("({len_ident} : I64)"));
-                    hyps.push((
-                        format!("_h_{len_ident}_lo"),
-                        format!("(0 : Int) ≤ {len_ident}.toInt"),
-                    ));
+        let backing_name = bf_attr
+            .and_then(|at| at.args.first())
+            .and_then(|e| match &e.kind {
+                a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                    Some(segments[0].name.as_str())
                 }
-                a::TypeKind::Path(tp) if tp.segments.len() == 1 => {
-                    let tname = tp.segments[0].name.as_str();
-                    if tname == "bool" {
-                        bool_params.insert(p.name.name.clone());
-                        binders.push(format!("({pname} : Bool)"));
-                    } else if let Some((lo, hi)) = int_type_bounds(tname) {
-                        int_params.insert(p.name.name.clone());
-                        param_bounds.insert(p.name.name.clone(), (lo, hi));
-                        binders.push(format!("({pname} : I64)"));
-                        hyps.push((
-                            format!("_h_{pname}_lo"),
-                            format!("({lo} : Int) ≤ {pname}.toInt"),
-                        ));
-                        hyps.push((format!("_h_{pname}_hi"), format!("{pname}.toInt ≤ {hi}")));
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let base_ctx = LeanExprCtx {
-            int_params: &int_params,
-            bool_params: &bool_params,
-            slice_params: &slice_params,
-            result_subst: None,
+                _ => None,
+            })
+            .unwrap_or("u32");
+        let total_bits: i128 = match backing_name {
+            "u8" => 8,
+            "u16" => 16,
+            "u32" => 32,
+            "u64" => 64,
+            _ => continue,
         };
-
-        let mut req_props: Vec<String> = Vec::new();
-        let mut static_req_props: Vec<String> = Vec::new();
-        let mut ensures_exprs: Vec<&a::Expr> = Vec::new();
-
-        for wp in &f.where_clause {
-            match wp {
-                a::WherePredicate::Requires { expr, .. } => {
-                    if let Some(prop) = expr_to_lean_prop(expr, &base_ctx) {
-                        req_props.push(prop);
-                    }
-                }
-                a::WherePredicate::StaticRequires { expr, .. } => {
-                    if let Some(prop) = expr_to_lean_prop(expr, &base_ctx) {
-                        static_req_props.push(prop);
-                    }
-                }
-                a::WherePredicate::Ensures { expr, .. }
-                | a::WherePredicate::StaticEnsures { expr, .. } => {
-                    ensures_exprs.push(expr);
-                }
-                _ => {}
+        let backing_max: i128 = (1i128 << (total_bits as u32)) - 1;
+        for fld in &s.fields {
+            let Some(ba) = fld.attrs.iter().find(|at| at.name.name == "bits") else {
+                continue;
+            };
+            let off = ba
+                .args
+                .first()
+                .and_then(extract_lean_const_i128)
+                .unwrap_or(-1);
+            let w = ba
+                .args
+                .get(1)
+                .and_then(extract_lean_const_i128)
+                .unwrap_or(0);
+            if off < 0 || w <= 0 || off + w > total_bits || w >= 64 {
+                continue;
             }
-        }
-
-        let mut req_hyps = hyps.clone();
-        for (idx, rp) in req_props.iter().enumerate() {
-            req_hyps.push((format!("_hreq_{idx}"), rp.clone()));
-        }
-
-        let lc = source.line_col(f.span.start);
-        let emit_thm = |out: &mut String,
-                        ob_id: &mut usize,
-                        emitted_names: &mut Vec<String>,
-                        doc: &str,
-                        extra_hyps: &[(String, String)],
-                        goal: &str| {
-            let thm_name = format!("obligation_{}", *ob_id);
-            writeln!(out, "-- function: {}::{}", abi_mod.module_name, f.name.name).unwrap();
-            writeln!(out, "-- span: {}:{}:{}", source.name(), lc.line, lc.column).unwrap();
-            writeln!(out, "-- obligation_id: {}", *ob_id).unwrap();
-            writeln!(out, "/-- {doc} -/").unwrap();
+            let fmax: i128 = (1i128 << (w as u32)) - 1;
+            let shift_mul: i128 = 1i128 << (off as u32);
+            let thm_name = format!("obligation_{ob_id}");
+            writeln!(
+                out,
+                "-- bitfield: {}::{}.{}",
+                abi_mod.module_name, s.name.name, fld.name.name
+            )
+            .unwrap();
+            writeln!(out, "-- obligation_id: {ob_id}").unwrap();
+            writeln!(
+                out,
+                "/-- Bit-width range proposition for `{}.{}` (`@bits({off}, {w})` in `{backing_name}`). -/",
+                s.name.name, fld.name.name
+            )
+            .unwrap();
             writeln!(out, "theorem {thm_name}").unwrap();
-            for b in &binders {
-                writeln!(out, "    {b}").unwrap();
-            }
-            for (hname, hprop) in extra_hyps {
-                writeln!(out, "    ({hname} : {hprop})").unwrap();
-            }
-            writeln!(out, "    : {goal} := by").unwrap();
+            writeln!(out, "    (val : I64)").unwrap();
+            writeln!(out, "    (_h_val_lo : (0 : Int) ≤ val.toInt)").unwrap();
+            writeln!(out, "    (_h_val_hi : val.toInt ≤ ({fmax} : Int))").unwrap();
+            writeln!(
+                out,
+                "    : ((0 : Int) ≤ val.toInt * ({shift_mul} : Int) ∧ val.toInt * ({shift_mul} : Int) ≤ ({backing_max} : Int)) := by"
+            )
+            .unwrap();
             writeln!(out, "  omega").unwrap();
             writeln!(out).unwrap();
             writeln!(out, "#print axioms {thm_name}").unwrap();
             writeln!(out).unwrap();
             emitted_names.push(thm_name);
-            *ob_id += 1;
-        };
-
-        // (a) Explicit `static requires(...)` obligations discharged from type bounds + `requires`.
-        for sq in &static_req_props {
-            emit_thm(
-                &mut out,
-                &mut ob_id,
-                &mut emitted_names,
-                &format!("Static requires obligation for `{}`.", f.name.name),
-                &req_hyps,
-                sq,
-            );
-        }
-
-        // (b) Explicit `ensures` / `static ensures` + automatic bounded-return no-overflow checks.
-        if let Some(body) = &f.body
-            && let Some(ret_expr) = extract_single_return_expr(body)
-            && let Some(ret_lean) = expr_to_lean_int(ret_expr, &base_ctx)
-        {
-            let mut all_hyps = req_hyps.clone();
-            for (idx, sq) in static_req_props.iter().enumerate() {
-                all_hyps.push((format!("_hsreq_{idx}"), sq.clone()));
-            }
-
-            if !ensures_exprs.is_empty() {
-                let ens_ctx = LeanExprCtx {
-                    int_params: &int_params,
-                    bool_params: &bool_params,
-                    slice_params: &slice_params,
-                    result_subst: Some(&ret_lean),
-                };
-                for eexpr in &ensures_exprs {
-                    if let Some(goal) = expr_to_lean_prop(eexpr, &ens_ctx) {
-                        emit_thm(
-                            &mut out,
-                            &mut ob_id,
-                            &mut emitted_names,
-                            &format!("Postcondition obligation for `{}`.", f.name.name),
-                            &all_hyps,
-                            &goal,
-                        );
-                    }
-                }
-            }
-
-            if let Some(ret_ty) = &f.ret_type
-                && let Some(rname) = type_expr_name(ret_ty)
-                && let Some((rlo, rhi)) = int_type_bounds(rname)
-            {
-                let goal = format!("(({rlo} : Int) ≤ {ret_lean} ∧ {ret_lean} ≤ {rhi})");
-                emit_thm(
-                    &mut out,
-                    &mut ob_id,
-                    &mut emitted_names,
-                    &format!(
-                        "Return range / no-overflow invariant for `{}` (`{rname}`).",
-                        f.name.name
-                    ),
-                    &all_hyps,
-                    &goal,
-                );
-            }
+            ob_id += 1;
         }
     }
 
@@ -546,4 +686,57 @@ pub fn emit_lean_module(
 
     writeln!(out, "end FermixObligation").unwrap();
     out
+}
+
+fn extract_lean_const_i128(expr: &a::Expr) -> Option<i128> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Int(s)) => parse_int_literal(s),
+        _ => None,
+    }
+}
+
+fn collect_bounded_loop_limits(block: &a::Block, out: &mut Vec<i128>) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            a::StmtKind::Expr { expr, .. }
+            | a::StmtKind::Let { value: expr, .. }
+            | a::StmtKind::Var { value: expr, .. } => {
+                collect_bounded_loop_limits_expr(expr, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_bounded_loop_limits_expr(tail, out);
+    }
+}
+
+fn collect_bounded_loop_limits_expr(expr: &a::Expr, out: &mut Vec<i128>) {
+    match &expr.kind {
+        a::ExprKind::Loop { max_iters, body } => {
+            if let Some(m) = max_iters
+                && let Some(n) = extract_lean_const_i128(m)
+            {
+                out.push(n);
+            }
+            collect_bounded_loop_limits(body, out);
+        }
+        a::ExprKind::Block(b) | a::ExprKind::Raw { body: b, .. } => {
+            collect_bounded_loop_limits(b, out);
+        }
+        a::ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_bounded_loop_limits(then_branch, out);
+            if let Some(eb) = else_branch {
+                collect_bounded_loop_limits_expr(eb, out);
+            }
+        }
+        a::ExprKind::While { body, .. } | a::ExprKind::For { body, .. } => {
+            collect_bounded_loop_limits(body, out);
+        }
+        _ => {}
+    }
 }

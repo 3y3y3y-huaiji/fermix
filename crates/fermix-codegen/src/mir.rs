@@ -355,6 +355,21 @@ pub enum Rvalue {
         int_ty: MirType,
         args: Vec<Operand>,
     },
+    /// Bitfield extract `((int_ty)fmx_bf_get(raw, offset, width))` (`#43` P3.2).
+    BitfieldGet {
+        raw: Operand,
+        offset: Operand,
+        width: Operand,
+        int_ty: MirType,
+    },
+    /// Bitfield insert `((int_ty)fmx_bf_set(raw, offset, width, val))` (`#43` P3.2).
+    BitfieldSet {
+        raw: Operand,
+        offset: Operand,
+        width: Operand,
+        val: Operand,
+        int_ty: MirType,
+    },
     /// Initializes a fixed-size array from an explicit list of element operands `[e0, e1, ...]`.
     ArrayLit(Vec<Operand>),
     /// Initializes a fixed-size array by repeating a single value `[val; N]`.

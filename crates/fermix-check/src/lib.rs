@@ -23,10 +23,11 @@ pub use generics::{
     check_generic_definitions,
 };
 pub use hir::{
-    Arg, ArgMode, ArithIntrinsicKind, BinOp, Capability, CmpOp, ContractTerm, EnumDef,
-    EnumVariantDef, Expr, ExtendedModule, FieldDef, FnAbi, FnDef, ImplDef, InterfaceDef,
-    InterfaceMethodSig, Literal, MatchArm, MatchPattern, Module, Param, ParamMode, Place,
-    Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta, WhereClause,
+    Arg, ArgMode, ArithIntrinsicKind, BinOp, BitfieldFieldSpec, BitfieldIntrinsicKind,
+    BitfieldStructSpec, Capability, CmpOp, ContractTerm, EnumDef, EnumVariantDef, Expr,
+    ExtendedModule, FieldDef, FnAbi, FnDef, ImplDef, InterfaceDef, InterfaceMethodSig, Literal,
+    MatchArm, MatchPattern, MmioAccess, MmioIntrinsicKind, MmioRegSpec, Module, Param, ParamMode,
+    Place, Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta, WhereClause,
 };
 pub use interval::{AbstractEnv, Interval};
 pub use span::Span;
