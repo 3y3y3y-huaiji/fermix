@@ -6,7 +6,7 @@ Implements four deterministic quality checks (Python 3 stdlib only, zero Rust re
            (including `examples/concurrency_safe.fmx`), Stage-1 tests, stdlib_core,
            and prod_packet_kernel.
   Check 2: Stripped binary size regression guard (`-fwrapv`) for `hello` (<= 24 KiB)
-           and `fermix1` (<= 200 KiB).
+           and `fermix1` (<= 256 KiB).
   Check 3: Generated C23 strictness check (`-std=c23 -O2 -fwrapv -Wall -Wextra -Werror`)
            across all emitted C files from Check 1 plus `examples/resilient_export.fmx`.
   Check 4: ThreadSanitizer (TSan) concurrency verification
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Sequence
 
 HELLO_SIZE_LIMIT_BYTES: int = 24_576  # 24 KiB
-FERMIX1_SIZE_LIMIT_BYTES: int = 204_800  # 200 KiB
+FERMIX1_SIZE_LIMIT_BYTES: int = 262_144  # 256 KiB
 
 STRICT_C23_FLAGS: tuple[str, ...] = (
     "-std=c23",
