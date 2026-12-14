@@ -59,8 +59,9 @@ fermix1 check bootstrap/stage1/fermix1.fmx
 fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
 fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
 
-# Emit raw ISO C23 (executable or library) and manage the ADR-08 build cache
-fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export.c
+# Emit ISO C23/C99/C89 (hosted or bare-metal --profile=freestanding / --freestanding) and manage the ADR-08 build cache
+fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
+fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
 fermix1 cache status   # also: cache gc | cache clean
 fermix1 version
 ```

@@ -1494,7 +1494,7 @@ fn main() -> i32 {
     // `sum_slice` elides the bounds check; `read_slice` keeps exactly 1 slice bounds trap.
     assert_eq!(
         c_src
-            .matches("fermix_trap(\"slice index out of bounds\")")
+            .matches("FMX_TRAP_MSG(FMX_TRAP_OOB, \"slice index out of bounds\")")
             .count(),
         1,
         "expected exactly 1 runtime slice bounds check (elided in sum_slice, retained in read_slice):\n{c_src}"
@@ -4104,11 +4104,11 @@ export "C" fn fill_bytes(inout buf: [u8], val: u8) -> i64 {
     let slice_h_text = std::fs::read_to_string(&slice_h).expect("read slice.h");
     let slice_rs_text = std::fs::read_to_string(&slice_rs).expect("read slice.rs");
     assert!(
-        slice_h_text.contains("const uint8_t* data_ptr, size_t data_len"),
+        slice_h_text.contains("const uint8_t * FMX_RESTRICT data_ptr, size_t data_len"),
         "expected read-only slice in C header, got:\n{slice_h_text}"
     );
     assert!(
-        slice_h_text.contains("uint8_t* buf_ptr, size_t buf_len"),
+        slice_h_text.contains("uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len"),
         "expected mutable slice in C header, got:\n{slice_h_text}"
     );
     assert!(

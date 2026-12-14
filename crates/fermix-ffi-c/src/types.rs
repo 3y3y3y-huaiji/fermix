@@ -505,7 +505,16 @@ impl ExportedFn {
     }
 }
 
-/// Configuration for generating a C23/C++23 header from Fermix ABI definitions.
+/// Target ISO C standard for exported C headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CHeaderStandard {
+    #[default]
+    C23,
+    C99,
+    C89,
+}
+
+/// Configuration for generating a C23/C++23 (or C99/C89) header from Fermix ABI definitions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CHeaderConfig {
     pub module_name: String,
@@ -515,6 +524,10 @@ pub struct CHeaderConfig {
     pub emit_static_asserts: bool,
     /// Whether to always emit the `fermix_vwt_t` struct definition even if no resilient structs exist.
     pub always_emit_vwt_typedef: bool,
+    /// Target ISO C standard (`C23`, `C99`, `C89`).
+    pub c_std: CHeaderStandard,
+    /// Whether the header targets a freestanding bare-metal environment.
+    pub freestanding: bool,
 }
 
 impl CHeaderConfig {
@@ -525,11 +538,26 @@ impl CHeaderConfig {
             target,
             emit_static_asserts: true,
             always_emit_vwt_typedef: false,
+            c_std: CHeaderStandard::C23,
+            freestanding: false,
         }
     }
 
     pub fn with_abi_version(mut self, version: AbiVersion) -> Self {
         self.abi_version = version;
+        self
+    }
+
+    pub fn with_c_std(mut self, c_std: CHeaderStandard) -> Self {
+        self.c_std = c_std;
+        if c_std != CHeaderStandard::C23 {
+            self.emit_static_asserts = false;
+        }
+        self
+    }
+
+    pub fn with_freestanding(mut self, freestanding: bool) -> Self {
+        self.freestanding = freestanding;
         self
     }
 }

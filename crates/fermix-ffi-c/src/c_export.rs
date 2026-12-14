@@ -20,7 +20,7 @@ use fermix_abi::{
     compute_frozen_layout, compute_result_layout, compute_slice_layout, mangle_symbol,
 };
 
-use crate::types::{CHeaderConfig, ExportedFn, ExportedParam, ParamPassMode};
+use crate::types::{CHeaderConfig, CHeaderStandard, ExportedFn, ExportedParam, ParamPassMode};
 
 /// Errors that can occur while exporting a C23 header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,22 +114,16 @@ pub fn export_abi_module_c_header(
             normalize_compact_unit_enum_type(&mut pty);
             match param.kind() {
                 AbiTypeKind::Slice => {
-                    if let AbiType::Slice(elem) = &pty {
-                        let ptr_name = format!("{}_ptr", param.name);
-                        let len_name = format!("{}_len", param.name);
-                        let ptr_param = match param.mode {
+                    if matches!(&pty, AbiType::Slice(_)) {
+                        let sp = match param.mode {
                             AbiParamMode::Inout => {
-                                ExportedParam::mut_ptr(ptr_name, (**elem).clone())
+                                ExportedParam::mut_slice_ptr_len(&param.name, pty)
                             }
                             AbiParamMode::Let | AbiParamMode::Sink => {
-                                ExportedParam::const_ptr(ptr_name, (**elem).clone())
+                                ExportedParam::const_slice_ptr_len(&param.name, pty)
                             }
                         };
-                        params.push(ptr_param);
-                        params.push(ExportedParam::by_value(
-                            len_name,
-                            AbiType::Primitive(PrimitiveType::Usize),
-                        ));
+                        params.push(sp);
                     } else {
                         params.push(ExportedParam::by_value(&param.name, pty));
                     }
@@ -301,11 +295,38 @@ fn export_c_header_impl(
         config.abi_version, config.target.triple
     );
     let _ = writeln!(out, " */");
-    let _ = writeln!(out, "#pragma once");
+    let guard_ident: String = config
+        .module_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if config.c_std == CHeaderStandard::C89 {
+        let _ = writeln!(out, "#ifndef FERMIX_HDR_{guard_ident}_H");
+        let _ = writeln!(out, "#define FERMIX_HDR_{guard_ident}_H");
+    } else {
+        let _ = writeln!(out, "#pragma once");
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "#include <stdint.h>");
     let _ = writeln!(out, "#include <stddef.h>");
     let _ = writeln!(out, "#include <stdbool.h>");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "#ifndef FMX_RESTRICT");
+    let _ = writeln!(
+        out,
+        "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L"
+    );
+    let _ = writeln!(out, "#define FMX_RESTRICT restrict");
+    let _ = writeln!(out, "#else");
+    let _ = writeln!(out, "#define FMX_RESTRICT");
+    let _ = writeln!(out, "#endif");
+    let _ = writeln!(out, "#endif");
     let _ = writeln!(out);
     let _ = writeln!(out, "#ifdef __cplusplus");
     let _ = writeln!(out, "#ifndef _Static_assert");
@@ -335,7 +356,8 @@ fn export_c_header_impl(
         emit_type_with_deps(
             &AbiType::FrozenStruct(layout.clone()),
             &config.target,
-            config.emit_static_asserts,
+            config.emit_static_asserts && config.c_std == CHeaderStandard::C23,
+            config.c_std,
             &mut emitted_types,
             &mut out,
         )?;
@@ -344,7 +366,8 @@ fn export_c_header_impl(
         emit_type_with_deps(
             &AbiType::Enum(elayout.clone()),
             &config.target,
-            config.emit_static_asserts,
+            config.emit_static_asserts && config.c_std == CHeaderStandard::C23,
+            config.c_std,
             &mut emitted_types,
             &mut out,
         )?;
@@ -359,7 +382,8 @@ fn export_c_header_impl(
                 emit_type_with_deps(
                     elem,
                     &config.target,
-                    config.emit_static_asserts,
+                    config.emit_static_asserts && config.c_std == CHeaderStandard::C23,
+                    config.c_std,
                     &mut emitted_types,
                     &mut out,
                 )?;
@@ -367,7 +391,8 @@ fn export_c_header_impl(
                 emit_type_with_deps(
                     &param.ty,
                     &config.target,
-                    config.emit_static_asserts,
+                    config.emit_static_asserts && config.c_std == CHeaderStandard::C23,
+                    config.c_std,
                     &mut emitted_types,
                     &mut out,
                 )?;
@@ -376,7 +401,8 @@ fn export_c_header_impl(
         emit_type_with_deps(
             &func.ret,
             &config.target,
-            config.emit_static_asserts,
+            config.emit_static_asserts && config.c_std == CHeaderStandard::C23,
+            config.c_std,
             &mut emitted_types,
             &mut out,
         )?;
@@ -386,7 +412,8 @@ fn export_c_header_impl(
             emit_type_with_deps(
                 &field.ty,
                 &config.target,
-                config.emit_static_asserts,
+                config.emit_static_asserts && config.c_std == CHeaderStandard::C23,
+                config.c_std,
                 &mut emitted_types,
                 &mut out,
             )?;
@@ -419,6 +446,9 @@ fn export_c_header_impl(
     let _ = writeln!(out, "#ifdef __cplusplus");
     let _ = writeln!(out, "}} /* extern \"C\" */");
     let _ = writeln!(out, "#endif");
+    if config.c_std == CHeaderStandard::C89 {
+        let _ = writeln!(out, "#endif /* FERMIX_HDR_{guard_ident}_H */");
+    }
 
     Ok(ExportedHeader {
         header_source: out,
@@ -641,7 +671,7 @@ fn format_exported_param(param: &ExportedParam, fn_name: &str) -> Result<String,
             if let AbiType::Slice(elem) = &param.ty {
                 let elem_c = c_type_name(elem);
                 format!(
-                    "const {elem_c} *{}_ptr, size_t {}_len",
+                    "const {elem_c} * FMX_RESTRICT {}_ptr, size_t {}_len",
                     param.name, param.name
                 )
             } else {
@@ -651,7 +681,10 @@ fn format_exported_param(param: &ExportedParam, fn_name: &str) -> Result<String,
         ParamPassMode::MutSlicePtrLen => {
             if let AbiType::Slice(elem) = &param.ty {
                 let elem_c = c_type_name(elem);
-                format!("{elem_c} *{}_ptr, size_t {}_len", param.name, param.name)
+                format!(
+                    "{elem_c} * FMX_RESTRICT {}_ptr, size_t {}_len",
+                    param.name, param.name
+                )
             } else {
                 format!("{base}* {}", param.name)
             }
@@ -800,12 +833,21 @@ fn collect_aux_types(
     Ok(())
 }
 
-fn emit_enum(out: &mut String, layout: &EnumLayout, emit_asserts: bool) {
+fn emit_enum(out: &mut String, layout: &EnumLayout, emit_asserts: bool, c_std: CHeaderStandard) {
     let name = &layout.name;
     if layout.size == 4 && layout.variants.iter().all(|v| v.fields.is_empty()) {
-        let _ = writeln!(out, "typedef enum {name} : uint32_t {{");
-        for v in &layout.variants {
-            let _ = writeln!(out, "    {name}_{} = {},", v.name, v.tag);
+        if c_std == CHeaderStandard::C23 {
+            let _ = writeln!(out, "typedef enum {name} : uint32_t {{");
+        } else {
+            let _ = writeln!(out, "typedef enum {name} {{");
+        }
+        for (idx, v) in layout.variants.iter().enumerate() {
+            let comma = if idx + 1 < layout.variants.len() {
+                ","
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "    {name}_{} = {}{comma}", v.name, v.tag);
         }
         let _ = writeln!(out, "}} {name};");
         if emit_asserts {
@@ -871,6 +913,7 @@ fn emit_type_with_deps(
     ty: &AbiType,
     target: &TargetAbi,
     emit_asserts: bool,
+    c_std: CHeaderStandard,
     emitted: &mut std::collections::HashSet<String>,
     out: &mut String,
 ) -> Result<(), LayoutError> {
@@ -880,7 +923,7 @@ fn emit_type_with_deps(
                 return Ok(());
             }
             for f in &layout.fields {
-                emit_type_with_deps(&f.ty, target, emit_asserts, emitted, out)?;
+                emit_type_with_deps(&f.ty, target, emit_asserts, c_std, emitted, out)?;
             }
             if emitted.insert(layout.name.clone()) {
                 emit_frozen_struct(out, layout, emit_asserts);
@@ -892,15 +935,15 @@ fn emit_type_with_deps(
             }
             for v in &layout.variants {
                 for f in &v.fields {
-                    emit_type_with_deps(&f.ty, target, emit_asserts, emitted, out)?;
+                    emit_type_with_deps(&f.ty, target, emit_asserts, c_std, emitted, out)?;
                 }
             }
             if emitted.insert(layout.name.clone()) {
-                emit_enum(out, layout, emit_asserts);
+                emit_enum(out, layout, emit_asserts, c_std);
             }
         }
         AbiType::Slice(elem) => {
-            emit_type_with_deps(elem, target, emit_asserts, emitted, out)?;
+            emit_type_with_deps(elem, target, emit_asserts, c_std, emitted, out)?;
             let name = c_type_name(ty);
             if emitted.insert(name.clone()) {
                 let mut tmp = BTreeMap::new();
@@ -912,8 +955,8 @@ fn emit_type_with_deps(
             }
         }
         AbiType::Result { ok, err } => {
-            emit_type_with_deps(ok, target, emit_asserts, emitted, out)?;
-            emit_type_with_deps(err, target, emit_asserts, emitted, out)?;
+            emit_type_with_deps(ok, target, emit_asserts, c_std, emitted, out)?;
+            emit_type_with_deps(err, target, emit_asserts, c_std, emitted, out)?;
             let name = c_type_name(ty);
             if emitted.insert(name.clone()) {
                 let mut tmp = BTreeMap::new();
@@ -925,7 +968,7 @@ fn emit_type_with_deps(
             }
         }
         AbiType::Array { elem, .. } => {
-            emit_type_with_deps(elem, target, emit_asserts, emitted, out)?;
+            emit_type_with_deps(elem, target, emit_asserts, c_std, emitted, out)?;
         }
         AbiType::Primitive(_) | AbiType::Ptr | AbiType::ResilientRef { .. } => {}
     }

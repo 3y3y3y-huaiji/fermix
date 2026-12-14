@@ -86,7 +86,7 @@ python3 scripts/verify-quality.py
 
 This gate enforces four checks (completing the [ADR-12](DECISIONS.en.md#adr-12) ASan + UBSan + TSan three-in-one sanitizer gate):
 1. **ASan + UBSan runtime verification**: Compiles and executes examples, tests, and kernel targets under AddressSanitizer and UndefinedBehaviorSanitizer.
-2. **Stripped binary size ceilings**: Verifies strict stripped binary size budgets for `hello` (`<= 24 KiB`) and `fermix1` (`<= 200 KiB`).
+2. **Stripped binary size ceilings**: Verifies strict stripped binary size budgets for `hello` (`<= 24 KiB`) and `fermix1` (`<= 256 KiB`).
 3. **Strict C23 cleanliness verification**: Compiles emitted ISO C23 code with `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` (per [ADR-12](DECISIONS.en.md#adr-12)) to guarantee deterministic wrapping arithmetic, zero warnings, and strict standard conformance.
 4. **TSan concurrency verification (Check 4, [ADR-12](DECISIONS.en.md#adr-12))**: Compiles and executes concurrent targets (including `examples/concurrency_safe.fmx`) under ThreadSanitizer (`-fsanitize=thread`) to mechanically verify zero data races alongside ASan + UBSan.
 
@@ -144,4 +144,4 @@ Stage-1 is written in pure Fermix on top of a compact, flat integer-handle HIR a
 | **Resilient ABI Hot-Upgrade Showcase** | `examples/resilient_abi_upgrade/` | End-to-end cross-version `.so` hot-upgrade demonstration pairing Stage-1 `resilient` Value Witness Tables (`emit --lib`, `bindgen-rust`) with a zero-`unsafe` Rust caller binary swapped across library versions without recompiling the caller. |
 | **Zero-Data-Race Concurrency Showcase** | `examples/concurrency_safe.fmx` | End-to-end [ADR-12](DECISIONS.en.md#adr-12) concurrency example demonstrating explicit `using(Spawn)`, `sink` ownership transfer across threads, and audited shared-state primitives verified under ThreadSanitizer (TSan Check 4). |
 | **VS Code Syntax Extension** | `editors/vscode-fermix/` | Minimal TextMate grammar and language configuration extension providing `.fmx` syntax highlighting and editor integration in VS Code. |
-| **Quantitative Quality Gate** | `scripts/verify-quality.py` | CI-wired verification gate enforcing the [ADR-12](DECISIONS.en.md#adr-12) ASan + UBSan + TSan three-in-one sanitizer gate (examples, tests, kernel, and Check 4 TSan on `examples/concurrency_safe.fmx`), stripped binary size ceilings (`hello <= 24 KiB`, `fermix1 <= 200 KiB`), and strict `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 cleanliness. |
+| **Quantitative Quality Gate** | `scripts/verify-quality.py` | CI-wired verification gate enforcing the [ADR-12](DECISIONS.en.md#adr-12) ASan + UBSan + TSan three-in-one sanitizer gate (examples, tests, kernel, and Check 4 TSan on `examples/concurrency_safe.fmx`), stripped binary size ceilings (`hello <= 24 KiB`, `fermix1 <= 256 KiB`), and strict `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 cleanliness. |

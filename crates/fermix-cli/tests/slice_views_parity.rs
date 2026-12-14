@@ -96,13 +96,13 @@ fn stage0_slice_views_c23_abi_bounds_elim_and_e1008_parity() {
     );
     let h_text = std::fs::read_to_string(&header_path).unwrap();
     for sig in [
-        "uint8_t xor_checksum(const uint8_t* buf_ptr, size_t buf_len);",
-        "void transform_xor_inplace(uint8_t* buf_ptr, size_t buf_len, uint8_t mask);",
-        "uint32_t parse_frame_hdr(const uint8_t* buf_ptr, size_t buf_len);",
-        "uint8_t read_at_proven(const uint8_t* buf_ptr, size_t buf_len, size_t idx);",
-        "uint32_t sum_u16_slice(const uint16_t* vals_ptr, size_t vals_len);",
-        "uint8_t read_at_unchecked_dynamic(const uint8_t* buf_ptr, size_t buf_len, size_t idx);",
-        "uint8_t scale_and_sum(uint8_t* buf_ptr, size_t buf_len, uint8_t mask);",
+        "uint8_t xor_checksum(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len);",
+        "void transform_xor_inplace(uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, uint8_t mask);",
+        "uint32_t parse_frame_hdr(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len);",
+        "uint8_t read_at_proven(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, size_t idx);",
+        "uint32_t sum_u16_slice(const uint16_t * FMX_RESTRICT vals_ptr, size_t vals_len);",
+        "uint8_t read_at_unchecked_dynamic(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, size_t idx);",
+        "uint8_t scale_and_sum(uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, uint8_t mask);",
     ] {
         assert!(
             h_text.contains(sig),

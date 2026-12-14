@@ -5,13 +5,15 @@ module fermix1;
 //
 // Unified CLI Subcommands:
 //   fermix1 <in.fmx> <out.c>                               (legacy/bootstrap emit)
-//   fermix1 emit <in.fmx> <out.c>                          (explicit C23 emit)
-//   fermix1 emit --lib <in.fmx> <out_prefix>               (emit <prefix>.h + <prefix>.c)
+//   fermix1 emit [--lib] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89] <in.fmx> <out>
+//                                                          (explicit C23/C99/C89 emit or <prefix>.h + <prefix>.c)
 //   fermix1 check <in.fmx> [diag_out.txt]                  (semantic checker)
-//   fermix1 build <in.fmx> -o <out_bin> [--std] [--no-cache] (ADR-08 cached C23 build)
+//   fermix1 build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache]
+//                                                          (ADR-08 cached C23 build or C emit)
 //   fermix1 run <in.fmx> [--std] [--no-cache]              (build & execute)
 //   fermix1 test <in.fmx> [--std]                          (discover & run test_*())
-//   fermix1 export-h <in.fmx> [-o <out.h>]                 (emit C23 public ABI header)
+//   fermix1 export-h <in.fmx> [-o <out.h>] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89]
+//                                                          (emit C23/C99/C89 public ABI header)
 //   fermix1 bindgen-rust <in.fmx> [-o <out.rs>]            (emit Rust FFI bindings)
 //   fermix1 cache <status|gc|clean>                        (manage ADR-08 build cache)
 //   fermix1 version                                        (print/exit 0)
@@ -59,13 +61,7 @@ fn main() -> i32 {
         return run_cache_cmd(arg_count);
     }
     if cstr_eq(cmd, "emit") {
-        if arg_count >= 5 && cstr_eq(fermix_os_argv(2), "--lib") {
-            return compile_file_to_lib(fermix_os_argv(3), fermix_os_argv(4));
-        }
-        if arg_count < 4 {
-            return 2;
-        }
-        return compile_file_to_c(fermix_os_argv(2), fermix_os_argv(3));
+        return run_emit_cmd(arg_count);
     }
     if arg_count < 3 {
         return 2;

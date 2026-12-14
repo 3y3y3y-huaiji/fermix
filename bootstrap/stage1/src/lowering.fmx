@@ -329,11 +329,15 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i6
                             let cond_buf: i64 = fmx_str_new();
                             emit_expr_ctx(toks, src, cond_buf, cond_pos, ctx, fc, locals_head, -1);
                             emit_indent(out, depth);
-                            fmx_str_push_cstr(out, "if (!(");
+                            fmx_str_push_cstr(out, "if (FMX_UNLIKELY(!(");
                             fmx_str_push_handle(out, cond_buf);
-                            fmx_str_push_cstr(out, ")) { fprintf(stderr, \"contract violated: requires(");
-                            fmx_str_push_handle(out, cond_buf);
-                            fmx_str_push_cstr(out, ")\\n\"); abort(); }\n");
+                            if ctx_is_freestanding(ctx) {
+                                fmx_str_push_cstr(out, "))) { FMX_TRAP(FMX_TRAP_CONTRACT); }\n");
+                            } else {
+                                fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"contract violated: requires(");
+                                fmx_str_push_handle(out, cond_buf);
+                                fmx_str_push_cstr(out, ")\"); }\n");
+                            }
                             fmx_str_free(cond_buf);
                         }
                     }
@@ -346,11 +350,15 @@ fn lower_where_clauses(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i6
                         let status: i64 = fold_contract_condition(toks, src, cond_pos);
                         if status != PROOF_PROVEN {
                             emit_indent(out, depth);
-                            fmx_str_push_cstr(out, "if (!(");
+                            fmx_str_push_cstr(out, "if (FMX_UNLIKELY(!(");
                             fmx_str_push_handle(out, cond_buf);
-                            fmx_str_push_cstr(out, ")) { fprintf(stderr, \"contract violated: requires(");
-                            fmx_str_push_handle(out, cond_buf);
-                            fmx_str_push_cstr(out, ")\\n\"); abort(); }\n");
+                            if ctx_is_freestanding(ctx) {
+                                fmx_str_push_cstr(out, "))) { FMX_TRAP(FMX_TRAP_CONTRACT); }\n");
+                            } else {
+                                fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"contract violated: requires(");
+                                fmx_str_push_handle(out, cond_buf);
+                                fmx_str_push_cstr(out, ")\"); }\n");
+                            }
                         }
                     }
                     fmx_str_free(cond_buf);

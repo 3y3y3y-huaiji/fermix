@@ -17,12 +17,14 @@ use fermix_abi::{
     StructResilience, TargetAbi, compute_enum_layout, compute_frozen_layout,
 };
 use fermix_check::{check_extended_module_v02, check_generic_definitions};
-use fermix_codegen::{Backend, C23Backend, CodegenOptions, CompileOptions, Linkage};
+use fermix_codegen::{
+    Backend, C23Backend, CStandard, CodegenOptions, CodegenProfile, CompileOptions, Linkage,
+};
 use fermix_codegen_x86::X86_64Backend;
 use fermix_comptime::{
     ComptimeConfig, ComptimeEngine, expand_soa_struct_named, monomorphize_module,
 };
-use fermix_ffi_c::{CHeaderConfig, export_abi_module_c_header, import_c_header};
+use fermix_ffi_c::{CHeaderConfig, CHeaderStandard, export_abi_module_c_header, import_c_header};
 use fermix_ffi_rust::{RustBindgenConfig, generate_rust_bindings_from_abi_module};
 use fermix_pkg::{
     BuildCache, CacheKeyInput, LspServer, Manifest, format_fermix_source, platform_artifact_ext,
@@ -37,7 +39,9 @@ const VERSION: &str = "fermix 0.2.0 (Stage-0 Rust bootstrap)";
 fn usage() -> &'static str {
     "Usage:
   fermix check [--json] <file.fmx|fermix.toml>    Parse and run ownership/capability/contract checks
-  fermix build <file.fmx|fermix.toml> [-o <out>] [--release] [--lib] [--std] [--emit-c] [-L <dir>] [-l <lib>]
+  fermix emit [--lib] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89] <in.fmx> <out>
+                                            Emit C source (or `<prefix>.h` + `<prefix>.c` with `--lib`)
+  fermix build <file.fmx|fermix.toml> [-o <out>] [--release] [--lib] [--std] [--emit-c] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89] [-L <dir>] [-l <lib>]
                                             Compile a .fmx file or project to a native binary or .so
   fermix run [--release] [--std] <file.fmx|fermix.toml> [-L <dir>] [-l <lib>]
                                             Compile and immediately execute a .fmx file or project
@@ -45,7 +49,8 @@ fn usage() -> &'static str {
                                             Compile and run all `test_*` functions via built-in test runner
   fermix fmt [--check] <file.fmx>              Format a .fmx source file deterministically
   fermix import-c <header.h> [-o <out.fmx>]    Import a C11/C23 header into Fermix `extern \"C\"` bindings
-  fermix export-h <file.fmx> [-o <out.h>]      Export frozen/resilient structs and `export \"C\"` fns to C23/C++23 .h
+  fermix export-h <file.fmx> [-o <out.h>] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89]
+                                            Export frozen/resilient structs and `export \"C\"` fns to C/C++ .h
   fermix bindgen-rust <file.fmx> [-o <out.rs>] Generate zero-`unsafe` caller Rust bindings for a .fmx module
   fermix cache [status|gc [--max-mb N]|clean]  Inspect or prune the global content-addressed cache
   fermix lsp                                   Start the Fermix LSP server over stdio
@@ -69,6 +74,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "check" => cmd_check(&args[1..]),
+        "emit" => cmd_emit(&args[1..]),
         "build" => cmd_build(&args[1..], false, false),
         "run" => cmd_build(&args[1..], true, false),
         "test" => cmd_build(&args[1..], true, true),
@@ -282,6 +288,215 @@ fn cmd_check(args: &[String]) -> ExitCode {
     }
 }
 
+fn parse_profile_str(val: &str) -> Result<CodegenProfile, String> {
+    match val {
+        "hosted" => Ok(CodegenProfile::Hosted),
+        "freestanding" => Ok(CodegenProfile::Freestanding),
+        other => Err(format!(
+            "unknown `--profile` value `{other}` (expected `hosted` or `freestanding`)"
+        )),
+    }
+}
+
+fn parse_c_std_str(val: &str) -> Result<CStandard, String> {
+    match val {
+        "c23" => Ok(CStandard::C23),
+        "c99" => Ok(CStandard::C99),
+        "c89" => Ok(CStandard::C89),
+        other => Err(format!(
+            "unknown `--c-std` value `{other}` (expected `c23`, `c99`, or `c89`)"
+        )),
+    }
+}
+
+fn c_std_to_header_std(c_std: CStandard) -> CHeaderStandard {
+    match c_std {
+        CStandard::C23 => CHeaderStandard::C23,
+        CStandard::C99 => CHeaderStandard::C99,
+        CStandard::C89 => CHeaderStandard::C89,
+    }
+}
+
+fn cmd_emit(args: &[String]) -> ExitCode {
+    let mut lib_mode = false;
+    let mut profile = CodegenProfile::Hosted;
+    let mut c_std = CStandard::C23;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--lib" {
+            lib_mode = true;
+            i += 1;
+        } else if arg == "--freestanding" {
+            profile = CodegenProfile::Freestanding;
+            i += 1;
+        } else if let Some(val) = arg.strip_prefix("--profile=") {
+            match parse_profile_str(val) {
+                Ok(p) => profile = p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            i += 1;
+        } else if arg == "--profile" {
+            if i + 1 >= args.len() {
+                eprintln!("error: `--profile` requires `hosted` or `freestanding`");
+                return ExitCode::from(2);
+            }
+            match parse_profile_str(&args[i + 1]) {
+                Ok(p) => profile = p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--c-std=") {
+            match parse_c_std_str(val) {
+                Ok(s) => c_std = s,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            i += 1;
+        } else if arg == "--c-std" {
+            if i + 1 >= args.len() {
+                eprintln!("error: `--c-std` requires `c23`, `c99`, or `c89`");
+                return ExitCode::from(2);
+            }
+            match parse_c_std_str(&args[i + 1]) {
+                Ok(s) => c_std = s,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            i += 2;
+        } else {
+            positionals.push(arg.to_string());
+            i += 1;
+        }
+    }
+
+    if positionals.len() < 2 {
+        eprintln!(
+            "error: `emit` requires `<in.fmx>` and `<out>`\n\n{}",
+            usage()
+        );
+        return ExitCode::from(2);
+    }
+    let in_raw = &positionals[0];
+    let out_raw = &positionals[1];
+
+    let resolved = match resolve_cli_input(in_raw) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (source_file, source, mut module_ast, item_origins) =
+        match load_and_resolve_module(&resolved.entry_path, false) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+
+    let generic_input = lower_hir::lower_generic_check_input(&source_file, &module_ast);
+    let generic_report = check_generic_definitions(&generic_input);
+    if !generic_report.is_ok() {
+        eprint!("{}", generic_report.render_human(Some(&source)));
+        return ExitCode::FAILURE;
+    }
+
+    module_ast = match monomorphize_module(&module_ast) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: generic monomorphization failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut comptime = ComptimeEngine::new(ComptimeConfig::default());
+    if let Err(e) = comptime.fold_module(&module_ast) {
+        eprintln!("error: comptime evaluation failed: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = expand_soa_type_aliases(&mut module_ast) {
+        eprintln!("error: comptime SoA expansion failed: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let (ext_mod, mut v02_meta) =
+        lower_hir::lower_module_to_extended_hir_v02(&source_file, &module_ast);
+    populate_trusted_std_meta(&mut v02_meta, &item_origins);
+    let report = check_extended_module_v02(&ext_mod, &v02_meta);
+    if !report.is_ok() {
+        eprint!("{}", report.render_human(Some(&source)));
+        return ExitCode::FAILURE;
+    }
+
+    let mir_mod = match lower_mir::lower_module_to_mir(&source_file, &module_ast, &report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: MIR lowering failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let cg_opts = CodegenOptions {
+        profile,
+        c_std,
+        ..CodegenOptions::default()
+    };
+    let unit = match C23Backend::new().emit_module(&mir_mod, &cg_opts) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("error: C codegen failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if lib_mode {
+        let target = TargetAbi::host();
+        let abi_module =
+            match extract_abi_module(&resolved.entry_path, &module_ast, &item_origins, &target) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+        let config = CHeaderConfig::new(&abi_module.module_name, target)
+            .with_c_std(c_std_to_header_std(c_std))
+            .with_freestanding(profile == CodegenProfile::Freestanding);
+        let exported = match export_abi_module_c_header(&config, &abi_module) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("error: C header export failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let h_path = format!("{out_raw}.h");
+        let c_path = format!("{out_raw}.c");
+        if let Err(e) = fs::write(&h_path, &exported.header_source) {
+            eprintln!("error: cannot write `{h_path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+        if let Err(e) = fs::write(&c_path, &unit.source_code) {
+            eprintln!("error: cannot write `{c_path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+    } else if let Err(e) = fs::write(out_raw, &unit.source_code) {
+        eprintln!("error: cannot write `{out_raw}`: {e}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
     let mut input: Option<String> = None;
     let mut output: Option<PathBuf> = None;
@@ -293,6 +508,8 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
     let mut backend_name = "c23".to_string();
     let mut link_libs: Vec<String> = Vec::new();
     let mut link_search: Vec<PathBuf> = Vec::new();
+    let mut profile = CodegenProfile::Hosted;
+    let mut c_std = CStandard::C23;
 
     let mut i = 0;
     while i < args.len() {
@@ -323,6 +540,60 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
             }
             "--no-cache" => {
                 use_cache = false;
+                i += 1;
+            }
+            "--freestanding" => {
+                profile = CodegenProfile::Freestanding;
+                i += 1;
+            }
+            "--profile" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `--profile` requires `hosted` or `freestanding`");
+                    return ExitCode::from(2);
+                }
+                match parse_profile_str(&args[i + 1]) {
+                    Ok(p) => profile = p,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            arg if arg.starts_with("--profile=") => {
+                let val = &arg["--profile=".len()..];
+                match parse_profile_str(val) {
+                    Ok(p) => profile = p,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
+            "--c-std" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `--c-std` requires `c23`, `c99`, or `c89`");
+                    return ExitCode::from(2);
+                }
+                match parse_c_std_str(&args[i + 1]) {
+                    Ok(s) => c_std = s,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            arg if arg.starts_with("--c-std=") => {
+                let val = &arg["--c-std=".len()..];
+                match parse_c_std_str(val) {
+                    Ok(s) => c_std = s,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
                 i += 1;
             }
             "--backend" => {
@@ -480,6 +751,8 @@ fn cmd_build(args: &[String], run_after: bool, test_mode: bool) -> ExitCode {
     };
     let cg_opts = CodegenOptions {
         test_harness: test_mode,
+        profile,
+        c_std,
         ..CodegenOptions::default()
     };
     let unit = if use_x86 {
@@ -1147,9 +1420,89 @@ fn extract_abi_module(
 }
 
 fn cmd_export_h(args: &[String]) -> ExitCode {
-    let (fermix_path, output) = match parse_io_args(args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let mut input: Option<&str> = None;
+    let mut output: Option<&str> = None;
+    let mut profile = CodegenProfile::Hosted;
+    let mut c_std = CStandard::C23;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `-o` requires an output path");
+                    return ExitCode::from(2);
+                }
+                output = Some(args[i + 1].as_str());
+                i += 2;
+            }
+            "--freestanding" => {
+                profile = CodegenProfile::Freestanding;
+                i += 1;
+            }
+            "--profile" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `--profile` requires `hosted` or `freestanding`");
+                    return ExitCode::from(2);
+                }
+                match parse_profile_str(&args[i + 1]) {
+                    Ok(p) => profile = p,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            arg if arg.starts_with("--profile=") => {
+                match parse_profile_str(&arg["--profile=".len()..]) {
+                    Ok(p) => profile = p,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
+            "--c-std" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: `--c-std` requires `c23`, `c99`, or `c89`");
+                    return ExitCode::from(2);
+                }
+                match parse_c_std_str(&args[i + 1]) {
+                    Ok(s) => c_std = s,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            arg if arg.starts_with("--c-std=") => {
+                match parse_c_std_str(&arg["--c-std=".len()..]) {
+                    Ok(s) => c_std = s,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
+            }
+            arg => {
+                if input.is_none() {
+                    input = Some(arg);
+                } else {
+                    eprintln!("error: unexpected argument `{arg}`");
+                    return ExitCode::from(2);
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(fermix_path) = input else {
+        eprintln!("error: missing input file\n\n{}", usage());
+        return ExitCode::from(2);
     };
 
     let entry_path = Path::new(fermix_path);
@@ -1167,7 +1520,9 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
         }
     };
 
-    let config = CHeaderConfig::new(&abi_module.module_name, target);
+    let config = CHeaderConfig::new(&abi_module.module_name, target)
+        .with_c_std(c_std_to_header_std(c_std))
+        .with_freestanding(profile == CodegenProfile::Freestanding);
     let exported = match export_abi_module_c_header(&config, &abi_module) {
         Ok(h) => h,
         Err(e) => {

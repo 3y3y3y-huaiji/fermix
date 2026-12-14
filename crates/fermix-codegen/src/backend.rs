@@ -18,6 +18,33 @@ pub enum ArtifactKind {
     ObjectFile,
 }
 
+/// Runtime profile controlling hosted (`libc`) vs bare-metal freestanding code generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CodegenProfile {
+    #[default]
+    Hosted,
+    Freestanding,
+}
+
+/// Target ISO C language standard for emitted C source code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CStandard {
+    #[default]
+    C23,
+    C99,
+    C89,
+}
+
+impl CStandard {
+    pub fn gcc_flag(self) -> &'static str {
+        match self {
+            Self::C23 => "-std=c23",
+            Self::C99 => "-std=c99",
+            Self::C89 => "-std=c89",
+        }
+    }
+}
+
 /// Options controlling MIR-to-target lowering.
 #[derive(Debug, Clone)]
 pub struct CodegenOptions {
@@ -26,6 +53,10 @@ pub struct CodegenOptions {
     pub emit_abi_assertions: bool,
     /// Emit a C23 `main()` test runner executing all `is_test` functions.
     pub test_harness: bool,
+    /// Runtime profile (`Hosted` vs `Freestanding`).
+    pub profile: CodegenProfile,
+    /// Target ISO C standard (`C23`, `C99`, `C89`).
+    pub c_std: CStandard,
 }
 
 impl Default for CodegenOptions {
@@ -34,6 +65,8 @@ impl Default for CodegenOptions {
             target: TargetAbi::host(),
             emit_abi_assertions: true,
             test_harness: false,
+            profile: CodegenProfile::Hosted,
+            c_std: CStandard::C23,
         }
     }
 }

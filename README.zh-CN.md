@@ -59,8 +59,9 @@ fermix1 check bootstrap/stage1/fermix1.fmx
 fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
 fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
 
-# 发射 ISO C23 源码（可执行文件或库模式）并管理 ADR-08 构建缓存
-fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export.c
+# 发射 ISO C23/C99/C89 源码（支持 hosted / --profile=freestanding 裸机无 libc 模式）并管理 ADR-08 构建缓存
+fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
+fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
 fermix1 cache status   # 同样支持：cache gc | cache clean
 fermix1 version
 ```

@@ -1,0 +1,80 @@
+module test_freestanding_c_std;
+
+// Freestanding + C23/C99/C89 + FMX_RESTRICT + window bounds-elim test fixture.
+
+frozen struct PacketHeader {
+    kind: u8,
+    flags: u8,
+    length: u16,
+    seq: u32,
+}
+
+enum FrameKind {
+    Ping,
+    Pong,
+    Data,
+}
+
+export "C" fn classify_frame(tag: u8) -> u32 {
+    var k: FrameKind = FrameKind.Data;
+    if tag == 0 {
+        k = FrameKind.Ping;
+    } else if tag == 1 {
+        k = FrameKind.Pong;
+    }
+    match k {
+        FrameKind.Ping => {
+            return 10;
+        },
+        FrameKind.Pong => {
+            return 20;
+        },
+        FrameKind.Data => {
+            return 30;
+        },
+    }
+}
+
+export "C" fn zeroed_header_sum() -> u32 {
+    var hdr: PacketHeader = @zeroed();
+    var arr: [u8; 4] = @zeroed();
+    arr[0] = 3;
+    arr[1] = 4;
+    hdr.length = 5;
+    return (hdr.kind as u32) + (hdr.length as u32) + (arr[0] as u32) + (arr[1] as u32);
+}
+
+export "C" fn window_sum_4(buf: [u8]) -> u32 {
+    var total: u32 = 0;
+    var pos: usize = 0;
+    while pos + 4 <= buf.len {
+        let b0: u32 = buf[pos] as u32;
+        let b1: u32 = buf[pos + 1] as u32;
+        let b2: u32 = buf[pos + 2] as u32;
+        let b3: u32 = buf[pos + 3] as u32;
+        total = total + b0 + b1 + b2 + b3;
+        pos = pos + 4;
+    }
+    return total;
+}
+
+export "C" fn xor_window_4(inout buf: [u8], mask: u8) {
+    var pos: usize = 0;
+    while pos + 4 <= buf.len {
+        buf[pos] = buf[pos] ^ mask;
+        buf[pos + 1] = buf[pos + 1] ^ mask;
+        buf[pos + 2] = buf[pos + 2] ^ mask;
+        buf[pos + 3] = buf[pos + 3] ^ mask;
+        pos = pos + 4;
+    }
+}
+
+export "C" fn checked_add(a: u32, b: u32) -> u32
+where requires(a < 1000 && b < 1000)
+{
+    return a + b;
+}
+
+export "C" fn read_byte_checked(buf: [u8], idx: usize) -> u8 {
+    return buf[idx];
+}
