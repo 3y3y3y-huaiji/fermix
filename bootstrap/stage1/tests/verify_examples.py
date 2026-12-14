@@ -1185,8 +1185,6 @@ def verify_slice_views_and_bounds_elim(
         "xor_copy_where_eq",
         "scan_frames_window8",
         "scan_frames_signed_early_window",
-        "lookup_u8_lut_256",
-        "lookup_ring_bitmask_64",
     )
     for fn_name in proven_fns:
         body = _extract_c_fn_body(c_text, fn_name)
@@ -1210,14 +1208,29 @@ def verify_slice_views_and_bounds_elim(
 
     for neg_fn in (
         "scan_window_oob_keeps_check",
-        "lookup_u16_small_array_checked",
-        "lookup_usize_small_array_checked",
     ):
         neg_body = _extract_c_fn_body(c_text, neg_fn)
         if neg_body.count("fmx_idx_check(") != 1:
             raise RuntimeError(
                 f"Negative control `{neg_fn}` expected 1 fmx_idx_check, got:\n{neg_body}"
             )
+
+    narrow_src = root / "bootstrap/stage1/tests/test_narrow_idx_bce.fmx"
+    narrow_c = work / "narrow_idx_bce.c"
+    narrow_bin = work / f"narrow_idx_bce{exe_suffix}"
+    run_cmd([str(stage1), "emit", str(narrow_src), str(narrow_c)], cwd=root, env=env)
+    narrow_c_text = narrow_c.read_text(encoding="utf-8")
+    for fn_name in ("lookup_u8_lut_256", "lookup_ring_bitmask_64"):
+        body = _extract_c_fn_body(narrow_c_text, fn_name)
+        if "fmx_idx_check" in body:
+            raise RuntimeError(f"Narrow-index proven function `{fn_name}` unexpectedly retained fmx_idx_check:\n{body}")
+    for neg_fn in ("lookup_u16_small_array_checked", "lookup_usize_small_array_checked"):
+        neg_body = _extract_c_fn_body(narrow_c_text, neg_fn)
+        if neg_body.count("fmx_idx_check(") != 1:
+            raise RuntimeError(f"Narrow-index negative control `{neg_fn}` expected 1 fmx_idx_check, got:\n{neg_body}")
+    narrow_san = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd([cc, "-std=c23", "-O2", "-fwrapv", "-Werror", *narrow_san, str(narrow_c), "-o", str(narrow_bin)], cwd=root, env=env)
+    run_cmd([str(narrow_bin)], cwd=root, env=env)
 
     if "(uint64_t)idx >= (uint64_t)len" not in c_text:
         raise RuntimeError("Expected unsigned single-compare fmx_idx_check (`(uint64_t)idx >= (uint64_t)len`) in emitted C")

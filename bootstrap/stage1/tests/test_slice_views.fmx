@@ -142,28 +142,6 @@ export "C" fn scan_window_oob_keeps_check(buf: [u8]) -> u8 {
     return 0;
 }
 
-// #52 O3: Narrow unsigned (`u8`/`u16`/`u32`) and `usize` direct fixed-array indexing + static range/bitmask BCE
-export "C" fn lookup_u8_lut_256(idx: u8) -> u8 {
-    var lut: [u8; 256] = [0; 256];
-    lut[idx] = idx ^ 0x5A;
-    return lut[idx];
-}
-
-export "C" fn lookup_ring_bitmask_64(idx: u32) -> u32 {
-    var ring: [u32; 64] = [0; 64];
-    ring[idx & 63] = idx + 1;
-    return ring[idx & 63];
-}
-
-export "C" fn lookup_u16_small_array_checked(idx: u16) -> u8 {
-    var arr: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-    return arr[idx];
-}
-
-export "C" fn lookup_usize_small_array_checked(idx: usize) -> u8 {
-    var arr: [u8; 16] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160];
-    return arr[idx];
-}
 
 fn main() -> i32 {
     var frame: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
@@ -216,20 +194,6 @@ fn main() -> i32 {
     }
     if scan_frames_signed_early_window(f8, -1) != 0 {
         return 12;
-    }
-    if lookup_u8_lut_256(0xA5) != 0xFF {
-        return 13;
-    }
-    if lookup_ring_bitmask_64(130) != 131 {
-        return 14;
-    }
-    let u16_i: u16 = 5;
-    if lookup_u16_small_array_checked(u16_i) != 6 {
-        return 15;
-    }
-    let us_i: usize = 3;
-    if lookup_usize_small_array_checked(us_i) != 40 {
-        return 16;
     }
     return 0;
 }
