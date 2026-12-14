@@ -27,7 +27,7 @@
 - `crates/fermix-std` — Minimal standard library (`Vec`, `Str`, `HashMap`, generational `Arena` + `compact()`, `UninitBuf`, `IO`/`OS`) with cross-platform C23 static runtime builder.
 - `crates/fermix-pkg` — `fermix.toml` manifest parser, multi-file `import` resolver, idempotent `fmt`, and JSON-RPC LSP core.
 - `crates/fermix-cli` — Unified `fermix` CLI (`check`, `build`, `run`, `test`, `fmt`, `import-c`, `export-h`, `bindgen-rust`, `lsp`).
-- `bootstrap/` — Self-hosting Stage-1 compiler (`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,src/,tests/}`) and auditable plain-text ISO C23 seed (`bootstrap/seed/fermix1.c`).
+- `bootstrap/` — Self-hosting Stage-1 compiler (`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,stdlib_generic.fmx,src/,tests/}` (including native generic `Vec[T]`, `HashMap[K, V]`, and `RingBuf[T]`)) and auditable plain-text ISO C23 seed (`bootstrap/seed/fermix1.c`).
 - `examples/` — Runnable `.fmx` examples (`enum_match`, `error_handling`, `interface_dispatch`, `drop_raii`, `subscript_yield`, `static_contracts`, `generic_bounds`, `resilient_export`, `c_ffi_math`) plus the cross-version resilient ABI hot-upgrade showcase (`examples/resilient_abi_upgrade/`).
 - `editors/vscode-fermix/` — Minimal VS Code `.fmx` syntax highlighting extension.
 - `install.sh` — Zero-Rust POSIX installer building `fermix1` directly from the ISO C23 seed.
@@ -35,7 +35,7 @@
 ## Self-Hosting, ABI v1.0.1 RC Freeze & Zero-Rust Bootstrap
 
 - **ABI v1.0.1 RC (`1.0.1-rc1`) Golden Snapshot Gate**: All ABI v1.0.1 RC C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI by `scripts/verify-abi-v1-rc.py` (`tests/abi_v1_rc_golden/`).
-- **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py`). All subsequent `#52`, `#32` remaining items, `#30`, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`).
+- **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py`). All subsequent `#52`, `#32` remaining items, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`, where `#30` native generic containers `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` now live in `stdlib_generic.fmx`).
 
 You can install `fermix1` or verify the entire self-hosting fixed-point chain and ABI v1.0.1 RC golden snapshots with **zero Rust installed** (only a C23 compiler):
 

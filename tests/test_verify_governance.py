@@ -93,6 +93,10 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
                 'if cstr_eq(cmd, "build") {}\nif cstr_eq(cmd, "emit") {}\n',
                 encoding="utf-8",
             )
+            (root / "bootstrap" / "stage1" / "stdlib_generic.fmx").write_text(
+                "// generic containers\n",
+                encoding="utf-8",
+            )
             (root / "README.md").write_text(
                 "# Fermix (v0.2 Stage-0 Compiler)\n"
                 "fermix1 build\n"
@@ -117,6 +121,8 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("broken local markdown link" in e for e in errors))
             self.assertTrue(any("ABI version drifted from SPEC.md" in e and "README.md" in e for e in errors))
             self.assertTrue(any("ABI version drifted from SPEC.md" in e and "README.zh-CN.md" in e for e in errors))
+            self.assertTrue(any("stdlib_generic.fmx" in e and "README.md" in e for e in errors))
+            self.assertTrue(any("stdlib_generic.fmx" in e and "README.zh-CN.md" in e for e in errors))
 
 
 if __name__ == "__main__":
