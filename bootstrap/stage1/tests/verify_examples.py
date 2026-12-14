@@ -63,6 +63,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_unit_enum_match.fmx",
     "bootstrap/stage1/tests/test_slice_views.fmx",
     "bootstrap/stage1/tests/test_verify_triple_check.fmx",
+    "bootstrap/stage1/tests/test_lean_code_extraction.fmx",
     "bootstrap/stage1/tests/test_native_asm_and_bare_metal.fmx",
     "bootstrap/stage1/tests/test_syntax_expressiveness_e2_e4.fmx",
     "examples/hello.fmx",
@@ -106,6 +107,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_unit_enum_match.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_slice_views.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_verify_triple_check.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_lean_code_extraction.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -2536,7 +2538,10 @@ def verify_triple_check(
         "import Std.Tactic.BVDecide",
         "namespace FermixObligation",
         "(head : BitVec 64)",
-        "&&& (63 : BitVec 64)) < (64 : BitVec 64)",
+        "def ring_next_slot (head : BitVec 64) : BitVec 64 :=",
+        "&&& (63 : BitVec 64)",
+        "(ring_next_slot (head)) < (64 : BitVec 64)",
+        "def pte_flags (desc : BitVec 64) : BitVec 64 :=",
         "desc >>> (12 : BitVec 64)",
         "bv_decide",
         "(buf_len : Nat)",
@@ -2644,6 +2649,123 @@ int main(void) {
     print(
         f"[PASS] stage1 same-IR golden triple-check (#68: BitVec/bv_decide + loop invariant + slice .len + audit traps, lean={lean_status})"
     )
+
+
+def _find_lean_bin() -> str | None:
+    lean_bin = shutil.which("lean")
+    if lean_bin:
+        return lean_bin
+    elan_lean = Path.home() / ".elan" / "bin" / ("lean.exe" if os.name == "nt" else "lean")
+    if elan_lean.is_file():
+        return str(elan_lean)
+    return None
+
+
+def verify_lean_code_extraction(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify Stage-1 real Lean 4 code extraction (`def`), contract-to-def binding, and explicit TCB boundary."""
+    fixture = root / "bootstrap/stage1/tests/test_lean_code_extraction.fmx"
+    ex_dir = work / "lean_code_extraction"
+    ex_dir.mkdir(parents=True, exist_ok=True)
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+
+    # 1. C23 + ASan/UBSan runtime check
+    out_c = ex_dir / "extract.c"
+    out_bin = ex_dir / f"extract{exe_suffix}"
+    run_cmd([str(stage1), "emit", str(fixture), str(out_c)], cwd=root, env=env)
+    run_cmd([cc, *C23_FLAGS, *san_flags, str(out_c), "-o", str(out_bin)], cwd=root, env=env)
+    run_cmd([str(out_bin)], cwd=root, env=env)
+
+    # 2. `--profile=verify` and `emit-lean` byte-for-byte parity + structural assertions
+    lean_prof = ex_dir / "extract_profile.lean"
+    lean_cmd = ex_dir / "extract_subcmd.lean"
+    run_cmd([str(stage1), "emit", "--profile=verify", str(fixture), str(lean_prof)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-lean", str(fixture), str(lean_cmd)], cwd=root, env=env)
+    t_prof = lean_prof.read_text(encoding="utf-8")
+    t_cmd = lean_cmd.read_text(encoding="utf-8")
+    if t_prof != t_cmd:
+        raise RuntimeError("Stage-1 `emit --profile=verify` and `emit-lean` diverged on code-extraction fixture")
+
+    for expected in (
+        "-- fermix1 emit-lean schema: fmx-lean-v1",
+        "import Std.Tactic.BVDecide",
+        "namespace FermixObligation",
+        "inductive PowerMode where",
+        "structure Vec2 where",
+        "structure BoundingBox where",
+        "def mode_budget (m : PowerMode) : Int :=",
+        "def clamp_range (x : Int) (lo : Int) (hi : Int) : Int :=",
+        "def scaled_power (m : PowerMode) (load : Int) : Int :=",
+        "def make_clamped_vec (x : Int) (y : Int) : Vec2 :=",
+        "def box_right_edge (b : BoundingBox) : Int :=",
+        "def in_unit_range (x : Int) : Bool :=",
+        "def pack_u8_pair (hi : BitVec 64) (lo : BitVec 64) : BitVec 64 :=",
+        "(mode_budget (m)) >= 10",
+        "(clamp_range (x.toInt) (lo.toInt) (hi.toInt)) >= lo.toInt",
+        "(scaled_power (m) (load.toInt)) >= 10",
+        "(make_clamped_vec (x.toInt) (y.toInt)).x >= 0",
+        "(box_right_edge (b)) >= b.origin.x",
+        "(in_unit_range (x.toInt)) = true",
+        "(pack_u8_pair (hi) (lo)) <= (65535 : BitVec 64)",
+        "-- loop invariant (entry)",
+        "-- loop invariant (preservation)",
+        '-- [TCB Boundary: extern "C" FFI declaration]',
+        "opaque hw_read_temp_raw (channel : Int) : Int",
+        "-- [TCB Axiom: explicit contract assumed at FFI/hardware boundary]",
+        "axiom hw_read_temp_raw_spec_0",
+        "-- [TCB Boundary: effectful FFI/raw/hardware function]",
+        "opaque hw_sample_reg (addr : Int) : Int",
+        "#print axioms obligation_13",
+        "end FermixObligation",
+    ):
+        if expected not in t_prof:
+            raise RuntimeError(f"Stage-1 lean code extraction missing `{expected}`:\n{t_prof}")
+    if "sorry" in t_prof:
+        raise RuntimeError(f"Stage-1 lean code extraction must contain zero sorry:\n{t_prof}")
+
+    # 3. Real Lean 4 kernel typecheck + axiom audit + negative broken-contract rejection
+    lean_bin = _find_lean_bin()
+    lean_status = "skipped (lean not found)"
+    if lean_bin:
+        lproc = run_cmd([lean_bin, "-D", "warningAsError=true", str(lean_prof)], cwd=root, env=env)
+        combined = (lproc.stdout or "") + "\n" + (lproc.stderr or "")
+        if "sorryAx" in combined:
+            raise RuntimeError(f"Lean code-extraction proof unexpectedly depends on sorryAx:\n{combined}")
+        if "hw_read_temp_raw_spec_0" in combined:
+            raise RuntimeError(f"Pure theorems must not be polluted by TCB axiom:\n{combined}")
+
+        # Negative test: broken `ensures` on multi-branch extracted `def` MUST be rejected by Lean 4
+        neg_fmx = ex_dir / "neg_broken_def_contract.fmx"
+        neg_fmx.write_text(
+            """module neg_broken_def_contract;
+
+export "C" fn bad_branch(x: i32) -> i32
+where ensures(result <= 50)
+{
+    if x > 0 {
+        let big: i32 = 100;
+        return big;
+    } else {
+        return 10;
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        neg_lean = ex_dir / "neg_broken_def_contract.lean"
+        run_cmd([str(stage1), "emit-lean", str(neg_fmx), str(neg_lean)], cwd=root, env=env)
+        neg_lproc = run_cmd([lean_bin, "-D", "warningAsError=true", str(neg_lean)], cwd=root, env=env, expect_success=False)
+        if neg_lproc.returncode == 0:
+            raise RuntimeError("Lean unexpectedly accepted false ensures contract on extracted multi-branch def")
+        lean_status = "PASS (lean -D warningAsError=true + negative rejection + zero TCB pollution)"
+
+    print(f"[PASS] stage1 real Lean 4 code extraction (`def` + contract binding + TCB boundary, lean={lean_status})")
 
 
 def verify_native_asm_and_bare_metal(
@@ -3070,6 +3192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_freestanding_and_c_std(stage1, cc, root, work, env, exe_suffix)
             verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
             verify_triple_check(stage1, cc, root, work, env, exe_suffix)
+            verify_lean_code_extraction(stage1, cc, root, work, env, exe_suffix)
             verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
