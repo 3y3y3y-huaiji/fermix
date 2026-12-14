@@ -1062,6 +1062,27 @@ fn is_lvalue_call_arg(toks: i64, pos: i64) -> bool using (FFI) {
     return tok_kind(toks, q) == TOK_COMMA || tok_kind(toks, q) == TOK_RPAREN;
 }
 
+fn is_extern_c_fn(toks: i64, src: i64, name_pos: i64) -> bool using (FFI) {
+    var _w: i64 = 0;
+    while _w == 0 {
+        _w = 1;
+        var q: i64 = 0;
+        while tok_kind(toks, q) != TOK_EOF {
+            if tok_kind(toks, q) == TOK_LBRACE {
+                q = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                continue;
+            }
+            if tok_is_kw(toks, src, q, "extern") && tok_kind(toks, q + 1) == TOK_STR && tok_is_kw(toks, src, q + 2, "fn") && tok_kind(toks, q + 3) == TOK_IDENT {
+                if tok_eq_tok(toks, src, q + 3, name_pos) {
+                    return true;
+                }
+            }
+            q += 1;
+        }
+    }
+    return false;
+}
+
 fn emit_call_args(
     toks: i64,
     src: i64,
@@ -1161,7 +1182,17 @@ fn emit_call_args(
                         is_cl_expr = true;
                     }
                 }
-                if is_cl_expr {
+                if is_extern_c_fn(toks, src, fn_name_pos) {
+                    if is_cl_expr {
+                        fmx_str_push_cstr(out, "(void *)(uintptr_t)((");
+                        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, ").fn)");
+                    } else {
+                        fmx_str_push_cstr(out, "(void *)(uintptr_t)(");
+                        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, ")");
+                    }
+                } else if is_cl_expr {
                     p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
                 } else {
                     fmx_str_push_cstr(out, "((FmxClosure){ (FmxClosureFn)(uintptr_t)(");
@@ -2362,13 +2393,27 @@ fn emit_cast_ctx(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, loc
     var p: i64 = emit_unary_ctx(toks, src, lhs_buf, pos, ctx, fc, locals_head, cur_top);
     while tok_is_kw(toks, src, p, "as") {
         let ty_buf: i64 = fmx_str_new();
+        var is_cl_cast: bool = false;
+        if fc >= 0 && tok_kind(toks, pos) == TOK_IDENT && p == pos + 1 {
+            let cl_lt: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, pos), fmx_ast_b(toks, pos));
+            let cl_tp: i64 = local_tag_type(cl_lt);
+            if cl_tp >= 0 && tok_is_kw(toks, src, cl_tp, "fn") && tok_kind(toks, cl_tp + 1) == TOK_LPAREN {
+                is_cl_cast = true;
+            }
+        }
         p = emit_c_type_subst(toks, src, ty_buf, p + 1, fc);
         let wrapped: i64 = fmx_str_new();
         fmx_str_push_cstr(wrapped, "((");
         fmx_str_push_handle(wrapped, ty_buf);
-        fmx_str_push_cstr(wrapped, ")(");
-        fmx_str_push_handle(wrapped, lhs_buf);
-        fmx_str_push_cstr(wrapped, "))");
+        if is_cl_cast {
+            fmx_str_push_cstr(wrapped, ")(uintptr_t)((");
+            fmx_str_push_handle(wrapped, lhs_buf);
+            fmx_str_push_cstr(wrapped, ").fn))");
+        } else {
+            fmx_str_push_cstr(wrapped, ")(");
+            fmx_str_push_handle(wrapped, lhs_buf);
+            fmx_str_push_cstr(wrapped, "))");
+        }
         fmx_str_free(ty_buf);
         fmx_str_free(lhs_buf);
         lhs_buf = wrapped;

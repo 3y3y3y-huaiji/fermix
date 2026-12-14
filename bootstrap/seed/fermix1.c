@@ -374,6 +374,7 @@ FMX_MAYBE_UNUSED static void emit_arith_intrinsic_prefix(int64_t out, int64_t ak
 FMX_MAYBE_UNUSED static int64_t lookup_struct_field_array_len(int64_t ctx, int64_t toks, int64_t src, int64_t struct_type_pos, int64_t field_pos);
 FMX_MAYBE_UNUSED static bool try_coerce_iface_arg(int64_t toks, int64_t src, int64_t out, int64_t p, int64_t ctx, int64_t fc, int64_t locals_head, int64_t fn_name_pos, int64_t arg_idx);
 FMX_MAYBE_UNUSED static bool is_lvalue_call_arg(int64_t toks, int64_t pos);
+FMX_MAYBE_UNUSED static bool is_extern_c_fn(int64_t toks, int64_t src, int64_t name_pos);
 FMX_MAYBE_UNUSED static int64_t emit_call_args(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t fn_name_pos);
 FMX_MAYBE_UNUSED static void emit_atomic_order(int64_t toks, int64_t src, int64_t out, int64_t pos);
 FMX_MAYBE_UNUSED static int64_t emit_atomic_intrinsic(int64_t toks, int64_t src, int64_t out, int64_t p, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top);
@@ -4359,6 +4360,27 @@ FMX_MAYBE_UNUSED static bool is_lvalue_call_arg(int64_t toks, int64_t pos) {
     return tok_kind(toks, q) == TOK_COMMA || tok_kind(toks, q) == TOK_RPAREN;
 }
 
+FMX_MAYBE_UNUSED static bool is_extern_c_fn(int64_t toks, int64_t src, int64_t name_pos) {
+    int64_t _w = 0;
+    while (_w == 0) {
+        _w = 1;
+        int64_t q = 0;
+        while (tok_kind(toks, q) != TOK_EOF) {
+            if (tok_kind(toks, q) == TOK_LBRACE) {
+                q = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                continue;
+            }
+            if (tok_is_kw(toks, src, q, "extern") && tok_kind(toks, q + 1) == TOK_STR && tok_is_kw(toks, src, q + 2, "fn") && tok_kind(toks, q + 3) == TOK_IDENT) {
+                if (tok_eq_tok(toks, src, q + 3, name_pos)) {
+                    return true;
+                }
+            }
+            q += 1;
+        }
+    }
+    return false;
+}
+
 FMX_MAYBE_UNUSED static int64_t emit_call_args(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t fn_name_pos) {
     int64_t p = pos;
     fmx_str_push_cstr(out, "(");
@@ -4448,7 +4470,17 @@ FMX_MAYBE_UNUSED static int64_t emit_call_args(int64_t toks, int64_t src, int64_
                         is_cl_expr = true;
                     }
                 }
-                if (is_cl_expr) {
+                if (is_extern_c_fn(toks, src, fn_name_pos)) {
+                    if (is_cl_expr) {
+                        fmx_str_push_cstr(out, "(void *)(uintptr_t)((");
+                        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, ").fn)");
+                    } else {
+                        fmx_str_push_cstr(out, "(void *)(uintptr_t)(");
+                        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, ")");
+                    }
+                } else if (is_cl_expr) {
                     p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
                 } else {
                     fmx_str_push_cstr(out, "((FmxClosure){ (FmxClosureFn)(uintptr_t)(");
@@ -5598,13 +5630,27 @@ FMX_MAYBE_UNUSED static int64_t emit_cast_ctx(int64_t toks, int64_t src, int64_t
     int64_t p = emit_unary_ctx(toks, src, lhs_buf, pos, ctx, fc, locals_head, cur_top);
     while (tok_is_kw(toks, src, p, "as")) {
         int64_t ty_buf = fmx_str_new();
+        bool is_cl_cast = false;
+        if (fc >= 0 && tok_kind(toks, pos) == TOK_IDENT && p == pos + 1) {
+            int64_t cl_lt = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, pos), fmx_ast_b(toks, pos));
+            int64_t cl_tp = local_tag_type(cl_lt);
+            if (cl_tp >= 0 && tok_is_kw(toks, src, cl_tp, "fn") && tok_kind(toks, cl_tp + 1) == TOK_LPAREN) {
+                is_cl_cast = true;
+            }
+        }
         p = emit_c_type_subst(toks, src, ty_buf, p + 1, fc);
         int64_t wrapped = fmx_str_new();
         fmx_str_push_cstr(wrapped, "((");
         fmx_str_push_handle(wrapped, ty_buf);
-        fmx_str_push_cstr(wrapped, ")(");
-        fmx_str_push_handle(wrapped, lhs_buf);
-        fmx_str_push_cstr(wrapped, "))");
+        if (is_cl_cast) {
+            fmx_str_push_cstr(wrapped, ")(uintptr_t)((");
+            fmx_str_push_handle(wrapped, lhs_buf);
+            fmx_str_push_cstr(wrapped, ").fn))");
+        } else {
+            fmx_str_push_cstr(wrapped, ")(");
+            fmx_str_push_handle(wrapped, lhs_buf);
+            fmx_str_push_cstr(wrapped, "))");
+        }
         fmx_str_free(ty_buf);
         fmx_str_free(lhs_buf);
         lhs_buf = wrapped;
