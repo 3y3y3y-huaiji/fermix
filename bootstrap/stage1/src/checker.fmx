@@ -25,17 +25,134 @@ fn line_of_offset(src: i64, byte_off: i64) -> i64 using (FFI) {
     return line;
 }
 
-fn emit_diag(diag_out: i64, src: i64, toks: i64, pos: i64, code: str, fn_pos: i64, msg: str) using (FFI) {
-    let line: i64 = line_of_offset(src, fmx_ast_a(toks, pos));
+fn col_of_offset(src: i64, byte_off: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(src);
+    var limit: i64 = byte_off;
+    if limit > n {
+        limit = n;
+    }
+    var col: i64 = 1;
+    var i: i64 = limit - 1;
+    while i >= 0 {
+        if fmx_str_byte_at(src, i) == 10 {
+            break;
+        }
+        col += 1;
+        i -= 1;
+    }
+    return col;
+}
+
+fn diag_is_structured(diag_out: i64) -> bool using (FFI) {
+    return fmx_str_len(diag_out) > 0 && fmx_str_byte_at(diag_out, 0) == 1;
+}
+
+fn emit_diag_with_hint(
+    diag_out: i64,
+    src: i64,
+    toks: i64,
+    pos: i64,
+    code: str,
+    fn_pos: i64,
+    msg: str,
+    hint: str
+) using (FFI) {
+    let off: i64 = fmx_ast_a(toks, pos);
+    let line: i64 = line_of_offset(src, off);
+    if diag_is_structured(diag_out) {
+        let col: i64 = col_of_offset(src, off);
+        fmx_str_push_byte(diag_out, 2);
+        fmx_str_push_i64(diag_out, line);
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_i64(diag_out, col);
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_cstr(diag_out, code);
+        fmx_str_push_byte(diag_out, 9);
+        if fn_pos >= 0 {
+            emit_tok_text(toks, src, diag_out, fn_pos);
+        }
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_cstr(diag_out, msg);
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_cstr(diag_out, hint);
+        fmx_str_push_byte(diag_out, 10);
+        return;
+    }
     fmx_str_push_cstr(diag_out, "line ");
     fmx_str_push_i64(diag_out, line);
     fmx_str_push_cstr(diag_out, ": error[");
     fmx_str_push_cstr(diag_out, code);
     fmx_str_push_cstr(diag_out, "] in `");
-    emit_tok_text(toks, src, diag_out, fn_pos);
+    if fn_pos >= 0 {
+        emit_tok_text(toks, src, diag_out, fn_pos);
+    }
     fmx_str_push_cstr(diag_out, "`: ");
     fmx_str_push_cstr(diag_out, msg);
     fmx_str_push_byte(diag_out, 10);
+    if !cstr_eq(hint, "") {
+        fmx_str_push_cstr(diag_out, "  hint: ");
+        fmx_str_push_cstr(diag_out, hint);
+        fmx_str_push_byte(diag_out, 10);
+    }
+}
+
+fn emit_diag(diag_out: i64, src: i64, toks: i64, pos: i64, code: str, fn_pos: i64, msg: str) using (FFI) {
+    emit_diag_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, "");
+}
+
+fn emit_diag_ident_with_hint(
+    diag_out: i64,
+    src: i64,
+    toks: i64,
+    pos: i64,
+    code: str,
+    fn_pos: i64,
+    prefix: str,
+    ident_pos: i64,
+    suffix: str,
+    hint: str
+) using (FFI) {
+    let off: i64 = fmx_ast_a(toks, pos);
+    let line: i64 = line_of_offset(src, off);
+    if diag_is_structured(diag_out) {
+        let col: i64 = col_of_offset(src, off);
+        fmx_str_push_byte(diag_out, 2);
+        fmx_str_push_i64(diag_out, line);
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_i64(diag_out, col);
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_cstr(diag_out, code);
+        fmx_str_push_byte(diag_out, 9);
+        if fn_pos >= 0 {
+            emit_tok_text(toks, src, diag_out, fn_pos);
+        }
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_cstr(diag_out, prefix);
+        emit_tok_text(toks, src, diag_out, ident_pos);
+        fmx_str_push_cstr(diag_out, suffix);
+        fmx_str_push_byte(diag_out, 9);
+        fmx_str_push_cstr(diag_out, hint);
+        fmx_str_push_byte(diag_out, 10);
+        return;
+    }
+    fmx_str_push_cstr(diag_out, "line ");
+    fmx_str_push_i64(diag_out, line);
+    fmx_str_push_cstr(diag_out, ": error[");
+    fmx_str_push_cstr(diag_out, code);
+    fmx_str_push_cstr(diag_out, "] in `");
+    if fn_pos >= 0 {
+        emit_tok_text(toks, src, diag_out, fn_pos);
+    }
+    fmx_str_push_cstr(diag_out, "`: ");
+    fmx_str_push_cstr(diag_out, prefix);
+    emit_tok_text(toks, src, diag_out, ident_pos);
+    fmx_str_push_cstr(diag_out, suffix);
+    fmx_str_push_byte(diag_out, 10);
+    if !cstr_eq(hint, "") {
+        fmx_str_push_cstr(diag_out, "  hint: ");
+        fmx_str_push_cstr(diag_out, hint);
+        fmx_str_push_byte(diag_out, 10);
+    }
 }
 
 fn emit_diag_ident(
@@ -49,18 +166,7 @@ fn emit_diag_ident(
     ident_pos: i64,
     suffix: str
 ) using (FFI) {
-    let line: i64 = line_of_offset(src, fmx_ast_a(toks, pos));
-    fmx_str_push_cstr(diag_out, "line ");
-    fmx_str_push_i64(diag_out, line);
-    fmx_str_push_cstr(diag_out, ": error[");
-    fmx_str_push_cstr(diag_out, code);
-    fmx_str_push_cstr(diag_out, "] in `");
-    emit_tok_text(toks, src, diag_out, fn_pos);
-    fmx_str_push_cstr(diag_out, "`: ");
-    fmx_str_push_cstr(diag_out, prefix);
-    emit_tok_text(toks, src, diag_out, ident_pos);
-    fmx_str_push_cstr(diag_out, suffix);
-    fmx_str_push_byte(diag_out, 10);
+    emit_diag_ident_with_hint(diag_out, src, toks, pos, code, fn_pos, prefix, ident_pos, suffix, "");
 }
 
 // Encodes `using (...)` capability flags as arithmetic sum: 1=FFI, 2=Mem, 4=Asm, 8=Spawn
@@ -246,21 +352,21 @@ fn check_raw_cap(
 ) -> i64 using (FFI) {
     if tok_is_kw(toks, src, cap_pos, "Mem") {
         if !has_flag_raw_mem(flags) {
-            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(Mem)` requires explicit `using (Mem)` capability");
+            emit_diag_with_hint(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(Mem)` requires explicit `using (Mem)` capability", "add `using (Mem)` to the enclosing function signature");
             return 1;
         }
         return 0;
     }
     if tok_is_kw(toks, src, cap_pos, "Asm") {
         if !has_flag_asm(flags) {
-            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(Asm)` requires explicit `using (Asm)` capability");
+            emit_diag_with_hint(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(Asm)` requires explicit `using (Asm)` capability", "add `using (Asm)` to the enclosing function signature");
             return 1;
         }
         return 0;
     }
     if tok_is_kw(toks, src, cap_pos, "FFI") {
         if !is_main && !has_flag_ffi(flags) {
-            emit_diag(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(FFI)` requires explicit `using (FFI)` capability");
+            emit_diag_with_hint(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(FFI)` requires explicit `using (FFI)` capability", "add `using (FFI)` to the enclosing function signature");
             return 1;
         }
         return 0;
@@ -297,7 +403,7 @@ fn check_scoped_raw(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                         let u_pos: i64 = q;
                         q += 1;
                         if tok_kind(toks, q) == TOK_LBRACE {
-                            emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `raw { ... }` block is forbidden");
+                            emit_diag_with_hint(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `raw { ... }` block is forbidden", "specify explicit capabilities such as `raw(Mem)`, `raw(FFI)`, or `raw(Asm)`");
                             errs += 1;
                             continue;
                         }
@@ -313,13 +419,13 @@ fn check_scoped_raw(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                                 q += 1;
                             }
                             if cap_count == 0 {
-                                emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "empty `raw()` capability list is forbidden");
+                                emit_diag_with_hint(diag_out, src, toks, u_pos, "E2006", name_pos, "empty `raw()` capability list is forbidden", "list at least one capability inside `raw(...)`, e.g. `raw(Mem)`");
                                 errs += 1;
                             }
                             q = paren_end;
                             continue;
                         }
-                        emit_diag(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `raw` is forbidden");
+                        emit_diag_with_hint(diag_out, src, toks, u_pos, "E2006", name_pos, "unscoped `raw` is forbidden", "`raw` is a reserved keyword for capability-scoped unsafe blocks (e.g. `raw(Mem) { ... }`); rename this identifier");
                         errs += 1;
                         continue;
                     }
@@ -698,7 +804,7 @@ fn check_call_inout_args(
                     let a_end: i64 = fmx_ast_b(toks, arg_pos);
                     let mut_state: i64 = env_lookup(env, src, var_head, a_start, a_end);
                     if mut_state == 0 {
-                        emit_diag_ident(diag_out, src, toks, arg_pos, "E1008", fn_pos, "cannot pass immutable `let` binding `", arg_pos, "` as `inout`");
+                        emit_diag_ident_with_hint(diag_out, src, toks, arg_pos, "E1008", fn_pos, "cannot pass immutable `let` binding `", arg_pos, "` as `inout`", "declare this binding with `var` instead of `let` before passing it as `inout`");
                         errs += 1;
                     }
 
@@ -908,7 +1014,7 @@ fn check_mvs_block(
             if op == TOK_EQ || op == TOK_PLUS_EQ || op == TOK_MINUS_EQ || op == TOK_AMP_EQ || op == TOK_PIPE_EQ || op == TOK_CARET_EQ || op == TOK_SHL_EQ || op == TOK_SHR_EQ {
                 let mut_state: i64 = env_lookup(env, src, cur_head, fmx_ast_a(toks, lhs_pos), fmx_ast_b(toks, lhs_pos));
                 if mut_state == 0 {
-                    emit_diag_ident(diag_out, src, toks, lhs_pos, "E1008", fn_pos, "cannot assign to immutable `let` binding `", lhs_pos, "`");
+                    emit_diag_ident_with_hint(diag_out, src, toks, lhs_pos, "E1008", fn_pos, "cannot assign to immutable `let` binding `", lhs_pos, "`", "declare this binding with `var` instead of `let` if it needs to be mutated");
                     errs += 1;
                 }
                 p = after_lhs + 1;
@@ -3813,9 +3919,191 @@ fn check_p32_p33(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     return errs;
 }
 
+// Check 11: Targeted cross-language syntax ergonomics & hints (#52 O5)
+fn check_syntax_ergonomics(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "extern") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "unsafe") && (tok_is_kw(toks, src, p + 1, "fn") || tok_kind(toks, p + 1) == TOK_LBRACE) {
+            var fn_ref: i64 = p;
+            if tok_is_kw(toks, src, p + 1, "fn") && tok_kind(toks, p + 2) == TOK_IDENT {
+                fn_ref = p + 2;
+            }
+            emit_diag_with_hint(
+                diag_out,
+                src,
+                toks,
+                p,
+                "E2006",
+                fn_ref,
+                "`unsafe` is not a Fermix keyword",
+                "use capability-scoped `raw(Mem)` / `raw(FFI)` / `raw(Asm)` with a matching `using (...)` clause"
+            );
+            errs += 1;
+            p += 1;
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
+            let name_pos: i64 = p + 1;
+            var lp: i64 = name_pos + 1;
+            if tok_kind(toks, lp) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+            // Check parameter list for `mut x:` or reserved keyword `raw:`
+            var pq: i64 = lp + 1;
+            var at_param_start: bool = true;
+            while pq < rp_end - 1 && tok_kind(toks, pq) != TOK_EOF {
+                let pk: i64 = tok_kind(toks, pq);
+                if pk == TOK_COMMA {
+                    at_param_start = true;
+                    pq += 1;
+                    continue;
+                }
+                if pk == TOK_LPAREN {
+                    pq = skip_balanced(toks, pq, TOK_LPAREN, TOK_RPAREN);
+                    at_param_start = false;
+                    continue;
+                }
+                if pk == TOK_LBRACKET {
+                    pq = skip_balanced(toks, pq, TOK_LBRACKET, TOK_RBRACKET);
+                    at_param_start = false;
+                    continue;
+                }
+                if at_param_start {
+                    if tok_is_kw(toks, src, pq, "mut") && tok_kind(toks, pq + 1) == TOK_IDENT && tok_kind(toks, pq + 2) == TOK_COLON {
+                        emit_diag_with_hint(
+                            diag_out,
+                            src,
+                            toks,
+                            pq,
+                            "E1005",
+                            name_pos,
+                            "`mut` parameter qualifier is not valid Fermix syntax",
+                            "use `inout` instead of `mut` for mutable pass-by-reference parameters"
+                        );
+                        errs += 1;
+                    } else if tok_is_kw(toks, src, pq, "raw") && tok_kind(toks, pq + 1) == TOK_COLON {
+                        emit_diag_with_hint(
+                            diag_out,
+                            src,
+                            toks,
+                            pq,
+                            "E2006",
+                            name_pos,
+                            "reserved keyword `raw` cannot be used as a parameter name",
+                            "`raw` is reserved for capability-scoped unsafe blocks (e.g. `raw(Mem)`); rename this parameter"
+                        );
+                        errs += 1;
+                    }
+                    at_param_start = false;
+                }
+                pq += 1;
+            }
+            var cur: i64 = skip_fn_ret(toks, src, rp_end);
+            cur = skip_using_clause(toks, src, cur);
+            cur = skip_where_clause(toks, src, cur);
+            if tok_kind(toks, cur) == TOK_LBRACE {
+                let body_end: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
+                var q: i64 = cur + 1;
+                while q < body_end - 1 && tok_kind(toks, q) != TOK_EOF {
+                    if tok_is_kw(toks, src, q, "let") && tok_is_kw(toks, src, q + 1, "mut") && tok_kind(toks, q + 2) == TOK_IDENT {
+                        emit_diag_with_hint(
+                            diag_out,
+                            src,
+                            toks,
+                            q + 1,
+                            "E1005",
+                            name_pos,
+                            "`let mut` is not valid Fermix syntax",
+                            "Fermix uses `var` instead of `let mut` for mutable local bindings"
+                        );
+                        errs += 1;
+                        q += 2;
+                        continue;
+                    }
+                    if tok_is_kw(toks, src, q, "unsafe") && tok_kind(toks, q + 1) == TOK_LBRACE {
+                        emit_diag_with_hint(
+                            diag_out,
+                            src,
+                            toks,
+                            q,
+                            "E2006",
+                            name_pos,
+                            "`unsafe` is not a Fermix keyword",
+                            "use capability-scoped `raw(Mem)` / `raw(FFI)` / `raw(Asm)` with a matching `using (...)` clause"
+                        );
+                        errs += 1;
+                    }
+                    q += 1;
+                }
+                p = body_end;
+                continue;
+            }
+        }
+        p += 1;
+    }
+    return errs;
+}
+
+fn emit_json_escaped_byte(out: i64, b: i64) using (FFI) {
+    if b == 34 {
+        fmx_str_push_cstr(out, "\\\"");
+    } else if b == 92 {
+        fmx_str_push_cstr(out, "\\\\");
+    } else if b == 10 {
+        fmx_str_push_cstr(out, "\\n");
+    } else if b == 13 {
+        fmx_str_push_cstr(out, "\\r");
+    } else if b == 9 {
+        fmx_str_push_cstr(out, "\\t");
+    } else if b >= 32 {
+        fmx_str_push_byte(out, b);
+    }
+}
+
+fn emit_json_escaped_cstr(out: i64, s: str) using (FFI) {
+    let tmp: i64 = fmx_str_from_cstr(s);
+    let n: i64 = fmx_str_len(tmp);
+    var i: i64 = 0;
+    while i < n {
+        emit_json_escaped_byte(out, fmx_str_byte_at(tmp, i));
+        i += 1;
+    }
+    fmx_str_free(tmp);
+}
+
+fn emit_json_escaped_range(buf: i64, out: i64, start: i64, end: i64) using (FFI) {
+    var i: i64 = start;
+    while i < end {
+        emit_json_escaped_byte(out, fmx_str_byte_at(buf, i));
+        i += 1;
+    }
+}
+
+fn find_byte_or_end(buf: i64, start: i64, end: i64, target: i64) -> i64 using (FFI) {
+    var i: i64 = start;
+    while i < end {
+        if fmx_str_byte_at(buf, i) == target {
+            return i;
+        }
+        i += 1;
+    }
+    return end;
+}
+
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     let ctx: i64 = prescan_module(toks, src, false);
     var errs: i64 = 0;
+    errs += check_syntax_ergonomics(toks, src, diag_out);
     errs += check_loop_control(toks, src, diag_out);
     errs += check_scoped_raw(toks, src, diag_out);
     errs += check_capability_propagation(toks, src, diag_out);
@@ -3827,5 +4115,72 @@ fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     errs += check_arith_intrinsics(toks, src, diag_out);
     errs += check_p32_p33(toks, src, diag_out);
     ctx_free(ctx);
+    return errs;
+}
+
+fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 using (FFI) {
+    let raw_buf: i64 = fmx_str_new();
+    fmx_str_push_byte(raw_buf, 1);
+    let errs: i64 = check_module(toks, src, raw_buf);
+    let n: i64 = fmx_str_len(raw_buf);
+    fmx_str_push_cstr(json_out, "[");
+    var i: i64 = 1;
+    var count: i64 = 0;
+    while i < n {
+        if fmx_str_byte_at(raw_buf, i) != 2 {
+            i += 1;
+            continue;
+        }
+        let rec_end: i64 = find_byte_or_end(raw_buf, i + 1, n, 10);
+        let t1: i64 = find_byte_or_end(raw_buf, i + 1, rec_end, 9);
+        let t2: i64 = find_byte_or_end(raw_buf, t1 + 1, rec_end, 9);
+        let t3: i64 = find_byte_or_end(raw_buf, t2 + 1, rec_end, 9);
+        let t4: i64 = find_byte_or_end(raw_buf, t3 + 1, rec_end, 9);
+        let t5: i64 = find_byte_or_end(raw_buf, t4 + 1, rec_end, 9);
+        if count > 0 {
+            fmx_str_push_cstr(json_out, ",\n  ");
+        } else {
+            fmx_str_push_cstr(json_out, "\n  ");
+        }
+        fmx_str_push_cstr(json_out, "{\"file\":\"");
+        emit_json_escaped_cstr(json_out, file_path);
+        fmx_str_push_cstr(json_out, "\",\"line\":");
+        emit_json_escaped_range(raw_buf, json_out, i + 1, t1);
+        fmx_str_push_cstr(json_out, ",\"col\":");
+        if t1 + 1 < t2 {
+            emit_json_escaped_range(raw_buf, json_out, t1 + 1, t2);
+        } else {
+            fmx_str_push_cstr(json_out, "1");
+        }
+        fmx_str_push_cstr(json_out, ",\"code\":\"");
+        if t2 + 1 < t3 {
+            emit_json_escaped_range(raw_buf, json_out, t2 + 1, t3);
+        }
+        fmx_str_push_cstr(json_out, "\",\"function\":\"");
+        if t3 + 1 < t4 {
+            emit_json_escaped_range(raw_buf, json_out, t3 + 1, t4);
+        }
+        fmx_str_push_cstr(json_out, "\",\"message\":\"");
+        if t4 + 1 < t5 {
+            emit_json_escaped_range(raw_buf, json_out, t4 + 1, t5);
+        }
+        fmx_str_push_cstr(json_out, "\",\"hint\":");
+        if t5 + 1 < rec_end {
+            fmx_str_push_cstr(json_out, "\"");
+            emit_json_escaped_range(raw_buf, json_out, t5 + 1, rec_end);
+            fmx_str_push_cstr(json_out, "\"");
+        } else {
+            fmx_str_push_cstr(json_out, "null");
+        }
+        fmx_str_push_cstr(json_out, "}");
+        count += 1;
+        i = rec_end + 1;
+    }
+    if count > 0 {
+        fmx_str_push_cstr(json_out, "\n]");
+    } else {
+        fmx_str_push_cstr(json_out, "]");
+    }
+    fmx_str_free(raw_buf);
     return errs;
 }

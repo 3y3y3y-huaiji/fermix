@@ -42,6 +42,7 @@ const LARGE_STRUCT_BYTES: i64 = 16;
 const BOUND_MIN_LEN_BASE: i64 = -10000000;
 const BOUND_IDX_LT_BASE: i64 = -20000000;
 const BOUND_INVAL_TAG: i64 = -30000000;
+const BOUND_NONNEG_TAG: i64 = -30500000;
 const BOUND_SLICE_LE_BASE: i64 = -31000000;
 const BOUND_WINDOW_BASE: i64 = -40000000;
 
@@ -376,6 +377,19 @@ fn is_unsigned_int_type_tok(toks: i64, src: i64, tp: i64) -> bool using (FFI) {
         || tok_is_kw(toks, src, tp, "u32")
         || tok_is_kw(toks, src, tp, "u64")
         || tok_is_kw(toks, src, tp, "usize");
+}
+
+fn unsigned_type_max_bound(toks: i64, src: i64, tp: i64) -> i64 using (FFI) {
+    if tp < 0 || tok_kind(toks, tp) != TOK_IDENT {
+        return -1;
+    }
+    if tok_is_kw(toks, src, tp, "u8") {
+        return 256;
+    }
+    if tok_is_kw(toks, src, tp, "u16") {
+        return 65536;
+    }
+    return -1;
 }
 
 fn parse_fixed_array_len(toks: i64, lbrack_pos: i64) -> i64 using (FFI) {
@@ -1520,6 +1534,28 @@ fn push_bound_idx_lt(locals: i64, head: i64, idx_pos: i64, slice_start: i64, sli
 
 fn push_bound_invalidate(locals: i64, head: i64, var_start: i64, var_end: i64) -> i64 using (FFI) {
     return fmx_ast_push(locals, BOUND_INVAL_TAG, var_start, var_end, head);
+}
+
+fn push_bound_nonneg(locals: i64, head: i64, var_start: i64, var_end: i64) -> i64 using (FFI) {
+    return fmx_ast_push(locals, BOUND_NONNEG_TAG, var_start, var_end, head);
+}
+
+fn bounds_is_nonneg(locals: i64, src: i64, head: i64, var_start: i64, var_end: i64) -> bool using (FFI) {
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), var_start, var_end) {
+                return false;
+            }
+        } else if tag == BOUND_NONNEG_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), var_start, var_end) {
+                return true;
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
 }
 
 fn push_bound_slice_le(locals: i64, head: i64, small_slice_pos: i64, large_slice_start: i64, large_slice_end: i64) -> i64 using (FFI) {

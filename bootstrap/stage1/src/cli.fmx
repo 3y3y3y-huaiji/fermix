@@ -235,7 +235,51 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     if argc < 3 {
         return 2;
     }
-    let in_path: str = fermix_os_argv(2);
+    var in_path: str = "";
+    var has_in: bool = false;
+    var diag_path: str = "";
+    var has_diag: bool = false;
+    var json_mode: bool = false;
+
+    var i: i64 = 2;
+    while i < argc {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--format=json") {
+            json_mode = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--format=text") {
+            json_mode = false;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--format") && i + 1 < argc {
+            let fv: str = fermix_os_argv(i + 1);
+            if cstr_eq(fv, "json") {
+                json_mode = true;
+            } else if cstr_eq(fv, "text") {
+                json_mode = false;
+            } else {
+                return 2;
+            }
+            i += 2;
+            continue;
+        }
+        if !has_in {
+            in_path = arg;
+            has_in = true;
+        } else if !has_diag {
+            diag_path = arg;
+            has_diag = true;
+        }
+        i += 1;
+    }
+
+    if !has_in {
+        return 2;
+    }
+
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
         return 3;
@@ -247,14 +291,20 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     var errs: i64 = 0;
 
     if tok_count >= 0 {
-        errs = check_module(toks, src, diag_out);
+        if json_mode {
+            errs = check_module_json(toks, src, in_path, diag_out);
+        } else {
+            errs = check_module(toks, src, diag_out);
+        }
     }
 
     var wr: i64 = 0;
-    if argc >= 4 {
-        let diag_path: str = fermix_os_argv(3);
+    if has_diag {
+        if json_mode {
+            fmx_str_push_byte(diag_out, 10);
+        }
         wr = fmx_file_write(diag_path, diag_out);
-    } else if errs > 0 {
+    } else if json_mode || errs > 0 {
         puts(fmx_str_as_cstr(diag_out));
     }
 
