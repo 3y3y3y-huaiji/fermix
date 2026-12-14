@@ -921,18 +921,24 @@ FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_set(uint64_t raw, uint32_t of
 #ifndef FMX_TRAP_AUDIT
 #define FMX_TRAP_AUDIT 4
 #endif
+#ifndef FMX_TRAP_ARITH
+#define FMX_TRAP_ARITH 5
+#endif
 "#,
         );
 
         if freestanding {
             self.out.push_str(
                 r#"
-#ifndef FMX_TRAP
-#if defined(__GNUC__) || defined(__clang__)
-#define FMX_TRAP(code) do { (void)(code); __builtin_trap(); } while (0)
-#else
-#define FMX_TRAP(code) do { (void)(code); for (;;) {} } while (0)
+#ifndef FMX_TRAP_DECLARED
+#define FMX_TRAP_DECLARED
+extern void fermix_trap(uint32_t trap_code);
 #endif
+#ifndef FMX_TRAP
+#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)
+#endif
+#ifndef FMX_TRAP_MSG
+#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)
 #endif
 "#,
             );

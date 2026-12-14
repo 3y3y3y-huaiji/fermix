@@ -713,6 +713,29 @@ fn abi_emit_c_header(
     fmx_str_push_cstr(h_out, "#endif\n\n");
     fmx_str_push_cstr(h_out, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
+    if ctx >= 0 && ctx_is_freestanding(ctx) {
+        fmx_str_push_cstr(h_out, "/* Fermix ABI v1.0 RC freestanding trap contract */\n");
+        fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_OOB\n");
+        fmx_str_push_cstr(h_out, "#define FMX_TRAP_OOB 1\n");
+        fmx_str_push_cstr(h_out, "#endif\n");
+        fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_CONTRACT\n");
+        fmx_str_push_cstr(h_out, "#define FMX_TRAP_CONTRACT 2\n");
+        fmx_str_push_cstr(h_out, "#endif\n");
+        fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_UNREACHABLE\n");
+        fmx_str_push_cstr(h_out, "#define FMX_TRAP_UNREACHABLE 3\n");
+        fmx_str_push_cstr(h_out, "#endif\n");
+        fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_AUDIT\n");
+        fmx_str_push_cstr(h_out, "#define FMX_TRAP_AUDIT 4\n");
+        fmx_str_push_cstr(h_out, "#endif\n");
+        fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_ARITH\n");
+        fmx_str_push_cstr(h_out, "#define FMX_TRAP_ARITH 5\n");
+        fmx_str_push_cstr(h_out, "#endif\n");
+        fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_DECLARED\n");
+        fmx_str_push_cstr(h_out, "#define FMX_TRAP_DECLARED\n");
+        fmx_str_push_cstr(h_out, "void fermix_trap(uint32_t trap_code);\n");
+        fmx_str_push_cstr(h_out, "#endif\n\n");
+    }
+
     // 1. Emit unit enums from `AbiModule`.
     var ei: i64 = 0;
     while ei < amod.n_enums {

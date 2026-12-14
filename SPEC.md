@@ -178,10 +178,65 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - Exported C headers (`export-h` / `emit --lib`) emit machine-readable `FMX_STATIC_BUDGET(<fn>)`, `#define FMX_MAX_LOOP_ITERS_<fn>`, and `#define FMX_EST_STACK_BYTES_<fn>` macros for bounded and `@no_recursion` `export "C"` functions.
 - **First-Class Compilation Profiles & C Standards (`--profile` & `--c-std`):**
   - `--profile=hosted` (default) emits standard hosted C with diagnostic trap messages.
-  - `--profile=freestanding` omits `<stdio.h>`/`<stdlib.h>`/`<string.h>` and routes all traps through an overridable `FMX_TRAP(code)` hook (`FMX_TRAP_OOB = 1`, `FMX_TRAP_CONTRACT = 2`, `FMX_TRAP_UNREACHABLE = 3`, `FMX_TRAP_AUDIT = 4`).
+  - `--profile=freestanding` omits `<stdio.h>`/`<stdlib.h>`/`<string.h>`, exposes the pluggable C ABI symbol `void fermix_trap(uint32_t trap_code)` (with compile-time `FMX_TRAP(code)` macro override support), and defines canonical trap codes `FMX_TRAP_OOB = 1`, `FMX_TRAP_CONTRACT = 2`, `FMX_TRAP_UNREACHABLE = 3`, `FMX_TRAP_AUDIT = 4`, and `FMX_TRAP_ARITH = 5`.
   - `--profile=audit` injects non-elidable boundary checks (null pointers/slices, unsigned enum discriminant bounds, and `where requires`/`static requires` assertions trapping with `FMX_TRAP_AUDIT = 4`) at every `export "C"` entry point.
   - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v1`.
   - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
+
+### 3.12 ABI v1.0 RC (`1.0-rc1`) Contract Specification
+> **Status: Release Candidate (`ABI v1.0 RC` / `1.0-rc1`)** — All C/Rust ABI contracts below are stabilized for external review and cross-toolchain verification prior to the final ABI v1.0 GA freeze.
+
+All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0 RC` rules:
+
+1. **`export "C"` Scalar Type Mappings (`ILP32` & `LP64`):**
+
+   | Fermix Type | C ABI Type (`<stdint.h>` / `<stddef.h>` / `<stdbool.h>`) | Rust FFI Type | Width (ILP32) | Width (LP64) |
+   | --- | --- | --- | --- | --- |
+   | `bool` | `bool` (`fmx_bool` / `unsigned char` guard in C89) | `bool` | 1 B | 1 B |
+   | `i8` / `u8` | `int8_t` / `uint8_t` | `i8` / `u8` | 1 B | 1 B |
+   | `i16` / `u16` | `int16_t` / `uint16_t` | `i16` / `u16` | 2 B | 2 B |
+   | `i32` / `u32` | `int32_t` / `uint32_t` | `i32` / `u32` | 4 B | 4 B |
+   | `i64` / `u64` | `int64_t` / `uint64_t` | `i64` / `u64` | 8 B | 8 B |
+   | `f32` / `f64` | `float` / `double` (IEEE 754) | `f32` / `f64` | 4 B / 8 B | 4 B / 8 B |
+   | `isize` / `usize` | `ptrdiff_t` / `size_t` (never hardcoded 64-bit) | `isize` / `usize` | 4 B | 8 B |
+   | `*T` / `*var T` | `const T *` / `T *` | `*const T` / `*mut T` | 4 B | 8 B |
+
+2. **`frozen struct`, Standard C-Layout `struct`, & Fixed Arrays `[T; N]`:**
+   - `frozen struct` (and `pub struct` exported across `export "C"`) emits a C `typedef struct` preserving exact declaration field order with target C ABI natural alignment and tail padding; `[T; N]` embeds inline as `C_T field[N]` (`[T; N]` in Rust `#[repr(C)]`).
+   - Structs composed exclusively of naturally-aligned fixed-width scalars and fixed arrays are layout-invariant across `ILP32` and `LP64` (note: `alignof(int64_t/uint64_t/double)` follows the target C ABI — `8` on `LP64`, `AAPCS32`, `RV32`, and `wasm32`; `4` on `i386` SysV).
+   - Structs containing pointer-width fields (`usize`, `isize`, `*T`, `*var T`, or slice views) scale deterministically with `sizeof(void *)` (`4` bytes on `ILP32`, `8` bytes on `LP64`).
+
+3. **Unit `enum`:**
+   - Unit enums without payloads emit standard C `typedef enum Name { Name_Variant = 0, ... } Name;` (`#[repr(C)] pub enum` in Rust) with sequential `0`-based discriminants.
+
+4. **Zero-Copy Slice Parameters (`[T]` / `inout [T]`):**
+   - Read-only slice parameter `buf: [T]` lowers to two consecutive C ABI parameters: `const C_T * FMX_RESTRICT buf_ptr, size_t buf_len` (Rust FFI: `buf_ptr: *const T, buf_len: usize`).
+   - Mutable slice parameter `inout buf: [T]` lowers to: `C_T * FMX_RESTRICT buf_ptr, size_t buf_len` (Rust FFI: `buf_ptr: *mut T, buf_len: usize`).
+   - Slice lengths are strictly `size_t` (`usize` in Rust) on both `ILP32` (4 bytes) and `LP64` (8 bytes) — never hardcoded `uint64_t`.
+
+5. **Exclusive Mutable Reference Parameters (`inout T`):**
+   - Scalar and struct `inout x: T` parameters lower to `C_T * FMX_RESTRICT x` (`x: *mut T` in Rust FFI), carrying non-aliasing guarantees enforced statically by `E1003`.
+
+6. **Pluggable Freestanding Trap C ABI (`--profile=freestanding`):**
+   - Freestanding C output and `export-h` / `--lib` headers declare the canonical pluggable C ABI symbol with zero `libc` headers (`<stdio.h>`, `<stdlib.h>`, `<string.h>`):
+     ```c
+     #define FMX_TRAP_OOB         1
+     #define FMX_TRAP_CONTRACT    2
+     #define FMX_TRAP_UNREACHABLE 3
+     #define FMX_TRAP_AUDIT       4
+     #define FMX_TRAP_ARITH       5
+
+     void fermix_trap(uint32_t trap_code);
+     ```
+   - Default freestanding `FMX_TRAP(code)` invokes `fermix_trap((uint32_t)(code))` followed by a non-returning `for (;;) {}` halt guard if `fermix_trap` ever returns.
+   - Integrators may either link a platform implementation of `void fermix_trap(uint32_t trap_code)` (e.g. MCU fault handler, watchdog reset, or host `longjmp` harness) or override `#define FMX_TRAP(code)` at compile time before including the generated `.c` translation unit.
+
+7. **`"FMX1"` Value Witness Table (`pub resilient struct`):**
+   - Resilient structs remain opaque across ABI boundaries (`typedef struct Foo Foo;`) and expose a read-only `const fermix_vwt_t *` descriptor carrying magic `FERMIX_VWT_MAGIC = UINT32_C(0x464D5831)` (`"FMX1"`), `uint16_t abi_major`, `uint16_t abi_minor`, `size_t size`, `size_t stride`, `size_t align`, `uint32_t flags`, and lifecycle function pointers (`init_default`, `init_with_copy`, `assign_with_copy`, `destroy`, `init_with_take`, `assign_with_take`).
+
+8. **`ILP32` / `LP64` Data Width & Alignment Rules:**
+   - **Fixed-width invariants:** `sizeof(int8_t)==1`, `sizeof(int16_t)==2`, `sizeof(int32_t)==4`, `sizeof(int64_t)==8`, `sizeof(float)==4`, `sizeof(double)==8`, `sizeof(bool)==1` on both `ILP32` and `LP64`.
+   - **Pointer-width invariants:** `sizeof(size_t) == sizeof(ptrdiff_t) == sizeof(void *)` (`4` on `ILP32`, `8` on `LP64`); fat slice struct `(ptr, len)` has size `2 * sizeof(void *)` (`8` on `ILP32`, `16` on `LP64`) and alignment `alignof(void *)`.
 
 ---
 

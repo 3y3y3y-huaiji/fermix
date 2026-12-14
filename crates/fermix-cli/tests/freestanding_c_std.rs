@@ -286,3 +286,347 @@ int main(void) {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn stage0_abi_v1_rc_freestanding_trap_symbol_and_ilp32_lp64_layouts() {
+    let fermix = env!("CARGO_BIN_EXE_fermix");
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let fixture = workspace_root.join("bootstrap/stage1/tests/test_abi_v1_rc_contracts.fmx");
+    assert!(fixture.is_file(), "missing fixture {}", fixture.display());
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("fermix_abi_v1_rc_stage0_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. Verify `export-h --profile=freestanding` across C89, C99, C23.
+    for std_name in ["c89", "c99", "c23"] {
+        let h_path = tmp_dir.join(format!("abi_rc_export_{std_name}.h"));
+        let res = Command::new(fermix)
+            .args([
+                "export-h",
+                "--profile=freestanding",
+                &format!("--c-std={std_name}"),
+                fixture.to_str().unwrap(),
+                "-o",
+                h_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run fermix export-h");
+        assert!(
+            res.status.success(),
+            "export-h --profile=freestanding --c-std={std_name} failed:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let h_text = std::fs::read_to_string(&h_path).unwrap();
+        for banned in ["<stdio.h>", "<stdlib.h>", "<string.h>", "fprintf", "abort"] {
+            assert!(
+                !h_text.contains(banned),
+                "export-h {std_name} leaked hosted libc token `{banned}`"
+            );
+        }
+        for required in [
+            "void fermix_trap(uint32_t trap_code);",
+            "#define FMX_TRAP_OOB 1",
+            "#define FMX_TRAP_CONTRACT 2",
+            "#define FMX_TRAP_UNREACHABLE 3",
+            "#define FMX_TRAP_AUDIT 4",
+            "#define FMX_TRAP_ARITH 5",
+            "size_t offset;",
+            "ptrdiff_t delta;",
+            "const uint8_t * FMX_RESTRICT data_ptr, size_t data_len",
+            "uint8_t * FMX_RESTRICT data_ptr, size_t data_len",
+        ] {
+            assert!(
+                h_text.contains(required),
+                "export-h {std_name} missing `{required}`:\n{h_text}"
+            );
+        }
+    }
+
+    // 2. Verify `bindgen-rust` uses `usize`/`isize` (never hardcoded u64/i64 for pointer-width types).
+    let rs_path = tmp_dir.join("abi_rc_bindings.rs");
+    let br = Command::new(fermix)
+        .args([
+            "bindgen-rust",
+            fixture.to_str().unwrap(),
+            "-o",
+            rs_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run fermix bindgen-rust");
+    assert!(
+        br.status.success(),
+        "bindgen-rust failed:\n{}",
+        String::from_utf8_lossy(&br.stderr)
+    );
+    let rs_text = std::fs::read_to_string(&rs_path).unwrap();
+    for required in ["pub offset: usize", "pub delta: isize", "data_len: usize"] {
+        assert!(
+            rs_text.contains(required),
+            "bindgen-rust missing `{required}`:\n{rs_text}"
+        );
+    }
+
+    // 3. Emit `--lib --profile=freestanding` for C99 & C23.
+    for std_name in ["c99", "c23"] {
+        let prefix = tmp_dir.join(format!("abi_rc_lib_{std_name}"));
+        let res = Command::new(fermix)
+            .args([
+                "emit",
+                "--lib",
+                "--profile=freestanding",
+                &format!("--c-std={std_name}"),
+                fixture.to_str().unwrap(),
+                prefix.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run fermix emit --lib");
+        assert!(
+            res.status.success(),
+            "emit --lib --profile=freestanding --c-std={std_name} failed:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    if let Some(gcc) = find_gcc() {
+        // 4. Link-time pluggable `void fermix_trap(uint32_t trap_code)` test:
+        //    Compile `abi_rc_lib_c99.c` as a standalone freestanding object WITHOUT macro override,
+        //    then link against a C host defining `void fermix_trap(uint32_t trap_code)`.
+        let lib_c99 = tmp_dir.join("abi_rc_lib_c99.c");
+        let lib_o99 = tmp_dir.join("abi_rc_lib_c99.o");
+        let c99_obj = Command::new(gcc)
+            .args([
+                "-std=c99",
+                "-pedantic",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-c",
+                lib_c99.to_str().unwrap(),
+                "-o",
+                lib_o99.to_str().unwrap(),
+            ])
+            .output()
+            .expect("compile freestanding c99 object");
+        assert!(
+            c99_obj.status.success(),
+            "freestanding c99 object compile failed:\n{}",
+            String::from_utf8_lossy(&c99_obj.stderr)
+        );
+
+        let link_host_c = tmp_dir.join("host_link_trap.c");
+        std::fs::write(
+            &link_host_c,
+            r#"#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "abi_rc_lib_c99.h"
+
+static jmp_buf g_env;
+static uint32_t g_trap_code = 0u;
+
+void fermix_trap(uint32_t trap_code) {
+    g_trap_code = trap_code;
+    longjmp(g_env, 1);
+}
+
+int main(void) {
+    uint8_t buf[4] = {10u, 20u, 30u, 40u};
+    PtrWidthSpan span = { 4u, -2, 1u };
+    FixedLayoutFrame frame = { 100u, 2u, 3u, 4u, true, {1u, 2u, 3u, 4u} };
+
+    if (abi_slice_sum(buf, 4u) != 100u) return 1;
+    if (abi_slice_xor(buf, 4u, 0xFFu) != 4u) return 2;
+    if (buf[0] != (uint8_t)(10u ^ 0xFFu)) return 3;
+    if (abi_bump_span(&span, 8u) != AbiStatus_Ok || span.offset != 12u || span.count != 2u) return 4;
+    if (abi_frame_lane_sum(frame) != 120u) return 5;
+    if (abi_contract_guard(50u) != 100u) return 6;
+
+    /* Trigger link-time fermix_trap(FMX_TRAP_OOB = 1) */
+    g_trap_code = 0u;
+    if (setjmp(g_env) == 0) {
+        (void)abi_checked_index(buf, 4u, 9u);
+        return 10;
+    }
+    if (g_trap_code != (uint32_t)FMX_TRAP_OOB || g_trap_code != 1u) return 11;
+
+    /* Trigger link-time fermix_trap(FMX_TRAP_CONTRACT = 2) */
+    g_trap_code = 0u;
+    if (setjmp(g_env) == 0) {
+        (void)abi_contract_guard(101u);
+        return 12;
+    }
+    if (g_trap_code != (uint32_t)FMX_TRAP_CONTRACT || g_trap_code != 2u) return 13;
+
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+
+        let link_bin = tmp_dir.join("host_link_trap");
+        let link_res = Command::new(gcc)
+            .args([
+                "-std=c99",
+                "-pedantic",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                tmp_dir.to_str().unwrap(),
+                link_host_c.to_str().unwrap(),
+                lib_o99.to_str().unwrap(),
+                "-o",
+                link_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("link host_link_trap");
+        assert!(
+            link_res.status.success(),
+            "host_link_trap link failed:\n{}",
+            String::from_utf8_lossy(&link_res.stderr)
+        );
+        let run_res = Command::new(&link_bin)
+            .output()
+            .expect("run host_link_trap");
+        assert!(
+            run_res.status.success(),
+            "host_link_trap failed with exit {:?}",
+            run_res.status.code()
+        );
+
+        // 5. Cross-width ILP32 & LP64 compile-time layout assertions (C99 & C23 freestanding).
+        let layout_c = tmp_dir.join("abi_width_asserts.c");
+        std::fs::write(
+            &layout_c,
+            r#"#include "abi_rc_export_c99.h"
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define FMX_SA(cond, msg) _Static_assert((cond), msg)
+#else
+#define FMX_SA_JOIN2(a, b) a##b
+#define FMX_SA_JOIN(a, b) FMX_SA_JOIN2(a, b)
+#define FMX_SA(cond, msg) typedef char FMX_SA_JOIN(fmx_sa_, __LINE__)[(cond) ? 1 : -1]
+#endif
+
+FMX_SA(sizeof(int8_t) == 1 && sizeof(uint8_t) == 1, "8-bit width");
+FMX_SA(sizeof(int16_t) == 2 && sizeof(uint16_t) == 2, "16-bit width");
+FMX_SA(sizeof(int32_t) == 4 && sizeof(uint32_t) == 4, "32-bit width");
+FMX_SA(sizeof(int64_t) == 8 && sizeof(uint64_t) == 8, "64-bit width");
+FMX_SA(sizeof(float) == 4 && sizeof(double) == 8, "float width");
+FMX_SA(sizeof(bool) == 1, "bool width");
+FMX_SA(sizeof(size_t) == sizeof(void *), "size_t == void*");
+FMX_SA(sizeof(ptrdiff_t) == sizeof(void *), "ptrdiff_t == void*");
+
+/* Pure fixed-width struct is layout-invariant across ILP32 & LP64. */
+FMX_SA(sizeof(FixedLayoutFrame) == 32, "FixedLayoutFrame size == 32");
+FMX_SA(offsetof(FixedLayoutFrame, ts_ns) == 0, "ts_ns offset");
+FMX_SA(offsetof(FixedLayoutFrame, seq) == 8, "seq offset");
+FMX_SA(offsetof(FixedLayoutFrame, flags) == 12, "flags offset");
+FMX_SA(offsetof(FixedLayoutFrame, tag) == 14, "tag offset");
+FMX_SA(offsetof(FixedLayoutFrame, active) == 15, "active offset");
+FMX_SA(offsetof(FixedLayoutFrame, lanes) == 16, "lanes offset");
+
+/* Pointer-width struct scales cleanly between ILP32 (12B) and LP64 (24B). */
+FMX_SA(
+    (sizeof(void *) == 4 && sizeof(PtrWidthSpan) == 12 &&
+     offsetof(PtrWidthSpan, delta) == 4 && offsetof(PtrWidthSpan, count) == 8) ||
+    (sizeof(void *) == 8 && sizeof(PtrWidthSpan) == 24 &&
+     offsetof(PtrWidthSpan, delta) == 8 && offsetof(PtrWidthSpan, count) == 16),
+    "PtrWidthSpan ILP32/LP64 layout"
+);
+
+/* Verify freestanding trap signature matches canonical ABI v1.0 RC. */
+typedef void (*fmx_trap_fn_t)(uint32_t);
+FMX_SA(sizeof(fmx_trap_fn_t) == sizeof(void *), "trap fn ptr");
+"#,
+        )
+        .unwrap();
+
+        for (tag, flags) in [
+            (
+                "lp64_c99",
+                &[
+                    "-std=c99",
+                    "-pedantic",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-c",
+                ][..],
+            ),
+            (
+                "lp64_c23",
+                &[
+                    "-std=c23",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-c",
+                ][..],
+            ),
+        ] {
+            let obj = tmp_dir.join(format!("abi_width_{tag}.o"));
+            let out = Command::new(gcc)
+                .args(flags)
+                .args(["-I", tmp_dir.to_str().unwrap()])
+                .arg(&layout_c)
+                .args(["-o", obj.to_str().unwrap()])
+                .output()
+                .expect("compile layout_c");
+            assert!(
+                out.status.success(),
+                "ABI width gate `{tag}` failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        // Also compile with `-m32` (real ILP32 freestanding) if supported by the host GCC.
+        let m32_obj = tmp_dir.join("abi_width_ilp32_c23.o");
+        let m32_probe = Command::new(gcc)
+            .args([
+                "-m32",
+                "-std=c23",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                tmp_dir.to_str().unwrap(),
+                "-c",
+                layout_c.to_str().unwrap(),
+                "-o",
+                m32_obj.to_str().unwrap(),
+            ])
+            .output();
+        if let Ok(out) = m32_probe {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !stderr.contains("unrecognized command-line option")
+                && !stderr.contains("gnu/stubs-32.h")
+                && !stderr.contains("cannot find")
+            {
+                assert!(
+                    out.status.success(),
+                    "ILP32 (-m32) ABI width gate failed:\n{stderr}"
+                );
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

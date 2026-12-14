@@ -426,3 +426,81 @@ pub fn compute_enum_layout(def: &EnumDef, target: &TargetAbi) -> Result<EnumLayo
         is_unit_only,
     })
 }
+
+#[cfg(test)]
+mod ilp32_lp64_tests {
+    use super::*;
+    use crate::types::{FieldDef, PrimitiveType, StructDef, StructResilience, TargetAbi};
+
+    #[test]
+    fn abi_v1_rc_fixed_and_pointer_width_layouts_ilp32_vs_lp64() {
+        let ilp32 = TargetAbi::ilp32();
+        let lp64 = TargetAbi::x86_64_sysv();
+
+        // Pure fixed-width struct + [u32; 4]: layout-invariant across ILP32 and LP64.
+        let fixed_def = StructDef {
+            module: "abi_rc".to_string(),
+            name: "FixedLayoutFrame".to_string(),
+            resilience: StructResilience::Frozen,
+            fields: vec![
+                FieldDef::public("ts_ns", AbiType::Primitive(PrimitiveType::U64)),
+                FieldDef::public("seq", AbiType::Primitive(PrimitiveType::U32)),
+                FieldDef::public("flags", AbiType::Primitive(PrimitiveType::U16)),
+                FieldDef::public("tag", AbiType::Primitive(PrimitiveType::U8)),
+                FieldDef::public("active", AbiType::Primitive(PrimitiveType::Bool)),
+                FieldDef::public(
+                    "lanes",
+                    AbiType::Array {
+                        elem: Box::new(AbiType::Primitive(PrimitiveType::U32)),
+                        len: 4,
+                    },
+                ),
+            ],
+        };
+        let fixed_32 = compute_frozen_layout(&fixed_def, &ilp32).unwrap();
+        let fixed_64 = compute_frozen_layout(&fixed_def, &lp64).unwrap();
+        assert_eq!(fixed_32.size, 32);
+        assert_eq!(fixed_64.size, 32);
+        assert_eq!(fixed_32.align, 8);
+        assert_eq!(fixed_64.align, 8);
+        for (f32, f64) in fixed_32.fields.iter().zip(fixed_64.fields.iter()) {
+            assert_eq!(f32.offset, f64.offset, "offset mismatch for {}", f32.name);
+        }
+        assert_eq!(fixed_32.field_offset("lanes"), Some(16));
+
+        // Pointer-width struct (`usize`, `isize`, `u32`): 12B on ILP32 vs 24B on LP64.
+        let ptr_def = StructDef {
+            module: "abi_rc".to_string(),
+            name: "PtrWidthSpan".to_string(),
+            resilience: StructResilience::Frozen,
+            fields: vec![
+                FieldDef::public("offset", AbiType::Primitive(PrimitiveType::Usize)),
+                FieldDef::public("delta", AbiType::Primitive(PrimitiveType::Isize)),
+                FieldDef::public("count", AbiType::Primitive(PrimitiveType::U32)),
+            ],
+        };
+        let ptr_32 = compute_frozen_layout(&ptr_def, &ilp32).unwrap();
+        let ptr_64 = compute_frozen_layout(&ptr_def, &lp64).unwrap();
+        assert_eq!(ptr_32.size, 12);
+        assert_eq!(ptr_32.align, 4);
+        assert_eq!(ptr_32.field_offset("delta"), Some(4));
+        assert_eq!(ptr_32.field_offset("count"), Some(8));
+
+        assert_eq!(ptr_64.size, 24);
+        assert_eq!(ptr_64.align, 8);
+        assert_eq!(ptr_64.field_offset("delta"), Some(8));
+        assert_eq!(ptr_64.field_offset("count"), Some(16));
+
+        // Slice `(ptr, len)` layout: 8B on ILP32, 16B on LP64.
+        let slice_32 = compute_slice_layout(&ilp32);
+        let slice_64 = compute_slice_layout(&lp64);
+        assert_eq!(
+            (slice_32.size, slice_32.align, slice_32.len_offset),
+            (8, 4, 4)
+        );
+        assert_eq!(
+            (slice_64.size, slice_64.align, slice_64.len_offset),
+            (16, 8, 8)
+        );
+    }
+}
