@@ -390,7 +390,10 @@ fn parse_define_directive(
             value: CConstValue::Str(inner.to_string()),
             raw_literal: val_str.to_string(),
         });
-    } else if matches!(name, "FMX_RESTRICT" | "FMX_INLINE" | "FMX_MAYBE_UNUSED" | "FMX_ALIGNOF" | "FMX_UNLIKELY") {
+    } else if matches!(
+        name,
+        "FMX_RESTRICT" | "FMX_INLINE" | "FMX_MAYBE_UNUSED" | "FMX_ALIGNOF" | "FMX_UNLIKELY"
+    ) {
         // Fermix C89/C99/C23 portability qualifier macro; skip silently.
     } else {
         diags.push(FfiDiagnostic::warning(

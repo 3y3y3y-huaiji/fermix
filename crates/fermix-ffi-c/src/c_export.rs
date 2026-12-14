@@ -298,7 +298,13 @@ fn export_c_header_impl(
     let guard_ident: String = config
         .module_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     if config.c_std == CHeaderStandard::C89 {
         let _ = writeln!(out, "#ifndef FERMIX_HDR_{guard_ident}_H");
@@ -312,7 +318,10 @@ fn export_c_header_impl(
     let _ = writeln!(out, "#include <stdbool.h>");
     let _ = writeln!(out);
     let _ = writeln!(out, "#ifndef FMX_RESTRICT");
-    let _ = writeln!(out, "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L");
+    let _ = writeln!(
+        out,
+        "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L"
+    );
     let _ = writeln!(out, "#define FMX_RESTRICT restrict");
     let _ = writeln!(out, "#else");
     let _ = writeln!(out, "#define FMX_RESTRICT");
@@ -824,12 +833,7 @@ fn collect_aux_types(
     Ok(())
 }
 
-fn emit_enum(
-    out: &mut String,
-    layout: &EnumLayout,
-    emit_asserts: bool,
-    c_std: CHeaderStandard,
-) {
+fn emit_enum(out: &mut String, layout: &EnumLayout, emit_asserts: bool, c_std: CHeaderStandard) {
     let name = &layout.name;
     if layout.size == 4 && layout.variants.iter().all(|v| v.fields.is_empty()) {
         if c_std == CHeaderStandard::C23 {
@@ -838,7 +842,11 @@ fn emit_enum(
             let _ = writeln!(out, "typedef enum {name} {{");
         }
         for (idx, v) in layout.variants.iter().enumerate() {
-            let comma = if idx + 1 < layout.variants.len() { "," } else { "" };
+            let comma = if idx + 1 < layout.variants.len() {
+                ","
+            } else {
+                ""
+            };
             let _ = writeln!(out, "    {name}_{} = {}{comma}", v.name, v.tag);
         }
         let _ = writeln!(out, "}} {name};");

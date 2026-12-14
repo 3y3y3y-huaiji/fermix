@@ -10,11 +10,8 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique_tmp_dir(tag: &str) -> PathBuf {
     let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "fermix_fs_cstd_{tag}_{}_{}",
-        std::process::id(),
-        n
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("fermix_fs_cstd_{tag}_{}_{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -179,7 +176,15 @@ fn stage0_freestanding_c23_c99_c89_restrict_window_and_fmx_trap() {
             ),
             (
                 "hosted_c89",
-                &["-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c"],
+                &[
+                    "-std=c89",
+                    "-pedantic",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-c",
+                ],
             ),
         ];
 
@@ -269,7 +274,9 @@ int main(void) {
             "host_trap_test compile failed:\n{}",
             String::from_utf8_lossy(&build.stderr)
         );
-        let run = Command::new(&host_bin).output().expect("run host_trap_test");
+        let run = Command::new(&host_bin)
+            .output()
+            .expect("run host_trap_test");
         assert!(
             run.status.success(),
             "host_trap_test failed with exit {:?}",

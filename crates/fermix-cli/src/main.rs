@@ -17,7 +17,9 @@ use fermix_abi::{
     StructResilience, TargetAbi, compute_enum_layout, compute_frozen_layout,
 };
 use fermix_check::{check_extended_module_v02, check_generic_definitions};
-use fermix_codegen::{Backend, C23Backend, CStandard, CodegenOptions, CodegenProfile, CompileOptions, Linkage};
+use fermix_codegen::{
+    Backend, C23Backend, CStandard, CodegenOptions, CodegenProfile, CompileOptions, Linkage,
+};
 use fermix_codegen_x86::X86_64Backend;
 use fermix_comptime::{
     ComptimeConfig, ComptimeEngine, expand_soa_struct_named, monomorphize_module,
@@ -286,7 +288,6 @@ fn cmd_check(args: &[String]) -> ExitCode {
     }
 }
 
-
 fn parse_profile_str(val: &str) -> Result<CodegenProfile, String> {
     match val {
         "hosted" => Ok(CodegenProfile::Hosted),
@@ -382,7 +383,10 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     }
 
     if positionals.len() < 2 {
-        eprintln!("error: `emit` requires `<in.fmx>` and `<out>`\n\n{}", usage());
+        eprintln!(
+            "error: `emit` requires `<in.fmx>` and `<out>`\n\n{}",
+            usage()
+        );
         return ExitCode::from(2);
     }
     let in_raw = &positionals[0];
