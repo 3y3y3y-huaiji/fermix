@@ -42,6 +42,7 @@ const LARGE_STRUCT_BYTES: i64 = 16;
 const BOUND_MIN_LEN_BASE: i64 = -10000000;
 const BOUND_IDX_LT_BASE: i64 = -20000000;
 const BOUND_INVAL_TAG: i64 = -30000000;
+const BOUND_SLICE_LE_BASE: i64 = -31000000;
 const BOUND_WINDOW_BASE: i64 = -40000000;
 
 // ---- Cursor navigation helpers ----
@@ -1521,6 +1522,66 @@ fn push_bound_invalidate(locals: i64, head: i64, var_start: i64, var_end: i64) -
     return fmx_ast_push(locals, BOUND_INVAL_TAG, var_start, var_end, head);
 }
 
+fn push_bound_slice_le(locals: i64, head: i64, small_slice_pos: i64, large_slice_start: i64, large_slice_end: i64) -> i64 using (FFI) {
+    if small_slice_pos < 0 || small_slice_pos >= 8999999 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_SLICE_LE_BASE - small_slice_pos, large_slice_start, large_slice_end, head);
+}
+
+fn bounds_is_slice_le_direct(locals: i64, toks: i64, src: i64, head: i64, small_start: i64, small_end: i64, large_start: i64, large_end: i64) -> bool using (FFI) {
+    if str_eq_range(src, small_start, small_end, large_start, large_end) {
+        return true;
+    }
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, small_start, small_end) || str_eq_range(src, va, vb, large_start, large_end) {
+                return false;
+            }
+        } else if tag <= BOUND_SLICE_LE_BASE && tag > BOUND_WINDOW_BASE {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), large_start, large_end) {
+                let small_pos: i64 = BOUND_SLICE_LE_BASE - tag;
+                if str_eq_range(src, fmx_ast_a(toks, small_pos), fmx_ast_b(toks, small_pos), small_start, small_end) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
+fn bounds_is_slice_le(locals: i64, toks: i64, src: i64, head: i64, small_start: i64, small_end: i64, large_start: i64, large_end: i64) -> bool using (FFI) {
+    if bounds_is_slice_le_direct(locals, toks, src, head, small_start, small_end, large_start, large_end) {
+        return true;
+    }
+    // 1-hop transitivity: small.len <= mid.len && mid.len <= large.len
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, small_start, small_end) || str_eq_range(src, va, vb, large_start, large_end) {
+                return false;
+            }
+        } else if tag <= BOUND_SLICE_LE_BASE && tag > BOUND_WINDOW_BASE {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), large_start, large_end) {
+                let mid_pos: i64 = BOUND_SLICE_LE_BASE - tag;
+                if bounds_is_slice_le_direct(locals, toks, src, head, small_start, small_end, fmx_ast_a(toks, mid_pos), fmx_ast_b(toks, mid_pos)) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
 fn push_bound_window(locals: i64, head: i64, pos_tok: i64, window_n: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {
     if pos_tok < 0 || window_n <= 0 || window_n >= 1024 {
         return head;
@@ -1543,11 +1604,13 @@ fn bounds_lookup_window(locals: i64, toks: i64, src: i64, head: i64, pos_tok: i6
                 return best;
             }
         } else if tag < BOUND_WINDOW_BASE {
-            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), slice_start, slice_end) {
-                let enc: i64 = BOUND_WINDOW_BASE - tag;
-                let bound_pos: i64 = enc / 1024;
-                let win_n: i64 = enc % 1024;
-                if tok_eq_tok(toks, src, bound_pos, pos_tok) {
+            let enc: i64 = BOUND_WINDOW_BASE - tag;
+            let bound_pos: i64 = enc / 1024;
+            let win_n: i64 = enc % 1024;
+            if tok_eq_tok(toks, src, bound_pos, pos_tok) {
+                let ba: i64 = fmx_ast_a(locals, cur);
+                let bb: i64 = fmx_ast_b(locals, cur);
+                if str_eq_range(src, ba, bb, slice_start, slice_end) || bounds_is_slice_le(locals, toks, src, head, ba, bb, slice_start, slice_end) {
                     if win_n > best {
                         best = win_n;
                     }
@@ -1594,9 +1657,11 @@ fn bounds_is_idx_lt_slice(locals: i64, toks: i64, src: i64, head: i64, idx_pos: 
                 return false;
             }
         } else if tag <= BOUND_IDX_LT_BASE && tag > BOUND_INVAL_TAG {
-            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), slice_start, slice_end) {
-                let bound_idx_pos: i64 = BOUND_IDX_LT_BASE - tag;
-                if tok_eq_tok(toks, src, bound_idx_pos, idx_pos) {
+            let bound_idx_pos: i64 = BOUND_IDX_LT_BASE - tag;
+            if tok_eq_tok(toks, src, bound_idx_pos, idx_pos) {
+                let ba: i64 = fmx_ast_a(locals, cur);
+                let bb: i64 = fmx_ast_b(locals, cur);
+                if str_eq_range(src, ba, bb, slice_start, slice_end) || bounds_is_slice_le(locals, toks, src, head, ba, bb, slice_start, slice_end) {
                     return true;
                 }
             }
