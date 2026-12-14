@@ -54,6 +54,35 @@ jobs:
       - name: Verify ABI v1.0 RC golden snapshots (zero-Rust Stage-1)
         run: python3 scripts/verify-abi-v1-rc.py
 
+  lean-triple-check:
+    name: Lean 4.36 Triple-Check Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Cache Lean 4.36.0 toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-lean-${{ runner.os }}-v4.36.0
+
+      - name: Install Lean 4.36.0 via elan
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.elan/bin/lean" ]; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Run Lean 4.36.0 Triple-Check Gate (zero-Rust Stage-1)
+        run: python3 scripts/verify-lean-triple-check.py --require-lean
+
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
     needs: [governance-and-lint, abi-v1-rc-snapshot]

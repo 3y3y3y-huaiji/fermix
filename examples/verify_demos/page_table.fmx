@@ -1,0 +1,76 @@
+module page_table;
+
+// Flagship Formal Verification Demo 2 (#68):
+// x86_64 4-level Page Table Entry (PTE, 64-bit) bitfield decoding and W^X
+// (Write XOR Execute) security invariant enforcement via `BitVec 64` + `bv_decide`.
+//
+// Layout:
+//   bit  0     : P   (Present = 1)
+//   bit  1     : RW  (Writable = 2)
+//   bit  2     : US  (User-accessible = 4)
+//   bits 12..51: PFN (40-bit Physical Frame Number, mask 0xFFFFFFFFFF)
+//   bit  63    : NX  (No-Execute / XD = 1 << 63)
+
+export "C" fn pte_pfn(entry: u64) -> u64
+where ensures(result <= 0xFFFFFFFFFF)
+{
+    return (entry >> 12) & 0xFFFFFFFFFF;
+}
+
+export "C" fn pte_low_flags(entry: u64) -> u64
+where ensures(result <= 4095)
+{
+    return entry & 4095;
+}
+
+export "C" fn pte_is_writable(entry: u64) -> u64
+where ensures(result <= 1)
+{
+    return (entry >> 1) & 1;
+}
+
+export "C" fn pte_is_nx(entry: u64) -> u64
+where ensures(result <= 1)
+{
+    return (entry >> 63) & 1;
+}
+
+// Branchless W^X sanitizer: if RW (bit 1) is set, force NX (bit 63) on;
+// preserves PFN and all other flag bits identically.
+export "C" fn pte_enforce_wx(entry: u64) -> u64
+where ensures(((result & 2) == 0) || (((result >> 63) & 1) == 1))
+{
+    return entry | ((entry & 2) << 62);
+}
+
+// Construct a canonical W^X-compliant PTE from a physical frame number and low flags.
+export "C" fn pte_build_wx(pfn: u64, flags: u64) -> u64
+where ensures(((result & 2) == 0) || (((result >> 63) & 1) == 1))
+{
+    return (((pfn & 0xFFFFFFFFFF) << 12) | (flags & 4095)) | ((flags & 2) << 62);
+}
+
+export "C" fn page_table_self_test() -> i64 {
+    let ro_exec: u64 = pte_build_wx(0x12345, 1);
+    if pte_pfn(ro_exec) != 0x12345 { return 1; }
+    if pte_low_flags(ro_exec) != 1 { return 2; }
+    if pte_is_writable(ro_exec) != 0 { return 3; }
+    if pte_is_nx(ro_exec) != 0 { return 4; }
+
+    let rw_data: u64 = pte_build_wx(0xABCDE, 7);
+    if pte_pfn(rw_data) != 0xABCDE { return 5; }
+    if pte_low_flags(rw_data) != 7 { return 6; }
+    if pte_is_writable(rw_data) != 1 { return 7; }
+    if pte_is_nx(rw_data) != 1 { return 8; }
+
+    let unsafe_raw: u64 = (0x55555 << 12) | 3;
+    let safe_pte: u64 = pte_enforce_wx(unsafe_raw);
+    if pte_pfn(safe_pte) != 0x55555 { return 9; }
+    if pte_is_writable(safe_pte) != 1 { return 10; }
+    if pte_is_nx(safe_pte) != 1 { return 11; }
+    return 0;
+}
+
+fn main() -> i64 {
+    return page_table_self_test();
+}

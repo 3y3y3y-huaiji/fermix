@@ -3438,6 +3438,18 @@ def verify_core_ir_lowering(
     print("[PASS] stage1 F-Core IR: 9 orthogonal primitives, desugaring, tautological assert elimination & TCB isolation")
 
 
+
+def verify_flagship_demos_triple_check(
+    stage1: Path,
+    root: Path,
+    env: dict[str, str],
+) -> None:
+    """Run full 3-track verification on flagship demos + golden verification fixtures (#68)."""
+    script = root / "scripts" / "verify-lean-triple-check.py"
+    run_cmd([sys.executable, str(script), "--compiler", str(stage1)], cwd=root, env=env)
+    print("[PASS] flagship verify demos + golden fixtures triple-check (Tracks A, B, C)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -3469,6 +3481,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
             verify_triple_check(stage1, cc, root, work, env, exe_suffix)
             verify_lean_code_extraction(stage1, cc, root, work, env, exe_suffix)
+            verify_flagship_demos_triple_check(stage1, root, env)
             verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
