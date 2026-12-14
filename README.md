@@ -11,7 +11,7 @@
 - **Roadmap & Public TODO**: [Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **Architecture Decisions (ADR)**: [docs/DECISIONS.en.md](docs/DECISIONS.en.md) ([简体中文](docs/DECISIONS.md))
 - **Stage-0 Freeze & Zero-Rust Self-Hosting**: [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md))
-- **Ecosystem Repositories**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 metatheory) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (12 pure-Fermix systems wheels) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` OS kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
+- **Ecosystem Repositories**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 metatheory) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (20 pure-Fermix systems wheels) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` OS kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
 - **Contributor & Agent Guides**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## Workspace Layout (11 Zero-External-Dependency Crates)
@@ -32,12 +32,12 @@
 - `editors/vscode-fermix/` — Minimal VS Code `.fmx` syntax highlighting extension.
 - `install.sh` — Zero-Rust POSIX installer building `fermix1` directly from the ISO C23 seed.
 
-## Self-Hosting, ABI v1.0 RC Freeze & Zero-Rust Bootstrap
+## Self-Hosting, ABI v1.0.1 RC Freeze & Zero-Rust Bootstrap
 
-- **ABI v1.0 RC (`1.0-rc1`) Golden Snapshot Gate**: All ABI v1.0 RC C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI by `scripts/verify-abi-v1-rc.py` (`tests/abi_v1_rc_golden/`).
+- **ABI v1.0.1 RC (`1.0.1-rc1`) Golden Snapshot Gate**: All ABI v1.0.1 RC C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI by `scripts/verify-abi-v1-rc.py` (`tests/abi_v1_rc_golden/`).
 - **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py`). All subsequent `#52`, `#32` remaining items, `#30`, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`).
 
-You can install `fermix1` or verify the entire self-hosting fixed-point chain and ABI v1.0 RC golden snapshots with **zero Rust installed** (only a C23 compiler):
+You can install `fermix1` or verify the entire self-hosting fixed-point chain and ABI v1.0.1 RC golden snapshots with **zero Rust installed** (only a C23 compiler):
 
 ```bash
 # Zero-Rust one-line install (remote)
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh 
 # Or install directly from a local checkout
 sh install.sh --from-local
 
-# One-command zero-Rust bootstrap & ABI v1.0 RC golden snapshot verification (requires Python 3)
+# One-command zero-Rust bootstrap & ABI v1.0.1 RC golden snapshot verification (requires Python 3)
 python3 scripts/verify-bootstrap.py --from-seed
 python3 scripts/verify-abi-v1-rc.py
 ```
