@@ -11,7 +11,7 @@
 - **项目路线图与公开待办**：[Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **架构决策记录（ADR）**：[docs/DECISIONS.md](docs/DECISIONS.md)（[English](docs/DECISIONS.en.md)）
 - **Stage-0 冻结与零 Rust 自举**：[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）
-- **生态关联仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化证明） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（12 个纯 Fermix 系统轮子） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` OS 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织控制面）
+- **生态关联仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化证明） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（20 个纯 Fermix 系统轮子） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` OS 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织控制面）
 - **贡献、Agent 协作与安全政策**：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## 仓库架构（11 个零外部依赖 Rust Crate）
@@ -32,12 +32,12 @@
 - `editors/vscode-fermix/` — 轻量级 VS Code `.fmx` 语法高亮扩展。
 - `install.sh` — 零 Rust POSIX 安装脚本，直接从 ISO C23 种子构建并安装 `fermix1`。
 
-## 自举、ABI v1.0 RC 锁定与零 Rust 引导
+## 自举、ABI v1.0.1 RC 锁定与零 Rust 引导
 
-- **ABI v1.0 RC（`1.0-rc1`）黄金快照门禁**：ABI v1.0 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py`，基线位于 `tests/abi_v1_rc_golden/`）逐字节锁定。
+- **ABI v1.0.1 RC（`1.0.1-rc1`）黄金快照门禁**：ABI v1.0.1 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py`，基线位于 `tests/abi_v1_rc_golden/`）逐字节锁定。
 - **Stage-0 CI 机械冻结门禁**：依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除共享 C23 运行时 `crates/fermix-std/runtime/` 外的全部路径）现已在 **CI 中机械冻结**（`.github/workflows/stage0-freeze.yml`；紧急维护须添加 `stage0-break-glass` 标签并强制通过完整 `python3 scripts/verify-bootstrap.py` 自举等价性校验）。所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 特性与工程演进均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进。
 
-无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路与 ABI v1.0 RC 黄金快照：
+无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路与 ABI v1.0.1 RC 黄金快照：
 
 ```bash
 # 零 Rust 一键远程安装
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh 
 # 或从本地仓库直接安装
 sh install.sh --from-local
 
-# 一键零 Rust 引导固定点校验与 ABI v1.0 RC 黄金快照校验（需 Python 3）
+# 一键零 Rust 引导固定点校验与 ABI v1.0.1 RC 黄金快照校验（需 Python 3）
 python3 scripts/verify-bootstrap.py --from-seed
 python3 scripts/verify-abi-v1-rc.py
 ```

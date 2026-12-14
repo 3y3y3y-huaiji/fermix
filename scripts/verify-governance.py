@@ -59,6 +59,9 @@ STALE_SHA40_ZH_RE = re.compile(r"40\s*位(?![^\n]*64\s*位)")
 STALE_STAGE0_TITLE_RE = re.compile(
     r"(?m)^#\s+Fermix\b[^\n]*Stage-0\s*(?:Compiler|编译器)"
 )
+SPEC_ABI_VERSION_RE = re.compile(
+    r"(?m)^###\s+\d+\.\d+\s+(ABI v[0-9.]+(?:\s+RC)?)\s+\(`([^`]+)`\)"
+)
 
 
 def check_required_and_forbidden_files() -> list[str]:
@@ -186,6 +189,23 @@ def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
                     errors.append(
                         f"{rel}: Stage-1 CLI subcommand `{cmd}` from bootstrap/stage1/fermix1.fmx "
                         "is undocumented"
+                    )
+
+    # 1b. SPEC.md ABI version <-> README*.md SSOT sync
+    spec_md = root / "SPEC.md"
+    if spec_md.is_file():
+        spec_match = SPEC_ABI_VERSION_RE.search(spec_md.read_text(encoding="utf-8"))
+        if spec_match:
+            abi_label, abi_semver = spec_match.group(1), spec_match.group(2)
+            for rel in ("README.md", "README.zh-CN.md"):
+                doc = root / rel
+                if not doc.is_file():
+                    continue
+                text = doc.read_text(encoding="utf-8")
+                if abi_label not in text or abi_semver not in text:
+                    errors.append(
+                        f"{rel}: ABI version drifted from SPEC.md "
+                        f"(expected `{abi_label}` / `{abi_semver}`)"
                     )
 
     # 2. No stale 40-char-only SHA pinning wording in governance docs
