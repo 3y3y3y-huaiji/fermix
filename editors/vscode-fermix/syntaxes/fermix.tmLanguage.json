@@ -25,6 +25,9 @@
       "include": "#function-declaration"
     },
     {
+      "include": "#bounded-loop"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -98,8 +101,12 @@
     "attributes": {
       "patterns": [
         {
+          "name": "support.function.intrinsic.fermix",
+          "match": "@(?:sat_add|sat_sub|sat_mul|wrap_add|wrap_sub|wrap_mul|checked_add|checked_sub|checked_mul)\\b"
+        },
+        {
           "name": "entity.other.attribute-name.builtin.fermix",
-          "match": "@(?:zeroed|must_use|export|align|packed|comptime)\\b"
+          "match": "@(?:zeroed|must_use|export|align|packed|comptime|bitfield|mmio|no_recursion)\\b"
         },
         {
           "name": "entity.other.attribute-name.fermix",
@@ -158,11 +165,33 @@
         }
       ]
     },
+    "bounded-loop": {
+      "patterns": [
+        {
+          "match": "\\b(loop)\\s*\\(\\s*(max)\\s*(=)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.fermix"
+            },
+            "2": {
+              "name": "variable.parameter.loop-bound.fermix"
+            },
+            "3": {
+              "name": "keyword.operator.assignment.fermix"
+            }
+          }
+        }
+      ]
+    },
     "keywords": {
       "patterns": [
         {
+          "name": "keyword.control.contract.fermix",
+          "match": "\\b(?:where|requires|ensures|invariant)\\b"
+        },
+        {
           "name": "keyword.control.fermix",
-          "match": "\\b(?:if|else|while|for|in|loop|match|return|break|continue|defer|fail|catch|yield|where|requires|using)\\b"
+          "match": "\\b(?:if|else|while|for|in|loop|match|return|break|continue|defer|try|fail|catch|yield|using|parallel)\\b"
         },
         {
           "name": "keyword.declaration.fermix",
@@ -190,7 +219,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.fermix",
-          "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|str|void)\\b"
+          "match": "\\b(?:i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|str|void)\\b"
         }
       ]
     },
