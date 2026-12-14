@@ -9,10 +9,10 @@ use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 
 use fermix_abi::{
-    AbiType, AbiVersion, EnumDef, EnumLayout, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError,
-    PrimitiveType, StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi,
-    ValueWitnessTable, build_value_witness_table, compute_enum_layout, compute_frozen_layout,
-    mangle_symbol,
+    AbiModule, AbiParamMode, AbiType, AbiTypeKind, AbiVersion, EnumDef, EnumLayout,
+    FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError, PrimitiveType, StructDef, StructResilience,
+    SymbolKey, SymbolKind, TargetAbi, ValueWitnessTable, build_value_witness_table,
+    compute_enum_layout, compute_frozen_layout, mangle_symbol,
 };
 
 /// Mutable Value Semantics (MVS) parameter passing mode from Fermix v0.1.
@@ -227,10 +227,129 @@ pub struct GeneratedRustBindings {
     pub referenced_symbols: Vec<String>,
 }
 
+/// Projects a canonical [`AbiModule`] SSOT directly into safe Rust 2024 wrapper bindings.
+///
+/// Uses an exhaustive `match` over [`AbiTypeKind`] (without wildcards) so any new
+/// ABI type kind requires explicit Rust projection support at compile time.
+fn normalize_compact_unit_enum_type(ty: &mut AbiType) {
+    match ty {
+        AbiType::Enum(el) => {
+            if el.variants.iter().all(|v| v.fields.is_empty()) {
+                el.size = 4;
+                el.align = 4;
+                el.payload_size = 0;
+                el.payload_align = 1;
+            }
+        }
+        AbiType::Array { elem, .. } | AbiType::Slice(elem) => {
+            normalize_compact_unit_enum_type(elem);
+        }
+        AbiType::Result { ok, err } => {
+            normalize_compact_unit_enum_type(ok);
+            normalize_compact_unit_enum_type(err);
+        }
+        AbiType::FrozenStruct(fl) => {
+            for f in &mut fl.fields {
+                normalize_compact_unit_enum_type(&mut f.ty);
+            }
+        }
+        AbiType::Primitive(_) | AbiType::Ptr | AbiType::ResilientRef { .. } => {}
+    }
+}
+
+pub fn generate_rust_bindings_from_abi_module(
+    module: &AbiModule,
+    config: &RustBindgenConfig,
+) -> Result<GeneratedRustBindings, BindgenError> {
+    let mut structs = module.structs.clone();
+    for s in &mut structs {
+        for f in &mut s.fields {
+            normalize_compact_unit_enum_type(&mut f.ty);
+        }
+    }
+    let mut functions = Vec::new();
+    for func in &module.functions {
+        if !func.is_export_c && !func.is_export_abi && !func.is_pub {
+            continue;
+        }
+        let c_value_abi = func.is_export_c || (func.is_pub && !func.is_export_abi);
+        let mut params = Vec::with_capacity(func.params.len());
+        for param in &func.params {
+            let mut pty = param.ty.clone();
+            normalize_compact_unit_enum_type(&mut pty);
+            let mode = match param.kind() {
+                AbiTypeKind::Inout => MvsMode::Inout,
+                AbiTypeKind::Slice => match param.mode {
+                    AbiParamMode::Inout => MvsMode::Inout,
+                    AbiParamMode::Let | AbiParamMode::Sink => MvsMode::Let,
+                },
+                AbiTypeKind::Struct => match param.mode {
+                    AbiParamMode::Inout => MvsMode::Inout,
+                    AbiParamMode::Sink => MvsMode::Sink,
+                    AbiParamMode::Let => {
+                        if matches!(pty, AbiType::ResilientRef { .. }) {
+                            MvsMode::Let
+                        } else if c_value_abi {
+                            MvsMode::Sink
+                        } else {
+                            MvsMode::Let
+                        }
+                    }
+                },
+                AbiTypeKind::Prim
+                | AbiTypeKind::FixedArray
+                | AbiTypeKind::Enum
+                | AbiTypeKind::Ptr => match param.mode {
+                    AbiParamMode::Inout => MvsMode::Inout,
+                    AbiParamMode::Sink => MvsMode::Sink,
+                    AbiParamMode::Let => {
+                        if c_value_abi {
+                            MvsMode::Sink
+                        } else {
+                            MvsMode::Let
+                        }
+                    }
+                },
+            };
+            params.push(FermixParam {
+                name: param.name.clone(),
+                mode,
+                ty: pty,
+            });
+        }
+        let mut ret_ty = func.ret.clone();
+        normalize_compact_unit_enum_type(&mut ret_ty);
+        let mut qfn =
+            FermixFunction::new(&func.module, &func.name, module.abi_version, params, ret_ty);
+        if c_value_abi {
+            qfn.link_symbol_override = Some(func.name.clone());
+        }
+        qfn.doc = func.doc.clone();
+        functions.push(qfn);
+    }
+
+    let spec = FermixModuleSpec {
+        module: module.module_name.clone(),
+        abi_version: module.abi_version,
+        structs,
+        enums: module.enums.clone(),
+        functions,
+    };
+    generate_rust_bindings_impl(&spec, config, true)
+}
+
 /// Generates idiomatic, safe Rust 2024 wrapper bindings for a Fermix module.
 pub fn generate_rust_bindings(
     spec: &FermixModuleSpec,
     config: &RustBindgenConfig,
+) -> Result<GeneratedRustBindings, BindgenError> {
+    generate_rust_bindings_impl(spec, config, false)
+}
+
+fn generate_rust_bindings_impl(
+    spec: &FermixModuleSpec,
+    config: &RustBindgenConfig,
+    compact_unit_enums: bool,
 ) -> Result<GeneratedRustBindings, BindgenError> {
     let mut frozen_layouts = Vec::new();
     let mut enum_layouts = Vec::new();
@@ -255,7 +374,13 @@ pub fn generate_rust_bindings(
     }
 
     for def in &spec.enums {
-        let elayout = compute_enum_layout(def, &config.target)?;
+        let mut elayout = compute_enum_layout(def, &config.target)?;
+        if compact_unit_enums && elayout.variants.iter().all(|v| v.fields.is_empty()) {
+            elayout.size = 4;
+            elayout.align = 4;
+            elayout.payload_size = 0;
+            elayout.payload_align = 1;
+        }
         for v in &elayout.variants {
             for f in &v.fields {
                 scan_special_types(&f.ty, &mut uses_slice, &mut uses_result);
@@ -266,7 +391,11 @@ pub fn generate_rust_bindings(
 
     for func in &spec.functions {
         for p in &func.params {
-            scan_special_types(&p.ty, &mut uses_slice, &mut uses_result);
+            if let AbiType::Slice(elem) = &p.ty {
+                scan_special_types(elem, &mut uses_slice, &mut uses_result);
+            } else {
+                scan_special_types(&p.ty, &mut uses_slice, &mut uses_result);
+            }
         }
         scan_special_types(&func.return_ty, &mut uses_slice, &mut uses_result);
     }
@@ -420,24 +549,29 @@ pub fn generate_rust_bindings(
         }
     }
 
-    for def in &spec.enums {
-        let elayout = compute_enum_layout(def, &config.target)?;
-        for v in &elayout.variants {
-            for f in &v.fields {
-                scan_special_types(&f.ty, &mut uses_slice, &mut uses_result);
-            }
-        }
-        enum_layouts.push(elayout);
-    }
-
     for func in &spec.functions {
         let sym = func.mangled_symbol();
         register_symbol(&mut seen_symbols, &mut referenced_symbols, &sym)?;
 
         let mut ffi_params = Vec::with_capacity(func.params.len());
         for param in &func.params {
-            let ty_str = rust_ffi_param_type(param, &func.name)?;
-            ffi_params.push(format!("{}: {}", param.name, qualify_for_ffi_mod(&ty_str)));
+            if let AbiType::Slice(elem) = &param.ty {
+                let elem_ty = rust_ffi_value_type(elem, &func.name)?;
+                let ptr_prefix = if param.mode == MvsMode::Inout {
+                    "*mut "
+                } else {
+                    "*const "
+                };
+                ffi_params.push(format!(
+                    "{}_ptr: {ptr_prefix}{}",
+                    param.name,
+                    qualify_for_ffi_mod(&elem_ty)
+                ));
+                ffi_params.push(format!("{}_len: usize", param.name));
+            } else {
+                let ty_str = rust_ffi_param_type(param, &func.name)?;
+                ffi_params.push(format!("{}: {}", param.name, qualify_for_ffi_mod(&ty_str)));
+            }
         }
 
         let ret_str = rust_ffi_return_type(&func.return_ty, &func.name)?;
@@ -474,16 +608,6 @@ pub fn generate_rust_bindings(
     }
 
     // 4. Emit safe Rust function wrappers with MVS parameter mapping.
-    for def in &spec.enums {
-        let elayout = compute_enum_layout(def, &config.target)?;
-        for v in &elayout.variants {
-            for f in &v.fields {
-                scan_special_types(&f.ty, &mut uses_slice, &mut uses_result);
-            }
-        }
-        enum_layouts.push(elayout);
-    }
-
     for func in &spec.functions {
         emit_safe_function_wrapper(&mut out, func)?;
     }
@@ -970,6 +1094,15 @@ fn emit_safe_function_wrapper(out: &mut String, func: &FermixFunction) -> Result
     for param in &func.params {
         let safe_ty = rust_safe_param_type(param, &func.name)?;
         safe_params.push(format!("{}: {safe_ty}", param.name));
+        if let AbiType::Slice(_) = &param.ty {
+            if param.mode == MvsMode::Inout {
+                call_args.push(format!("{}.as_mut_ptr()", param.name));
+            } else {
+                call_args.push(format!("{}.as_ptr()", param.name));
+            }
+            call_args.push(format!("{}.len()", param.name));
+            continue;
+        }
         let arg_expr = match (&param.ty, param.mode) {
             (AbiType::ResilientRef { .. }, MvsMode::Let) => format!("{}.as_raw_ptr()", param.name),
             (AbiType::ResilientRef { .. }, MvsMode::Inout) => {
@@ -1056,7 +1189,13 @@ fn rust_ffi_value_type(ty: &AbiType, context: &str) -> Result<String, BindgenErr
             Ok(format!("[{}; {len}]", rust_ffi_value_type(elem, context)?))
         }
         AbiType::FrozenStruct(layout) => Ok(layout.name.clone()),
-        AbiType::Enum(layout) => Ok(format!("Raw{}", layout.name)),
+        AbiType::Enum(layout) => {
+            if layout.size == 4 && layout.variants.iter().all(|v| v.fields.is_empty()) {
+                Ok(layout.name.clone())
+            } else {
+                Ok(format!("Raw{}", layout.name))
+            }
+        }
         AbiType::ResilientRef { name, .. } => Err(BindgenError::UnsupportedType {
             context: context.to_string(),
             detail: format!("resilient struct `{name}` cannot be passed inline by value"),
@@ -1066,6 +1205,12 @@ fn rust_ffi_value_type(ty: &AbiType, context: &str) -> Result<String, BindgenErr
 
 fn rust_safe_param_type(param: &FermixParam, context: &str) -> Result<String, BindgenError> {
     match (&param.ty, param.mode) {
+        (AbiType::Slice(elem), MvsMode::Inout) => {
+            Ok(format!("&mut [{}]", rust_ffi_value_type(elem, context)?))
+        }
+        (AbiType::Slice(elem), MvsMode::Let | MvsMode::Sink) => {
+            Ok(format!("&[{}]", rust_ffi_value_type(elem, context)?))
+        }
         (AbiType::ResilientRef { name, .. }, MvsMode::Let) => Ok(format!("&{name}")),
         (AbiType::ResilientRef { name, .. }, MvsMode::Inout) => Ok(format!("&mut {name}")),
         (AbiType::ResilientRef { name, .. }, MvsMode::Sink) => Ok(name.clone()),
@@ -1178,6 +1323,27 @@ fn emit_enum_type(
     emit_layout_assertions: bool,
 ) -> Result<(), BindgenError> {
     let name = &layout.name;
+    if layout.size == 4 && layout.variants.iter().all(|v| v.fields.is_empty()) {
+        let _ = writeln!(
+            out,
+            "/// C23-ABI-compatible unit enum `{name}` (size = 4, align = 4)."
+        );
+        let _ = writeln!(out, "#[repr(C)]");
+        let _ = writeln!(out, "#[derive(Debug, Copy, Clone, PartialEq, Eq)]");
+        let _ = writeln!(out, "pub enum {name} {{");
+        for v in &layout.variants {
+            let _ = writeln!(out, "    {} = {},", v.name, v.tag);
+        }
+        let _ = writeln!(out, "}}");
+        if emit_layout_assertions {
+            let _ = writeln!(out, "const _: () = {{");
+            let _ = writeln!(out, "    assert!(core::mem::size_of::<{name}>() == 4);");
+            let _ = writeln!(out, "    assert!(core::mem::align_of::<{name}>() == 4);");
+            let _ = writeln!(out, "}};");
+        }
+        let _ = writeln!(out);
+        return Ok(());
+    }
     let raw_name = format!("Raw{name}");
     let has_result_field = layout
         .variants

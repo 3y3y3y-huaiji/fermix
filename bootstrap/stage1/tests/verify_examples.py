@@ -1156,13 +1156,13 @@ def verify_slice_views_and_bounds_elim(
     c_text = c_path.read_text(encoding="utf-8")
 
     expected_header_sigs = (
-        "uint8_t xor_checksum(const uint8_t *buf, size_t buf_len);",
-        "void transform_xor_inplace(uint8_t *buf, size_t buf_len, uint8_t mask);",
-        "uint32_t parse_frame_hdr(const uint8_t *buf, size_t buf_len);",
-        "uint8_t read_at_proven(const uint8_t *buf, size_t buf_len, size_t idx);",
-        "uint32_t sum_u16_slice(const uint16_t *vals, size_t vals_len);",
-        "uint8_t read_at_unchecked_dynamic(const uint8_t *buf, size_t buf_len, size_t idx);",
-        "uint8_t scale_and_sum(uint8_t *buf, size_t buf_len, uint8_t mask);",
+        "uint8_t xor_checksum(const uint8_t *buf_ptr, size_t buf_len);",
+        "void transform_xor_inplace(uint8_t *buf_ptr, size_t buf_len, uint8_t mask);",
+        "uint32_t parse_frame_hdr(const uint8_t *buf_ptr, size_t buf_len);",
+        "uint8_t read_at_proven(const uint8_t *buf_ptr, size_t buf_len, size_t idx);",
+        "uint32_t sum_u16_slice(const uint16_t *vals_ptr, size_t vals_len);",
+        "uint8_t read_at_unchecked_dynamic(const uint8_t *buf_ptr, size_t buf_len, size_t idx);",
+        "uint8_t scale_and_sum(uint8_t *buf_ptr, size_t buf_len, uint8_t mask);",
     )
     for sig in expected_header_sigs:
         if sig not in h_text:
@@ -1282,6 +1282,219 @@ int main(void) {
     print(f"[PASS] stage1 read-only slice E1008 checks ({len(neg_cases)} negative cases verified)")
 
 
+def verify_abi_ssot_rust_parity(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """S4 Dual C + Rust (rustc) ABI Parity CI Gate for AbiModule SSOT."""
+    abi_dir = work / "abi_ssot_parity"
+    abi_dir.mkdir(parents=True, exist_ok=True)
+    rustc = shutil.which("rustc")
+    if not rustc:
+        if env.get("CI"):
+            raise RuntimeError("rustc not found on PATH in CI for dual C+Rust ABI parity gate")
+        print("[SKIP] rustc not found on PATH; skipping Rust compilation in dual C+Rust parity gate")
+        return
+
+    # 1. test_narrow_int_layout.fmx: C23 .o + Stage-1 bindgen-rust + rustc driver
+    narrow_src = root / "bootstrap" / "stage1" / "tests" / "test_narrow_int_layout.fmx"
+    narrow_lib_stem = abi_dir / "narrow_lib"
+    narrow_rs = abi_dir / "narrow_bindings.rs"
+    run_cmd([str(stage1), "emit", "--lib", str(narrow_src), str(narrow_lib_stem)], cwd=root, env=env)
+    run_cmd([str(stage1), "bindgen-rust", str(narrow_src), "-o", str(narrow_rs)], cwd=root, env=env)
+
+    narrow_c = abi_dir / "narrow_lib.c"
+    narrow_o = abi_dir / "narrow_lib.o"
+    run_cmd(
+        [cc, *C23_FLAGS, "-Dmain=fermix_test_main", "-c", str(narrow_c), "-o", str(narrow_o)],
+        cwd=root,
+        env=env,
+    )
+
+    if os.name == "nt":
+        run_cmd(
+            [rustc, "--edition", "2024", "--crate-type", "lib", str(narrow_rs), "-o", str(abi_dir / "libnarrow.rlib")],
+            cwd=root,
+            env=env,
+        )
+    else:
+        narrow_driver = abi_dir / "narrow_driver.rs"
+        narrow_driver.write_text(
+            """mod narrow_bindings;
+use narrow_bindings::*;
+
+#[forbid(unsafe_code)]
+fn main() {
+    assert_eq!(std::mem::size_of::<UartFrame>(), 8, "UartFrame size mismatch");
+    assert_eq!(std::mem::align_of::<UartFrame>(), 2, "UartFrame align mismatch");
+    assert_eq!(std::mem::size_of::<SensorSample>(), 28, "SensorSample size mismatch");
+    assert_eq!(std::mem::align_of::<SensorSample>(), 4, "SensorSample align mismatch");
+
+    let frame = UartFrame {
+        magic: 0xAA,
+        flags: 0x05,
+        payload: [1, 2, 3, 4],
+        crc: 0,
+    };
+    assert_eq!(uart_checksum(frame), 185, "uart_checksum mismatch");
+    assert_eq!(
+        narrow_roundtrip(-128, -40, -50000, 0xAA, 65535, 100000),
+        115537,
+        "narrow_roundtrip mismatch"
+    );
+}
+""",
+            encoding="utf-8",
+        )
+        narrow_bin = abi_dir / f"narrow_driver{exe_suffix}"
+        run_cmd(
+            [
+                rustc,
+                "--edition",
+                "2024",
+                str(narrow_driver),
+                "-C",
+                f"link-arg={narrow_o}",
+                "-o",
+                str(narrow_bin),
+            ],
+            cwd=root,
+            env=env,
+        )
+        run_cmd([str(narrow_bin)], cwd=root, env=env)
+    print(
+        "[PASS] stage1 dual C+Rust (rustc) ABI parity: test_narrow_int_layout "
+        "(UartFrame 8B/2B, SensorSample 28B/4B, uart_checksum=185, narrow_roundtrip=115537)"
+    )
+
+    # 2. test_unit_enum_match.fmx: C23 .o + Stage-1 bindgen-rust + rustc driver
+    enum_src = root / "bootstrap" / "stage1" / "tests" / "test_unit_enum_match.fmx"
+    enum_lib_stem = abi_dir / "enum_lib"
+    enum_rs = abi_dir / "enum_bindings.rs"
+    run_cmd([str(stage1), "emit", "--lib", str(enum_src), str(enum_lib_stem)], cwd=root, env=env)
+    run_cmd([str(stage1), "bindgen-rust", str(enum_src), "-o", str(enum_rs)], cwd=root, env=env)
+
+    enum_c = abi_dir / "enum_lib.c"
+    enum_o = abi_dir / "enum_lib.o"
+    run_cmd(
+        [cc, *C23_FLAGS, "-Dmain=fermix_test_main", "-c", str(enum_c), "-o", str(enum_o)],
+        cwd=root,
+        env=env,
+    )
+
+    if os.name == "nt":
+        run_cmd(
+            [rustc, "--edition", "2024", "--crate-type", "lib", str(enum_rs), "-o", str(abi_dir / "libenum.rlib")],
+            cwd=root,
+            env=env,
+        )
+    else:
+        enum_driver = abi_dir / "enum_driver.rs"
+        enum_driver.write_text(
+            """mod enum_bindings;
+use enum_bindings::*;
+
+#[forbid(unsafe_code)]
+fn main() {
+    assert_eq!(std::mem::size_of::<MotorState>(), 4, "MotorState size mismatch");
+    assert_eq!(std::mem::align_of::<MotorState>(), 4, "MotorState align mismatch");
+    assert_eq!(std::mem::size_of::<MotorController>(), 8, "MotorController size mismatch");
+    assert_eq!(std::mem::align_of::<MotorController>(), 4, "MotorController align mismatch");
+
+    assert_eq!(motor_state_code(MotorState::Idle), 10);
+    assert_eq!(motor_state_code(MotorState::Armed), 20);
+    assert_eq!(motor_state_code(MotorState::Running), 30);
+    assert_eq!(motor_state_code(MotorState::Fault), 99);
+
+    let ctrl = MotorController {
+        state: MotorState::Running,
+        rpm: 1800,
+        flags: 1,
+    };
+    assert_eq!(controller_power(ctrl), 1800);
+    assert_eq!(bool_to_weight(true), 7);
+    assert_eq!(bool_to_weight(false), 3);
+    assert_eq!(classify_u8(0), 100);
+    assert_eq!(classify_u8(7), 999);
+    assert_eq!(classify_i64(2), 20);
+    assert_eq!(classify_i64(-5), -1);
+}
+""",
+            encoding="utf-8",
+        )
+        enum_bin = abi_dir / f"enum_driver{exe_suffix}"
+        run_cmd(
+            [
+                rustc,
+                "--edition",
+                "2024",
+                str(enum_driver),
+                "-C",
+                f"link-arg={enum_o}",
+                "-o",
+                str(enum_bin),
+            ],
+            cwd=root,
+            env=env,
+        )
+        run_cmd([str(enum_bin)], cwd=root, env=env)
+    print(
+        "[PASS] stage1 dual C+Rust (rustc) ABI parity: test_unit_enum_match "
+        "(MotorState 4B/4B, MotorController 8B/4B, motor_state_code & controller_power verified)"
+    )
+
+    # 3. examples/resilient_export.fmx: bindgen-rust compiles cleanly with rustc
+    res_src = root / LIBRARY_EXAMPLE_REL
+    res_rs = abi_dir / "resilient_bindings.rs"
+    run_cmd([str(stage1), "bindgen-rust", str(res_src), "-o", str(res_rs)], cwd=root, env=env)
+    run_cmd(
+        [rustc, "--edition", "2024", "--crate-type", "lib", str(res_rs), "-o", str(abi_dir / "libresilient.rlib")],
+        cwd=root,
+        env=env,
+    )
+    print("[PASS] stage1 bindgen-rust resilient_export.fmx compiles cleanly with rustc")
+
+    # 4. Slice [u8] / inout [u8] projection test (export-h + bindgen-rust + rustc)
+    slice_fmx = abi_dir / "slice_abi_fixture.fmx"
+    slice_fmx.write_text(
+        """module slice_abi_fixture;
+
+export "C" fn sum_bytes(data: [u8]) -> u64 {
+    return 0;
+}
+
+export "C" fn fill_bytes(inout buf: [u8], val: u8) -> i64 {
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    slice_h = abi_dir / "slice_abi_fixture.h"
+    slice_rs = abi_dir / "slice_abi_fixture.rs"
+    run_cmd([str(stage1), "export-h", str(slice_fmx), "-o", str(slice_h)], cwd=root, env=env)
+    run_cmd([str(stage1), "bindgen-rust", str(slice_fmx), "-o", str(slice_rs)], cwd=root, env=env)
+    h_text = slice_h.read_text(encoding="utf-8")
+    rs_text = slice_rs.read_text(encoding="utf-8")
+    if "const uint8_t *data_ptr, size_t data_len" not in h_text:
+        raise RuntimeError(f"Expected read-only slice C header params, got:\n{h_text}")
+    if "uint8_t *buf_ptr, size_t buf_len" not in h_text:
+        raise RuntimeError(f"Expected mutable slice C header params, got:\n{h_text}")
+    if "data: &[u8]" not in rs_text or "data.as_ptr(), data.len()" not in rs_text:
+        raise RuntimeError(f"Expected safe &[u8] wrapper in bindgen-rust, got:\n{rs_text}")
+    if "buf: &mut [u8]" not in rs_text or "buf.as_mut_ptr(), buf.len()" not in rs_text:
+        raise RuntimeError(f"Expected safe &mut [u8] wrapper in bindgen-rust, got:\n{rs_text}")
+    run_cmd(
+        [rustc, "--edition", "2024", "--crate-type", "lib", str(slice_rs), "-o", str(abi_dir / "libslice_abi.rlib")],
+        cwd=root,
+        env=env,
+    )
+    print("[PASS] stage1 AbiTypeKind::Slice export-h + bindgen-rust (&[u8] / &mut [u8]) compiles cleanly with rustc")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -1326,6 +1539,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_narrow_int_layout_and_e1006(stage1, cc, root, work, env, exe_suffix)
             verify_unit_enum_and_e3005(stage1, cc, root, work, env, exe_suffix)
             verify_slice_views_and_bounds_elim(stage1, cc, root, work, env, exe_suffix)
+            verify_abi_ssot_rust_parity(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

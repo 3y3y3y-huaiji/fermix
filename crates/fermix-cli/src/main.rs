@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use fermix_abi::{
-    AbiType, AbiVersion, EnumDef, EnumLayout, EnumVariantDef, FieldDef, FieldVisibility,
-    FrozenStructLayout, PrimitiveType, StructDef, StructResilience, TargetAbi, compute_enum_layout,
-    compute_frozen_layout,
+    AbiFunction, AbiModule, AbiParam, AbiParamMode, AbiType, AbiVersion, EnumDef, EnumLayout,
+    EnumVariantDef, FieldDef, FieldVisibility, FrozenStructLayout, PrimitiveType, StructDef,
+    StructResilience, TargetAbi, compute_enum_layout, compute_frozen_layout,
 };
 use fermix_check::{check_extended_module_v02, check_generic_definitions};
 use fermix_codegen::{Backend, C23Backend, CodegenOptions, CompileOptions, Linkage};
@@ -22,13 +22,8 @@ use fermix_codegen_x86::X86_64Backend;
 use fermix_comptime::{
     ComptimeConfig, ComptimeEngine, expand_soa_struct_named, monomorphize_module,
 };
-use fermix_ffi_c::{
-    CHeaderConfig, ExportedFn, ExportedParam, export_c_header_with_enums, import_c_header,
-};
-use fermix_ffi_rust::{
-    FermixFunction, FermixModuleSpec, FermixParam, MvsMode, RustBindgenConfig,
-    generate_rust_bindings,
-};
+use fermix_ffi_c::{CHeaderConfig, export_abi_module_c_header, import_c_header};
+use fermix_ffi_rust::{RustBindgenConfig, generate_rust_bindings_from_abi_module};
 use fermix_pkg::{
     BuildCache, CacheKeyInput, LspServer, Manifest, format_fermix_source, platform_artifact_ext,
     resolve_entry,
@@ -781,15 +776,6 @@ fn cmd_import_c(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-struct ExtractedAbiModule {
-    module_name: String,
-    structs: Vec<StructDef>,
-    enums: Vec<EnumDef>,
-    frozen_layouts: HashMap<String, FrozenStructLayout>,
-    enum_layouts: HashMap<String, EnumLayout>,
-    resilient_names: HashSet<String>,
-}
-
 fn ast_type_to_abi(
     ty: &a::TypeExpr,
     module_name: &str,
@@ -861,11 +847,14 @@ fn ast_type_to_abi(
     }
 }
 
+/// Extracts the single canonical [`AbiModule`] SSOT from a parsed Fermix module
+/// for both C header (`export-h`) and Rust binding (`bindgen-rust`) projections.
 fn extract_abi_module(
     entry_path: &Path,
     module: &a::ModuleFile,
+    item_origins: &HashMap<String, String>,
     target: &TargetAbi,
-) -> Result<ExtractedAbiModule, String> {
+) -> Result<AbiModule, String> {
     let module_name = module
         .module_decl
         .as_ref()
@@ -1068,13 +1057,92 @@ fn extract_abi_module(
         pending = next_pending;
     }
 
-    Ok(ExtractedAbiModule {
+    let mut functions = Vec::new();
+    for item in &module.items {
+        if let a::ItemKind::Fn(f) = &item.kind {
+            let is_export_c = item.is_export_c();
+            let is_export_abi = matches!(item.vis, a::Visibility::Export { .. }) && !is_export_c;
+            let is_pub = matches!(item.vis, a::Visibility::Pub(_));
+            if !is_export_c && !is_export_abi && !is_pub {
+                continue;
+            }
+            if !is_export_c
+                && item_origins
+                    .get(&f.name.name)
+                    .is_some_and(|origin_mod| origin_mod != &module_name)
+            {
+                continue;
+            }
+            if f.name.name == "main" || (!is_export_c && f.name.name.starts_with("test_")) {
+                continue;
+            }
+
+            let mut params = Vec::with_capacity(f.params.len());
+            for p in &f.params {
+                let abi_ty = ast_type_to_abi(
+                    &p.ty,
+                    &module_name,
+                    &frozen_layouts,
+                    &enum_layouts,
+                    &resilient_names,
+                )
+                .map_err(|e| format!("in `{}` parameter `{}`: {e}", f.name.name, p.name.name))?;
+                let mode = match p.mode {
+                    a::ParamMode::Inout => AbiParamMode::Inout,
+                    a::ParamMode::Sink => AbiParamMode::Sink,
+                    a::ParamMode::Let | a::ParamMode::Comptime => AbiParamMode::Let,
+                };
+                params.push(AbiParam::new(&p.name.name, mode, abi_ty));
+            }
+
+            let ok_ty = match &f.ret_type {
+                Some(t) => ast_type_to_abi(
+                    t,
+                    &module_name,
+                    &frozen_layouts,
+                    &enum_layouts,
+                    &resilient_names,
+                )
+                .map_err(|e| format!("in `{}` return type: {e}", f.name.name))?,
+                None => AbiType::Primitive(PrimitiveType::Unit),
+            };
+            let ret = match &f.error_type {
+                Some(et) => {
+                    let err_abi = ast_type_to_abi(
+                        et,
+                        &module_name,
+                        &frozen_layouts,
+                        &enum_layouts,
+                        &resilient_names,
+                    )
+                    .map_err(|e| format!("in `{}` error type: {e}", f.name.name))?;
+                    AbiType::Result {
+                        ok: Box::new(ok_ty),
+                        err: Box::new(err_abi),
+                    }
+                }
+                None => ok_ty,
+            };
+
+            functions.push(AbiFunction {
+                module: module_name.clone(),
+                name: f.name.name.clone(),
+                is_export_c,
+                is_export_abi,
+                is_pub,
+                params,
+                ret,
+                doc: None,
+            });
+        }
+    }
+
+    Ok(AbiModule {
         module_name,
+        abi_version: AbiVersion::V1_0,
         structs,
         enums,
-        frozen_layouts,
-        enum_layouts,
-        resilient_names,
+        functions,
     })
 }
 
@@ -1085,118 +1153,22 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
     };
 
     let entry_path = Path::new(fermix_path);
-    let (_, _, module_ast, _) = match load_and_resolve_module(entry_path, false) {
+    let (_, _, module_ast, item_origins) = match load_and_resolve_module(entry_path, false) {
         Ok(v) => v,
         Err(code) => return code,
     };
 
     let target = TargetAbi::host();
-    let extracted = match extract_abi_module(entry_path, &module_ast, &target) {
-        Ok(e) => e,
+    let abi_module = match extract_abi_module(entry_path, &module_ast, &item_origins, &target) {
+        Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
 
-    let mut exported_fns = Vec::new();
-    for item in &module_ast.items {
-        if let a::ItemKind::Fn(f) = &item.kind {
-            let is_export_c = item.is_export_c();
-            let is_export = matches!(item.vis, a::Visibility::Export { .. });
-            if !is_export_c && !is_export {
-                continue;
-            }
-            let mut params = Vec::with_capacity(f.params.len());
-            for p in &f.params {
-                let abi_ty = match ast_type_to_abi(
-                    &p.ty,
-                    &extracted.module_name,
-                    &extracted.frozen_layouts,
-                    &extracted.enum_layouts,
-                    &extracted.resilient_names,
-                ) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        eprintln!(
-                            "error in `{}` parameter `{}`: {e}",
-                            f.name.name, p.name.name
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                };
-                let ep = if is_export_c && matches!(abi_ty, AbiType::Slice(_)) {
-                    if p.mode == a::ParamMode::Inout {
-                        ExportedParam::mut_slice_ptr_len(&p.name.name, abi_ty)
-                    } else {
-                        ExportedParam::const_slice_ptr_len(&p.name.name, abi_ty)
-                    }
-                } else if matches!(abi_ty, AbiType::ResilientRef { .. }) {
-                    if p.mode == a::ParamMode::Inout {
-                        ExportedParam::mut_ptr(&p.name.name, abi_ty)
-                    } else {
-                        ExportedParam::const_ptr(&p.name.name, abi_ty)
-                    }
-                } else if p.mode == a::ParamMode::Inout {
-                    ExportedParam::mut_ptr(&p.name.name, abi_ty)
-                } else {
-                    ExportedParam::by_value(&p.name.name, abi_ty)
-                };
-                params.push(ep);
-            }
-
-            let ok_ty = match &f.ret_type {
-                Some(t) => match ast_type_to_abi(
-                    t,
-                    &extracted.module_name,
-                    &extracted.frozen_layouts,
-                    &extracted.enum_layouts,
-                    &extracted.resilient_names,
-                ) {
-                    Ok(ty) => ty,
-                    Err(e) => {
-                        eprintln!("error in `{}` return type: {e}", f.name.name);
-                        return ExitCode::FAILURE;
-                    }
-                },
-                None => AbiType::Primitive(PrimitiveType::Unit),
-            };
-            let ret_ty = match &f.error_type {
-                Some(et) => match ast_type_to_abi(
-                    et,
-                    &extracted.module_name,
-                    &extracted.frozen_layouts,
-                    &extracted.enum_layouts,
-                    &extracted.resilient_names,
-                ) {
-                    Ok(err_abi) => AbiType::Result {
-                        ok: Box::new(ok_ty),
-                        err: Box::new(err_abi),
-                    },
-                    Err(e) => {
-                        eprintln!("error in `{}` error type: {e}", f.name.name);
-                        return ExitCode::FAILURE;
-                    }
-                },
-                None => ok_ty,
-            };
-
-            let efn = if is_export_c {
-                ExportedFn::extern_c(&extracted.module_name, &f.name.name, params, ret_ty)
-            } else {
-                ExportedFn::mangled(&extracted.module_name, &f.name.name, params, ret_ty)
-            };
-            exported_fns.push(efn);
-        }
-    }
-
-    let config = CHeaderConfig::new(&extracted.module_name, target);
-    let exported = match export_c_header_with_enums(
-        &config,
-        &extracted.structs,
-        &extracted.enums,
-        &exported_fns,
-    ) {
+    let config = CHeaderConfig::new(&abi_module.module_name, target);
+    let exported = match export_abi_module_c_header(&config, &abi_module) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("error: C header export failed: {e}");
@@ -1229,136 +1201,19 @@ fn cmd_bindgen_rust(args: &[String]) -> ExitCode {
     };
 
     let target = TargetAbi::host();
-    let extracted = match extract_abi_module(entry_path, &module_ast, &target) {
-        Ok(e) => e,
+    let abi_module = match extract_abi_module(entry_path, &module_ast, &item_origins, &target) {
+        Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
 
-    let mut functions = Vec::new();
-    for item in &module_ast.items {
-        if let a::ItemKind::Fn(f) = &item.kind {
-            let is_export_c = item.is_export_c();
-            let is_pub_or_export = matches!(
-                item.vis,
-                a::Visibility::Pub(_) | a::Visibility::Export { .. }
-            );
-            if !is_export_c && !is_pub_or_export {
-                continue;
-            }
-            if !is_export_c
-                && item_origins
-                    .get(&f.name.name)
-                    .is_some_and(|origin_mod| origin_mod != &extracted.module_name)
-            {
-                continue;
-            }
-            if f.name.name == "main" || (!is_export_c && f.name.name.starts_with("test_")) {
-                continue;
-            }
-
-            let mut params = Vec::with_capacity(f.params.len());
-            for p in &f.params {
-                let abi_ty = match ast_type_to_abi(
-                    &p.ty,
-                    &extracted.module_name,
-                    &extracted.frozen_layouts,
-                    &extracted.enum_layouts,
-                    &extracted.resilient_names,
-                ) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        eprintln!(
-                            "error in `{}` parameter `{}`: {e}",
-                            f.name.name, p.name.name
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                };
-                let mode = match p.mode {
-                    a::ParamMode::Inout => MvsMode::Inout,
-                    a::ParamMode::Sink => MvsMode::Sink,
-                    a::ParamMode::Let | a::ParamMode::Comptime => {
-                        if matches!(abi_ty, AbiType::ResilientRef { .. }) {
-                            MvsMode::Let
-                        } else if is_export_c {
-                            MvsMode::Sink
-                        } else {
-                            MvsMode::Let
-                        }
-                    }
-                };
-                params.push(FermixParam {
-                    name: p.name.name.clone(),
-                    mode,
-                    ty: abi_ty,
-                });
-            }
-
-            let ok_ty = match &f.ret_type {
-                Some(t) => match ast_type_to_abi(
-                    t,
-                    &extracted.module_name,
-                    &extracted.frozen_layouts,
-                    &extracted.enum_layouts,
-                    &extracted.resilient_names,
-                ) {
-                    Ok(ty) => ty,
-                    Err(e) => {
-                        eprintln!("error in `{}` return type: {e}", f.name.name);
-                        return ExitCode::FAILURE;
-                    }
-                },
-                None => AbiType::Primitive(PrimitiveType::Unit),
-            };
-            let return_ty = match &f.error_type {
-                Some(et) => match ast_type_to_abi(
-                    et,
-                    &extracted.module_name,
-                    &extracted.frozen_layouts,
-                    &extracted.enum_layouts,
-                    &extracted.resilient_names,
-                ) {
-                    Ok(err_abi) => AbiType::Result {
-                        ok: Box::new(ok_ty),
-                        err: Box::new(err_abi),
-                    },
-                    Err(e) => {
-                        eprintln!("error in `{}` error type: {e}", f.name.name);
-                        return ExitCode::FAILURE;
-                    }
-                },
-                None => ok_ty,
-            };
-
-            let mut qfn = FermixFunction::new(
-                &extracted.module_name,
-                &f.name.name,
-                AbiVersion::V1_0,
-                params,
-                return_ty,
-            );
-            if is_export_c {
-                qfn.link_symbol_override = Some(f.name.name.clone());
-            }
-            functions.push(qfn);
-        }
-    }
-
-    let spec = FermixModuleSpec {
-        module: extracted.module_name,
-        abi_version: AbiVersion::V1_0,
-        structs: extracted.structs,
-        enums: extracted.enums,
-        functions,
-    };
     let config = RustBindgenConfig {
         target,
         ..RustBindgenConfig::default()
     };
-    let generated = match generate_rust_bindings(&spec, &config) {
+    let generated = match generate_rust_bindings_from_abi_module(&abi_module, &config) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("error: Rust bindgen failed: {e}");

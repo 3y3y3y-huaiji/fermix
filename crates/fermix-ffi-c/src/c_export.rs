@@ -14,10 +14,10 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use fermix_abi::{
-    AbiType, EnumDef, EnumLayout, FERMIX_VWT_MAGIC, FrozenStructLayout, LayoutError, PrimitiveType,
-    StructDef, StructResilience, SymbolKey, SymbolKind, TargetAbi, ValueWitnessTable,
-    build_value_witness_table, compute_enum_layout, compute_frozen_layout, compute_result_layout,
-    compute_slice_layout, mangle_symbol,
+    AbiModule, AbiParamMode, AbiType, AbiTypeKind, EnumDef, EnumLayout, FERMIX_VWT_MAGIC,
+    FrozenStructLayout, LayoutError, PrimitiveType, StructDef, StructResilience, SymbolKey,
+    SymbolKind, TargetAbi, ValueWitnessTable, build_value_witness_table, compute_enum_layout,
+    compute_frozen_layout, compute_result_layout, compute_slice_layout, mangle_symbol,
 };
 
 use crate::types::{CHeaderConfig, ExportedFn, ExportedParam, ParamPassMode};
@@ -63,6 +63,113 @@ pub struct ExportedHeader {
     pub exported_symbols: Vec<(String, String)>,
 }
 
+/// Projects a canonical [`AbiModule`] SSOT directly into a strict C23/C++23 header.
+///
+/// Uses an exhaustive `match` over [`AbiTypeKind`] (without wildcards) so any new
+/// ABI type kind requires explicit C header projection support at compile time.
+fn normalize_compact_unit_enum_type(ty: &mut AbiType) {
+    match ty {
+        AbiType::Enum(el) => {
+            if el.variants.iter().all(|v| v.fields.is_empty()) {
+                el.size = 4;
+                el.align = 4;
+                el.payload_size = 0;
+                el.payload_align = 1;
+            }
+        }
+        AbiType::Array { elem, .. } | AbiType::Slice(elem) => {
+            normalize_compact_unit_enum_type(elem);
+        }
+        AbiType::Result { ok, err } => {
+            normalize_compact_unit_enum_type(ok);
+            normalize_compact_unit_enum_type(err);
+        }
+        AbiType::FrozenStruct(fl) => {
+            for f in &mut fl.fields {
+                normalize_compact_unit_enum_type(&mut f.ty);
+            }
+        }
+        AbiType::Primitive(_) | AbiType::Ptr | AbiType::ResilientRef { .. } => {}
+    }
+}
+
+pub fn export_abi_module_c_header(
+    config: &CHeaderConfig,
+    module: &AbiModule,
+) -> Result<ExportedHeader, ExportError> {
+    let mut structs = module.structs.clone();
+    for s in &mut structs {
+        for f in &mut s.fields {
+            normalize_compact_unit_enum_type(&mut f.ty);
+        }
+    }
+    let mut exported_fns = Vec::new();
+    for func in &module.functions {
+        if !func.is_export_c && !func.is_export_abi && !func.is_pub {
+            continue;
+        }
+        let mut params = Vec::with_capacity(func.params.len());
+        for param in &func.params {
+            let mut pty = param.ty.clone();
+            normalize_compact_unit_enum_type(&mut pty);
+            match param.kind() {
+                AbiTypeKind::Slice => {
+                    if let AbiType::Slice(elem) = &pty {
+                        let ptr_name = format!("{}_ptr", param.name);
+                        let len_name = format!("{}_len", param.name);
+                        let ptr_param = match param.mode {
+                            AbiParamMode::Inout => {
+                                ExportedParam::mut_ptr(ptr_name, (**elem).clone())
+                            }
+                            AbiParamMode::Let | AbiParamMode::Sink => {
+                                ExportedParam::const_ptr(ptr_name, (**elem).clone())
+                            }
+                        };
+                        params.push(ptr_param);
+                        params.push(ExportedParam::by_value(
+                            len_name,
+                            AbiType::Primitive(PrimitiveType::Usize),
+                        ));
+                    } else {
+                        params.push(ExportedParam::by_value(&param.name, pty));
+                    }
+                }
+                AbiTypeKind::Prim
+                | AbiTypeKind::FixedArray
+                | AbiTypeKind::Enum
+                | AbiTypeKind::Ptr => {
+                    params.push(ExportedParam::by_value(&param.name, pty));
+                }
+                AbiTypeKind::Inout => {
+                    params.push(ExportedParam::mut_ptr(&param.name, pty));
+                }
+                AbiTypeKind::Struct => {
+                    let ep = if matches!(pty, AbiType::ResilientRef { .. }) {
+                        match param.mode {
+                            AbiParamMode::Inout => ExportedParam::mut_ptr(&param.name, pty),
+                            AbiParamMode::Let | AbiParamMode::Sink => {
+                                ExportedParam::const_ptr(&param.name, pty)
+                            }
+                        }
+                    } else {
+                        ExportedParam::by_value(&param.name, pty)
+                    };
+                    params.push(ep);
+                }
+            }
+        }
+        let mut ret_ty = func.ret.clone();
+        normalize_compact_unit_enum_type(&mut ret_ty);
+        let efn = if func.is_export_c || (func.is_pub && !func.is_export_abi) {
+            ExportedFn::extern_c(&func.module, &func.name, params, ret_ty)
+        } else {
+            ExportedFn::mangled(&func.module, &func.name, params, ret_ty)
+        };
+        exported_fns.push(efn);
+    }
+    export_c_header_impl(config, &structs, &module.enums, &exported_fns, true)
+}
+
 /// Generates a strict C23/C++23 header from `fermix-abi` struct definitions and exported functions.
 pub fn export_c_header(
     config: &CHeaderConfig,
@@ -78,6 +185,16 @@ pub fn export_c_header_with_enums(
     structs: &[StructDef],
     enums: &[EnumDef],
     functions: &[ExportedFn],
+) -> Result<ExportedHeader, ExportError> {
+    export_c_header_impl(config, structs, enums, functions, false)
+}
+
+fn export_c_header_impl(
+    config: &CHeaderConfig,
+    structs: &[StructDef],
+    enums: &[EnumDef],
+    functions: &[ExportedFn],
+    compact_unit_enums: bool,
 ) -> Result<ExportedHeader, ExportError> {
     let mut frozen_layouts = Vec::new();
     let mut value_witness_tables = Vec::new();
@@ -97,7 +214,14 @@ pub fn export_c_header_with_enums(
 
     let mut enum_layouts = Vec::with_capacity(enums.len());
     for def in enums {
-        enum_layouts.push(compute_enum_layout(def, &config.target)?);
+        let mut el = compute_enum_layout(def, &config.target)?;
+        if compact_unit_enums && el.variants.iter().all(|v| v.fields.is_empty()) {
+            el.size = 4;
+            el.align = 4;
+            el.payload_size = 0;
+            el.payload_align = 1;
+        }
+        enum_layouts.push(el);
     }
 
     // Collect any auxiliary `Slice<T>` or `Result<T, E>` typedefs needed.
@@ -678,6 +802,25 @@ fn collect_aux_types(
 
 fn emit_enum(out: &mut String, layout: &EnumLayout, emit_asserts: bool) {
     let name = &layout.name;
+    if layout.size == 4 && layout.variants.iter().all(|v| v.fields.is_empty()) {
+        let _ = writeln!(out, "typedef enum {name} : uint32_t {{");
+        for v in &layout.variants {
+            let _ = writeln!(out, "    {name}_{} = {},", v.name, v.tag);
+        }
+        let _ = writeln!(out, "}} {name};");
+        if emit_asserts {
+            let _ = writeln!(
+                out,
+                "_Static_assert(sizeof({name}) == 4, \"Fermix ABI size mismatch for {name}\");"
+            );
+            let _ = writeln!(
+                out,
+                "_Static_assert(alignof({name}) == 4, \"Fermix ABI align mismatch for {name}\");"
+            );
+        }
+        let _ = writeln!(out);
+        return;
+    }
     let _ = writeln!(out, "typedef struct {name} {{");
     let _ = writeln!(out, "    uint32_t tag;");
     let _ = writeln!(out, "    union {{");

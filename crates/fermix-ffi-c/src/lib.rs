@@ -5,9 +5,9 @@
 //!   structured [`CModule`] IR, non-panicking warning diagnostics for unsupported C
 //!   constructs, and clean Fermix `frozen struct` + `extern "C" fn` declarations.
 //! - [`c_export`]: Deterministic C23/C++23 `.h` header generator consuming
-//!   `fermix_abi::StructDef` (`frozen` and `resilient`), `fermix_abi::TargetAbi`, and
-//!   [`ExportedFn`] specs, emitting `_Static_assert` layout verification and opaque
-//!   `fermix_vwt_t` resilient accessors.
+//!   canonical [`fermix_abi::AbiModule`] (or `StructDef` + `ExportedFn` specs),
+//!   emitting `_Static_assert` layout verification and opaque `fermix_vwt_t`
+//!   resilient accessors.
 
 #![forbid(unsafe_code)]
 
@@ -15,7 +15,10 @@ pub mod c_export;
 pub mod c_import;
 pub mod types;
 
-pub use c_export::{ExportError, ExportedHeader, export_c_header, export_c_header_with_enums};
+pub use c_export::{
+    ExportError, ExportedHeader, export_abi_module_c_header, export_c_header,
+    export_c_header_with_enums,
+};
 pub use c_import::{emit_fermix_bindings, import_c_header, parse_c_header};
 pub use types::{
     CConstDecl, CConstValue, CEnumDecl, CEnumVariant, CFieldDecl, CFunctionDecl, CHeaderConfig,

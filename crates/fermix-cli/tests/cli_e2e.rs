@@ -3993,3 +3993,374 @@ fn main() -> i32 {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn abi_module_ssot_dual_c_rust_parity_and_slice_gate() {
+    let dir = std::env::temp_dir().join("fermix_stage0_abi_ssot_parity_gate");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    // 1. Narrow int layout: Stage-0 export-h + bindgen-rust + dual C/Rust parity
+    let narrow_src = "bootstrap/stage1/tests/test_narrow_int_layout.fmx";
+    let narrow_h = dir.join("narrow.h");
+    let narrow_rs = dir.join("narrow_bindings.rs");
+    let exp_n = fermix_cmd()
+        .args(["export-h", narrow_src, "-o", narrow_h.to_str().unwrap()])
+        .output()
+        .expect("stage0 export-h narrow");
+    assert!(
+        exp_n.status.success(),
+        "export-h narrow failed:\n{}\n{}",
+        String::from_utf8_lossy(&exp_n.stdout),
+        String::from_utf8_lossy(&exp_n.stderr)
+    );
+    let bg_n = fermix_cmd()
+        .args([
+            "bindgen-rust",
+            narrow_src,
+            "-o",
+            narrow_rs.to_str().unwrap(),
+        ])
+        .output()
+        .expect("stage0 bindgen-rust narrow");
+    assert!(
+        bg_n.status.success(),
+        "bindgen-rust narrow failed:\n{}\n{}",
+        String::from_utf8_lossy(&bg_n.stdout),
+        String::from_utf8_lossy(&bg_n.stderr)
+    );
+
+    // 2. Unit enum match: Stage-0 export-h + bindgen-rust + dual C/Rust parity
+    let enum_src = "bootstrap/stage1/tests/test_unit_enum_match.fmx";
+    let enum_h = dir.join("unit_enum.h");
+    let enum_rs = dir.join("enum_bindings.rs");
+    let exp_e = fermix_cmd()
+        .args(["export-h", enum_src, "-o", enum_h.to_str().unwrap()])
+        .output()
+        .expect("stage0 export-h enum");
+    assert!(
+        exp_e.status.success(),
+        "export-h enum failed:\n{}\n{}",
+        String::from_utf8_lossy(&exp_e.stdout),
+        String::from_utf8_lossy(&exp_e.stderr)
+    );
+    let bg_e = fermix_cmd()
+        .args(["bindgen-rust", enum_src, "-o", enum_rs.to_str().unwrap()])
+        .output()
+        .expect("stage0 bindgen-rust enum");
+    assert!(
+        bg_e.status.success(),
+        "bindgen-rust enum failed:\n{}\n{}",
+        String::from_utf8_lossy(&bg_e.stdout),
+        String::from_utf8_lossy(&bg_e.stderr)
+    );
+
+    // 3. Slice [u8] / inout [u8] ABI projection: Stage-0 export-h + bindgen-rust + rustc
+    let slice_src = dir.join("slice_abi_fixture.fmx");
+    std::fs::write(
+        &slice_src,
+        r#"export "C" fn sum_bytes(data: [u8]) -> u64 {
+    return 0;
+}
+
+export "C" fn fill_bytes(inout buf: [u8], val: u8) -> i64 {
+    return 0;
+}
+"#,
+    )
+    .expect("write slice fixture");
+    let slice_h = dir.join("slice_abi.h");
+    let slice_rs = dir.join("slice_abi.rs");
+    let exp_s = fermix_cmd()
+        .args([
+            "export-h",
+            slice_src.to_str().unwrap(),
+            "-o",
+            slice_h.to_str().unwrap(),
+        ])
+        .output()
+        .expect("stage0 export-h slice");
+    assert!(
+        exp_s.status.success(),
+        "export-h slice failed:\n{}\n{}",
+        String::from_utf8_lossy(&exp_s.stdout),
+        String::from_utf8_lossy(&exp_s.stderr)
+    );
+    let bg_s = fermix_cmd()
+        .args([
+            "bindgen-rust",
+            slice_src.to_str().unwrap(),
+            "-o",
+            slice_rs.to_str().unwrap(),
+        ])
+        .output()
+        .expect("stage0 bindgen-rust slice");
+    assert!(
+        bg_s.status.success(),
+        "bindgen-rust slice failed:\n{}\n{}",
+        String::from_utf8_lossy(&bg_s.stdout),
+        String::from_utf8_lossy(&bg_s.stderr)
+    );
+    let slice_h_text = std::fs::read_to_string(&slice_h).expect("read slice.h");
+    let slice_rs_text = std::fs::read_to_string(&slice_rs).expect("read slice.rs");
+    assert!(
+        slice_h_text.contains("const uint8_t* data_ptr, size_t data_len"),
+        "expected read-only slice in C header, got:\n{slice_h_text}"
+    );
+    assert!(
+        slice_h_text.contains("uint8_t* buf_ptr, size_t buf_len"),
+        "expected mutable slice in C header, got:\n{slice_h_text}"
+    );
+    assert!(
+        slice_rs_text.contains("data: &[u8]")
+            && slice_rs_text.contains("data.as_ptr(), data.len()"),
+        "expected safe &[u8] wrapper in Rust bindings, got:\n{slice_rs_text}"
+    );
+    assert!(
+        slice_rs_text.contains("buf: &mut [u8]")
+            && slice_rs_text.contains("buf.as_mut_ptr(), buf.len()"),
+        "expected safe &mut [u8] wrapper in Rust bindings, got:\n{slice_rs_text}"
+    );
+
+    let rustc_slice = Command::new("rustc")
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            slice_rs.to_str().unwrap(),
+            "-o",
+            dir.join("libslice_abi.rlib").to_str().unwrap(),
+        ])
+        .output()
+        .expect("rustc slice bindings");
+    assert!(
+        rustc_slice.status.success(),
+        "rustc failed on slice bindings:\n{}",
+        String::from_utf8_lossy(&rustc_slice.stderr)
+    );
+
+    #[cfg(windows)]
+    {
+        for (rs_path, out_name) in [
+            (&narrow_rs, "libnarrow_bindings.rlib"),
+            (&enum_rs, "libenum_bindings.rlib"),
+        ] {
+            let out = Command::new("rustc")
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-type",
+                    "lib",
+                    rs_path.to_str().unwrap(),
+                    "-o",
+                    dir.join(out_name).to_str().unwrap(),
+                ])
+                .output()
+                .expect("rustc compile bindings on windows");
+            assert!(
+                out.status.success(),
+                "rustc failed on {}:\n{}",
+                rs_path.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let cc = std::env::var("CC").unwrap_or_else(|_| "gcc".to_string());
+
+        // Emit C23 objects for narrow + enum via Stage-0 and link directly with rustc drivers
+        let emit_n = fermix_cmd()
+            .args(["build", "--emit-c", narrow_src])
+            .output()
+            .expect("stage0 emit-c narrow");
+        assert!(
+            emit_n.status.success(),
+            "stage0 emit-c narrow failed:\n{}",
+            String::from_utf8_lossy(&emit_n.stderr)
+        );
+        let narrow_c = dir.join("narrow_s0.c");
+        let narrow_o = dir.join("narrow_s0.o");
+        std::fs::write(&narrow_c, &emit_n.stdout).expect("write narrow_s0.c");
+        let cc_n = Command::new(&cc)
+            .args([
+                "-std=c23",
+                "-O2",
+                "-Dmain=fermix_test_main",
+                "-c",
+                narrow_c.to_str().unwrap(),
+                "-o",
+                narrow_o.to_str().unwrap(),
+            ])
+            .output()
+            .expect("compile narrow_s0.c");
+        assert!(
+            cc_n.status.success(),
+            "cc narrow_s0.c failed:\n{}",
+            String::from_utf8_lossy(&cc_n.stderr)
+        );
+
+        let narrow_driver = dir.join("narrow_driver.rs");
+        std::fs::write(
+            &narrow_driver,
+            r#"mod narrow_bindings;
+use narrow_bindings::*;
+
+#[forbid(unsafe_code)]
+fn main() {
+    assert_eq!(std::mem::size_of::<UartFrame>(), 8);
+    assert_eq!(std::mem::align_of::<UartFrame>(), 2);
+    assert_eq!(std::mem::size_of::<SensorSample>(), 28);
+    assert_eq!(std::mem::align_of::<SensorSample>(), 4);
+    let f = UartFrame { magic: 0xAA, flags: 0x05, payload: [1, 2, 3, 4], crc: 0 };
+    assert_eq!(uart_checksum(f), 185);
+    assert_eq!(narrow_roundtrip(-128, -40, -50000, 0xAA, 65535, 100000), 115537);
+}
+"#,
+        )
+        .expect("write narrow_driver.rs");
+        let narrow_bin = dir.join("narrow_driver");
+        let rc_n = Command::new("rustc")
+            .args([
+                "--edition",
+                "2024",
+                narrow_driver.to_str().unwrap(),
+                "-C",
+                &format!("link-arg={}", narrow_o.display()),
+                "-o",
+                narrow_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("rustc narrow_driver");
+        assert!(
+            rc_n.status.success(),
+            "rustc narrow_driver failed:\n{}",
+            String::from_utf8_lossy(&rc_n.stderr)
+        );
+        let run_n = Command::new(&narrow_bin)
+            .output()
+            .expect("run narrow_driver");
+        assert!(
+            run_n.status.success(),
+            "narrow_driver failed:\n{}\n{}",
+            String::from_utf8_lossy(&run_n.stdout),
+            String::from_utf8_lossy(&run_n.stderr)
+        );
+
+        let enum_c = dir.join("enum_s0_impl.c");
+        let enum_o = dir.join("enum_s0.o");
+        std::fs::write(
+            &enum_c,
+            r#"#include "unit_enum.h"
+#include <stddef.h>
+_Static_assert(sizeof(MotorState) == 4, "C23 MotorState size must be 4");
+_Static_assert(alignof(MotorState) == 4, "C23 MotorState align must be 4");
+_Static_assert(sizeof(MotorController) == 8, "C23 MotorController size must be 8");
+_Static_assert(alignof(MotorController) == 4, "C23 MotorController align must be 4");
+_Static_assert(offsetof(MotorController, rpm) == 4, "C23 MotorController.rpm offset must be 4");
+
+int64_t motor_state_code(MotorState s) {
+    switch (s) {
+        case MotorState_Idle: return 10;
+        case MotorState_Armed: return 20;
+        case MotorState_Running: return 30;
+        case MotorState_Fault: return 99;
+    }
+    return -1;
+}
+int64_t controller_power(MotorController ctrl) {
+    switch (ctrl.state) {
+        case MotorState_Idle: return 0;
+        case MotorState_Armed: return 1;
+        case MotorState_Running: return (int64_t)ctrl.rpm;
+        case MotorState_Fault: return -1;
+    }
+    return -1;
+}
+int64_t bool_to_weight(bool flag) { return flag ? 7 : 3; }
+int64_t classify_u8(uint8_t cmd) { return cmd == 0 ? 100 : (cmd == 1 ? 200 : 999); }
+int64_t classify_i64(int64_t code) { return (code >= 0 && code <= 2) ? code * 10 : -1; }
+"#,
+        )
+        .expect("write enum_s0_impl.c");
+        let cc_e = Command::new(&cc)
+            .args([
+                "-std=c23",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                dir.to_str().unwrap(),
+                "-c",
+                enum_c.to_str().unwrap(),
+                "-o",
+                enum_o.to_str().unwrap(),
+            ])
+            .output()
+            .expect("compile enum_s0_impl.c");
+        assert!(
+            cc_e.status.success(),
+            "cc enum_s0.c failed:\n{}",
+            String::from_utf8_lossy(&cc_e.stderr)
+        );
+
+        let enum_driver = dir.join("enum_driver.rs");
+        std::fs::write(
+            &enum_driver,
+            r#"mod enum_bindings;
+use enum_bindings::*;
+
+#[forbid(unsafe_code)]
+fn main() {
+    assert_eq!(std::mem::size_of::<MotorState>(), 4);
+    assert_eq!(std::mem::align_of::<MotorState>(), 4);
+    assert_eq!(std::mem::size_of::<MotorController>(), 8);
+    assert_eq!(std::mem::align_of::<MotorController>(), 4);
+    assert_eq!(motor_state_code(MotorState::Idle), 10);
+    assert_eq!(motor_state_code(MotorState::Armed), 20);
+    assert_eq!(motor_state_code(MotorState::Running), 30);
+    assert_eq!(motor_state_code(MotorState::Fault), 99);
+    let ctrl = MotorController { state: MotorState::Running, rpm: 1800, flags: 1 };
+    assert_eq!(controller_power(ctrl), 1800);
+    assert_eq!(bool_to_weight(true), 7);
+    assert_eq!(bool_to_weight(false), 3);
+    assert_eq!(classify_u8(0), 100);
+    assert_eq!(classify_u8(7), 999);
+    assert_eq!(classify_i64(2), 20);
+    assert_eq!(classify_i64(-5), -1);
+}
+"#,
+        )
+        .expect("write enum_driver.rs");
+        let enum_bin = dir.join("enum_driver");
+        let rc_e = Command::new("rustc")
+            .args([
+                "--edition",
+                "2024",
+                enum_driver.to_str().unwrap(),
+                "-C",
+                &format!("link-arg={}", enum_o.display()),
+                "-o",
+                enum_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("rustc enum_driver");
+        assert!(
+            rc_e.status.success(),
+            "rustc enum_driver failed:\n{}",
+            String::from_utf8_lossy(&rc_e.stderr)
+        );
+        let run_e = Command::new(&enum_bin).output().expect("run enum_driver");
+        assert!(
+            run_e.status.success(),
+            "enum_driver failed:\n{}\n{}",
+            String::from_utf8_lossy(&run_e.stdout),
+            String::from_utf8_lossy(&run_e.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
