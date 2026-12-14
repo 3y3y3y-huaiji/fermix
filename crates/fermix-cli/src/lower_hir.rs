@@ -2176,13 +2176,20 @@ impl<'a> HirCtx<'a> {
                     .enumerate()
                     .map(|(idx, arg)| {
                         let phint = param_tys.as_ref().and_then(|ps| ps.get(idx));
+                        let expr_hint = if arg.mode == a::ArgMode::Inout
+                            && matches!(phint, Some(h::Type::Slice(_)))
+                        {
+                            None
+                        } else {
+                            phint
+                        };
                         h::Arg {
                             mode: match arg.mode {
                                 a::ArgMode::Default => h::ArgMode::Let,
                                 a::ArgMode::Inout => h::ArgMode::Inout,
                                 a::ArgMode::Sink => h::ArgMode::Sink,
                             },
-                            expr: self.lower_expr(&arg.expr, phint),
+                            expr: self.lower_expr(&arg.expr, expr_hint),
                             span: map_span(self.source, arg.span),
                         }
                     })

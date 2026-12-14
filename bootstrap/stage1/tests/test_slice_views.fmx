@@ -1,0 +1,78 @@
+module test_slice_views;
+
+export "C" fn xor_checksum(buf: [u8]) -> u8 {
+    var acc: u8 = 0;
+    var i: usize = 0;
+    while i < buf.len {
+        acc = acc ^ buf[i];
+        i += 1;
+    }
+    return acc;
+}
+
+export "C" fn transform_xor_inplace(inout buf: [u8], mask: u8) {
+    for i in 0..buf.len {
+        buf[i] = buf[i] ^ mask;
+    }
+}
+
+export "C" fn parse_frame_hdr(buf: [u8]) -> u32
+where requires(buf.len >= 4)
+{
+    let b0: u32 = buf[0] as u32;
+    let b1: u32 = buf[1] as u32;
+    let b2: u32 = buf[2] as u32;
+    let b3: u32 = buf[3] as u32;
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+export "C" fn read_at_proven(buf: [u8], idx: usize) -> u8
+where requires(idx < buf.len)
+{
+    return buf[idx];
+}
+
+export "C" fn sum_u16_slice(vals: [u16]) -> u32 {
+    var total: u32 = 0;
+    var i: usize = 0;
+    while i < vals.len {
+        total = total + (vals[i] as u32);
+        i += 1;
+    }
+    return total;
+}
+
+export "C" fn read_at_unchecked_dynamic(buf: [u8], idx: usize) -> u8 {
+    return buf[idx];
+}
+
+export "C" fn scale_and_sum(inout buf: [u8], mask: u8) -> u8 {
+    transform_xor_inplace(inout buf, mask);
+    return xor_checksum(buf);
+}
+
+fn main() -> i32 {
+    var frame: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+    let hdr: u32 = parse_frame_hdr(frame);
+    if hdr != 0x12345678 {
+        return 1;
+    }
+    let chk0: u8 = xor_checksum(frame);
+    if chk0 != 0x08 {
+        return 2;
+    }
+    let p2: u8 = read_at_proven(frame, 2);
+    let d2: u8 = read_at_unchecked_dynamic(frame, 2);
+    if p2 != 0x56 || d2 != 0x56 {
+        return 3;
+    }
+    let chk1: u8 = scale_and_sum(inout frame, 0xFF);
+    if chk1 != 0x08 || frame[0] != 0xED || frame[3] != 0x87 {
+        return 4;
+    }
+    let samples: [u16; 3] = [100, 200, 350];
+    if sum_u16_slice(samples) != 650 {
+        return 5;
+    }
+    return 0;
+}

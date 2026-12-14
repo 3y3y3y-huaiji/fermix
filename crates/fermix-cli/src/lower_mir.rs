@@ -595,6 +595,14 @@ fn lower_mir_type(ty: &a::TypeExpr, catalog: &TypeCatalog) -> Result<m::MirType,
         a::TypeKind::Fn { .. } => Ok(m::MirType::Ptr),
         a::TypeKind::Path(path) => {
             let last = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
+            if last == "Slice"
+                && path.args.len() == 1
+                && let a::TypeArg::Type(elem_ty) = &path.args[0]
+            {
+                return Ok(m::MirType::Slice(Box::new(lower_mir_type(
+                    elem_ty, catalog,
+                )?)));
+            }
             match last {
                 "unit" | "void" => Ok(m::MirType::Unit),
                 "bool" => Ok(m::MirType::Bool),
@@ -3952,11 +3960,18 @@ fn lower_fn(
 
     // Lower `where` clauses: omit runtime trap when `fermix-check` statically proved the contract!
     // `where static requires` is guaranteed statically proven by `E3007` and emits zero trap.
+    let mut requires_exprs: Vec<&a::Expr> = Vec::new();
     for wp in &f.where_clause {
         let cond_and_span = match wp {
-            a::WherePredicate::Requires { expr, span } => Some((expr, *span)),
-            a::WherePredicate::StaticRequires { .. }
-            | a::WherePredicate::StaticEnsures { .. }
+            a::WherePredicate::Requires { expr, span } => {
+                requires_exprs.push(expr);
+                Some((expr, *span))
+            }
+            a::WherePredicate::StaticRequires { expr, .. } => {
+                requires_exprs.push(expr);
+                None
+            }
+            a::WherePredicate::StaticEnsures { .. }
             | a::WherePredicate::Ensures { .. }
             | a::WherePredicate::Invariant { .. }
             | a::WherePredicate::TypeBound { .. } => None,
@@ -3973,6 +3988,7 @@ fn lower_fn(
             }
         }
     }
+    emit_proven_slice_bounds_from_requires(&requires_exprs, &params, &mut lowerer.cur_stmts);
 
     lowerer.lower_block(body)?;
 
@@ -4237,5 +4253,192 @@ fn expr_has_control_flow(expr: &a::Expr) -> bool {
         }
         a::ExprKind::BuiltinCall { name, .. } if name.name == "parallel" => true,
         _ => false,
+    }
+}
+
+fn extract_slice_len_var(expr: &a::Expr) -> Option<String> {
+    if let a::ExprKind::Field { receiver, field } = &expr.kind
+        && field.name == "len"
+        && let a::ExprKind::Path { segments, .. } = &receiver.kind
+        && segments.len() == 1
+    {
+        return Some(segments[0].name.clone());
+    }
+    None
+}
+
+fn extract_ident_var(expr: &a::Expr) -> Option<String> {
+    if let a::ExprKind::Path { segments, .. } = &expr.kind
+        && segments.len() == 1
+    {
+        return Some(segments[0].name.clone());
+    }
+    None
+}
+
+fn extract_const_int(expr: &a::Expr) -> Option<i128> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Int(raw)) => parse_int_lit(raw),
+        a::ExprKind::Unary {
+            op: a::UnaryOp::Neg,
+            expr: inner,
+        } => extract_const_int(inner).map(|v| -v),
+        _ => None,
+    }
+}
+
+fn collect_conjuncts<'a>(expr: &'a a::Expr, out: &mut Vec<&'a a::Expr>) {
+    if let a::ExprKind::Binary {
+        op: a::BinaryOp::And,
+        lhs,
+        rhs,
+    } = &expr.kind
+    {
+        collect_conjuncts(lhs, out);
+        collect_conjuncts(rhs, out);
+    } else {
+        out.push(expr);
+    }
+}
+
+fn emit_proven_slice_bounds_from_requires(
+    requires_exprs: &[&a::Expr],
+    params: &[m::MirParam],
+    out: &mut Vec<m::Statement>,
+) {
+    if requires_exprs.is_empty() {
+        return;
+    }
+    let mut conjuncts: Vec<&a::Expr> = Vec::new();
+    for expr in requires_exprs {
+        collect_conjuncts(expr, &mut conjuncts);
+    }
+    let mut non_neg_vars: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in params {
+        if matches!(
+            p.ty,
+            m::MirType::U8
+                | m::MirType::U16
+                | m::MirType::U32
+                | m::MirType::U64
+                | m::MirType::Usize
+        ) {
+            non_neg_vars.insert(p.name.clone());
+        }
+    }
+    for c in &conjuncts {
+        if let a::ExprKind::Binary { op, lhs, rhs } = &c.kind {
+            match op {
+                a::BinaryOp::Ge => {
+                    if let (Some(v), Some(n)) = (extract_ident_var(lhs), extract_const_int(rhs))
+                        && n >= 0
+                    {
+                        non_neg_vars.insert(v);
+                    }
+                }
+                a::BinaryOp::Gt => {
+                    if let (Some(v), Some(n)) = (extract_ident_var(lhs), extract_const_int(rhs))
+                        && n >= -1
+                    {
+                        non_neg_vars.insert(v);
+                    }
+                }
+                a::BinaryOp::Le => {
+                    if let (Some(n), Some(v)) = (extract_const_int(lhs), extract_ident_var(rhs))
+                        && n >= 0
+                    {
+                        non_neg_vars.insert(v);
+                    }
+                }
+                a::BinaryOp::Lt => {
+                    if let (Some(n), Some(v)) = (extract_const_int(lhs), extract_ident_var(rhs))
+                        && n >= -1
+                    {
+                        non_neg_vars.insert(v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for c in &conjuncts {
+        if let a::ExprKind::Binary { op, lhs, rhs } = &c.kind {
+            match op {
+                a::BinaryOp::Ge => {
+                    if let (Some(slice), Some(n)) =
+                        (extract_slice_len_var(lhs), extract_const_int(rhs))
+                        && n > 0
+                    {
+                        out.push(m::Statement::AssumeSliceMinLen {
+                            slice,
+                            min_len: n as usize,
+                        });
+                    }
+                }
+                a::BinaryOp::Gt => {
+                    if let (Some(slice), Some(n)) =
+                        (extract_slice_len_var(lhs), extract_const_int(rhs))
+                        && n >= 0
+                    {
+                        out.push(m::Statement::AssumeSliceMinLen {
+                            slice,
+                            min_len: (n + 1) as usize,
+                        });
+                    } else if let (Some(slice), Some(idx)) =
+                        (extract_slice_len_var(lhs), extract_ident_var(rhs))
+                        && non_neg_vars.contains(&idx)
+                    {
+                        out.push(m::Statement::AssumeSliceIdxLt { idx, slice });
+                    }
+                }
+                a::BinaryOp::Le => {
+                    if let (Some(n), Some(slice)) =
+                        (extract_const_int(lhs), extract_slice_len_var(rhs))
+                        && n > 0
+                    {
+                        out.push(m::Statement::AssumeSliceMinLen {
+                            slice,
+                            min_len: n as usize,
+                        });
+                    }
+                }
+                a::BinaryOp::Lt => {
+                    if let (Some(n), Some(slice)) =
+                        (extract_const_int(lhs), extract_slice_len_var(rhs))
+                        && n >= 0
+                    {
+                        out.push(m::Statement::AssumeSliceMinLen {
+                            slice,
+                            min_len: (n + 1) as usize,
+                        });
+                    } else if let (Some(idx), Some(slice)) =
+                        (extract_ident_var(lhs), extract_slice_len_var(rhs))
+                        && non_neg_vars.contains(&idx)
+                    {
+                        out.push(m::Statement::AssumeSliceIdxLt { idx, slice });
+                    }
+                }
+                a::BinaryOp::Eq => {
+                    if let (Some(slice), Some(n)) =
+                        (extract_slice_len_var(lhs), extract_const_int(rhs))
+                        && n > 0
+                    {
+                        out.push(m::Statement::AssumeSliceMinLen {
+                            slice,
+                            min_len: n as usize,
+                        });
+                    } else if let (Some(n), Some(slice)) =
+                        (extract_const_int(lhs), extract_slice_len_var(rhs))
+                        && n > 0
+                    {
+                        out.push(m::Statement::AssumeSliceMinLen {
+                            slice,
+                            min_len: n as usize,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }

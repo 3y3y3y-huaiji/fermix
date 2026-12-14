@@ -1125,7 +1125,13 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                let ep = if matches!(abi_ty, AbiType::ResilientRef { .. }) {
+                let ep = if is_export_c && matches!(abi_ty, AbiType::Slice(_)) {
+                    if p.mode == a::ParamMode::Inout {
+                        ExportedParam::mut_slice_ptr_len(&p.name.name, abi_ty)
+                    } else {
+                        ExportedParam::const_slice_ptr_len(&p.name.name, abi_ty)
+                    }
+                } else if matches!(abi_ty, AbiType::ResilientRef { .. }) {
                     if p.mode == a::ParamMode::Inout {
                         ExportedParam::mut_ptr(&p.name.name, abi_ty)
                     } else {

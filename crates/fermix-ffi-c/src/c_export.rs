@@ -136,12 +136,25 @@ pub fn export_c_header_with_enums(
     }
     for func in functions {
         for param in &func.params {
-            collect_aux_types(
-                &param.ty,
-                &config.target,
-                config.emit_static_asserts,
-                &mut aux_defs,
-            )?;
+            if matches!(
+                param.pass_mode,
+                ParamPassMode::ConstSlicePtrLen | ParamPassMode::MutSlicePtrLen
+            ) && let AbiType::Slice(elem) = &param.ty
+            {
+                collect_aux_types(
+                    elem,
+                    &config.target,
+                    config.emit_static_asserts,
+                    &mut aux_defs,
+                )?;
+            } else {
+                collect_aux_types(
+                    &param.ty,
+                    &config.target,
+                    config.emit_static_asserts,
+                    &mut aux_defs,
+                )?;
+            }
         }
         collect_aux_types(
             &func.ret,
@@ -214,13 +227,27 @@ pub fn export_c_header_with_enums(
     }
     for func in functions {
         for param in &func.params {
-            emit_type_with_deps(
-                &param.ty,
-                &config.target,
-                config.emit_static_asserts,
-                &mut emitted_types,
-                &mut out,
-            )?;
+            if matches!(
+                param.pass_mode,
+                ParamPassMode::ConstSlicePtrLen | ParamPassMode::MutSlicePtrLen
+            ) && let AbiType::Slice(elem) = &param.ty
+            {
+                emit_type_with_deps(
+                    elem,
+                    &config.target,
+                    config.emit_static_asserts,
+                    &mut emitted_types,
+                    &mut out,
+                )?;
+            } else {
+                emit_type_with_deps(
+                    &param.ty,
+                    &config.target,
+                    config.emit_static_asserts,
+                    &mut emitted_types,
+                    &mut out,
+                )?;
+            }
         }
         emit_type_with_deps(
             &func.ret,
@@ -405,6 +432,8 @@ fn resolve_fn_symbol(func: &ExportedFn, abi_version: fermix_abi::AbiVersion) -> 
             ParamPassMode::ByValue => p.ty.fingerprint(),
             ParamPassMode::ConstPtr => format!("const_ptr<{}>", p.ty.fingerprint()),
             ParamPassMode::MutPtr => format!("mut_ptr<{}>", p.ty.fingerprint()),
+            ParamPassMode::ConstSlicePtrLen => format!("const_slice<{}>", p.ty.fingerprint()),
+            ParamPassMode::MutSlicePtrLen => format!("mut_slice<{}>", p.ty.fingerprint()),
         })
         .collect();
     let signature = format!("({})->{}", param_sig.join(","), func.ret.fingerprint());
@@ -480,6 +509,25 @@ fn format_exported_param(param: &ExportedParam, fn_name: &str) -> Result<String,
         ParamPassMode::MutPtr => {
             if matches!(param.ty, AbiType::Ptr) {
                 format!("void* {}", param.name)
+            } else {
+                format!("{base}* {}", param.name)
+            }
+        }
+        ParamPassMode::ConstSlicePtrLen => {
+            if let AbiType::Slice(elem) = &param.ty {
+                let elem_c = c_type_name(elem);
+                format!(
+                    "const {elem_c} *{}_ptr, size_t {}_len",
+                    param.name, param.name
+                )
+            } else {
+                format!("const {base}* {}", param.name)
+            }
+        }
+        ParamPassMode::MutSlicePtrLen => {
+            if let AbiType::Slice(elem) = &param.ty {
+                let elem_c = c_type_name(elem);
+                format!("{elem_c} *{}_ptr, size_t {}_len", param.name, param.name)
             } else {
                 format!("{base}* {}", param.name)
             }

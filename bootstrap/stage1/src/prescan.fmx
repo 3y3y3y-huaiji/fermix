@@ -22,7 +22,14 @@ const LINK_EXPORT: i64 = 2;
 const PARAM_VAL: i64 = 0;
 const PARAM_INOUT: i64 = 1;
 const PARAM_CONST_PTR: i64 = 2;
+const PARAM_SLICE: i64 = 3;
 const LARGE_STRUCT_BYTES: i64 = 16;
+
+// Slice bounds-proof tags stored on the persistent `locals` linked list
+// (strictly below `-10000000` so they never collide with fixed-array `-10 - len` tags).
+const BOUND_MIN_LEN_BASE: i64 = -10000000;
+const BOUND_IDX_LT_BASE: i64 = -20000000;
+const BOUND_INVAL_TAG: i64 = -30000000;
 
 // ---- Cursor navigation helpers ----
 fn skip_balanced(toks: i64, pos: i64, open_tok: i64, close_tok: i64) -> i64 using (FFI) {
@@ -196,6 +203,47 @@ fn ctx_is_interface(ctx: i64, toks: i64, src: i64, type_pos: i64) -> bool using 
         i += 1;
     }
     return false;
+}
+
+fn is_slice_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    if tok_kind(toks, pos) == TOK_LBRACKET {
+        return parse_fixed_array_len(toks, pos) < 0;
+    }
+    if tok_is_kw(toks, src, pos, "Slice") && tok_kind(toks, pos + 1) == TOK_LBRACKET {
+        return true;
+    }
+    return false;
+}
+
+fn slice_elem_type_pos(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_LBRACKET {
+        return pos + 1;
+    }
+    if tok_is_kw(toks, src, pos, "Slice") && tok_kind(toks, pos + 1) == TOK_LBRACKET {
+        return pos + 2;
+    }
+    return -1;
+}
+
+fn skip_slice_type(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_LBRACKET {
+        return skip_balanced(toks, pos, TOK_LBRACKET, TOK_RBRACKET);
+    }
+    if tok_is_kw(toks, src, pos, "Slice") && tok_kind(toks, pos + 1) == TOK_LBRACKET {
+        return skip_balanced(toks, pos + 1, TOK_LBRACKET, TOK_RBRACKET);
+    }
+    return pos;
+}
+
+fn is_unsigned_int_type_tok(toks: i64, src: i64, tp: i64) -> bool using (FFI) {
+    if tp < 0 || tok_kind(toks, tp) != TOK_IDENT {
+        return false;
+    }
+    return tok_is_kw(toks, src, tp, "u8")
+        || tok_is_kw(toks, src, tp, "u16")
+        || tok_is_kw(toks, src, tp, "u32")
+        || tok_is_kw(toks, src, tp, "u64")
+        || tok_is_kw(toks, src, tp, "usize");
 }
 
 fn parse_fixed_array_len(toks: i64, lbrack_pos: i64) -> i64 using (FFI) {
@@ -880,12 +928,97 @@ fn local_tag_kind(tag: i64) -> i64 using (FFI) {
 fn locals_lookup(locals: i64, src: i64, head: i64, start: i64, end: i64) -> i64 using (FFI) {
     var cur: i64 = head;
     while cur >= 0 {
-        if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), start, end) {
-            return fmx_ast_tag(locals, cur);
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag > BOUND_MIN_LEN_BASE {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), start, end) {
+                return tag;
+            }
         }
         cur = fmx_ast_c(locals, cur);
     }
     return -1;
+}
+
+fn ctx_find_fn_param_is_slice(ctx: i64, toks: i64, src: i64, fn_name_pos: i64, arg_idx: i64) -> bool using (FFI) {
+    let arr: i64 = fmx_ast_tag(ctx, CTX_FN_PARAMS);
+    let n: i64 = fmx_ast_a(ctx, CTX_FN_PARAMS);
+    var i: i64 = 0;
+    while i < n {
+        if fmx_ast_tag(arr, i) == arg_idx && tok_eq_tok(toks, src, fmx_ast_a(arr, i), fn_name_pos) {
+            let tp: i64 = fmx_ast_b(arr, i);
+            if tp >= 0 {
+                return is_slice_type(toks, src, tp);
+            }
+            return false;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn push_bound_min_len(locals: i64, head: i64, slice_start: i64, slice_end: i64, min_len: i64) -> i64 using (FFI) {
+    if min_len <= 0 || min_len >= 9999999 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_MIN_LEN_BASE - min_len, slice_start, slice_end, head);
+}
+
+fn push_bound_idx_lt(locals: i64, head: i64, idx_pos: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {
+    if idx_pos < 0 || idx_pos >= 9999999 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_IDX_LT_BASE - idx_pos, slice_start, slice_end, head);
+}
+
+fn push_bound_invalidate(locals: i64, head: i64, var_start: i64, var_end: i64) -> i64 using (FFI) {
+    return fmx_ast_push(locals, BOUND_INVAL_TAG, var_start, var_end, head);
+}
+
+fn bounds_lookup_min_len(locals: i64, src: i64, head: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {
+    var cur: i64 = head;
+    var best: i64 = 0;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), slice_start, slice_end) {
+                return best;
+            }
+        } else if tag <= BOUND_MIN_LEN_BASE && tag > BOUND_IDX_LT_BASE {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), slice_start, slice_end) {
+                let v: i64 = BOUND_MIN_LEN_BASE - tag;
+                if v > best {
+                    best = v;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return best;
+}
+
+fn bounds_is_idx_lt_slice(locals: i64, toks: i64, src: i64, head: i64, idx_pos: i64, slice_start: i64, slice_end: i64) -> bool using (FFI) {
+    let idx_start: i64 = fmx_ast_a(toks, idx_pos);
+    let idx_end: i64 = fmx_ast_b(toks, idx_pos);
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, idx_start, idx_end) || str_eq_range(src, va, vb, slice_start, slice_end) {
+                return false;
+            }
+        } else if tag <= BOUND_IDX_LT_BASE && tag > BOUND_INVAL_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), slice_start, slice_end) {
+                let bound_idx_pos: i64 = BOUND_IDX_LT_BASE - tag;
+                if tok_eq_tok(toks, src, bound_idx_pos, idx_pos) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
 }
 
 fn find_drop_local_type(toks: i64, src: i64, cleanups: i64, top: i64, ident_pos: i64) -> i64 using (FFI) {

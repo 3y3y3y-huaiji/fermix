@@ -435,6 +435,16 @@ pub enum Statement {
         condition: Operand,
         message: String,
     },
+    /// Zero-cost static metadata proving `slice.len >= min_len` (from `where requires`).
+    AssumeSliceMinLen {
+        slice: String,
+        min_len: usize,
+    },
+    /// Zero-cost static metadata proving `0 <= idx < slice.len` (from `where requires`).
+    AssumeSliceIdxLt {
+        idx: String,
+        slice: String,
+    },
     /// Calls a function ignoring its return value (or returning `Unit`).
     CallVoid {
         target: CallTarget,
