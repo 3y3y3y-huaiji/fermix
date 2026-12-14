@@ -1870,6 +1870,15 @@ impl<'a> HirCtx<'a> {
                     _ => None,
                 }),
                 "volatile_write" => Some(h::Type::Unit),
+                "sat_add" | "saturating_add" | "sat_sub" | "saturating_sub" | "sat_mul"
+                | "saturating_mul" | "sat_clamp" | "wrap_add" | "wrapping_add" | "wrap_sub"
+                | "wrapping_sub" | "wrap_mul" | "wrapping_mul" => {
+                    type_args.first().and_then(|ta| match ta {
+                        a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                        _ => None,
+                    })
+                }
+                "checked_add" | "checked_sub" | "checked_mul" => Some(h::Type::Bool),
                 _ => None,
             },
             a::ExprKind::Unary { expr: inner, .. } => self.peek_expr_type(inner),
@@ -2552,6 +2561,35 @@ impl<'a> HirCtx<'a> {
                 };
                 h::Expr::MemIntrinsic { kind, span }
             }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if parse_hir_arith_intrinsic(&name.name).is_some() => {
+                let kind = parse_hir_arith_intrinsic(&name.name).unwrap();
+                let int_ty = type_args
+                    .first()
+                    .and_then(|ta| match ta {
+                        a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                        _ => None,
+                    })
+                    .unwrap_or(h::Type::Unit);
+                let out_is_inout = kind.is_checked()
+                    && args
+                        .get(2)
+                        .is_some_and(|a| matches!(a.mode, a::ArgMode::Inout));
+                let lowered_args = args
+                    .iter()
+                    .map(|a| self.lower_expr(&a.expr, Some(&int_ty)))
+                    .collect();
+                h::Expr::ArithIntrinsic {
+                    kind,
+                    int_ty,
+                    args: lowered_args,
+                    out_is_inout,
+                    span,
+                }
+            }
             a::ExprKind::BuiltinCall { name, .. } if name.name == "zeroed" => {
                 if let Some(ty) = hint {
                     zeroed_hir_expr(ty, &span)
@@ -2783,6 +2821,22 @@ fn lower_place(source: &SourceFile, expr: &a::Expr) -> Option<h::Place> {
             p.span = map_span(source, expr.span);
             Some(p)
         }
+        _ => None,
+    }
+}
+
+fn parse_hir_arith_intrinsic(name: &str) -> Option<h::ArithIntrinsicKind> {
+    match name {
+        "sat_add" | "saturating_add" => Some(h::ArithIntrinsicKind::SatAdd),
+        "sat_sub" | "saturating_sub" => Some(h::ArithIntrinsicKind::SatSub),
+        "sat_mul" | "saturating_mul" => Some(h::ArithIntrinsicKind::SatMul),
+        "sat_clamp" => Some(h::ArithIntrinsicKind::SatClamp),
+        "wrap_add" | "wrapping_add" => Some(h::ArithIntrinsicKind::WrapAdd),
+        "wrap_sub" | "wrapping_sub" => Some(h::ArithIntrinsicKind::WrapSub),
+        "wrap_mul" | "wrapping_mul" => Some(h::ArithIntrinsicKind::WrapMul),
+        "checked_add" => Some(h::ArithIntrinsicKind::CheckedAdd),
+        "checked_sub" => Some(h::ArithIntrinsicKind::CheckedSub),
+        "checked_mul" => Some(h::ArithIntrinsicKind::CheckedMul),
         _ => None,
     }
 }

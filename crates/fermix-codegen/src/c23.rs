@@ -609,6 +609,130 @@ impl<'a> LoweringCtx<'a> {
         }
     }
 
+    fn module_uses_arith_intrinsics(&self) -> bool {
+        self.module.functions.iter().any(|f| {
+            f.blocks.iter().any(|bb| {
+                bb.statements.iter().any(|s| {
+                    matches!(
+                        s,
+                        Statement::Assign {
+                            rvalue: Rvalue::ArithIntrinsic { .. },
+                            ..
+                        }
+                    )
+                })
+            })
+        })
+    }
+
+    fn emit_arith_helpers(&mut self) {
+        self.out.push_str(
+            r#"
+#define FMX_DEF_U_ARITH(sfx, U, UMAX) \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_wrap_add_##sfx(U a, U b) { \
+    return (U)((uint64_t)a + (uint64_t)b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_wrap_sub_##sfx(U a, U b) { \
+    return (U)((uint64_t)a - (uint64_t)b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_wrap_mul_##sfx(U a, U b) { \
+    return (U)((uint64_t)a * (uint64_t)b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_sat_add_##sfx(U a, U b) { \
+    return (a > (U)((UMAX) - b)) ? (U)(UMAX) : (U)((uint64_t)a + (uint64_t)b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_sat_sub_##sfx(U a, U b) { \
+    return (a < b) ? (U)0 : (U)((uint64_t)a - (uint64_t)b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_sat_mul_##sfx(U a, U b) { \
+    if (a != 0 && b > (U)((UMAX) / a)) return (U)(UMAX); \
+    return (U)((uint64_t)a * (uint64_t)b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE U fmx_sat_clamp_##sfx(U x, U lo, U hi) { \
+    if (lo > hi) return lo; \
+    return (x < lo) ? lo : ((x > hi) ? hi : x); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_add_##sfx(U a, U b, U *out) { \
+    *out = (U)((uint64_t)a + (uint64_t)b); \
+    return a <= (U)((UMAX) - b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(U a, U b, U *out) { \
+    *out = (U)((uint64_t)a - (uint64_t)b); \
+    return a >= b; \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { \
+    *out = (U)((uint64_t)a * (uint64_t)b); \
+    return (a == 0) || (b <= (U)((UMAX) / a)); \
+}
+
+#define FMX_DEF_I_ARITH(sfx, S, U, SMIN, SMAX) \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_from_u_##sfx(U u) { \
+    return (u <= (U)(SMAX)) ? (S)u : (S)((S)(u - (U)(SMAX) - (U)1) + (S)(SMIN)); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_wrap_add_##sfx(S a, S b) { \
+    return fmx_from_u_##sfx((U)((uint64_t)(U)a + (uint64_t)(U)b)); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_wrap_sub_##sfx(S a, S b) { \
+    return fmx_from_u_##sfx((U)((uint64_t)(U)a - (uint64_t)(U)b)); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_wrap_mul_##sfx(S a, S b) { \
+    return fmx_from_u_##sfx((U)((uint64_t)(U)a * (uint64_t)(U)b)); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_add_##sfx(S a, S b) { \
+    if (b > 0 && a > (S)((SMAX) - b)) return (S)(SMAX); \
+    if (b < 0 && a < (S)((SMIN) - b)) return (S)(SMIN); \
+    return fmx_wrap_add_##sfx(a, b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_sub_##sfx(S a, S b) { \
+    if (b < 0 && a > (S)((SMAX) + b)) return (S)(SMAX); \
+    if (b > 0 && a < (S)((SMIN) + b)) return (S)(SMIN); \
+    return fmx_wrap_sub_##sfx(a, b); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_add_##sfx(S a, S b, S *out) { \
+    *out = fmx_wrap_add_##sfx(a, b); \
+    if (b > 0 && a > (S)((SMAX) - b)) return false; \
+    if (b < 0 && a < (S)((SMIN) - b)) return false; \
+    return true; \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(S a, S b, S *out) { \
+    *out = fmx_wrap_sub_##sfx(a, b); \
+    if (b < 0 && a > (S)((SMAX) + b)) return false; \
+    if (b > 0 && a < (S)((SMIN) + b)) return false; \
+    return true; \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(S a, S b, S *out) { \
+    *out = fmx_wrap_mul_##sfx(a, b); \
+    if (a == 0 || b == 0) return true; \
+    { \
+        int neg = (a < 0) != (b < 0); \
+        U ua = (a < 0) ? (U)((uint64_t)0 - (uint64_t)(U)a) : (U)a; \
+        U ub = (b < 0) ? (U)((uint64_t)0 - (uint64_t)(U)b) : (U)b; \
+        U lim = neg ? (U)((U)(SMAX) + (U)1) : (U)(SMAX); \
+        return ua <= (U)(lim / ub); \
+    } \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_mul_##sfx(S a, S b) { \
+    S res; \
+    if (fmx_checked_mul_##sfx(a, b, &res)) return res; \
+    return ((a < 0) != (b < 0)) ? (S)(SMIN) : (S)(SMAX); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { \
+    if (lo > hi) return lo; \
+    return (x < lo) ? lo : ((x > hi) ? hi : x); \
+}
+
+FMX_DEF_U_ARITH(u8,  uint8_t,  UINT8_MAX)
+FMX_DEF_U_ARITH(u16, uint16_t, UINT16_MAX)
+FMX_DEF_U_ARITH(u32, uint32_t, UINT32_MAX)
+FMX_DEF_U_ARITH(u64, uint64_t, UINT64_MAX)
+FMX_DEF_I_ARITH(i8,  int8_t,  uint8_t,  INT8_MIN,  INT8_MAX)
+FMX_DEF_I_ARITH(i16, int16_t, uint16_t, INT16_MIN, INT16_MAX)
+FMX_DEF_I_ARITH(i32, int32_t, uint32_t, INT32_MIN, INT32_MAX)
+FMX_DEF_I_ARITH(i64, int64_t, uint64_t, INT64_MIN, INT64_MAX)
+"#,
+        );
+    }
+
     fn emit_preamble(&mut self) {
         let freestanding = self.is_freestanding();
         let c_std = self.options.c_std;
@@ -621,7 +745,13 @@ impl<'a> LoweringCtx<'a> {
             }
             self.out.push_str("#include <inttypes.h>\n");
         }
-        self.out.push_str("#include <stdbool.h>\n");
+        if c_std == CStandard::C89 {
+            self.out.push_str(
+                "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L\n#include <stdbool.h>\n#elif !defined(__cplusplus) && !defined(bool)\ntypedef unsigned char fmx_bool;\n#define bool fmx_bool\n#define true 1\n#define false 0\n#endif\n",
+            );
+        } else {
+            self.out.push_str("#include <stdbool.h>\n");
+        }
         self.out.push_str("#include <stddef.h>\n");
         self.out.push_str("#include <stdint.h>\n");
         if !freestanding {
@@ -804,6 +934,10 @@ FMX_MAYBE_UNUSED FERMIX_NORETURN static FMX_INLINE void fermix_trap(const char *
 #endif
 "#,
             );
+        }
+
+        if self.module_uses_arith_intrinsics() {
+            self.emit_arith_helpers();
         }
 
         if !freestanding {
@@ -2816,6 +2950,20 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
                         )
                         .unwrap();
                     }
+                    Rvalue::ArithIntrinsic { op, int_ty, args } => {
+                        let sfx = mir_arith_type_suffix(int_ty)?;
+                        let rendered_args = args
+                            .iter()
+                            .map(|a| emit_operand(a, inout_params))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = {}{sfx}({rendered_args});",
+                            op.c_helper_prefix()
+                        )
+                        .unwrap();
+                    }
                     Rvalue::ArrayLit(elems) => {
                         if !elems.is_empty() {
                             if self.is_c89() || self.is_freestanding() {
@@ -3889,6 +4037,22 @@ fn result_c_name(ok: &MirType, err: &MirType) -> String {
     )
 }
 
+fn mir_arith_type_suffix(ty: &MirType) -> Result<&'static str, C23Error> {
+    match ty {
+        MirType::I8 => Ok("i8"),
+        MirType::I16 => Ok("i16"),
+        MirType::I32 => Ok("i32"),
+        MirType::I64 => Ok("i64"),
+        MirType::U8 => Ok("u8"),
+        MirType::U16 => Ok("u16"),
+        MirType::U32 => Ok("u32"),
+        MirType::U64 => Ok("u64"),
+        other => Err(C23Error::Codegen(format!(
+            "unsupported integer type `{other:?}` for three-state arithmetic intrinsic"
+        ))),
+    }
+}
+
 fn mir_type_to_c(ty: &MirType) -> Result<String, C23Error> {
     Ok(match ty {
         MirType::Unit => "void".to_string(),
@@ -4175,6 +4339,11 @@ fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, u
         }
         Rvalue::ArrayLit(elems) => {
             for op in elems {
+                count_operand_mentions(op, counts);
+            }
+        }
+        Rvalue::ArithIntrinsic { args, .. } => {
+            for op in args {
                 count_operand_mentions(op, counts);
             }
         }

@@ -1,0 +1,137 @@
+module three_state_arith;
+
+// ============================================================================
+// Three-State Explicit Arithmetic Semantics (#43 P3.1 / #35 E5)
+//
+// Contract fixture exercising saturating (`@sat_*`), wrapping (`@wrap_*`),
+// and checked (`@checked_*`) fixed-width integer arithmetic across u8/u16/u32/u64
+// and i8/i16/i32/i64 with zero signed-overflow UB under UBSan & C89/C99/C23.
+// ============================================================================
+
+export "C" fn pwm_boost_u8(duty: u8, delta: u8) -> u8
+    where ensures result >= 0,
+          ensures result <= 255
+{
+    return @sat_add.[u8](duty, delta);
+}
+
+export "C" fn pwm_clamp_u8(duty: u8) -> u8
+    where ensures result >= 10,
+          ensures result <= 200
+{
+    return @sat_clamp.[u8](duty, 10, 200);
+}
+
+export "C" fn wrap_counter_u8(cur: u8, step: u8) -> u8
+    where ensures result >= 0,
+          ensures result <= 255
+{
+    return @wrap_add.[u8](cur, step);
+}
+
+export "C" fn checked_add_forward_u8(a: u8, b: u8, inout out: u8) -> bool {
+    return @checked_add.[u8](a, b, inout out);
+}
+
+export "C" fn arith_self_test() -> i64 {
+    // --- u8 ---
+    if @sat_add.[u8](200, 100) != 255 { return 1; }
+    if @saturating_add.[u8](100, 50) != 150 { return 2; }
+    if @sat_sub.[u8](10, 25) != 0 { return 3; }
+    if @sat_sub.[u8](50, 20) != 30 { return 4; }
+    if @sat_mul.[u8](20, 20) != 255 { return 5; }
+    if @sat_mul.[u8](15, 17) != 255 { return 6; }
+    if @sat_mul.[u8](0, 255) != 0 { return 7; }
+    if @sat_clamp.[u8](250, 10, 200) != 200 { return 8; }
+    if @sat_clamp.[u8](5, 10, 200) != 10 { return 9; }
+    if @sat_clamp.[u8](100, 10, 200) != 100 { return 10; }
+    if @sat_clamp.[u8](50, 200, 10) != 200 { return 11; }
+
+    if @wrap_add.[u8](200, 100) != 44 { return 12; }
+    if @wrapping_sub.[u8](10, 20) != 246 { return 13; }
+    if @wrap_mul.[u8](20, 20) != 144 { return 14; }
+
+    var u8_out: u8 = 0;
+    if @checked_add.[u8](200, 100, inout u8_out) { return 15; }
+    if u8_out != 44 { return 16; }
+    if !checked_add_forward_u8(100, 155, inout u8_out) { return 17; }
+    if u8_out != 255 { return 18; }
+    if @checked_sub.[u8](10, 20, inout u8_out) { return 19; }
+    if u8_out != 246 { return 20; }
+    if @checked_mul.[u8](20, 20, inout u8_out) { return 21; }
+    if u8_out != 144 { return 22; }
+    if !@checked_mul.[u8](15, 17, inout u8_out) { return 23; }
+    if u8_out != 255 { return 24; }
+
+    // --- u16 (signed-int promotion UB trap: 65535 * 65535 > INT32_MAX) ---
+    let u16_max: u16 = 65535;
+    if @sat_mul.[u16](u16_max, u16_max) != 65535 { return 25; }
+    if @wrap_mul.[u16](u16_max, u16_max) != 1 { return 26; }
+    var u16_out: u16 = 0;
+    if @checked_mul.[u16](u16_max, u16_max, inout u16_out) { return 27; }
+    if u16_out != 1 { return 28; }
+
+    // --- i8 (all signed overflow edge cases, zero UB) ---
+    let i8_min: i8 = -128;
+    let i8_max: i8 = 127;
+    if @sat_add.[i8](100, 50) != 127 { return 30; }
+    if @sat_add.[i8](-100, -50) != -128 { return 31; }
+    if @sat_add.[i8](i8_min, i8_min) != -128 { return 32; }
+    if @sat_sub.[i8](i8_min, 1) != -128 { return 33; }
+    if @sat_sub.[i8](0, i8_min) != 127 { return 34; }
+    if @sat_sub.[i8](-1, i8_min) != 127 { return 35; }
+    if @sat_sub.[i8](i8_min, i8_min) != 0 { return 36; }
+    if @sat_mul.[i8](i8_min, -1) != 127 { return 37; }
+    if @sat_mul.[i8](i8_min, i8_min) != 127 { return 38; }
+    if @sat_mul.[i8](i8_max, -2) != -128 { return 39; }
+    if @sat_mul.[i8](-64, 2) != -128 { return 40; }
+    if @sat_clamp.[i8](-50, -20, 40) != -20 { return 41; }
+    if @sat_clamp.[i8](90, -20, 40) != 40 { return 42; }
+
+    if @wrap_add.[i8](100, 50) != -106 { return 43; }
+    if @wrap_sub.[i8](i8_min, 1) != 127 { return 44; }
+    if @wrap_mul.[i8](i8_min, -1) != -128 { return 45; }
+
+    var i8_out: i8 = 0;
+    if @checked_add.[i8](100, 50, inout i8_out) { return 46; }
+    if i8_out != -106 { return 47; }
+    if @checked_sub.[i8](0, i8_min, inout i8_out) { return 48; }
+    if i8_out != -128 { return 49; }
+    if @checked_mul.[i8](i8_min, -1, inout i8_out) { return 50; }
+    if i8_out != -128 { return 51; }
+    if !@checked_mul.[i8](-64, 2, inout i8_out) { return 52; }
+    if i8_out != -128 { return 53; }
+    if @checked_mul.[i8](-65, 2, inout i8_out) { return 54; }
+
+    // --- i32 / u32 ---
+    let i32_max: i32 = 2147483647;
+    if @sat_add.[i32](i32_max, 10) != i32_max { return 60; }
+    if @wrap_add.[i32](i32_max, 1) != -2147483647 - 1 { return 61; }
+    let u32_max: u32 = @wrap_sub.[u32](0, 1);
+    if @sat_add.[u32](u32_max, 5) != u32_max { return 62; }
+    if @wrap_add.[u32](u32_max, 1) != 0 { return 63; }
+
+    // --- i64 / u64 ---
+    let i64_max: i64 = 9223372036854775807;
+    let i64_min: i64 = -9223372036854775807 - 1;
+    if @sat_add.[i64](i64_max, 1) != i64_max { return 70; }
+    if @sat_sub.[i64](i64_min, 1) != i64_min { return 71; }
+    if @sat_mul.[i64](i64_min, -1) != i64_max { return 72; }
+    if @wrap_add.[i64](i64_max, 1) != i64_min { return 73; }
+    if @wrap_mul.[i64](i64_min, -1) != i64_min { return 74; }
+
+    var i64_out: i64 = 0;
+    if @checked_mul.[i64](i64_min, -1, inout i64_out) { return 75; }
+    if i64_out != i64_min { return 76; }
+
+    let u64_max: u64 = @wrap_sub.[u64](0, 1);
+    if @sat_add.[u64](u64_max, 1) != u64_max { return 77; }
+    if @sat_sub.[u64](0, 1) != 0 { return 78; }
+    if @wrap_add.[u64](u64_max, 1) != 0 { return 79; }
+
+    return 0;
+}
+
+fn main() -> i64 {
+    return arith_self_test();
+}

@@ -3527,6 +3527,91 @@ impl<'a> FnLowerer<'a> {
                     _ => unreachable!(),
                 }
             }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if parse_mir_arith_intrinsic(&name.name).is_some() => {
+                let op = parse_mir_arith_intrinsic(&name.name).unwrap();
+                let int_ty = match type_args.first() {
+                    Some(a::TypeArg::Type(t)) => lower_mir_type(t, self.catalog)?,
+                    _ => {
+                        return Err(LowerError {
+                            message: format!(
+                                "`@{}` requires a fixed-width integer type argument `.[T]`",
+                                name.name
+                            ),
+                        });
+                    }
+                };
+                match op {
+                    m::ArithIntrinsicOp::CheckedAdd
+                    | m::ArithIntrinsicOp::CheckedSub
+                    | m::ArithIntrinsicOp::CheckedMul => {
+                        if args.len() != 3 {
+                            return Err(LowerError {
+                                message: format!(
+                                    "`@{}` requires 3 arguments (a, b, inout out)",
+                                    name.name
+                                ),
+                            });
+                        }
+                        let (a_op, _) = self.lower_expr(&args[0].expr, Some(&int_ty))?;
+                        let (b_op, _) = self.lower_expr(&args[1].expr, Some(&int_ty))?;
+                        let (out_ptr, _) = self.lower_addr_of_place(&args[2].expr)?;
+                        let dst = self.fresh_tmp(m::MirType::Bool);
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::ArithIntrinsic {
+                                op,
+                                int_ty,
+                                args: vec![a_op, b_op, out_ptr],
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), m::MirType::Bool))
+                    }
+                    m::ArithIntrinsicOp::SatClamp => {
+                        if args.len() != 3 {
+                            return Err(LowerError {
+                                message: "`@sat_clamp` requires 3 arguments (x, lo, hi)"
+                                    .to_string(),
+                            });
+                        }
+                        let (x_op, _) = self.lower_expr(&args[0].expr, Some(&int_ty))?;
+                        let (lo_op, _) = self.lower_expr(&args[1].expr, Some(&int_ty))?;
+                        let (hi_op, _) = self.lower_expr(&args[2].expr, Some(&int_ty))?;
+                        let dst = self.fresh_tmp(int_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::ArithIntrinsic {
+                                op,
+                                int_ty: int_ty.clone(),
+                                args: vec![x_op, lo_op, hi_op],
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), int_ty))
+                    }
+                    _ => {
+                        if args.len() != 2 {
+                            return Err(LowerError {
+                                message: format!("`@{}` requires 2 arguments (a, b)", name.name),
+                            });
+                        }
+                        let (a_op, _) = self.lower_expr(&args[0].expr, Some(&int_ty))?;
+                        let (b_op, _) = self.lower_expr(&args[1].expr, Some(&int_ty))?;
+                        let dst = self.fresh_tmp(int_ty.clone());
+                        self.cur_stmts.push(m::Statement::Assign {
+                            dst: dst.clone(),
+                            rvalue: m::Rvalue::ArithIntrinsic {
+                                op,
+                                int_ty: int_ty.clone(),
+                                args: vec![a_op, b_op],
+                            },
+                        });
+                        Ok((m::Operand::Local(dst), int_ty))
+                    }
+                }
+            }
             a::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty = lower_mir_type(ty, self.catalog)?;
                 let (inner_op, inner_ty) = self.lower_expr(inner, Some(&target_ty))?;
@@ -4449,5 +4534,21 @@ fn emit_proven_slice_bounds_from_requires(
                 _ => {}
             }
         }
+    }
+}
+
+fn parse_mir_arith_intrinsic(name: &str) -> Option<m::ArithIntrinsicOp> {
+    match name {
+        "sat_add" | "saturating_add" => Some(m::ArithIntrinsicOp::SatAdd),
+        "sat_sub" | "saturating_sub" => Some(m::ArithIntrinsicOp::SatSub),
+        "sat_mul" | "saturating_mul" => Some(m::ArithIntrinsicOp::SatMul),
+        "sat_clamp" => Some(m::ArithIntrinsicOp::SatClamp),
+        "wrap_add" | "wrapping_add" => Some(m::ArithIntrinsicOp::WrapAdd),
+        "wrap_sub" | "wrapping_sub" => Some(m::ArithIntrinsicOp::WrapSub),
+        "wrap_mul" | "wrapping_mul" => Some(m::ArithIntrinsicOp::WrapMul),
+        "checked_add" => Some(m::ArithIntrinsicOp::CheckedAdd),
+        "checked_sub" => Some(m::ArithIntrinsicOp::CheckedSub),
+        "checked_mul" => Some(m::ArithIntrinsicOp::CheckedMul),
+        _ => None,
     }
 }

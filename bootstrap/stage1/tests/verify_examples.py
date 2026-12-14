@@ -1732,6 +1732,95 @@ int main(void) {
     print("[PASS] stage1 --profile=verify (emit-lean fmx-lean-v1) & --profile=audit (C23/C99/C89 + FMX_TRAP_AUDIT=4)")
 
 
+def verify_three_state_arith(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify Stage-1 three-state arithmetic (@sat_*, @wrap_*, @checked_*) across C23/C99/C89, Lean, and negative checks."""
+    src = root / "bootstrap/stage1/tests/test_three_state_arith.fmx"
+    run_cmd([str(stage1), "check", str(src)], cwd=root, env=env)
+
+    # 1. C23 host compile + ASan/UBSan execution (exercises all signed/unsigned overflow traps).
+    c23_path = work / "three_state_arith.c"
+    exe_path = work / f"three_state_arith{exe_suffix}"
+    run_cmd([str(stage1), "emit", str(src), str(c23_path)], cwd=root, env=env)
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd(
+        [cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *san_flags, str(c23_path), "-o", str(exe_path)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(exe_path)], cwd=root, env=env)
+
+    # 2. Freestanding C99 + C89 strict pedantic compile.
+    c99_path = work / "three_state_arith_fs_c99.c"
+    obj99 = work / "three_state_arith_fs_c99.o"
+    run_cmd(
+        [str(stage1), "emit", "--profile=freestanding", "--c-std=c99", str(src), str(c99_path)],
+        cwd=root,
+        env=env,
+    )
+    c99_text = c99_path.read_text(encoding="utf-8")
+    if "#include <stdio.h>" in c99_text or "FMX_DEF_I_ARITH" not in c99_text:
+        raise RuntimeError("Stage-1 freestanding C99 three-state arith output missing helpers or leaked libc header")
+    run_cmd(
+        [cc, "-std=c99", "-pedantic", "-ffreestanding", "-fno-builtin", "-O2", "-Wall", "-Wextra", "-Werror", "-c", str(c99_path), "-o", str(obj99)],
+        cwd=root,
+        env=env,
+    )
+
+    c89_path = work / "three_state_arith_c89.c"
+    obj89 = work / "three_state_arith_c89.o"
+    run_cmd(
+        [str(stage1), "emit", "--c-std=c89", str(src), str(c89_path)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd(
+        [cc, "-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c", str(c89_path), "-o", str(obj89)],
+        cwd=root,
+        env=env,
+    )
+
+    # 3. `--profile=verify` Lean 4 projection.
+    lean_path = work / "three_state_arith.lean"
+    run_cmd([str(stage1), "emit", "--profile=verify", str(src), str(lean_path)], cwd=root, env=env)
+    lean_text = lean_path.read_text(encoding="utf-8")
+    for needle in ("theorem obligation_0", "pwm_boost_u8", "pwm_clamp_u8", "wrap_counter_u8"):
+        if needle not in lean_text:
+            raise RuntimeError(f"Missing `{needle}` in Stage-1 three-state arith Lean output")
+    if "sorry" in lean_text:
+        raise RuntimeError("Stage-1 three-state arith Lean output must not contain `sorry`")
+
+    # 4. Negative static checks parity (E1006 / E1007 / E1008 / E1003).
+    neg_cases = (
+        ("arith_e1006", "E1006", "module na1;\nfn bad(a: bool, b: bool) -> bool { return @sat_add.[bool](a, b); }\n"),
+        ("arith_e1007_inout", "E1007", "module na2;\nfn bad(a: u8, b: u8) -> bool { var o: u8 = 0; return @checked_add.[u8](a, b, o); }\n"),
+        ("arith_e1007_arity", "E1007", "module na3;\nfn bad(a: u8, b: u8) -> u8 { return @sat_clamp.[u8](a, b); }\n"),
+        ("arith_e1008", "E1008", "module na4;\nfn bad(a: u8, b: u8) -> bool { let o: u8 = 0; return @checked_add.[u8](a, b, inout o); }\n"),
+        ("arith_e1003", "E1003", "module na5;\nfn bad(a: u8) -> bool { var x: u8 = a; return @checked_add.[u8](x, 1, inout x); }\n"),
+    )
+    for cname, code, body in neg_cases:
+        nf = work / f"{cname}.fmx"
+        nf.write_text(body, encoding="utf-8")
+        proc = subprocess.run(
+            [str(stage1), "check", str(nf)],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if proc.returncode == 0 or code not in combined:
+            raise RuntimeError(f"Expected Stage-1 `{code}` for {cname}, got rc={proc.returncode}:\n{combined}")
+
+    print("[PASS] stage1 three-state arithmetic (@sat_*/@wrap_*/@checked_* C23 ASan+UBSan, freestanding C99, C89, Lean verify, E1003/E1006/E1007/E1008)")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -1779,6 +1868,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_abi_ssot_rust_parity(stage1, cc, root, work, env, exe_suffix)
             verify_freestanding_and_c_std(stage1, cc, root, work, env, exe_suffix)
             verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
+            verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
