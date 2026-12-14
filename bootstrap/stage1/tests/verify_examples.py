@@ -1803,6 +1803,8 @@ def verify_three_state_arith(
         ("arith_e1007_arity", "E1007", "module na3;\nfn bad(a: u8, b: u8) -> u8 { return @sat_clamp.[u8](a, b); }\n"),
         ("arith_e1008", "E1008", "module na4;\nfn bad(a: u8, b: u8) -> bool { let o: u8 = 0; return @checked_add.[u8](a, b, inout o); }\n"),
         ("arith_e1003", "E1003", "module na5;\nfn bad(a: u8) -> bool { var x: u8 = a; return @checked_add.[u8](x, 1, inout x); }\n"),
+        ("arith_e1005_sat_alias", "E1005", "module na6;\nfn bad(a: u8, b: u8) -> u8 { let x = @saturating_add.[u8](a, b); return a; }\n"),
+        ("arith_e1005_wrap_alias", "E1005", "module na7;\nfn bad(a: u8, b: u8) -> u8 { let x = @wrapping_add.[u8](a, b); return a; }\n"),
     )
     for cname, code, body in neg_cases:
         nf = work / f"{cname}.fmx"

@@ -1206,6 +1206,19 @@ fn arith_intrinsic_kind(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     return 0;
 }
 
+fn is_removed_arith_alias(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    if tok_kind(toks, pos) != TOK_IDENT {
+        return false;
+    }
+    return tok_is_kw(toks, src, pos, "saturating_add")
+        || tok_is_kw(toks, src, pos, "saturating_sub")
+        || tok_is_kw(toks, src, pos, "saturating_mul")
+        || tok_is_kw(toks, src, pos, "saturating_clamp")
+        || tok_is_kw(toks, src, pos, "wrapping_add")
+        || tok_is_kw(toks, src, pos, "wrapping_sub")
+        || tok_is_kw(toks, src, pos, "wrapping_mul");
+}
+
 fn is_fixed_arith_int_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     return tok_is_kw(toks, src, pos, "i8")
         || tok_is_kw(toks, src, pos, "i16")

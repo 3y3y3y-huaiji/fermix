@@ -301,6 +301,7 @@ FMX_MAYBE_UNUSED static bool bounds_is_idx_lt_slice(int64_t locals, int64_t toks
 FMX_MAYBE_UNUSED static int64_t find_drop_local_type(int64_t toks, int64_t src, int64_t cleanups, int64_t top, int64_t ident_pos);
 FMX_MAYBE_UNUSED static bool is_drop_local(int64_t toks, int64_t src, int64_t cleanups, int64_t top, int64_t ident_pos);
 FMX_MAYBE_UNUSED static int64_t arith_intrinsic_kind(int64_t toks, int64_t src, int64_t pos);
+FMX_MAYBE_UNUSED static bool is_removed_arith_alias(int64_t toks, int64_t src, int64_t pos);
 FMX_MAYBE_UNUSED static bool is_fixed_arith_int_type(int64_t toks, int64_t src, int64_t pos);
 FMX_MAYBE_UNUSED static int64_t unsigned_fixed_bits_at(int64_t toks, int64_t src, int64_t pos);
 FMX_MAYBE_UNUSED static int64_t mmio_access_code(int64_t toks, int64_t src, int64_t pos);
@@ -2617,6 +2618,13 @@ FMX_MAYBE_UNUSED static int64_t arith_intrinsic_kind(int64_t toks, int64_t src, 
         return 11;
     }
     return 0;
+}
+
+FMX_MAYBE_UNUSED static bool is_removed_arith_alias(int64_t toks, int64_t src, int64_t pos) {
+    if (tok_kind(toks, pos) != TOK_IDENT) {
+        return false;
+    }
+    return tok_is_kw(toks, src, pos, "saturating_add") || tok_is_kw(toks, src, pos, "saturating_sub") || tok_is_kw(toks, src, pos, "saturating_mul") || tok_is_kw(toks, src, pos, "saturating_clamp") || tok_is_kw(toks, src, pos, "wrapping_add") || tok_is_kw(toks, src, pos, "wrapping_sub") || tok_is_kw(toks, src, pos, "wrapping_mul");
 }
 
 FMX_MAYBE_UNUSED static bool is_fixed_arith_int_type(int64_t toks, int64_t src, int64_t pos) {
@@ -12369,6 +12377,10 @@ FMX_MAYBE_UNUSED static int64_t check_arith_block(int64_t toks, int64_t src, int
         }
         if (k == TOK_AT) {
             int64_t ak = arith_intrinsic_kind(toks, src, q + 1);
+            if (ak == 0 && is_removed_arith_alias(toks, src, q + 1)) {
+                emit_diag_ident(diag_out, src, toks, q, "E1005", fn_pos, "removed arithmetic alias `@", q + 1, "`: use canonical short name `@sat_*` or `@wrap_*`");
+                errs += 1;
+            }
             if (ak > 0) {
                 int64_t name_pos = q + 1;
                 int64_t lp = q + 2;
