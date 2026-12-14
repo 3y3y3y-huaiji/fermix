@@ -9,9 +9,11 @@
 //!   dynamic library evolution
 //! - deterministic symbol mangling (`fermix_v1__<module>__<name>__<hash>`) supporting
 //!   multi-version coexistence in the same process
+//! - canonical `AbiModule` and closed `AbiTypeKind` SSOT for C/Rust/verify projections
 
 pub mod layout;
 pub mod mangle;
+pub mod module;
 pub mod resilient;
 pub mod types;
 
@@ -24,6 +26,7 @@ pub use mangle::{
     AbiVersion, ParsedSymbol, SymbolKey, SymbolKind, mangle_symbol, parse_mangled_symbol,
     sha256_hex, sha256_hex_16,
 };
+pub use module::{AbiFunction, AbiModule, AbiParam, AbiParamMode, AbiTypeKind};
 pub use resilient::{
     AssignWithCopyFn, AssignWithTakeFn, DestroyFn, FERMIX_VWT_MAGIC,
     FERMIX_VWT_MOVE_WITNESS_ABI_VERSION, FermixValueWitnessTable, InitDefaultFn, InitWithCopyFn,

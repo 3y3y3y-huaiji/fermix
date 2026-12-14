@@ -1,9 +1,10 @@
 //! Zero-dependency bidirectional Rust <-> Fermix FFI crate.
 //!
 //! Provides:
-//! - [`rust_bindgen`]: Fermix -> Rust safe binding generator for `frozen struct`,
-//!   `resilient struct` (RAII + `"FMX1"` ValueWitnessTable), and MVS-mode
-//!   (`let` / `inout` / `sink`) exported functions.
+//! - [`rust_bindgen`]: Fermix -> Rust safe binding generator consuming canonical
+//!   [`fermix_abi::AbiModule`] (or `FermixModuleSpec`) for `frozen struct`,
+//!   `resilient struct` (RAII + `"FMX1"` ValueWitnessTable), unit/payload enums,
+//!   slices, and MVS-mode (`let` / `inout` / `sink`) exported functions.
 //! - [`export_macro`]: Declarative [`fermix_export!`] macro (zero proc-macro / external
 //!   dependencies) and `.fmx` / C23 `.h` manifest emitters for Rust -> Fermix/C interop.
 
@@ -17,5 +18,5 @@ pub use export_macro::{
 };
 pub use rust_bindgen::{
     BindgenError, FermixFunction, FermixModuleSpec, FermixParam, GeneratedRustBindings, MvsMode,
-    RustBindgenConfig, generate_rust_bindings,
+    RustBindgenConfig, generate_rust_bindings, generate_rust_bindings_from_abi_module,
 };
