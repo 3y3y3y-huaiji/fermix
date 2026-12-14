@@ -1,17 +1,22 @@
 **何时读我**：准备改动 `crates/`、演进 `bootstrap/stage1/` 下的自举编译器，或刷新零 Rust 依赖的 C23 引导种子前阅读。
 **单一事实来源**：架构决策背景见 [ADR-10](DECISIONS.md#adr-10)，语言文法与诊断码见 [SPEC.md](../SPEC.md)，工程红线见 [AGENTS.md](../AGENTS.md)。
-**维护边界**：当 Stage-1 自举链路、质量门禁或种子刷新流程发生变化时，需与 `scripts/verify-bootstrap.py`、`scripts/verify-quality.py` 和 `scripts/verify-governance.py` 同步更新本文档。
+**维护边界**：当 Stage-1 自举链路、机械冻结门禁、ABI 快照门禁、质量门禁或种子刷新流程发生变化时，需与 `scripts/verify-bootstrap.py`、`scripts/verify-abi-v1-rc.py`、`scripts/check_stage0_freeze.py`、`scripts/verify-quality.py` 和 `scripts/verify-governance.py` 同步更新本文档。
 
 简体中文 | [English](STAGE0_FREEZE.md)
 
 # Stage-0（Rust）冻结声明与零 Rust 自举指南
 
-## 1. 正式冻结声明（依据 ADR-10）
+## 1. 正式冻结与 CI 机械冻结声明（依据 ADR-10）
 
-依据 [ADR-10](DECISIONS.md#adr-10)，仓库内 `crates/` 下的 Rust Stage-0 编译器工作区现正式进入**仅维护（maintenance-only）冻结状态**。
+依据 [ADR-10](DECISIONS.md#adr-10)，仓库内 `crates/` 下的 Rust Stage-0 编译器工作区现正式进入**仅维护（maintenance-only）且由 CI 机械强制执行**的冻结状态。
 
-- **冻结范围（`crates/`）**：`crates/` 中的 11 个 Rust crate 仅作为只读参考实现与历史基线保留。仅允许合入**安全补丁**、**CI/工具链兼容性修复**，以及共享 C23 运行时（`crates/fermix-std/runtime/fermix_std.c`）的关键缺陷修复。
-- **活跃开发目录（`bootstrap/stage1/`）**：所有新语言特性、语义检查、降级（lowering）管线、优化与编译器架构演进均直接在 `bootstrap/stage1/` 下使用纯 Fermix 编写。经过目录整合后，`bootstrap/stage1/` 顶层仅保留干净的四项：`fermix1.fmx`（薄编排入口）、`stdlib_core.fmx`（纯 Fermix、零 C 运行时标准库）、`src/`（模块化编译器源码）以及 `tests/`（按契约组织的 Stage-1 测试夹具与统一运行器 `verify_examples.py`）。
+- **冻结范围（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）**：`crates/` 中的 11 个 Rust crate 仅作为只读参考实现与历史基线保留。仅允许合入**安全补丁**、**CI/工具链兼容性修复**，以及共享 C23 运行时（`crates/fermix-std/runtime/fermix_std.c`）的关键缺陷修复。
+- **CI 机械冻结门禁（`.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py`）**：
+  - 未触碰 `Cargo.toml`、`Cargo.lock` 或 `crates/`（`crates/fermix-std/runtime/` 除外）的 PR 走快速通道立即通过。
+  - 任何修改冻结 Rust Stage-0 路径且未附加 `stage0-break-glass` 标签的 PR 将自动标红拦截，并输出中英双语诊断提示。
+  - 如确需紧急维护，维护者可为 PR 添加 `stage0-break-glass` 标签以放行，门禁将同时**强制执行**完整 Stage-0 → Stage-1 → Stage-1 自举等价性校验（`python3 scripts/verify-bootstrap.py`）。
+- **活跃开发目录（`bootstrap/stage1/`）**：所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作，以及全部新语言特性、语义检查、降级（lowering）管线、优化与编译器架构演进均严格直接在 `bootstrap/stage1/` 下使用纯 Fermix 编写。经过目录整合后，`bootstrap/stage1/` 顶层仅保留干净的四项：`fermix1.fmx`（薄编排入口）、`stdlib_core.fmx`（纯 Fermix、零 C 运行时标准库）、`src/`（模块化编译器源码）以及 `tests/`（按契约组织的 Stage-1 测试夹具与统一运行器 `verify_examples.py`）。
+- **ABI v1.0 RC（`1.0-rc1`）黄金快照门禁（`scripts/verify-abi-v1-rc.py`）**：所有 ABI v1.0 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物均已在 CI 中与 `tests/abi_v1_rc_golden/` 逐字节锁定。
 - **不可回退的治理红线**：
   - `crates/*` 保持零外部 Rust crate 依赖基线不变（[ADR-05](DECISIONS.md#adr-05)）。
   - 严禁往仓库提交不可审计的预编译二进制自举种子（如 `.wasm` 或原生二进制）；仓库仅维护可读的纯文本 ISO C23 种子 `bootstrap/seed/fermix1.c`（[ADR-10](DECISIONS.md#adr-10)）。
@@ -64,17 +69,19 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
 
 ### 一键自动化校验
 
-运行端到端零 Rust 自举门禁：
+运行端到端零 Rust 自举门禁与 ABI v1.0 RC 黄金快照门禁：
 
 ```bash
 python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-abi-v1-rc.py
 ```
 
-该命令将自动完成以下校验：
+上述命令将自动完成以下校验：
 1. 以 `-std=c23 -O2 -Wall -Wextra -Werror` 将 `bootstrap/seed/fermix1.c` 与 `crates/fermix-std/runtime/fermix_std.c` 编译为 `stage1_seed`。
 2. 使用 `stage1_seed` 编译薄编排入口 `bootstrap/stage1/fermix1.fmx`（导入 `bootstrap/stage1/src/` 下的内聚编译器模块），生成 `stage2.c`。
 3. 断言 `bootstrap/seed/fermix1.c` 与 `stage2.c` 的 **SHA-256 逐字节完全一致**。
 4. 若需在零 Rust 环境下同时运行完整示例与契约测试矩阵，可追加 `--full`（或运行默认的 `python3 scripts/verify-bootstrap.py`），通过统一的 `bootstrap/stage1/tests/verify_examples.py` 与 `examples/prod_packet_kernel` 双宿主完成端到端校验。
+5. `python3 scripts/verify-abi-v1-rc.py` 基于零 Rust `fermix1` 重新生成 ABI v1.0 RC（`1.0-rc1`）的 C89/C99/C23 独立头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 产物，并与 `tests/abi_v1_rc_golden/` 逐字节比对。
 
 ### 定量质量门禁（已接入 CI）
 
@@ -120,8 +127,9 @@ cmp -s /tmp/stage2.c /tmp/stage3.c
 # 5. 将已收敛的固定点产物更新为新的纯文本引导种子
 cp /tmp/stage3.c bootstrap/seed/fermix1.c
 
-# 6. 运行零 Rust 自举门禁、定量质量门禁与仓库治理门禁
+# 6. 运行零 Rust 自举门禁、ABI v1.0 RC 黄金快照门禁、定量质量门禁与仓库治理门禁
 python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-abi-v1-rc.py
 python3 scripts/verify-quality.py
 python3 scripts/verify-governance.py
 ```
@@ -137,10 +145,12 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | **扁平整数句柄 HIR** | `fmx_ast_*` / `fmx_str_*` | 基于统一扁平节点池（`tag`、`a`、`b`、`c` 整数槽位），在无需指针图与 `'a` 生命周期标注的前提下解耦词法/语法分析、语义检查、降级与 C23 代码发射。 |
 | **Stage-1 薄编排入口** | `bootstrap/stage1/fermix1.fmx` | 精简的纯 Fermix 顶层入口，提供完整独立 CLI（`build`、`run`、`test`、`check`、`export-h`、`bindgen-rust`、`emit`、`emit --lib`、`cache status\|gc\|clean`、`version`），并可自我编译在 `bootstrap/seed/fermix1.c` 中收敛至 SHA-256 逐字节固定点。 |
 | **模块化编译器源码** | `bootstrap/stage1/src/` | 内聚的纯 Fermix 编译器模块（共享词法分析器、语法/HIR 辅助模块、依据 [ADR-12](DECISIONS.md#adr-12) 默认启用 `-fwrapv` 与数组越界 `fermix_trap` 检查的双遍 ISO C23 发射器、ADR-08 构建缓存与 CLI 驱动），由 `fermix1.fmx` 导入并供各子系统复用。 |
-| **Stage-1 契约测试与统一运行器** | `bootstrap/stage1/tests/` | 按语言契约边界组织的 Stage-1 测试夹具（`stage1_e2e_suite.fmx`、`test_checker.fmx`、`test_stack_array_struct.fmx`、`test_stdlib_core.fmx`、`test_bitwise_pack_and_result.fmx`、`test_exhaustive_match_and_catch.fmx`、`test_memory_safety_and_concurrency.fmx`、`multi_file/`），由统一的 `verify_examples.py` 针对真实 `fermix1` 编译器端到端验证。 |
+| **Stage-1 契约测试与统一运行器** | `bootstrap/stage1/tests/` | 按语言契约边界组织的 Stage-1 测试夹具（`stage1_e2e_suite.fmx`、`test_checker.fmx`、`test_stack_array_struct.fmx`、`test_stdlib_core.fmx`、`test_bitwise_pack_and_result.fmx`、`test_exhaustive_match_and_catch.fmx`、`test_memory_safety_and_concurrency.fmx`、`test_abi_v1_rc_contracts.fmx`、`multi_file/`），由统一的 `verify_examples.py` 针对真实 `fermix1` 编译器端到端验证。 |
 | **零 C 运行时核心标准库** | `bootstrap/stage1/stdlib_core.fmx` | 纯 Fermix、零 C 运行时标准库，提供 `StrView`、`RingBuf`（支持 `subscript`/`yield inout`）、`IntVec` 与开放寻址 `IntMap`，由 `bootstrap/stage1/tests/test_stdlib_core.fmx` 提供端到端测试覆盖。 |
 | **零 Rust C23 引导种子** | `bootstrap/seed/fermix1.c` | 确定性生成、可读可审计的纯文本 ISO C23 引导种子，仅需标准 C23 编译器即可完成零 Rust 自举验证。 |
 | **零 Rust 安装脚本** | `install.sh` | POSIX Shell 安装脚本，无需 Rust 工具链即可直接从 ISO C23 种子构建并安装 `fermix1`（支持远程或 `--from-local` 本地安装）。 |
+| **ABI v1.0 RC 黄金快照门禁** | `scripts/verify-abi-v1-rc.py` + `tests/abi_v1_rc_golden/` | 已接入 CI 的零 Rust 逐字节黄金快照门禁，锁定 ABI v1.0 RC（`1.0-rc1`）的 C89/C99/C23 独立头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 产物。 |
+| **Stage-0 机械冻结门禁** | `.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py` | 已接入 CI 的 PR 机械冻结门禁，拦截未经批准对 `Cargo.toml`、`Cargo.lock` 与 `crates/`（`crates/fermix-std/runtime/` 除外）的改动；附加 `stage0-break-glass` 标签时强制运行完整自举校验。 |
 | **跨版本弹性 ABI 热升级演示** | `examples/resilient_abi_upgrade/` | 端到端跨版本 `.so` 热升级示例，结合 Stage-1 `resilient` Value Witness Table（`emit --lib`、`bindgen-rust`）与零 `unsafe` Rust 调用方，在不重新编译调用方的前提下平滑替换动态库版本。 |
 | **零数据竞争并发演示** | `examples/concurrency_safe.fmx` | 端到端 [ADR-12](DECISIONS.md#adr-12) 并发示例，演示显式 `using(Spawn)`、跨线程 `sink` 所有权移交与受审计共享状态原语，并由 ThreadSanitizer（TSan Check 4）机械验证零数据竞争。 |
 | **VS Code 语法高亮扩展** | `editors/vscode-fermix/` | 轻量级 TextMate 语法与语言配置扩展，为 VS Code 提供 `.fmx` 源码语法高亮与基础编辑支持。 |

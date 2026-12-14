@@ -32,9 +32,12 @@
 - `editors/vscode-fermix/` — 轻量级 VS Code `.fmx` 语法高亮扩展。
 - `install.sh` — 零 Rust POSIX 安装脚本，直接从 ISO C23 种子构建并安装 `fermix1`。
 
-## 自举与零 Rust 引导
+## 自举、ABI v1.0 RC 锁定与零 Rust 引导
 
-依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`crates/`）现已进入仅维护冻结状态，所有新编译器演进均在 `bootstrap/stage1/` 下使用纯 Fermix 推进。无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路：
+- **ABI v1.0 RC（`1.0-rc1`）黄金快照门禁**：ABI v1.0 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py`，基线位于 `tests/abi_v1_rc_golden/`）逐字节锁定。
+- **Stage-0 CI 机械冻结门禁**：依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除共享 C23 运行时 `crates/fermix-std/runtime/` 外的全部路径）现已在 **CI 中机械冻结**（`.github/workflows/stage0-freeze.yml`；紧急维护须添加 `stage0-break-glass` 标签并强制通过完整 `python3 scripts/verify-bootstrap.py` 自举等价性校验）。所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 特性与工程演进均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进。
+
+无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路与 ABI v1.0 RC 黄金快照：
 
 ```bash
 # 零 Rust 一键远程安装
@@ -43,8 +46,9 @@ curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh 
 # 或从本地仓库直接安装
 sh install.sh --from-local
 
-# 一键零 Rust 引导与逐字节固定点校验（需 Python 3）
+# 一键零 Rust 引导固定点校验与 ABI v1.0 RC 黄金快照校验（需 Python 3）
 python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-abi-v1-rc.py
 ```
 
 ### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|emit-lean|export-h|bindgen-rust|cache|version`）
@@ -81,17 +85,18 @@ python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py
 
 仓库在 `editors/vscode-fermix/` 下提供轻量级 `.fmx` 语法高亮扩展。将其复制或软链接至 `~/.vscode/extensions/`（或在 VS Code 扩展开发宿主中打开）即可获得 `.fmx` 语法高亮支持。
 
-完整冻结规则、种子刷新流程与 Stage-1 架构概览见 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）。
+完整冻结规则、CI 机械门禁说明、种子刷新流程与 Stage-1 架构概览见 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）。
 
 ## 快速开始
 
 需要 Rust（Edition 2024）以及 `PATH`（或 `CC` 环境变量）下支持 C23 的编译器（`gcc`、`clang` 或 `zig cc`）。
 
 ```bash
-# 本地完整静态门禁与治理校验
+# 本地完整静态门禁、ABI 快照与治理校验
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTFLAGS="-D warnings" cargo test --workspace
+python3 scripts/verify-abi-v1-rc.py
 python3 scripts/verify-governance.py
 
 # 构建 release 版 fermix CLI
