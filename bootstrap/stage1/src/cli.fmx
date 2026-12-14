@@ -184,6 +184,9 @@ fn compile_file_to_lib_with_config(in_path: str, out_prefix: str, profile: i64, 
         fmx_str_push_cstr(c_out, "\n");
         emit_portable_macros(c_out, ctx);
         emit_idx_check_helper(c_out, ctx);
+        if module_uses_arith_intrinsics(toks, src) {
+            emit_arith_helpers(c_out);
+        }
         if emit_os_args && !ctx_is_freestanding(ctx) {
             fmx_str_push_cstr(c_out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
         }

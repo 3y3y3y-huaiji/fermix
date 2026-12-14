@@ -2288,6 +2288,12 @@ fn infer_int_expr_nty(toks: i64, src: i64, ctx: i64, tenv: i64, thead: i64, raw_
     if last_as >= 0 && last_as + 1 < end {
         return classify_int_type(toks, src, last_as + 1);
     }
+    if tok_kind(toks, start) == TOK_AT && start + 5 < end {
+        let ak: i64 = arith_intrinsic_kind(toks, src, start + 1);
+        if ak >= 1 && ak <= 7 && tok_kind(toks, start + 2) == TOK_DOT && tok_kind(toks, start + 3) == TOK_LBRACKET && tok_kind(toks, start + 5) == TOK_RBRACKET {
+            return classify_int_type(toks, src, start + 4);
+        }
+    }
     let fk: i64 = tok_kind(toks, start);
     if fk == TOK_MINUS || fk == TOK_TILDE {
         return infer_int_expr_nty(toks, src, ctx, tenv, thead, start + 1, end);
@@ -3086,6 +3092,163 @@ fn check_match_exhaustiveness(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i
     return errs;
 }
 
+fn check_arith_block(toks: i64, src: i64, diag_out: i64, block_start: i64, block_end: i64, fn_pos: i64, env: i64, init_head: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var var_head: i64 = init_head;
+    var q: i64 = block_start + 1;
+    while q < block_end - 1 && tok_kind(toks, q) != TOK_EOF {
+        let k: i64 = tok_kind(toks, q);
+        if k == TOK_LBRACE {
+            let sub_end: i64 = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+            errs += check_arith_block(toks, src, diag_out, q, sub_end, fn_pos, env, var_head);
+            q = sub_end;
+            continue;
+        }
+        if (tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var")) && tok_kind(toks, q + 1) == TOK_IDENT {
+            var is_mut: i64 = 0;
+            if tok_is_kw(toks, src, q, "var") {
+                is_mut = 1;
+            }
+            let name_pos: i64 = q + 1;
+            var_head = fmx_ast_push(env, is_mut, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), var_head);
+            q += 2;
+            continue;
+        }
+        if k == TOK_AT {
+            let ak: i64 = arith_intrinsic_kind(toks, src, q + 1);
+            if ak > 0 {
+                let name_pos: i64 = q + 1;
+                var lp: i64 = q + 2;
+                var has_valid_ty: bool = false;
+                if tok_kind(toks, lp) == TOK_DOT && tok_kind(toks, lp + 1) == TOK_LBRACKET && tok_kind(toks, lp + 2) == TOK_IDENT && tok_kind(toks, lp + 3) == TOK_RBRACKET {
+                    has_valid_ty = is_fixed_arith_int_type(toks, src, lp + 2);
+                    lp += 4;
+                }
+                if !has_valid_ty {
+                    emit_diag_ident(diag_out, src, toks, q, "E1006", fn_pos, "`@", name_pos, "` requires a fixed-width integer type argument `.[T]` (i8..i64, u8..u64)");
+                    errs += 1;
+                }
+                if tok_kind(toks, lp) == TOK_LPAREN {
+                    let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                    var expected: i64 = 2;
+                    if ak == 4 || ak >= 8 {
+                        expected = 3;
+                    }
+                    var a0_s: i64 = -1;
+                    var a0_e: i64 = -1;
+                    var a1_s: i64 = -1;
+                    var a1_e: i64 = -1;
+                    var a2_s: i64 = -1;
+                    var a2_e: i64 = -1;
+                    var acount: i64 = 0;
+                    var ap: i64 = lp + 1;
+                    while ap < rp_end - 1 && tok_kind(toks, ap) != TOK_EOF {
+                        let a_end: i64 = find_arg_end(toks, ap, rp_end - 1);
+                        if a_end > ap {
+                            if acount == 0 {
+                                a0_s = ap;
+                                a0_e = a_end;
+                            } else if acount == 1 {
+                                a1_s = ap;
+                                a1_e = a_end;
+                            } else if acount == 2 {
+                                a2_s = ap;
+                                a2_e = a_end;
+                            }
+                            acount += 1;
+                        }
+                        ap = a_end;
+                        if tok_kind(toks, ap) == TOK_COMMA {
+                            ap += 1;
+                        }
+                    }
+                    if acount != expected {
+                        emit_diag_ident(diag_out, src, toks, q, "E1007", fn_pos, "argument count mismatch in call to `@", name_pos, "`");
+                        errs += 1;
+                    }
+                    if ak >= 8 && acount == 3 && a2_s >= 0 {
+                        if !tok_is_kw(toks, src, a2_s, "inout") {
+                            emit_diag_ident(diag_out, src, toks, a2_s, "E1007", fn_pos, "missing `inout` on 3rd output argument of `@", name_pos, "`");
+                            errs += 1;
+                        } else {
+                            let place_s: i64 = a2_s + 1;
+                            var valid_p: bool = false;
+                            var place_e: i64 = place_s;
+                            if place_s < a2_e && tok_kind(toks, place_s) == TOK_IDENT && !is_sink_ignored_kw(toks, src, place_s) {
+                                place_e = parse_place_end(toks, place_s, a2_e);
+                                if place_e == a2_e {
+                                    valid_p = true;
+                                }
+                            }
+                            if !valid_p {
+                                emit_diag_ident(diag_out, src, toks, a2_s, "E1008", fn_pos, "`inout` output argument must be a mutable place expression in `@", name_pos, "`");
+                                errs += 1;
+                            } else {
+                                let mstate: i64 = env_lookup(env, src, var_head, fmx_ast_a(toks, place_s), fmx_ast_b(toks, place_s));
+                                if mstate == 0 {
+                                    emit_diag_ident(diag_out, src, toks, place_s, "E1008", fn_pos, "cannot pass immutable `let` binding `", place_s, "` as `inout`");
+                                    errs += 1;
+                                }
+                                if a0_s >= 0 && tok_kind(toks, a0_s) == TOK_IDENT && parse_place_end(toks, a0_s, a0_e) == a0_e {
+                                    if places_overlap(toks, src, a0_s, a0_e, place_s, place_e) > 0 {
+                                        emit_diag_ident(diag_out, src, toks, place_s, "E1003", fn_pos, "variable `", place_s, "` cannot be both read and passed `inout`");
+                                        errs += 1;
+                                    }
+                                }
+                                if a1_s >= 0 && tok_kind(toks, a1_s) == TOK_IDENT && parse_place_end(toks, a1_s, a1_e) == a1_e {
+                                    if places_overlap(toks, src, a1_s, a1_e, place_s, place_e) > 0 {
+                                        emit_diag_ident(diag_out, src, toks, place_s, "E1003", fn_pos, "variable `", place_s, "` cannot be both read and passed `inout`");
+                                        errs += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        q += 1;
+    }
+    return errs;
+}
+
+fn check_arith_intrinsics(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    let env: i64 = fmx_ast_new();
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "extern") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
+            let name_pos: i64 = p + 1;
+            var lp: i64 = name_pos + 1;
+            if tok_kind(toks, lp) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+            var cur: i64 = skip_fn_ret(toks, src, rp_end);
+            cur = skip_using_clause(toks, src, cur);
+            cur = skip_where_clause(toks, src, cur);
+            if tok_kind(toks, cur) == TOK_LBRACE {
+                let body_end: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
+                let head: i64 = bind_fn_params(toks, src, lp, env);
+                errs += check_arith_block(toks, src, diag_out, cur, body_end, name_pos, env, head);
+                p = body_end;
+                continue;
+            }
+        }
+        p += 1;
+    }
+    fmx_ast_free(env);
+    return errs;
+}
+
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     let ctx: i64 = prescan_module(toks, src, false);
     var errs: i64 = 0;
@@ -3097,6 +3260,7 @@ fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     errs += check_concurrency_and_spawn(toks, src, diag_out, ctx);
     errs += check_narrow_int_types(toks, src, diag_out, ctx);
     errs += check_match_exhaustiveness(toks, src, diag_out, ctx);
+    errs += check_arith_intrinsics(toks, src, diag_out);
     ctx_free(ctx);
     return errs;
 }

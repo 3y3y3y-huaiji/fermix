@@ -349,6 +349,12 @@ pub enum Rvalue {
         ptr: Operand,
         val_ty: MirType,
     },
+    /// Three-state explicit arithmetic intrinsic (`@sat_*`, `@wrap_*`, `@checked_*`, #43 P3.1 / #35 E5).
+    ArithIntrinsic {
+        op: ArithIntrinsicOp,
+        int_ty: MirType,
+        args: Vec<Operand>,
+    },
     /// Initializes a fixed-size array from an explicit list of element operands `[e0, e1, ...]`.
     ArrayLit(Vec<Operand>),
     /// Initializes a fixed-size array by repeating a single value `[val; N]`.
@@ -363,6 +369,38 @@ pub enum Rvalue {
         target: CallTarget,
         args: Vec<Operand>,
     },
+}
+
+/// Three-state explicit integer arithmetic intrinsic operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithIntrinsicOp {
+    SatAdd,
+    SatSub,
+    SatMul,
+    SatClamp,
+    WrapAdd,
+    WrapSub,
+    WrapMul,
+    CheckedAdd,
+    CheckedSub,
+    CheckedMul,
+}
+
+impl ArithIntrinsicOp {
+    pub fn c_helper_prefix(self) -> &'static str {
+        match self {
+            Self::SatAdd => "fmx_sat_add_",
+            Self::SatSub => "fmx_sat_sub_",
+            Self::SatMul => "fmx_sat_mul_",
+            Self::SatClamp => "fmx_sat_clamp_",
+            Self::WrapAdd => "fmx_wrap_add_",
+            Self::WrapSub => "fmx_wrap_sub_",
+            Self::WrapMul => "fmx_wrap_mul_",
+            Self::CheckedAdd => "fmx_checked_add_",
+            Self::CheckedSub => "fmx_checked_sub_",
+            Self::CheckedMul => "fmx_checked_mul_",
+        }
+    }
 }
 
 /// Sequential statement inside a MIR basic block.

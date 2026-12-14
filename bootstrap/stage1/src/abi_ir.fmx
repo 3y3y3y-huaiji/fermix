@@ -691,7 +691,14 @@ fn abi_emit_c_header(
     } else {
         fmx_str_push_cstr(h_out, "#pragma once\n");
     }
+    fmx_str_push_cstr(h_out, "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L\n");
     fmx_str_push_cstr(h_out, "#include <stdbool.h>\n");
+    fmx_str_push_cstr(h_out, "#elif !defined(__cplusplus) && !defined(bool)\n");
+    fmx_str_push_cstr(h_out, "typedef unsigned char fmx_bool;\n");
+    fmx_str_push_cstr(h_out, "#define bool fmx_bool\n");
+    fmx_str_push_cstr(h_out, "#define true 1\n");
+    fmx_str_push_cstr(h_out, "#define false 0\n");
+    fmx_str_push_cstr(h_out, "#endif\n");
     fmx_str_push_cstr(h_out, "#include <stddef.h>\n");
     fmx_str_push_cstr(h_out, "#include <stdint.h>\n\n");
     fmx_str_push_cstr(h_out, "#ifndef FMX_RESTRICT\n");

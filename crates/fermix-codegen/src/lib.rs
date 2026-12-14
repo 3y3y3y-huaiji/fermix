@@ -15,8 +15,8 @@ pub use backend::{
 };
 pub use c23::{C23Backend, C23Error};
 pub use mir::{
-    BasicBlock, BinOp, CallTarget, ConstValue, ExternFunctionDecl, ExternResilientDecl, Linkage,
-    MirEnumDef, MirEnumVariant, MirExternFn, MirFn, MirFunction, MirInterfaceDef,
-    MirInterfaceMethod, MirLocal, MirModule, MirParam, MirType, MirWitnessTable, Operand,
-    ResilientStructMir, Rvalue, Statement, Terminator, UnaryOp,
+    ArithIntrinsicOp, BasicBlock, BinOp, CallTarget, ConstValue, ExternFunctionDecl,
+    ExternResilientDecl, Linkage, MirEnumDef, MirEnumVariant, MirExternFn, MirFn, MirFunction,
+    MirInterfaceDef, MirInterfaceMethod, MirLocal, MirModule, MirParam, MirType, MirWitnessTable,
+    Operand, ResilientStructMir, Rvalue, Statement, Terminator, UnaryOp,
 };

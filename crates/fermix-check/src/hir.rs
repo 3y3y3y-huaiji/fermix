@@ -877,6 +877,72 @@ pub enum Expr {
         kind: MemIntrinsicKind,
         span: Span,
     },
+    /// Explicit three-state arithmetic intrinsic (`@sat_*`, `@wrap_*`, `@checked_*`, #43 P3.1 / #35 E5).
+    ArithIntrinsic {
+        kind: ArithIntrinsicKind,
+        int_ty: Type,
+        args: Vec<Expr>,
+        out_is_inout: bool,
+        span: Span,
+    },
+}
+
+/// Explicit three-state fixed-width integer arithmetic intrinsics (zero signed-overflow UB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithIntrinsicKind {
+    /// `@sat_add.[T](a, b) -> T`
+    SatAdd,
+    /// `@sat_sub.[T](a, b) -> T`
+    SatSub,
+    /// `@sat_mul.[T](a, b) -> T`
+    SatMul,
+    /// `@sat_clamp.[T](x, lo, hi) -> T`
+    SatClamp,
+    /// `@wrap_add.[T](a, b) -> T`
+    WrapAdd,
+    /// `@wrap_sub.[T](a, b) -> T`
+    WrapSub,
+    /// `@wrap_mul.[T](a, b) -> T`
+    WrapMul,
+    /// `@checked_add.[T](a, b, inout out) -> bool`
+    CheckedAdd,
+    /// `@checked_sub.[T](a, b, inout out) -> bool`
+    CheckedSub,
+    /// `@checked_mul.[T](a, b, inout out) -> bool`
+    CheckedMul,
+}
+
+impl ArithIntrinsicKind {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::SatAdd => "@sat_add",
+            Self::SatSub => "@sat_sub",
+            Self::SatMul => "@sat_mul",
+            Self::SatClamp => "@sat_clamp",
+            Self::WrapAdd => "@wrap_add",
+            Self::WrapSub => "@wrap_sub",
+            Self::WrapMul => "@wrap_mul",
+            Self::CheckedAdd => "@checked_add",
+            Self::CheckedSub => "@checked_sub",
+            Self::CheckedMul => "@checked_mul",
+        }
+    }
+
+    pub fn expected_arity(self) -> usize {
+        match self {
+            Self::SatAdd
+            | Self::SatSub
+            | Self::SatMul
+            | Self::WrapAdd
+            | Self::WrapSub
+            | Self::WrapMul => 2,
+            Self::SatClamp | Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul => 3,
+        }
+    }
+
+    pub fn is_checked(self) -> bool {
+        matches!(self, Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul)
+    }
 }
 
 /// Low-level raw pointer and volatile MMIO intrinsics requiring `raw(Mem)`.
@@ -929,7 +995,8 @@ impl Expr {
             | Expr::Fail { span, .. }
             | Expr::Cast { span, .. }
             | Expr::RawBlock { span, .. }
-            | Expr::MemIntrinsic { span, .. } => span,
+            | Expr::MemIntrinsic { span, .. }
+            | Expr::ArithIntrinsic { span, .. } => span,
             Expr::Place(p) => &p.span,
         }
     }

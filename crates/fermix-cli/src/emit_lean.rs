@@ -157,6 +157,70 @@ fn expr_to_lean_int(expr: &a::Expr, ctx: &LeanExprCtx<'_>) -> Option<String> {
                 _ => None,
             }
         }
+        a::ExprKind::BuiltinCall {
+            name,
+            type_args,
+            args,
+        } => {
+            let tname = type_args.first().and_then(|ta| match ta {
+                a::TypeArg::Type(t) => match &t.kind {
+                    a::TypeKind::Path(tp) if tp.segments.len() == 1 => {
+                        Some(tp.segments[0].name.as_str())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })?;
+            let (lo, hi) = int_type_bounds(tname)?;
+            match name.name.as_str() {
+                "sat_clamp" if args.len() == 3 => {
+                    let x = expr_to_lean_int(&args[0].expr, ctx)?;
+                    let l = expr_to_lean_int(&args[1].expr, ctx)?;
+                    let h = expr_to_lean_int(&args[2].expr, ctx)?;
+                    Some(format!(
+                        "(if {l} > {h} then {l} else if {x} < {l} then {l} else if {x} > {h} then {h} else {x})"
+                    ))
+                }
+                "sat_add" | "saturating_add" | "sat_sub" | "saturating_sub" | "sat_mul"
+                | "saturating_mul"
+                    if args.len() == 2 =>
+                {
+                    let a = expr_to_lean_int(&args[0].expr, ctx)?;
+                    let b = expr_to_lean_int(&args[1].expr, ctx)?;
+                    let op_sym = match name.name.as_str() {
+                        "sat_add" | "saturating_add" => "+",
+                        "sat_sub" | "saturating_sub" => "-",
+                        _ => "*",
+                    };
+                    let expr_s = format!("({a} {op_sym} {b})");
+                    Some(format!(
+                        "(if {expr_s} > ({hi} : Int) then ({hi} : Int) else if {expr_s} < ({lo} : Int) then ({lo} : Int) else {expr_s})"
+                    ))
+                }
+                "wrap_add" | "wrapping_add" | "wrap_sub" | "wrapping_sub" | "wrap_mul"
+                | "wrapping_mul"
+                    if args.len() == 2 =>
+                {
+                    let a = expr_to_lean_int(&args[0].expr, ctx)?;
+                    let b = expr_to_lean_int(&args[1].expr, ctx)?;
+                    let op_sym = match name.name.as_str() {
+                        "wrap_add" | "wrapping_add" => "+",
+                        "wrap_sub" | "wrapping_sub" => "-",
+                        _ => "*",
+                    };
+                    let modulus: i128 = hi - lo + 1;
+                    let expr_s = format!("({a} {op_sym} {b})");
+                    if lo == 0 {
+                        Some(format!("({expr_s} % ({modulus} : Int))"))
+                    } else {
+                        Some(format!(
+                            "((({expr_s} - ({lo} : Int)) % ({modulus} : Int)) + ({lo} : Int))"
+                        ))
+                    }
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

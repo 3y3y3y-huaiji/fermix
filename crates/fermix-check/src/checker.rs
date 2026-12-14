@@ -4,9 +4,9 @@
 
 use crate::diag::{CheckReport, ContractRecord, ContractVerdict, Diagnostic, DiagnosticCode};
 use crate::hir::{
-    ArgMode, BinOp, Capability, CmpOp, ContractTerm, EnumDef, Expr, ExtendedModule, FnAbi, FnDef,
-    ImplDef, InterfaceDef, Literal, MatchPattern, MemIntrinsicKind, Module, ParamMode, Place,
-    Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
+    ArgMode, ArithIntrinsicKind, BinOp, Capability, CmpOp, ContractTerm, EnumDef, Expr,
+    ExtendedModule, FnAbi, FnDef, ImplDef, InterfaceDef, Literal, MatchPattern, MemIntrinsicKind,
+    Module, ParamMode, Place, Predicate, Stmt, StructDef, SubscriptDef, Type, UnOp, V02ModuleMeta,
 };
 use crate::interval::{AbstractEnv, Interval, substitute_predicate};
 use crate::span::Span;
@@ -4206,6 +4206,156 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+
+            Expr::ArithIntrinsic {
+                kind,
+                int_ty,
+                args,
+                out_is_inout,
+                span,
+            } => {
+                let iname = kind.display_name();
+                let is_fixed_int = matches!(
+                    int_ty,
+                    Type::I8
+                        | Type::I16
+                        | Type::I32
+                        | Type::I64
+                        | Type::U8
+                        | Type::U16
+                        | Type::U32
+                        | Type::U64
+                );
+                if !is_fixed_int {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::E1006TypeMismatch,
+                            span.clone(),
+                            format!(
+                                "`{iname}` requires a fixed-width integer type argument `.[T]` (i8/i16/i32/i64/u8/u16/u32/u64), found `{int_ty}`"
+                            ),
+                            "Specify a fixed-width integer type argument such as `.[u8]` or `.[i32]`.",
+                        ),
+                    );
+                }
+
+                let expected = kind.expected_arity();
+                if args.len() != expected {
+                    self.diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::E1007CallSignatureMismatch,
+                        span.clone(),
+                        format!(
+                            "`{iname}` expects {expected} argument(s), found {}",
+                            args.len()
+                        ),
+                        "Pass the exact number of arguments required by the arithmetic intrinsic.",
+                    ));
+                }
+
+                let val_arg_count = if kind.is_checked() { 2 } else { expected };
+                let mut arg_results: Vec<ExprResult> = Vec::with_capacity(args.len());
+                for (idx, arg) in args.iter().enumerate() {
+                    if kind.is_checked() && idx == 2 {
+                        if !*out_is_inout {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E1007CallSignatureMismatch,
+                                    arg.span().clone(),
+                                    format!(
+                                        "`{iname}` requires `inout` on its 3rd output argument"
+                                    ),
+                                    "Explicitly pass the output destination as `inout out`.",
+                                )
+                                .with_suggestion("pass the 3rd argument as `inout out`"),
+                            );
+                        }
+                        if let Some(place) = extract_place(arg) {
+                            let place_ty = self.check_place_inout(place, arg.span(), ctx);
+                            if is_fixed_int
+                                && place_ty != Type::Never
+                                && !types_compatible(int_ty, &place_ty)
+                            {
+                                self.diagnostics.push(Diagnostic::error(
+                                    DiagnosticCode::E1006TypeMismatch,
+                                    arg.span().clone(),
+                                    format!(
+                                        "`{iname}.[{int_ty}]` output argument expected `{int_ty}`, found `{place_ty}`"
+                                    ),
+                                    "The `inout` destination variable must match the intrinsic integer type `T`.",
+                                ));
+                            }
+                            for prev in args.iter().take(2) {
+                                if let Some(prev_place) = extract_place(prev)
+                                    && prev_place.overlaps(place)
+                                {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        DiagnosticCode::E1003AliasingViolation,
+                                        arg.span().clone(),
+                                        format!(
+                                            "`{}` cannot be both read and passed `inout` in `{iname}`",
+                                            place.root
+                                        ),
+                                        "Bind the input or output to a separate variable to preserve exclusivity.",
+                                    ));
+                                }
+                            }
+                            arg_results.push(ExprResult::new(place_ty));
+                        } else {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::E1008ImmutableMutation,
+                                    arg.span().clone(),
+                                    format!("`{iname}` 3rd argument must be a mutable place expression"),
+                                    "Temporary rvalues cannot receive checked arithmetic output via `inout`.",
+                                )
+                                .with_suggestion("bind a `var` destination variable first"),
+                            );
+                            arg_results.push(self.check_expr(arg, ctx));
+                        }
+                    } else if idx < val_arg_count {
+                        let res = self.check_expr(arg, ctx);
+                        if is_fixed_int
+                            && res.ty != Type::Never
+                            && !types_compatible(int_ty, &res.ty)
+                        {
+                            self.diagnostics.push(Diagnostic::error(
+                                DiagnosticCode::E1006TypeMismatch,
+                                arg.span().clone(),
+                                format!(
+                                    "`{iname}.[{int_ty}]` argument {} expected `{int_ty}`, found `{}`",
+                                    idx + 1,
+                                    res.ty
+                                ),
+                                "All operands to a three-state arithmetic intrinsic must match `T`.",
+                            ));
+                        }
+                        arg_results.push(res);
+                    } else {
+                        arg_results.push(self.check_expr(arg, ctx));
+                    }
+                }
+
+                if kind.is_checked() {
+                    ExprResult::new(Type::Bool)
+                } else if is_fixed_int {
+                    let mut iv = default_interval_for_type(int_ty);
+                    if *kind == ArithIntrinsicKind::SatClamp
+                        && arg_results.len() == 3
+                        && let (Some(lo_min), Some(hi_max)) =
+                            (arg_results[1].interval.min, arg_results[2].interval.max)
+                        && lo_min <= hi_max
+                    {
+                        let lo = iv.min.map_or(lo_min, |m| m.max(lo_min));
+                        let hi = iv.max.map_or(hi_max, |m| m.min(hi_max));
+                        if lo <= hi {
+                            iv = Interval::range(lo, hi);
+                        }
+                    }
+                    ExprResult::with_interval(int_ty.clone(), iv)
+                } else {
+                    ExprResult::new(Type::Never)
+                }
+            }
         }
     }
 
@@ -5318,6 +5468,17 @@ fn collect_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_mutated_vars_expr(value, out);
             }
         },
+        Expr::ArithIntrinsic { kind, args, .. } => {
+            if kind.is_checked()
+                && let Some(out_arg) = args.get(2)
+                && let Some(place) = extract_place(out_arg)
+            {
+                out.insert(place.root.clone());
+            }
+            for arg in args {
+                collect_mutated_vars_expr(arg, out);
+            }
+        }
         Expr::Lit { .. }
         | Expr::Place(_)
         | Expr::Sink { .. }
@@ -5940,6 +6101,27 @@ fn collect_parallel_accesses_expr(
                 collect_parallel_accesses_expr(value, outer_vars, shadowed, out);
             }
         },
+        Expr::ArithIntrinsic {
+            kind, args, span, ..
+        } => {
+            for (idx, arg) in args.iter().enumerate() {
+                if kind.is_checked() && idx == 2 {
+                    if let Some(place) = extract_place(arg) {
+                        if outer_vars.contains(&place.root) && !shadowed.contains(&place.root) {
+                            out.push(ParallelAccess {
+                                place: place.clone(),
+                                span: span.clone(),
+                                kind: ParallelAccessKind::Inout,
+                            });
+                        }
+                    } else {
+                        collect_parallel_accesses_expr(arg, outer_vars, shadowed, out);
+                    }
+                } else {
+                    collect_parallel_accesses_expr(arg, outer_vars, shadowed, out);
+                }
+            }
+        }
         Expr::Lit { .. } | Expr::UninitBufNew { .. } => {}
     }
 }
