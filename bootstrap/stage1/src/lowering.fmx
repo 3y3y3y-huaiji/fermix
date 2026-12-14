@@ -205,7 +205,11 @@ fn eval_const_int_operand(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI
     return fmx_ast_push(out_arena, 0, 0, pos, 0);
 }
 
-fn eval_const_int_expr(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI) {
+fn eval_const_int_expr_fuel(toks: i64, pos: i64, out_arena: i64, fuel_limit: i64) -> i64 using (FFI) {
+    var steps: i64 = 1;
+    if steps > fuel_limit {
+        return fmx_ast_push(out_arena, 0, 0, pos, 0);
+    }
     let first_id: i64 = eval_const_int_operand(toks, pos, out_arena);
     if fmx_ast_tag(out_arena, first_id) == 0 {
         return first_id;
@@ -216,6 +220,10 @@ fn eval_const_int_expr(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI) {
     while true {
         let op: i64 = tok_kind(toks, p);
         if op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR {
+            steps += 1;
+            if steps > fuel_limit {
+                return fmx_ast_push(out_arena, 0, 0, pos, 0);
+            }
             let rhs_id: i64 = eval_const_int_operand(toks, p + 1, out_arena);
             if fmx_ast_tag(out_arena, rhs_id) == 0 {
                 return fmx_ast_push(out_arena, 0, 0, pos, 0);
@@ -234,6 +242,10 @@ fn eval_const_int_expr(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI) {
         }
     }
     return fmx_ast_push(out_arena, 1, acc, p, 0);
+}
+
+fn eval_const_int_expr(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI) {
+    return eval_const_int_expr_fuel(toks, pos, out_arena, DEFAULT_COMPTIME_FUEL);
 }
 
 fn is_cmp_op(k: i64) -> bool {

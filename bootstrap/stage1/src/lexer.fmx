@@ -419,3 +419,137 @@ fn uses_print(toks: i64, src: i64) -> bool using (FFI) {
     }
     return false;
 }
+
+fn cstr_starts_with_dash(s: str) -> bool using (FFI) {
+    while true {
+        let h: i64 = fmx_str_from_cstr(s);
+        let ok: bool = fmx_str_len(h) > 0 && fmx_str_byte_at(h, 0) == 45;
+        fmx_str_free(h);
+        return ok;
+    }
+    return false;
+}
+
+fn cstr_starts_with(s: str, prefix: str) -> bool using (FFI) {
+    while true {
+        let hs: i64 = fmx_str_from_cstr(s);
+        let hp: i64 = fmx_str_from_cstr(prefix);
+        let ns: i64 = fmx_str_len(hs);
+        let np: i64 = fmx_str_len(hp);
+        var ok: bool = ns >= np;
+        var i: i64 = 0;
+        while ok && i < np {
+            if fmx_str_byte_at(hs, i) != fmx_str_byte_at(hp, i) {
+                ok = false;
+            }
+            i += 1;
+        }
+        fmx_str_free(hp);
+        fmx_str_free(hs);
+        return ok;
+    }
+    return false;
+}
+
+fn cstr_ends_with(s: str, suffix: str) -> bool using (FFI) {
+    while true {
+        let hs: i64 = fmx_str_from_cstr(s);
+        let hp: i64 = fmx_str_from_cstr(suffix);
+        let ns: i64 = fmx_str_len(hs);
+        let np: i64 = fmx_str_len(hp);
+        var ok: bool = ns >= np;
+        var i: i64 = 0;
+        while ok && i < np {
+            if fmx_str_byte_at(hs, ns - np + i) != fmx_str_byte_at(hp, i) {
+                ok = false;
+            }
+            i += 1;
+        }
+        fmx_str_free(hp);
+        fmx_str_free(hs);
+        return ok;
+    }
+    return false;
+}
+
+fn parse_positive_i64_cstr(s: str) -> i64 using (FFI) {
+    while true {
+        let h: i64 = fmx_str_from_cstr(s);
+        let n: i64 = fmx_str_len(h);
+        if n == 0 {
+            fmx_str_free(h);
+            return -1;
+        }
+        var val: i64 = 0;
+        var i: i64 = 0;
+        while i < n {
+            let ch: i64 = fmx_str_byte_at(h, i);
+            if ch < 48 || ch > 57 {
+                fmx_str_free(h);
+                return -1;
+            }
+            if val > 900000000000000000 {
+                fmx_str_free(h);
+                return -1;
+            }
+            val = val * 10 + (ch - 48);
+            i += 1;
+        }
+        fmx_str_free(h);
+        if val <= 0 {
+            return -1;
+        }
+        return val;
+    }
+    return -1;
+}
+
+fn eprint_str_handle(h: i64) using (FFI) {
+    while true {
+        if fmx_file_write("/dev/stderr", h) != 0 {
+            puts(fmx_str_as_cstr(h));
+        }
+        break;
+    }
+}
+
+fn eprintln_cstr(s: str) using (FFI) {
+    while true {
+        let h: i64 = fmx_str_new();
+        fmx_str_push_cstr(h, s);
+        fmx_str_push_byte(h, 10);
+        eprint_str_handle(h);
+        fmx_str_free(h);
+        break;
+    }
+}
+
+fn eprint_usage_hint(subcmd: str) using (FFI) {
+    while true {
+        let h: i64 = fmx_str_new();
+        fmx_str_push_cstr(h, "Run 'fermix1 ");
+        if !cstr_eq(subcmd, "") {
+            fmx_str_push_cstr(h, subcmd);
+            fmx_str_push_cstr(h, " ");
+        }
+        fmx_str_push_cstr(h, "--help' for usage.\n");
+        eprint_str_handle(h);
+        fmx_str_free(h);
+        break;
+    }
+}
+
+fn eprint_cli_err(msg_a: str, item: str, msg_b: str, subcmd: str) using (FFI) {
+    while true {
+        let h: i64 = fmx_str_new();
+        fmx_str_push_cstr(h, "error: ");
+        fmx_str_push_cstr(h, msg_a);
+        fmx_str_push_cstr(h, item);
+        fmx_str_push_cstr(h, msg_b);
+        fmx_str_push_byte(h, 10);
+        eprint_str_handle(h);
+        fmx_str_free(h);
+        eprint_usage_hint(subcmd);
+        break;
+    }
+}

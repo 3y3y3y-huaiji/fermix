@@ -155,6 +155,7 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 
 ### 3.9 Compile-Time Evaluation (`comptime`)
 - `comptime fn`, `comptime const`, `comptime { ... }`, `comptime if`, `comptime for` execute deterministically under explicit fuel and recursion limits.
+- Stage-1 (`fermix1`) defaults to a generous `1_000_000`-step compile-time fuel budget and accepts `--comptime-fuel=<N>` / `--comptime-fuel <N>` (positive integer) on `check`, `emit`, `build`, `run`, and `test`, emitting `E0401` (in both text and `--format=json` diagnostics) when exhausted.
 
 ### 3.10 Memory Safety & Zero-Data-Race Concurrency (ADR-12, ADR-13)
 Fermix enforces spatial, temporal, and concurrency safety across three lines of defense without `'a` or `'static` lifetime annotations:
@@ -474,6 +475,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E00xx` | Lexer (`fermix-syntax`) | Invalid character, unterminated string/comment, or malformed numeric/escape literal |
 | `E01xx` | Parser (`fermix-syntax`) | Syntax error, unexpected token, missing delimiter/semicolon, or malformed declaration/clause |
 | `E04xx` | Comptime (`fermix-comptime`) | Compile-time evaluation error (fuel/recursion limit exceeded, invalid comptime operation, or monomorphization failure) |
+| `E0401` | Comptime (`fermix-comptime` / Stage-1) | Compile-time evaluation fuel budget exhausted (configurable via `--comptime-fuel=<N>`) |
 
 ### Static Checker Codes (`fermix-check`)
 

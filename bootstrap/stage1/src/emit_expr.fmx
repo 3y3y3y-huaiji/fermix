@@ -1502,6 +1502,117 @@ fn emit_closure_var_call(
     return -1;
 }
 
+// Sound bitmask range BCE (FermixFormal.bit_and_nonneg_sound):
+// Any pure side-effect-free expression whose top-level `&` chain contains a
+// non-negative integer constant `mask_val` with `0 <= mask_val < arr_len`
+// evaluates into `[0, mask_val]`, safely eliminating `fmx_idx_check`.
+fn is_pure_bitmask_idx_expr(toks: i64, bs: i64, be: i64, arr_len: i64) -> bool using (FFI) {
+    while true {
+    if arr_len <= 0 {
+        return false;
+    }
+    var s: i64 = bs;
+    var e: i64 = be;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if e - s < 3 {
+        return false;
+    }
+
+    var depth: i64 = 0;
+    var amp_count: i64 = 0;
+    var q: i64 = s;
+    while q < e {
+        let k: i64 = tok_kind(toks, q);
+        if k == TOK_LPAREN {
+            depth += 1;
+            q += 1;
+            continue;
+        }
+        if k == TOK_RPAREN {
+            depth -= 1;
+            if depth < 0 {
+                return false;
+            }
+            q += 1;
+            continue;
+        }
+        // Reject any side-effecting, trapping, call, indexing, or assignment token.
+        if k == TOK_IDENT {
+            if q + 1 < e && tok_kind(toks, q + 1) == TOK_LPAREN {
+                return false;
+            }
+        } else if k == TOK_SLASH || k == TOK_PERCENT {
+            if q + 1 >= e || tok_kind(toks, q + 1) != TOK_INT || fmx_ast_c(toks, q + 1) == 0 {
+                return false;
+            }
+        } else if k == TOK_INT || k == TOK_PLUS || k == TOK_MINUS || k == TOK_STAR || k == TOK_AMP || k == TOK_PIPE || k == TOK_CARET || k == TOK_SHL || k == TOK_SHR || k == TOK_TILDE || k == TOK_DOT {
+            // Pure integer/bitwise/field token
+        } else {
+            return false;
+        }
+        // At depth 0, no operator with lower precedence than `&` may appear.
+        if depth == 0 {
+            if k == TOK_PIPE || k == TOK_CARET {
+                return false;
+            }
+            if k == TOK_AMP {
+                amp_count += 1;
+            }
+        }
+        q += 1;
+    }
+    if depth != 0 || amp_count == 0 {
+        return false;
+    }
+
+    // Split `[s, e)` at depth-0 `&` tokens; ensure every segment is non-empty
+    // and at least one segment is a non-negative integer constant `< arr_len`.
+    var seg_s: i64 = s;
+    var has_valid_mask: bool = false;
+    depth = 0;
+    q = s;
+    while q <= e {
+        var at_sep: bool = false;
+        if q == e {
+            at_sep = true;
+        } else {
+            let k: i64 = tok_kind(toks, q);
+            if k == TOK_LPAREN {
+                depth += 1;
+            } else if k == TOK_RPAREN {
+                depth -= 1;
+            } else if k == TOK_AMP && depth == 0 {
+                at_sep = true;
+            }
+        }
+        if at_sep {
+            var a: i64 = seg_s;
+            var b: i64 = q;
+            while a < b && tok_kind(toks, a) == TOK_LPAREN && skip_balanced(toks, a, TOK_LPAREN, TOK_RPAREN) == b {
+                a += 1;
+                b -= 1;
+            }
+            if a >= b {
+                return false;
+            }
+            if b - a == 1 && tok_kind(toks, a) == TOK_INT {
+                let mask_val: i64 = fmx_ast_c(toks, a);
+                if mask_val >= 0 && mask_val < arr_len {
+                    has_valid_mask = true;
+                }
+            }
+            seg_s = q + 1;
+        }
+        q += 1;
+    }
+    return has_valid_mask;
+    }
+    return false;
+}
+
 fn emit_primary_ctx(
     toks: i64,
     src: i64,
@@ -2291,22 +2402,8 @@ fn emit_primary_ctx(
                         }
                         be += 1;
                     }
-                    while bs < be && tok_kind(toks, bs) == TOK_LPAREN && skip_balanced(toks, bs, TOK_LPAREN, TOK_RPAREN) == be {
-                        bs += 1;
-                        be -= 1;
-                    }
-                    if be - bs == 3 && tok_kind(toks, bs + 1) == TOK_AMP {
-                        if tok_kind(toks, bs + 2) == TOK_INT {
-                            let mask_val: i64 = fmx_ast_c(toks, bs + 2);
-                            if mask_val >= 0 && mask_val < cur_arr_len {
-                                skip_check = true;
-                            }
-                        } else if tok_kind(toks, bs) == TOK_INT {
-                            let mask_val: i64 = fmx_ast_c(toks, bs);
-                            if mask_val >= 0 && mask_val < cur_arr_len {
-                                skip_check = true;
-                            }
-                        }
+                    if is_pure_bitmask_idx_expr(toks, bs, be, cur_arr_len) {
+                        skip_check = true;
                     }
                 }
                 if cur_arr_len > 0 && !skip_check {

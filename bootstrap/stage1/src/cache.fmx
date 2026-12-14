@@ -184,11 +184,63 @@ fn cache_store_entry(cache_dir: i64, cache_bin: i64, out_bin: str) -> i32 using 
     return rc;
 }
 
-// `fermix1 cache <status|gc|clean>`
+fn print_cache_help() using (FFI) {
+    puts("Usage: fermix1 cache [status|gc|clean] [--format=text|json]\n\nManage the ADR-08 content-addressed Stage-1 build cache.\n\nSubcommands:\n  status           Show cache directory, entry count, and size (default)\n  gc               Remove stale temporary files and entries older than 7 days\n  clean            Remove all cached build artifacts\n\nOptions:\n  --format=<fmt>   Output format for 'status': text or json (default: text)\n  -h, --help       Show this help message");
+}
+
+// `fermix1 cache [status|gc|clean] [--format=text|json]`
 fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
+    while true {
     var sub: str = "status";
-    if argc >= 3 {
-        sub = fermix_os_argv(2);
+    var has_sub: bool = false;
+    var json_mode: bool = false;
+
+    var i: i64 = 2;
+    while i < argc {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
+            print_cache_help();
+            return 0;
+        }
+        if cstr_eq(arg, "--format=json") {
+            json_mode = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--format=text") {
+            json_mode = false;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--format") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "cache");
+                return 2;
+            }
+            let fv: str = fermix_os_argv(i + 1);
+            if cstr_eq(fv, "json") {
+                json_mode = true;
+            } else if cstr_eq(fv, "text") {
+                json_mode = false;
+            } else {
+                eprint_cli_err("invalid format '", fv, "' (expected 'text' or 'json')", "cache");
+                return 2;
+            }
+            i += 2;
+            continue;
+        }
+        if cstr_starts_with_dash(arg) {
+            eprint_cli_err("unknown option '", arg, "' for 'cache'", "cache");
+            return 2;
+        }
+        if !has_sub {
+            sub = arg;
+            has_sub = true;
+            i += 1;
+            continue;
+        }
+        eprint_cli_err("unexpected argument '", arg, "' for 'cache'", "cache");
+        return 2;
     }
 
     let cache_dir: i64 = cache_resolve_dir();
@@ -197,7 +249,11 @@ fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
         let cmd: i64 = fmx_str_new();
         fmx_str_push_cstr(cmd, "d='");
         fmx_str_push_handle(cmd, cache_dir);
-        fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix1 cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix1 cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
+        if json_mode {
+            fmx_str_push_cstr(cmd, "'; dj=$(printf '%s' \"$d\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf '{\"dir\":\"%s\",\"entries\":%s,\"size\":\"%s\",\"exists\":true}\\n' \"$dj\" \"$n\" \"$s\"; else printf '{\"dir\":\"%s\",\"entries\":0,\"size\":\"0B\",\"exists\":false}\\n' \"$dj\"; fi");
+        } else {
+            fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix1 cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix1 cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
+        }
         let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
         fmx_str_free(cmd);
         fmx_str_free(cache_dir);
@@ -227,5 +283,8 @@ fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
     }
 
     fmx_str_free(cache_dir);
+    eprint_cli_err("unknown cache subcommand '", sub, "'", "cache");
+    break;
+    }
     return 2;
 }

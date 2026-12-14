@@ -167,8 +167,20 @@ def run_cmd(
 
 
 def verify_version(stage1: Path, root: Path, env: dict[str, str]) -> None:
-    run_cmd([str(stage1), "version"], cwd=root, env=env, expect_success=True)
-    print("[PASS] stage1 version")
+    for flag in ("version", "--version", "-V"):
+        proc = run_cmd([str(stage1), flag], cwd=root, env=env, expect_success=True)
+        out = proc.stdout.strip()
+        if "fermix1 0.2.0" not in out or "ABI 1.0.1-rc1" not in out:
+            raise RuntimeError(f"Unexpected output for `{flag}`: {out!r}")
+    jproc = run_cmd([str(stage1), "version", "--format=json"], cwd=root, env=env, expect_success=True)
+    jdata = json.loads(jproc.stdout)
+    if (
+        jdata.get("compiler") != "fermix1"
+        or jdata.get("version") != "0.2.0"
+        or jdata.get("abi") != "1.0.1-rc1"
+    ):
+        raise RuntimeError(f"Unexpected JSON from `version --format=json`: {jdata!r}")
+    print("[PASS] stage1 version / --version / -V / version --format=json")
 
 
 def verify_clean_checks(stage1: Path, root: Path, env: dict[str, str]) -> None:
@@ -3040,6 +3052,198 @@ def verify_syntax_expressiveness_e2_e4(
     print("[PASS] stage1 syntax expressiveness: E2 non-escaping stack closures, E4 capability aliases & type aliases (#35)")
 
 
+def verify_cli_ux_bitmask_bce_and_comptime_fuel(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    # 1. Global & subcommand --help / -h / help -> exit 0 with usage text on stdout
+    for cmd in (
+        [str(stage1), "--help"],
+        [str(stage1), "-h"],
+        [str(stage1), "help"],
+        [str(stage1), "help", "emit"],
+        [str(stage1), "emit", "--help"],
+        [str(stage1), "check", "--help"],
+        [str(stage1), "build", "--help"],
+        [str(stage1), "run", "--help"],
+        [str(stage1), "test", "--help"],
+        [str(stage1), "export-h", "--help"],
+        [str(stage1), "bindgen-rust", "--help"],
+        [str(stage1), "cache", "--help"],
+        [str(stage1), "version", "--help"],
+        [str(stage1), "emit-lean", "--help"],
+    ):
+        proc = run_cmd(cmd, cwd=root, env=env, expect_success=True)
+        if "Usage:" not in proc.stdout:
+            raise RuntimeError(f"Expected 'Usage:' in stdout for {cmd}: {proc.stdout!r}")
+    help_all = run_cmd([str(stage1), "--help"], cwd=root, env=env, expect_success=True).stdout
+    if "--comptime-fuel" not in help_all:
+        raise RuntimeError(f"Expected '--comptime-fuel' in global --help output:\n{help_all}")
+
+    # 2. Missing args, unknown global flags, unknown subcommands, and non-.fmx 2-arg calls -> exit 2 + stderr hint
+    bad_global_cases = (
+        [str(stage1)],
+        [str(stage1), "--bogus-flag"],
+        [str(stage1), "unknown-subcmd"],
+        [str(stage1), "foo", "bar"],
+        [str(stage1), "help", "unknown-subcmd"],
+    )
+    for cmd in bad_global_cases:
+        proc = run_cmd(cmd, cwd=root, env=env, expect_success=False)
+        if proc.returncode != 2:
+            raise RuntimeError(f"Expected exit 2 for {cmd}, got {proc.returncode}")
+        if "Run 'fermix1 --help' for usage." not in proc.stderr:
+            raise RuntimeError(f"Expected usage hint on stderr for {cmd}, got: {proc.stderr!r}")
+
+    # 3. Subcommand unknown flag rejection -> exit 2 + stderr error
+    hello_src = str(root / "examples" / "hello.fmx")
+    bad_sub_cases = (
+        [str(stage1), "check", "--bogus", hello_src],
+        [str(stage1), "emit", "--bogus", hello_src, str(work / "ignored.c")],
+        [str(stage1), "build", "--bogus", hello_src, "-o", str(work / "ignored_bin")],
+        [str(stage1), "run", "--bogus", hello_src],
+        [str(stage1), "test", "--bogus", hello_src],
+        [str(stage1), "export-h", "--bogus", hello_src],
+        [str(stage1), "bindgen-rust", "--bogus", hello_src],
+        [str(stage1), "cache", "--bogus"],
+        [str(stage1), "version", "--bogus"],
+        [str(stage1), "emit-lean", "--bogus", hello_src, str(work / "ignored.lean")],
+    )
+    for cmd in bad_sub_cases:
+        proc = run_cmd(cmd, cwd=root, env=env, expect_success=False)
+        if proc.returncode != 2:
+            raise RuntimeError(f"Expected exit 2 for unknown flag {cmd}, got {proc.returncode}")
+        if "error:" not in proc.stderr:
+            raise RuntimeError(f"Expected stderr diagnostic for {cmd}, got: {proc.stderr!r}")
+
+    # 4. `cache status --format=json` returns valid JSON
+    cache_env = dict(env)
+    cache_env["FERMIX_CACHE_DIR"] = str(work / "cli_cache_dir")
+    cproc = run_cmd(
+        [str(stage1), "cache", "status", "--format=json"],
+        cwd=root,
+        env=cache_env,
+        expect_success=True,
+    )
+    cdata = json.loads(cproc.stdout)
+    if (
+        cdata.get("dir") != str(work / "cli_cache_dir")
+        or cdata.get("entries") != 0
+        or cdata.get("exists") is not False
+    ):
+        raise RuntimeError(f"Unexpected JSON from `cache status --format=json`: {cdata!r}")
+
+    # 5. Relaxed pure-expression bitmask BCE: `buf[(i + 13) & 255]` eliminates `fmx_idx_check`,
+    #    while out-of-range mask, lower-precedence `|`, and impure call retain `fmx_idx_check`.
+    bce_dir = work / "bitmask_bce"
+    bce_dir.mkdir(parents=True, exist_ok=True)
+    bce_clean = bce_dir / "pure_mask.fmx"
+    bce_clean_c = bce_dir / "pure_mask.c"
+    bce_clean_bin = bce_dir / f"pure_mask{exe_suffix}"
+    bce_clean.write_text(
+        "module pure_mask;\n\n"
+        "fn ring_sum(i: i64) -> i64 {\n"
+        "    var buf: [u8; 256] = [0; 256];\n"
+        "    buf[(i + 13) & 255] = 7 as u8;\n"
+        "    buf[255 & (i + 29)] = 11 as u8;\n"
+        "    buf[((i ^ 5) + 1) & 0xff] = 19 as u8;\n"
+        "    let a: i64 = buf[(i + 13) & 255] as i64;\n"
+        "    let b: i64 = buf[255 & (i + 29)] as i64;\n"
+        "    let c: i64 = buf[((i ^ 5) + 1) & 0xff] as i64;\n"
+        "    return a + b + c;\n"
+        "}\n\n"
+        "fn main() -> i32 {\n"
+        "    if ring_sum(42) != 37 { return 1; }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit", str(bce_clean), str(bce_clean_c)], cwd=root, env=env, expect_success=True)
+    emitted_c = bce_clean_c.read_text(encoding="utf-8")
+    # Only the static inline helper definition may contain `fmx_idx_check`; zero call sites in `ring_sum`.
+    fn_idx = emitted_c.find("ring_sum(")
+    if fn_idx < 0:
+        raise RuntimeError("Missing ring_sum in emitted C for bitmask BCE test")
+    if "fmx_idx_check(" in emitted_c[fn_idx:]:
+        raise RuntimeError(
+            "Expected zero fmx_idx_check calls in pure bitmask BCE function:\n"
+            + emitted_c[fn_idx:]
+        )
+    run_cmd([cc, *C23_FLAGS, str(bce_clean_c), "-o", str(bce_clean_bin)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(bce_clean_bin)], cwd=root, env=env, expect_success=True)
+
+    bce_guard = bce_dir / "guarded_mask.fmx"
+    bce_guard_c = bce_dir / "guarded_mask.c"
+    bce_guard.write_text(
+        "module guarded_mask;\n\n"
+        "fn next_idx(x: i64) -> i64 { return x + 1; }\n\n"
+        "fn must_check(i: i64) -> u8 {\n"
+        "    var buf: [u8; 256] = [0; 256];\n"
+        "    let a: u8 = buf[(i + 13) & 256];\n"
+        "    let b: u8 = buf[i & 255 | 1];\n"
+        "    let c: u8 = buf[next_idx(i) & 255];\n"
+        "    return a + b + c;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit", str(bce_guard), str(bce_guard_c)], cwd=root, env=env, expect_success=True)
+    guard_c = bce_guard_c.read_text(encoding="utf-8")
+    m_idx = guard_c.find("must_check(")
+    if guard_c[m_idx:].count("fmx_idx_check(") != 3:
+        raise RuntimeError(
+            "Expected all 3 non-eligible bitmask expressions to keep fmx_idx_check:\n"
+            + guard_c[m_idx:]
+        )
+
+    # 6. Comptime fuel budget: default succeeds, low `--comptime-fuel` emits E0401 (text + JSON + emit),
+    #    invalid non-positive values exit 2.
+    fuel_src = bce_dir / "fuel_budget.fmx"
+    fuel_src.write_text(
+        "module fuel_budget;\n"
+        "const SUM: i64 = 1 + 2 + 3 + 4 + 5;\n"
+        "fn main() -> i32 { return SUM as i32; }\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(fuel_src)], cwd=root, env=env, expect_success=True)
+    low_txt = run_cmd(
+        [str(stage1), "check", "--comptime-fuel=2", str(fuel_src)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if low_txt.returncode != 1 or "E0401" not in (low_txt.stdout + low_txt.stderr):
+        raise RuntimeError(f"Expected exit 1 + E0401 for low fuel text check: {low_txt.returncode} {low_txt.stdout!r}")
+    low_json = run_cmd(
+        [str(stage1), "check", "--format=json", "--comptime-fuel", "2", str(fuel_src)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if low_json.returncode != 1:
+        raise RuntimeError(f"Expected exit 1 for low fuel json check, got {low_json.returncode}")
+    jdiags = json.loads(low_json.stdout)
+    if not jdiags or jdiags[0].get("code") != "E0401":
+        raise RuntimeError(f"Expected E0401 in JSON diagnostics, got: {jdiags!r}")
+    low_emit = run_cmd(
+        [str(stage1), "emit", "--comptime-fuel=2", str(fuel_src), str(bce_dir / "fuel_out.c")],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if low_emit.returncode != 1 or "E0401" not in low_emit.stderr:
+        raise RuntimeError(f"Expected exit 1 + E0401 on stderr for low fuel emit: {low_emit.returncode} {low_emit.stderr!r}")
+    for bad_fuel in ("--comptime-fuel=0", "--comptime-fuel=-5", "--comptime-fuel=abc"):
+        bf = run_cmd([str(stage1), "check", bad_fuel, str(fuel_src)], cwd=root, env=env, expect_success=False)
+        if bf.returncode != 2 or "positive integer" not in bf.stderr:
+            raise RuntimeError(f"Expected exit 2 + positive integer error for {bad_fuel}, got {bf.returncode} {bf.stderr!r}")
+
+    print("[PASS] stage1 CLI UX (--help/version/flag validation/cache JSON), pure bitmask BCE, and --comptime-fuel")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -3077,6 +3281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_native_asm_and_bare_metal(stage1, cc, root, work, env, exe_suffix)
             verify_syntax_expressiveness_e2_e4(stage1, cc, root, work, env, exe_suffix)
             verify_json_diagnostics_and_hints(stage1, root, work, env)
+            verify_cli_ux_bitmask_bce_and_comptime_fuel(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
