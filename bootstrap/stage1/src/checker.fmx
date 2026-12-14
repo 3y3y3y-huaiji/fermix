@@ -3119,6 +3119,10 @@ fn check_arith_block(toks: i64, src: i64, diag_out: i64, block_start: i64, block
         }
         if k == TOK_AT {
             let ak: i64 = arith_intrinsic_kind(toks, src, q + 1);
+            if ak == 0 && is_removed_arith_alias(toks, src, q + 1) {
+                emit_diag_ident(diag_out, src, toks, q, "E1005", fn_pos, "removed arithmetic alias `@", q + 1, "`: use canonical short name `@sat_*` or `@wrap_*`");
+                errs += 1;
+            }
             if ak > 0 {
                 let name_pos: i64 = q + 1;
                 var lp: i64 = q + 2;

@@ -4973,12 +4973,23 @@ impl<'a> Checker<'a> {
                 };
                 return ExprResult::new(ret);
             }
-            self.diagnostics.push(Diagnostic::error(
-                DiagnosticCode::E1005UndefinedSymbol,
-                span.clone(),
-                format!("undefined function `{callee_name}`"),
-                "Called function is not declared in this module.",
-            ));
+            if callee_name.starts_with("@saturating_") || callee_name.starts_with("@wrapping_") {
+                self.diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::E1005UndefinedSymbol,
+                    span.clone(),
+                    format!(
+                        "removed arithmetic alias `{callee_name}`: use canonical short name `@sat_*` or `@wrap_*`"
+                    ),
+                    "Long-name arithmetic aliases `@saturating_*` and `@wrapping_*` were removed in favor of `@sat_*` and `@wrap_*`.",
+                ));
+            } else {
+                self.diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::E1005UndefinedSymbol,
+                    span.clone(),
+                    format!("undefined function `{callee_name}`"),
+                    "Called function is not declared in this module.",
+                ));
+            }
             for arg in args {
                 self.check_expr(&arg.expr, ctx);
             }

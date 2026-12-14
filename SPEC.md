@@ -1,7 +1,7 @@
 # Fermix v0.2 Language Specification
 
 **Status:** Active Specification (v0.2.0 — Supersedes v0.1.0 Draft; see [docs/DECISIONS.md](docs/DECISIONS.md))  
-**Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, memory & zero-data-race concurrency safety (ADR-12), and canonical diagnostic codes.
+**Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, memory & zero-data-race concurrency safety (ADR-12), three-state explicit arithmetic, embedded bitfield/MMIO/bounded-loop primitives, compilation profiles (`--profile`, `--c-std`), and canonical diagnostic codes.
 
 ---
 
@@ -162,11 +162,11 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Scoped `parallel { ... }`, Auto-`Send`, & Explicit `using(Spawn)`:** Pure value types and audited sync handles (`AtomicI64`, `MutexI64`, `ChannelI64`, `JoinHandle`) are `Send`; transferring values across thread boundaries requires explicit `sink` ownership transfer. All cross-thread transfer calls (`fmx_thread_spawn_i64`, `spawn_*`, `scoped_spawn`, `fmx_chan_send`, `chan_send`) reject non-`Send` values (`*T`, `*var T`, `SafeString`, `VecI64`, `MutexGuardI64`, and pointer-bearing or non-`Send` structs) with `E5001`. Spawning threads or entering scoped `parallel { ... }` structured concurrency blocks requires explicit `using(Spawn)` (`E5002`, never implicitly granted to `main`).
 
 ### 3.11 Embedded Primitives, Three-State Arithmetic & Compilation Profiles
-- **Three-State Explicit Arithmetic Intrinsics (Canonical Short Names Only):** Fixed-width integer overflow semantics are expressed exclusively through pure builtin intrinsics with explicit type argument `T ∈ { i8, i16, i32, i64, u8, u16, u32, u64 }` (`E1006` otherwise; no extra operator tokens and no redundant `@saturating_*`/`@wrapping_*` aliases), emitting zero-UB portable C89/C99/C23 inline helpers:
+- **Three-State Explicit Arithmetic Intrinsics (Canonical Short Names Only):** Fixed-width integer overflow semantics are expressed exclusively through pure builtin intrinsics with explicit type argument `T ∈ { i8, i16, i32, i64, u8, u16, u32, u64 }` (`E1006` otherwise; no extra operator tokens; removed long-name aliases `@saturating_*` and `@wrapping_*` are rejected with `E1005`), emitting portable C89/C99/C23 inline helpers with **zero signed-overflow undefined behavior** (via unsigned modular arithmetic and pre-operation range checks, even without `-fwrapv`):
   - *Saturating*: `@sat_add.[T](a, b) -> T`, `@sat_sub.[T](a, b) -> T`, `@sat_mul.[T](a, b) -> T`, `@sat_clamp.[T](x, lo, hi) -> T`.
   - *Wrapping*: `@wrap_add.[T](a, b) -> T`, `@wrap_sub.[T](a, b) -> T`, `@wrap_mul.[T](a, b) -> T`.
   - *Checked*: `@checked_add.[T](a, b, inout out) -> bool`, `@checked_sub.[T](a, b, inout out) -> bool`, `@checked_mul.[T](a, b, inout out) -> bool`, `@checked_div.[T](a, b, inout out) -> bool` (returns `true` on exact result; returns `false` on overflow, division by zero, or signed `T::MIN / -1` without UB; enforces `inout` mode `E1007`, mutability `E1008`, and non-aliasing `E1003`).
-- **Compact Bitfields (`@bitfield` / `@bits` / `@bf_get` / `@bf_set`):**
+- **Compact Packed Bitfields (`@bitfield` / `@bits` / `@bf_get` / `@bf_set`):**
   - `@bitfield(T)` structs (`T ∈ { u8, u16, u32, u64 }`) with `@bits(offset, width)` field annotations statically reject out-of-range offsets/widths, overlapping field ranges, and out-of-width constant initializers (`E3003`).
   - `@bf_get.[T](raw, offset, width) -> T` and `@bf_set.[T](raw, offset, width, val) -> T` perform deterministic shift/mask bitfield access with static offset/width and constant-value bounds checks (`E3003`), projecting bit-width range propositions to Lean 4 under `--profile=verify`.
 - **Typed MMIO Register Abstractions (`@mmio` / `@mmio_read` / `@mmio_write`):**
@@ -395,7 +395,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E1002` | MVS / Ownership | Use of a value after `sink` move |
 | `E1003` | MVS / Ownership | Simultaneous mutable/shared aliasing violation |
 | `E1004` | MVS / Ownership | `inout` reference or `subscript` projection escapes local scope |
-| `E1005` | Name Resolution | Undefined symbol (variable, function, struct, field) |
+| `E1005` | Name Resolution | Undefined symbol (variable, function, struct, field, or removed arithmetic alias) |
 | `E1006` | Type System | Type mismatch in expression, binding, call, or return |
 | `E1007` | Type System | Call arity or parameter mode (`let`/`inout`/`sink`) mismatch |
 | `E1008` | MVS / Ownership | Attempt to mutate or `inout`-borrow an immutable binding, write an `RO` MMIO register, or read a `WO` MMIO register |

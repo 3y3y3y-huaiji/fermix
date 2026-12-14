@@ -2676,6 +2676,27 @@ impl<'a> HirCtx<'a> {
                     span,
                 }
             }
+            a::ExprKind::BuiltinCall { name, args, .. }
+                if name.name.starts_with("saturating_") || name.name.starts_with("wrapping_") =>
+            {
+                let lowered_args = args
+                    .iter()
+                    .map(|a| h::Arg {
+                        mode: match a.mode {
+                            a::ArgMode::Default => h::ArgMode::Let,
+                            a::ArgMode::Inout => h::ArgMode::Inout,
+                            a::ArgMode::Sink => h::ArgMode::Sink,
+                        },
+                        expr: self.lower_expr(&a.expr, None),
+                        span: map_span(self.source, a.span),
+                    })
+                    .collect();
+                h::Expr::Call {
+                    callee: format!("@{}", name.name),
+                    args: lowered_args,
+                    span,
+                }
+            }
             a::ExprKind::BuiltinCall {
                 name,
                 type_args,

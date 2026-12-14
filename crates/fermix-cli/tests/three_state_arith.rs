@@ -238,6 +238,26 @@ fn bad(a: u8) -> bool {
 }
 "#,
         ),
+        (
+            "removed_saturating_alias",
+            "E1005",
+            r#"module neg6;
+fn bad(a: u8, b: u8) -> u8 {
+    let x = @saturating_add.[u8](a, b);
+    return a;
+}
+"#,
+        ),
+        (
+            "removed_wrapping_alias",
+            "E1005",
+            r#"module neg7;
+fn bad(a: u8, b: u8) -> u8 {
+    let x = @wrapping_add.[u8](a, b);
+    return a;
+}
+"#,
+        ),
     ];
 
     for (name, expected_code, src) in cases {
