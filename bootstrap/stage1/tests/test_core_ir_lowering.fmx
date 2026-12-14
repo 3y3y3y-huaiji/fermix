@@ -1,0 +1,118 @@
+module test_core_ir_lowering;
+
+enum Mode {
+    Fast,
+    Safe,
+}
+
+struct Resource {
+    handle: i64,
+}
+
+fn checked_add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn bump(inout v: i64) {
+    v += 1;
+}
+
+fn control_and_match(x: i64, m: Mode) -> i64 {
+    var acc: i64 = 0;
+    if x > 0 {
+        acc = x;
+    } else {
+        acc = 1;
+    }
+    match m {
+        Mode.Fast => {
+            acc += 10;
+        }
+        Mode.Safe => {
+            acc += 20;
+        }
+    }
+    bump(inout acc);
+    return acc;
+}
+
+fn bounded_and_while(limit: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    loop(max = 16) {
+        if i >= limit {
+            break;
+        }
+        acc += i;
+        i += 1;
+    }
+    var j: i64 = 0;
+    while j < 2 {
+        acc += 1;
+        j += 1;
+    }
+    return acc;
+}
+
+fn contracts_and_opt(x: i64) -> i64 where requires 2 + 3 == 5, requires x >= 0 {
+    let folded: i64 = 2 + 3 * 4;
+    var out: i64 = folded;
+    if 10 > 3 {
+        out = out + x;
+    } else {
+        out = 0;
+    }
+    let arr: [i64; 4] = [10, 20, 30, 40];
+    let elem: i64 = arr[1];
+    let sum: i64 = checked_add(out, elem);
+    return sum;
+}
+
+fn fallible_div(a: i64, b: i64) -> i64 ! i64 {
+    if b == 0 {
+        fail 42;
+    }
+    return a / b;
+}
+
+fn call_fallible(a: i64, b: i64) -> i64 {
+    let q: i64 = fallible_div(a, b) catch e => 42;
+    return q;
+}
+
+fn resource_cleanup() -> i64 {
+    var trace: i64 = 1;
+    let res: Resource = Resource.{ handle: 7 };
+    defer trace += 10;
+    return trace + res.handle;
+}
+
+fn tcb_boundary(p: i64) -> i64 using (Mem, FFI) {
+    let pure_val: i64 = p + 1;
+    var out: i64 = pure_val;
+    raw(Mem) {
+        out += 2;
+    }
+    raw(FFI) {
+        out += 3;
+    }
+    return out;
+}
+
+fn main() -> i32 using (Mem, FFI) {
+    let a: i64 = control_and_match(5, Mode.Fast);
+    let b: i64 = bounded_and_while(4);
+    let c: i64 = contracts_and_opt(6);
+    let d: i64 = call_fallible(20, 4);
+    let e: i64 = call_fallible(20, 0);
+    let f: i64 = resource_cleanup();
+    let g: i64 = tcb_boundary(10);
+    if a != 16 { return 1; }
+    if b != 8 { return 2; }
+    if c != 40 { return 3; }
+    if d != 5 { return 4; }
+    if e != 42 { return 5; }
+    if f != 8 { return 6; }
+    if g != 16 { return 7; }
+    return 0;
+}
