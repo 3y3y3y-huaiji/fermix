@@ -14,6 +14,13 @@ const CTX_RES_TYPES: i64 = 6;
 const CTX_STRUCT_DEFS: i64 = 7;
 const CTX_ENUM_DEFS: i64 = 8;
 const CTX_FN_RETS: i64 = 9;
+const CTX_CONFIG: i64 = 10;
+
+const PROFILE_HOSTED: i64 = 0;
+const PROFILE_FREESTANDING: i64 = 1;
+const C_STD_C23: i64 = 23;
+const C_STD_C99: i64 = 99;
+const C_STD_C89: i64 = 89;
 
 const LINK_STATIC: i64 = 0;
 const LINK_EXTERN: i64 = 1;
@@ -30,6 +37,7 @@ const LARGE_STRUCT_BYTES: i64 = 16;
 const BOUND_MIN_LEN_BASE: i64 = -10000000;
 const BOUND_IDX_LT_BASE: i64 = -20000000;
 const BOUND_INVAL_TAG: i64 = -30000000;
+const BOUND_WINDOW_BASE: i64 = -40000000;
 
 // ---- Cursor navigation helpers ----
 fn skip_balanced(toks: i64, pos: i64, open_tok: i64, close_tok: i64) -> i64 using (FFI) {
@@ -438,6 +446,28 @@ fn free_ctx(ctx: i64) using (FFI) {
 }
 
 fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
+    return prescan_module_with_config(toks, src, lib_mode, PROFILE_HOSTED, C_STD_C23);
+}
+
+fn ctx_is_freestanding(ctx: i64) -> bool using (FFI) {
+    if ctx < 0 {
+        return false;
+    }
+    return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_FREESTANDING;
+}
+
+fn ctx_c_std(ctx: i64) -> i64 using (FFI) {
+    if ctx < 0 {
+        return C_STD_C23;
+    }
+    return fmx_ast_a(ctx, CTX_CONFIG);
+}
+
+fn ctx_is_c89(ctx: i64) -> bool using (FFI) {
+    return ctx_c_std(ctx) == C_STD_C89;
+}
+
+fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64, c_std: i64) -> i64 using (FFI) {
     let payload_enums: i64 = fmx_ast_new();
     var pe_count: i64 = 0;
     let drop_types: i64 = fmx_ast_new();
@@ -825,6 +855,7 @@ fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
     fmx_ast_push(ctx, struct_defs, sd_count, 0, 0);
     fmx_ast_push(ctx, enum_defs, ed_count, 0, 0);
     fmx_ast_push(ctx, fn_rets, fr_count, 0, 0);
+    fmx_ast_push(ctx, profile, c_std, 0, 0);
     return ctx;
 }
 
@@ -972,6 +1003,44 @@ fn push_bound_idx_lt(locals: i64, head: i64, idx_pos: i64, slice_start: i64, sli
 
 fn push_bound_invalidate(locals: i64, head: i64, var_start: i64, var_end: i64) -> i64 using (FFI) {
     return fmx_ast_push(locals, BOUND_INVAL_TAG, var_start, var_end, head);
+}
+
+fn push_bound_window(locals: i64, head: i64, pos_tok: i64, window_n: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {
+    if pos_tok < 0 || window_n <= 0 || window_n >= 1024 {
+        return head;
+    }
+    let encoded: i64 = BOUND_WINDOW_BASE - (pos_tok * 1024 + window_n);
+    return fmx_ast_push(locals, encoded, slice_start, slice_end, head);
+}
+
+fn bounds_lookup_window(locals: i64, toks: i64, src: i64, head: i64, pos_tok: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {
+    let pos_start: i64 = fmx_ast_a(toks, pos_tok);
+    let pos_end: i64 = fmx_ast_b(toks, pos_tok);
+    var cur: i64 = head;
+    var best: i64 = 0;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, pos_start, pos_end) || str_eq_range(src, va, vb, slice_start, slice_end) {
+                return best;
+            }
+        } else if tag < BOUND_WINDOW_BASE {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), slice_start, slice_end) {
+                let enc: i64 = BOUND_WINDOW_BASE - tag;
+                let bound_pos: i64 = enc / 1024;
+                let win_n: i64 = enc % 1024;
+                if tok_eq_tok(toks, src, bound_pos, pos_tok) {
+                    if win_n > best {
+                        best = win_n;
+                    }
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return best;
 }
 
 fn bounds_lookup_min_len(locals: i64, src: i64, head: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {

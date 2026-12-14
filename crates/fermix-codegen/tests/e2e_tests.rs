@@ -1485,18 +1485,18 @@ fn e2e_inout_restrict_swap_and_mutate() {
         .expect("emit C23 for inout_restrict");
 
     assert!(
-        unit.source_code.contains("int64_t *restrict a"),
+        unit.source_code.contains("int64_t * FMX_RESTRICT a"),
         "expected `int64_t *restrict a` in generated C23:\n{}",
         unit.source_code
     );
     assert!(
-        unit.source_code.contains("int64_t *restrict b"),
+        unit.source_code.contains("int64_t * FMX_RESTRICT b"),
         "expected `int64_t *restrict b` in generated C23:\n{}",
         unit.source_code
     );
     assert!(
         unit.source_code
-            .contains("fermix_frozen_Point *restrict pt"),
+            .contains("fermix_frozen_Point * FMX_RESTRICT pt"),
         "expected `fermix_frozen_Point *restrict pt` in generated C23:\n{}",
         unit.source_code
     );
@@ -2087,7 +2087,7 @@ fn e2e_soa_million_particles_aligned_vectorized() {
     );
     assert!(
         unit.source_code
-            .contains("fermix_frozen_ParticleSoA *restrict soa"),
+            .contains("fermix_frozen_ParticleSoA * FMX_RESTRICT soa"),
         "expected `*restrict` inout parameter on step_particles:\n{}",
         unit.source_code
     );

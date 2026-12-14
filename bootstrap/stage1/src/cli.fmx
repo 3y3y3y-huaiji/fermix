@@ -68,7 +68,30 @@ fn tok_starts_with_test_(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     return true;
 }
 
-fn compile_file_to_c_buf(in_path: str) -> i64 using (FFI) {
+fn parse_profile_flag_val(val: str) -> i64 using (FFI) {
+    if cstr_eq(val, "hosted") {
+        return PROFILE_HOSTED;
+    }
+    if cstr_eq(val, "freestanding") {
+        return PROFILE_FREESTANDING;
+    }
+    return -1;
+}
+
+fn parse_c_std_flag_val(val: str) -> i64 using (FFI) {
+    if cstr_eq(val, "c23") || cstr_eq(val, "C23") {
+        return C_STD_C23;
+    }
+    if cstr_eq(val, "c99") || cstr_eq(val, "C99") {
+        return C_STD_C99;
+    }
+    if cstr_eq(val, "c89") || cstr_eq(val, "C89") || cstr_eq(val, "c90") || cstr_eq(val, "C90") {
+        return C_STD_C89;
+    }
+    return -1;
+}
+
+fn compile_file_to_c_buf_with_config(in_path: str, profile: i64, c_std: i64) -> i64 using (FFI) {
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
         return -1;
@@ -79,7 +102,7 @@ fn compile_file_to_c_buf(in_path: str) -> i64 using (FFI) {
     let out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src, false);
+        let ctx: i64 = prescan_module_with_config(toks, src, false, profile, c_std);
         let emit_os_args: bool = uses_os_args(toks, src);
         emit_declarations_pass(toks, src, out, ctx, emit_os_args);
         emit_definitions_pass(toks, src, out, ctx, emit_os_args, false);
@@ -91,8 +114,12 @@ fn compile_file_to_c_buf(in_path: str) -> i64 using (FFI) {
     return out;
 }
 
-fn compile_file_to_c(in_path: str, out_path: str) -> i32 using (FFI) {
-    let out: i64 = compile_file_to_c_buf(in_path);
+fn compile_file_to_c_buf(in_path: str) -> i64 using (FFI) {
+    return compile_file_to_c_buf_with_config(in_path, PROFILE_HOSTED, C_STD_C23);
+}
+
+fn compile_file_to_c_with_config(in_path: str, out_path: str, profile: i64, c_std: i64) -> i32 using (FFI) {
+    let out: i64 = compile_file_to_c_buf_with_config(in_path, profile, c_std);
     if out < 0 {
         return 3;
     }
@@ -104,6 +131,10 @@ fn compile_file_to_c(in_path: str, out_path: str) -> i32 using (FFI) {
     return 0;
 }
 
+fn compile_file_to_c(in_path: str, out_path: str) -> i32 using (FFI) {
+    return compile_file_to_c_with_config(in_path, out_path, PROFILE_HOSTED, C_STD_C23);
+}
+
 fn emit_c_header(toks: i64, src: i64, h_out: i64, ctx: i64, include_internal: bool) using (FFI) {
     let amod: AbiModule = extract_abi_module(toks, src, ctx);
     abi_emit_c_header(amod, toks, src, h_out, ctx, include_internal);
@@ -111,6 +142,10 @@ fn emit_c_header(toks: i64, src: i64, h_out: i64, ctx: i64, include_internal: bo
 }
 
 fn compile_file_to_lib(in_path: str, out_prefix: str) -> i32 using (FFI) {
+    return compile_file_to_lib_with_config(in_path, out_prefix, PROFILE_HOSTED, C_STD_C23);
+}
+
+fn compile_file_to_lib_with_config(in_path: str, out_prefix: str, profile: i64, c_std: i64) -> i32 using (FFI) {
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
         return 3;
@@ -122,7 +157,7 @@ fn compile_file_to_lib(in_path: str, out_prefix: str) -> i32 using (FFI) {
     let c_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src, true);
+        let ctx: i64 = prescan_module_with_config(toks, src, true, profile, c_std);
         let emit_os_args: bool = uses_os_args(toks, src);
 
         emit_c_header(toks, src, h_out, ctx, true);
@@ -134,14 +169,18 @@ fn compile_file_to_lib(in_path: str, out_prefix: str) -> i32 using (FFI) {
         fmx_str_push_handle(c_out, base_h);
         fmx_str_push_cstr(c_out, ".h\"\n");
         fmx_str_free(base_h);
-        fmx_str_push_cstr(c_out, "#include <stdio.h>\n");
-        fmx_str_push_cstr(c_out, "#include <stdlib.h>\n");
-        fmx_str_push_cstr(c_out, "#include <string.h>\n\n");
-        emit_idx_check_helper(c_out);
-        if emit_os_args {
+        if !ctx_is_freestanding(ctx) {
+            fmx_str_push_cstr(c_out, "#include <stdio.h>\n");
+            fmx_str_push_cstr(c_out, "#include <stdlib.h>\n");
+            fmx_str_push_cstr(c_out, "#include <string.h>\n");
+        }
+        fmx_str_push_cstr(c_out, "\n");
+        emit_portable_macros(c_out, ctx);
+        emit_idx_check_helper(c_out, ctx);
+        if emit_os_args && !ctx_is_freestanding(ctx) {
             fmx_str_push_cstr(c_out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
         }
-        if uses_print(toks, src) {
+        if !ctx_is_freestanding(ctx) && uses_print(toks, src) {
             emit_print_helpers(c_out);
         }
         // Payload enum inline constructors in `.c`
@@ -296,8 +335,87 @@ fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool)
     return rc;
 }
 
+fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
+    var lib_mode: bool = false;
+    var profile: i64 = PROFILE_HOSTED;
+    var c_std: i64 = C_STD_C23;
+    var in_path: str = "";
+    var has_in: bool = false;
+    var out_path: str = "";
+    var has_out: bool = false;
+
+    var i: i64 = 2;
+    while i < argc {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--lib") {
+            lib_mode = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
+            profile = PROFILE_FREESTANDING;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=hosted") {
+            profile = PROFILE_HOSTED;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile") && i + 1 < argc {
+            let pv: i64 = parse_profile_flag_val(fermix_os_argv(i + 1));
+            if pv < 0 {
+                return 2;
+            }
+            profile = pv;
+            i += 2;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c23") || cstr_eq(arg, "--c-std=C23") {
+            c_std = C_STD_C23;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c99") || cstr_eq(arg, "--c-std=C99") {
+            c_std = C_STD_C99;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c89") || cstr_eq(arg, "--c-std=C89") || cstr_eq(arg, "--c-std=c90") {
+            c_std = C_STD_C89;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std") && i + 1 < argc {
+            let sv: i64 = parse_c_std_flag_val(fermix_os_argv(i + 1));
+            if sv < 0 {
+                return 2;
+            }
+            c_std = sv;
+            i += 2;
+            continue;
+        }
+        if !has_in {
+            in_path = arg;
+            has_in = true;
+        } else if !has_out {
+            out_path = arg;
+            has_out = true;
+        }
+        i += 1;
+    }
+
+    if !has_in || !has_out {
+        return 2;
+    }
+    if lib_mode {
+        return compile_file_to_lib_with_config(in_path, out_path, profile, c_std);
+    }
+    return compile_file_to_c_with_config(in_path, out_path, profile, c_std);
+}
+
 fn run_build_cmd(argc: i64) -> i32 using (FFI) {
-    if argc < 5 {
+    if argc < 3 {
         return 2;
     }
     var in_path: str = "";
@@ -306,6 +424,9 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     var has_out: bool = false;
     var link_std: bool = false;
     var no_cache: bool = false;
+    var emit_c: bool = false;
+    var profile: i64 = PROFILE_HOSTED;
+    var c_std: i64 = C_STD_C23;
 
     var i: i64 = 2;
     while i < argc {
@@ -326,6 +447,54 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
             i += 1;
             continue;
         }
+        if cstr_eq(arg, "--emit-c") {
+            emit_c = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
+            profile = PROFILE_FREESTANDING;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=hosted") {
+            profile = PROFILE_HOSTED;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile") && i + 1 < argc {
+            let pv: i64 = parse_profile_flag_val(fermix_os_argv(i + 1));
+            if pv < 0 {
+                return 2;
+            }
+            profile = pv;
+            i += 2;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c23") || cstr_eq(arg, "--c-std=C23") {
+            c_std = C_STD_C23;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c99") || cstr_eq(arg, "--c-std=C99") {
+            c_std = C_STD_C99;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c89") || cstr_eq(arg, "--c-std=C89") || cstr_eq(arg, "--c-std=c90") {
+            c_std = C_STD_C89;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std") && i + 1 < argc {
+            let sv: i64 = parse_c_std_flag_val(fermix_os_argv(i + 1));
+            if sv < 0 {
+                return 2;
+            }
+            c_std = sv;
+            i += 2;
+            continue;
+        }
         if !has_in {
             in_path = arg;
             has_in = true;
@@ -333,7 +502,19 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         i += 1;
     }
 
-    if !has_in || !has_out {
+    if !has_in {
+        return 2;
+    }
+    if emit_c {
+        if has_out {
+            return compile_file_to_c_with_config(in_path, out_bin, profile, c_std);
+        }
+        let derived: i64 = derive_out_path_with_ext(in_path, ".c");
+        let rc: i32 = compile_file_to_c_with_config(in_path, fmx_str_as_cstr(derived), profile, c_std);
+        fmx_str_free(derived);
+        return rc;
+    }
+    if !has_out {
         return 2;
     }
 
@@ -645,6 +826,8 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     var has_in: bool = false;
     var out_path: str = "";
     var has_out: bool = false;
+    var profile: i64 = PROFILE_HOSTED;
+    var c_std: i64 = C_STD_C23;
 
     var i: i64 = 2;
     while i < argc {
@@ -652,6 +835,49 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "-o") && i + 1 < argc {
             out_path = fermix_os_argv(i + 1);
             has_out = true;
+            i += 2;
+            continue;
+        }
+        if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
+            profile = PROFILE_FREESTANDING;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=hosted") {
+            profile = PROFILE_HOSTED;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile") && i + 1 < argc {
+            let pv: i64 = parse_profile_flag_val(fermix_os_argv(i + 1));
+            if pv < 0 {
+                return 2;
+            }
+            profile = pv;
+            i += 2;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c23") || cstr_eq(arg, "--c-std=C23") {
+            c_std = C_STD_C23;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c99") || cstr_eq(arg, "--c-std=C99") {
+            c_std = C_STD_C99;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std=c89") || cstr_eq(arg, "--c-std=C89") || cstr_eq(arg, "--c-std=c90") {
+            c_std = C_STD_C89;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--c-std") && i + 1 < argc {
+            let sv: i64 = parse_c_std_flag_val(fermix_os_argv(i + 1));
+            if sv < 0 {
+                return 2;
+            }
+            c_std = sv;
             i += 2;
             continue;
         }
@@ -676,7 +902,7 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     let h_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src, true);
+        let ctx: i64 = prescan_module_with_config(toks, src, true, profile, c_std);
         emit_c_header(toks, src, h_out, ctx, false);
         free_ctx(ctx);
     }

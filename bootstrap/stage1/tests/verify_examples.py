@@ -380,12 +380,12 @@ def verify_inout_inplace_and_e1008(
 
     # 1. `inout` must use direct in-place pointer access with zero copy-in/copy-out
     for expected in (
-        "RingQueue * restrict __fmx_inout_q",
+        "RingQueue * FMX_RESTRICT __fmx_inout_q",
         "__fmx_inout_q->head = head;",
         "__fmx_inout_q->buf[",
         "(*__fmx_inout_q) = (*replacement);",
         "(*__fmx_inout_x) += delta;",
-        "const RingQueue * restrict q",
+        "const RingQueue * FMX_RESTRICT q",
         "q->head",
         "q->buf[",
         "int64_t ffi_ring_len(RingQueue q)",
@@ -399,7 +399,7 @@ def verify_inout_inplace_and_e1008(
         "= *__fmx_inout_",
         "*__fmx_inout_q = q;",
         "*__fmx_inout_x = x;",
-        "int64_t ffi_ring_len(const RingQueue * restrict",
+        "int64_t ffi_ring_len(const RingQueue * FMX_RESTRICT",
     ):
         if forbidden in emitted:
             raise RuntimeError(f"Forbidden C23 pattern found in emitted output: {forbidden!r}")
@@ -1156,13 +1156,13 @@ def verify_slice_views_and_bounds_elim(
     c_text = c_path.read_text(encoding="utf-8")
 
     expected_header_sigs = (
-        "uint8_t xor_checksum(const uint8_t *buf_ptr, size_t buf_len);",
-        "void transform_xor_inplace(uint8_t *buf_ptr, size_t buf_len, uint8_t mask);",
-        "uint32_t parse_frame_hdr(const uint8_t *buf_ptr, size_t buf_len);",
-        "uint8_t read_at_proven(const uint8_t *buf_ptr, size_t buf_len, size_t idx);",
-        "uint32_t sum_u16_slice(const uint16_t *vals_ptr, size_t vals_len);",
-        "uint8_t read_at_unchecked_dynamic(const uint8_t *buf_ptr, size_t buf_len, size_t idx);",
-        "uint8_t scale_and_sum(uint8_t *buf_ptr, size_t buf_len, uint8_t mask);",
+        "uint8_t xor_checksum(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len);",
+        "void transform_xor_inplace(uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, uint8_t mask);",
+        "uint32_t parse_frame_hdr(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len);",
+        "uint8_t read_at_proven(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, size_t idx);",
+        "uint32_t sum_u16_slice(const uint16_t * FMX_RESTRICT vals_ptr, size_t vals_len);",
+        "uint8_t read_at_unchecked_dynamic(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, size_t idx);",
+        "uint8_t scale_and_sum(uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len, uint8_t mask);",
     )
     for sig in expected_header_sigs:
         if sig not in h_text:
@@ -1479,9 +1479,9 @@ export "C" fn fill_bytes(inout buf: [u8], val: u8) -> i64 {
     run_cmd([str(stage1), "bindgen-rust", str(slice_fmx), "-o", str(slice_rs)], cwd=root, env=env)
     h_text = slice_h.read_text(encoding="utf-8")
     rs_text = slice_rs.read_text(encoding="utf-8")
-    if "const uint8_t *data_ptr, size_t data_len" not in h_text:
+    if "const uint8_t * FMX_RESTRICT data_ptr, size_t data_len" not in h_text:
         raise RuntimeError(f"Expected read-only slice C header params, got:\n{h_text}")
-    if "uint8_t *buf_ptr, size_t buf_len" not in h_text:
+    if "uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len" not in h_text:
         raise RuntimeError(f"Expected mutable slice C header params, got:\n{h_text}")
     if "data: &[u8]" not in rs_text or "data.as_ptr(), data.len()" not in rs_text:
         raise RuntimeError(f"Expected safe &[u8] wrapper in bindgen-rust, got:\n{rs_text}")
@@ -1493,6 +1493,112 @@ export "C" fn fill_bytes(inout buf: [u8], val: u8) -> i64 {
         env=env,
     )
     print("[PASS] stage1 AbiTypeKind::Slice export-h + bindgen-rust (&[u8] / &mut [u8]) compiles cleanly with rustc")
+
+
+
+def verify_freestanding_and_c_std(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify Phase 2.1 (--profile=freestanding) and Phase 2.4 (--c-std=c23|c99|c89) + FMX_TRAP + window bounds elim."""
+    fs_dir = work / "freestanding_c_std"
+    fs_dir.mkdir(parents=True, exist_ok=True)
+    fixture = root / "bootstrap/stage1/tests/test_freestanding_c_std.fmx"
+    if not fixture.is_file():
+        raise RuntimeError(f"Missing freestanding fixture: {fixture}")
+
+    modes = [
+        ("fs_c23", ["--profile=freestanding", "--c-std=c23"]),
+        ("fs_c99", ["--freestanding", "--c-std=c99"]),
+        ("fs_c89", ["--profile", "freestanding", "--c-std", "c89"]),
+        ("hosted_c89", ["--profile=hosted", "--c-std=c89"]),
+    ]
+    for prefix, flags in modes:
+        run_cmd(
+            [str(stage1), "emit", "--lib", *flags, str(fixture), str(fs_dir / prefix)],
+            cwd=root,
+            env=env,
+        )
+
+    for prefix in ("fs_c23", "fs_c99", "fs_c89"):
+        c_text = (fs_dir / f"{prefix}.c").read_text(encoding="utf-8")
+        h_text = (fs_dir / f"{prefix}.h").read_text(encoding="utf-8")
+        for banned in ("<stdio.h>", "<stdlib.h>", "<string.h>", "fprintf", "abort"):
+            if banned in c_text or banned in h_text:
+                raise RuntimeError(f"Stage-1 {prefix} unexpectedly contains hosted libc ref `{banned}`")
+        if "const uint8_t * FMX_RESTRICT buf, size_t buf_len" not in c_text:
+            raise RuntimeError(f"Stage-1 {prefix}.c missing FMX_RESTRICT on read-only slice")
+        if "uint8_t * FMX_RESTRICT buf, size_t buf_len" not in c_text:
+            raise RuntimeError(f"Stage-1 {prefix}.c missing FMX_RESTRICT on mutable slice")
+        for win_fn in ("window_sum_4", "xor_window_4"):
+            body = _extract_c_fn_body(c_text, win_fn)
+            if "fmx_idx_check" in body or "FMX_TRAP_OOB" in body:
+                raise RuntimeError(f"Stage-1 {prefix}.c `{win_fn}` retained bounds trap:\n{body}")
+
+    compile_gates = [
+        ("fs_c23", ["-std=c23", "-O2", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("fs_c99", ["-std=c99", "-pedantic", "-O2", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("fs_c89", ["-std=c89", "-pedantic", "-O2", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("hosted_c89", ["-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c"]),
+    ]
+    for prefix, cflags in compile_gates:
+        run_cmd(
+            [cc, *cflags, str(fs_dir / f"{prefix}.c"), "-o", str(fs_dir / f"{prefix}.o")],
+            cwd=root,
+            env=env,
+        )
+
+    host_c = fs_dir / "host_trap_test.c"
+    host_c.write_text(
+        """#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static jmp_buf g_trap_env;
+static int g_last_trap_code = 0;
+
+#define FMX_TRAP(code) do { g_last_trap_code = (int)(code); longjmp(g_trap_env, 1); } while (0)
+
+#include "fs_c89.c"
+
+int main(void) {
+    uint8_t buf[8] = {1, 2, 3, 4, 10, 20, 30, 40};
+    if (classify_frame(0) != 10u) return 1;
+    if (classify_frame(1) != 20u) return 2;
+    if (classify_frame(9) != 30u) return 3;
+    if (zeroed_header_sum() != 12u) return 4;
+    if (window_sum_4(buf, 8) != 110u) return 5;
+    xor_window_4(buf, 8, 0xFFu);
+    if (buf[0] != 0xFEu || buf[7] != (uint8_t)(40u ^ 0xFFu)) return 6;
+    if (checked_add(10u, 20u) != 30u) return 7;
+    if (read_byte_checked(buf, 8, 0) != 0xFEu) return 8;
+
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) {
+        (void)read_byte_checked(buf, 8, 8);
+        return 9;
+    }
+    if (g_last_trap_code != FMX_TRAP_OOB || g_last_trap_code != 1) return 10;
+
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) {
+        (void)checked_add(1000u, 1u);
+        return 11;
+    }
+    if (g_last_trap_code != FMX_TRAP_CONTRACT || g_last_trap_code != 2) return 12;
+
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    host_bin = fs_dir / f"host_trap_test{exe_suffix}"
+    run_cmd(
+        [cc, "-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{fs_dir}", str(host_c), "-o", str(host_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(host_bin)], cwd=root, env=env)
+    print("[PASS] stage1 freestanding + C23/C99/C89 compiler gates, FMX_RESTRICT, window bounds elim & FMX_TRAP override (OOB=1, CONTRACT=2)")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -1540,6 +1646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_unit_enum_and_e3005(stage1, cc, root, work, env, exe_suffix)
             verify_slice_views_and_bounds_elim(stage1, cc, root, work, env, exe_suffix)
             verify_abi_ssot_rust_parity(stage1, cc, root, work, env, exe_suffix)
+            verify_freestanding_and_c_std(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

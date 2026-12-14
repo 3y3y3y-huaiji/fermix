@@ -52,7 +52,7 @@ export "C" fn ring_get(inout r: RingState, idx: i64) -> i64 {
     );
     assert!(
         c_code.contains(
-            "if ((size_t)(idx) >= (size_t)4ull) { fermix_trap(\"array index out of bounds\"); }"
+            "if (FMX_UNLIKELY((size_t)(idx) >= (size_t)4u)) { FMX_TRAP_MSG(FMX_TRAP_OOB, \"array index out of bounds\"); }"
         ),
         "expected bounds check on resilient struct array field, got:\n{c_code}"
     );

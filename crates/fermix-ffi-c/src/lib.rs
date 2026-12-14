@@ -21,7 +21,7 @@ pub use c_export::{
 };
 pub use c_import::{emit_fermix_bindings, import_c_header, parse_c_header};
 pub use types::{
-    CConstDecl, CConstValue, CEnumDecl, CEnumVariant, CFieldDecl, CFunctionDecl, CHeaderConfig,
+    CConstDecl, CConstValue, CEnumDecl, CEnumVariant, CFieldDecl, CFunctionDecl, CHeaderConfig, CHeaderStandard,
     CModule, CParamDecl, CStructDecl, CType, CTypedefDecl, DiagnosticSeverity, ExportedFn,
     ExportedParam, FfiDiagnostic, ParamPassMode,
 };

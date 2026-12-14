@@ -10,7 +10,8 @@ pub mod c23;
 pub mod mir;
 
 pub use backend::{
-    ArtifactKind, Backend, CodegenOptions, CompileOptions, CompiledArtifact, EmittedUnit,
+    ArtifactKind, Backend, CStandard, CodegenOptions, CodegenProfile, CompileOptions,
+    CompiledArtifact, EmittedUnit,
 };
 pub use c23::{C23Backend, C23Error};
 pub use mir::{
