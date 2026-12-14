@@ -5515,7 +5515,7 @@ FMX_MAYBE_UNUSED static void emit_export_c_audit_checks(int64_t toks, int64_t sr
                 int64_t vcnt = ctx_enum_variant_count(ctx, toks, src, eff_type_pos);
                 if (vcnt > 0) {
                     bool is_pe = ctx_is_payload_enum(ctx, toks, src, eff_type_pos);
-                    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY((int64_t)(");
+                    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY((uint64_t)(");
                     if (is_pe) {
                         if (is_inout) {
                             fmx_str_push_cstr(out, "__fmx_inout_");
@@ -5531,25 +5531,9 @@ FMX_MAYBE_UNUSED static void emit_export_c_audit_checks(int64_t toks, int64_t sr
                     } else {
                         emit_tok_text(toks, src, out, pname_pos);
                     }
-                    fmx_str_push_cstr(out, ") < 0 || (int64_t)(");
-                    if (is_pe) {
-                        if (is_inout) {
-                            fmx_str_push_cstr(out, "__fmx_inout_");
-                            emit_tok_text(toks, src, out, pname_pos);
-                            fmx_str_push_cstr(out, "->tag");
-                        } else {
-                            emit_tok_text(toks, src, out, pname_pos);
-                            fmx_str_push_cstr(out, ".tag");
-                        }
-                    } else if (is_inout) {
-                        fmx_str_push_cstr(out, "*__fmx_inout_");
-                        emit_tok_text(toks, src, out, pname_pos);
-                    } else {
-                        emit_tok_text(toks, src, out, pname_pos);
-                    }
-                    fmx_str_push_cstr(out, ") >= ");
+                    fmx_str_push_cstr(out, ") >= (uint64_t)");
                     fmx_str_push_i64(out, vcnt);
-                    fmx_str_push_cstr(out, ")) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: invalid enum discriminant for `");
+                    fmx_str_push_cstr(out, "U)) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: invalid enum discriminant for `");
                     emit_tok_text(toks, src, out, pname_pos);
                     fmx_str_push_cstr(out, "` in `");
                     emit_tok_text(toks, src, out, fn_name_pos);

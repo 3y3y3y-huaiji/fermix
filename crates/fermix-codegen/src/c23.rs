@@ -1816,7 +1816,7 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
                                 );
                                 writeln!(
                                     self.out,
-                                    "    if (FMX_UNLIKELY((int64_t)({tag_expr}) < 0 || (int64_t)({tag_expr}) >= {n})) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
+                                    "    if (FMX_UNLIKELY((uint64_t)({tag_expr}) >= (uint64_t){n}U)) {{ FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"{}\"); }}",
                                     escape_c_str(&msg)
                                 )
                                 .unwrap();
