@@ -525,13 +525,14 @@ fn cmd_emit(args: &[String]) -> ExitCode {
         let config = CHeaderConfig::new(&abi_module.module_name, target)
             .with_c_std(c_std_to_header_std(c_std))
             .with_freestanding(profile == CodegenProfile::Freestanding);
-        let exported = match export_abi_module_c_header(&config, &abi_module) {
+        let mut exported = match export_abi_module_c_header(&config, &abi_module) {
             Ok(h) => h,
             Err(e) => {
                 eprintln!("error: C header export failed: {e}");
                 return ExitCode::FAILURE;
             }
         };
+        inject_static_budget_header_metadata(&module_ast, &mut exported.header_source);
         let h_path = format!("{out_raw}.h");
         let c_path = format!("{out_raw}.c");
         if let Err(e) = fs::write(&h_path, &exported.header_source) {
@@ -1580,13 +1581,14 @@ fn cmd_export_h(args: &[String]) -> ExitCode {
     let config = CHeaderConfig::new(&abi_module.module_name, target)
         .with_c_std(c_std_to_header_std(c_std))
         .with_freestanding(profile == CodegenProfile::Freestanding);
-    let exported = match export_abi_module_c_header(&config, &abi_module) {
+    let mut exported = match export_abi_module_c_header(&config, &abi_module) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("error: C header export failed: {e}");
             return ExitCode::FAILURE;
         }
     };
+    inject_static_budget_header_metadata(&module_ast, &mut exported.header_source);
 
     if let Some(out_path) = output {
         if let Err(e) = fs::write(out_path, &exported.header_source) {
@@ -1797,4 +1799,212 @@ fn expand_soa_type_aliases(module: &mut a::ModuleFile) -> Result<(), String> {
     }
     module.items = new_items;
     Ok(())
+}
+
+/// Computes worst-case loop upper bound (`Some(n)` when bounded, `None` when unbounded)
+/// and conservative static stack-frame byte estimate for `export "C"` functions using
+/// `loop(max = N)` or `@no_recursion` (`#43` P3.3), injecting metadata macros before
+/// the header include guard's closing `#endif`.
+fn inject_static_budget_header_metadata(module: &a::ModuleFile, header: &mut String) {
+    use std::fmt::Write as _;
+
+    let mut block = String::new();
+    for item in &module.items {
+        let a::ItemKind::Fn(f) = &item.kind else {
+            continue;
+        };
+        if !item.is_export_c() {
+            continue;
+        }
+        let Some(body) = &f.body else {
+            continue;
+        };
+        let no_rec = item.attrs.iter().any(|at| at.name.name == "no_recursion");
+        let (has_bounded, unbounded, max_iters) = analyze_block_loop_budget(body);
+        if !no_rec && !has_bounded {
+            continue;
+        }
+        let est_stack = estimate_fn_stack_bytes(f, body);
+        let no_rec_i = if no_rec { 1 } else { 0 };
+        if unbounded {
+            writeln!(
+                block,
+                "/* FMX_STATIC_BUDGET({}): max_loop_iters=unbounded, est_stack_bytes={est_stack}, no_recursion={no_rec_i} */",
+                f.name.name
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                block,
+                "/* FMX_STATIC_BUDGET({}): max_loop_iters={max_iters}, est_stack_bytes={est_stack}, no_recursion={no_rec_i} */",
+                f.name.name
+            )
+            .unwrap();
+            writeln!(
+                block,
+                "#define FMX_MAX_LOOP_ITERS_{} {max_iters}u",
+                f.name.name
+            )
+            .unwrap();
+        }
+        writeln!(
+            block,
+            "#define FMX_EST_STACK_BYTES_{} {est_stack}u",
+            f.name.name
+        )
+        .unwrap();
+    }
+    if block.is_empty() {
+        return;
+    }
+    let section = format!(
+        "\n/* Static loop upper-bound & stack-frame budget metadata (#43 P3.3) */\n{block}\n"
+    );
+    if let Some(idx) = header.rfind("#endif") {
+        header.insert_str(idx, &section);
+    } else {
+        header.push_str(&section);
+    }
+}
+
+fn analyze_block_loop_budget(blk: &a::Block) -> (bool, bool, u64) {
+    let mut has_bounded = false;
+    let mut unbounded = false;
+    let mut total: u64 = 0;
+    for stmt in &blk.stmts {
+        match &stmt.kind {
+            a::StmtKind::Expr { expr, .. }
+            | a::StmtKind::Let { value: expr, .. }
+            | a::StmtKind::Var { value: expr, .. } => {
+                let (hb, ub, n) = analyze_expr_loop_budget(expr);
+                has_bounded |= hb;
+                unbounded |= ub;
+                total = total.saturating_add(n);
+            }
+            _ => {}
+        }
+    }
+    if let Some(tail) = &blk.tail {
+        let (hb, ub, n) = analyze_expr_loop_budget(tail);
+        has_bounded |= hb;
+        unbounded |= ub;
+        total = total.saturating_add(n);
+    }
+    (has_bounded, unbounded, total)
+}
+
+fn analyze_expr_loop_budget(expr: &a::Expr) -> (bool, bool, u64) {
+    match &expr.kind {
+        a::ExprKind::Loop { max_iters, body } => {
+            let (_, body_ub, body_n) = analyze_block_loop_budget(body);
+            if let Some(m) = max_iters
+                && let a::ExprKind::Literal(a::Literal::Int(raw)) = &m.kind
+                && let Some(n) = lower_hir::parse_int_lit(raw)
+                && n > 0
+            {
+                let bound = n as u64;
+                let inner_factor = if body_n > 0 { body_n } else { 1 };
+                (true, body_ub, bound.saturating_mul(inner_factor))
+            } else {
+                (false, true, 0)
+            }
+        }
+        a::ExprKind::While { body, .. } | a::ExprKind::For { body, .. } => {
+            let (hb, _, _) = analyze_block_loop_budget(body);
+            (hb, true, 0)
+        }
+        a::ExprKind::Block(b) | a::ExprKind::Raw { body: b, .. } => analyze_block_loop_budget(b),
+        a::ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            let (hb1, ub1, n1) = analyze_block_loop_budget(then_branch);
+            let (hb2, ub2, n2) = else_branch
+                .as_deref()
+                .map(analyze_expr_loop_budget)
+                .unwrap_or((false, false, 0));
+            (hb1 || hb2, ub1 || ub2, n1.max(n2))
+        }
+        _ => (false, false, 0),
+    }
+}
+
+fn estimate_type_stack_bytes(ty: &a::TypeExpr) -> u64 {
+    match &ty.kind {
+        a::TypeKind::Path(p) if p.segments.len() == 1 => match p.segments[0].name.as_str() {
+            "bool" | "i8" | "u8" => 1,
+            "i16" | "u16" => 2,
+            "i32" | "u32" | "f32" => 4,
+            "i64" | "u64" | "isize" | "usize" | "f64" | "str" => 8,
+            _ => 16,
+        },
+        a::TypeKind::Array { elem, len } => {
+            let esz = estimate_type_stack_bytes(elem);
+            let count = match &len.kind {
+                a::ExprKind::Literal(a::Literal::Int(raw)) => {
+                    lower_hir::parse_int_lit(raw).unwrap_or(1).max(1) as u64
+                }
+                _ => 1,
+            };
+            esz.saturating_mul(count)
+        }
+        a::TypeKind::Slice { .. } => 16,
+        a::TypeKind::RawPtr { .. } => 8,
+        _ => 8,
+    }
+}
+
+fn estimate_block_locals_bytes(blk: &a::Block) -> u64 {
+    let mut sum: u64 = 0;
+    for stmt in &blk.stmts {
+        match &stmt.kind {
+            a::StmtKind::Let { ty, value, .. } | a::StmtKind::Var { ty, value, .. } => {
+                let sz = ty.as_ref().map(estimate_type_stack_bytes).unwrap_or(8);
+                sum = sum.saturating_add(sz.max(8));
+                sum = sum.saturating_add(estimate_expr_locals_bytes(value));
+            }
+            a::StmtKind::Expr { expr, .. } => {
+                sum = sum.saturating_add(estimate_expr_locals_bytes(expr));
+            }
+            _ => {}
+        }
+    }
+    if let Some(tail) = &blk.tail {
+        sum = sum.saturating_add(estimate_expr_locals_bytes(tail));
+    }
+    sum
+}
+
+fn estimate_expr_locals_bytes(expr: &a::Expr) -> u64 {
+    match &expr.kind {
+        a::ExprKind::Block(b)
+        | a::ExprKind::Loop { body: b, .. }
+        | a::ExprKind::While { body: b, .. }
+        | a::ExprKind::For { body: b, .. }
+        | a::ExprKind::Raw { body: b, .. } => estimate_block_locals_bytes(b),
+        a::ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            let a = estimate_block_locals_bytes(then_branch);
+            let b = else_branch
+                .as_deref()
+                .map(estimate_expr_locals_bytes)
+                .unwrap_or(0);
+            a.max(b)
+        }
+        _ => 0,
+    }
+}
+
+fn estimate_fn_stack_bytes(f: &a::FnDecl, body: &a::Block) -> u64 {
+    // Base prologue/return-address/saved-regs frame overhead (32 bytes) + params + locals, 16-byte aligned.
+    let mut bytes: u64 = 32;
+    for p in &f.params {
+        bytes = bytes.saturating_add(estimate_type_stack_bytes(&p.ty).max(8));
+    }
+    bytes = bytes.saturating_add(estimate_block_locals_bytes(body));
+    (bytes + 15) & !15
 }

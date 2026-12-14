@@ -241,7 +241,7 @@ fn collect_generic_method_calls_expr(
             }
         }
         a::ExprKind::Block(b)
-        | a::ExprKind::Loop { body: b }
+        | a::ExprKind::Loop { body: b, .. }
         | a::ExprKind::Raw { body: b, .. } => {
             collect_generic_method_calls(source, b, param_tp_map, out);
         }
@@ -332,7 +332,7 @@ fn collect_generic_instantiations_expr(
                 collect_generic_instantiations_expr(source, v, out);
             }
         }
-        a::ExprKind::Block(b) | a::ExprKind::Loop { body: b } => {
+        a::ExprKind::Block(b) | a::ExprKind::Loop { body: b, .. } => {
             collect_generic_instantiations(source, b, out);
         }
         a::ExprKind::If {
@@ -683,6 +683,73 @@ pub fn lower_module_to_extended_hir_v02(
                 }
                 _ => {}
             }
+        }
+        // Collect `@no_recursion`, `@bitfield(T)` / `@packed` + `@bits`, and `@mmio(addr, RO|WO|RW)` (#43 P3.2 / P3.3).
+        match &item.kind {
+            a::ItemKind::Fn(f) => {
+                if item.attrs.iter().any(|at| at.name.name == "no_recursion") {
+                    v02_meta.no_recursion_fns.insert(f.name.name.clone());
+                }
+            }
+            a::ItemKind::Struct(s) => {
+                let bf_attr = item.attrs.iter().find(|at| at.name.name == "bitfield");
+                let has_bits = s
+                    .fields
+                    .iter()
+                    .any(|fld| fld.attrs.iter().any(|at| at.name.name == "bits"));
+                if bf_attr.is_some() || has_bits {
+                    let backing_ty = bf_attr
+                        .and_then(|at| at.args.first())
+                        .and_then(parse_attr_type_name)
+                        .unwrap_or_else(|| {
+                            s.fields
+                                .first()
+                                .map(|f| lower_type(&f.ty, &ctx.enum_names, &ctx.interface_names))
+                                .unwrap_or(h::Type::U32)
+                        });
+                    let mut bf_fields = Vec::new();
+                    for fld in &s.fields {
+                        if let Some(ba) = fld.attrs.iter().find(|at| at.name.name == "bits") {
+                            let off = ba.args.first().and_then(eval_attr_const_i64).unwrap_or(-1);
+                            let width = ba.args.get(1).and_then(eval_attr_const_i64).unwrap_or(0);
+                            bf_fields.push(h::BitfieldFieldSpec {
+                                field_name: fld.name.name.clone(),
+                                offset: off,
+                                width,
+                                span: map_span(source, ba.span),
+                            });
+                        }
+                    }
+                    v02_meta.bitfield_structs.insert(
+                        s.name.name.clone(),
+                        h::BitfieldStructSpec {
+                            struct_name: s.name.name.clone(),
+                            backing_ty,
+                            fields: bf_fields,
+                            span: map_span(source, s.span),
+                        },
+                    );
+                }
+            }
+            a::ItemKind::Const(c) => {
+                if let Some(ma) = item.attrs.iter().find(|at| at.name.name == "mmio") {
+                    let addr = ma.args.first().and_then(eval_attr_const_u64).unwrap_or(0);
+                    let access_opt = ma.args.get(1).and_then(parse_mmio_access_expr);
+                    let val_ty = lower_type(&c.ty, &ctx.enum_names, &ctx.interface_names);
+                    v02_meta.mmio_regs.insert(
+                        c.name.name.clone(),
+                        h::MmioRegSpec {
+                            name: c.name.name.clone(),
+                            addr,
+                            access: access_opt.unwrap_or(h::MmioAccess::Rw),
+                            access_valid: access_opt.is_some(),
+                            val_ty,
+                            span: map_span(source, c.span),
+                        },
+                    );
+                }
+            }
+            _ => {}
         }
         match &item.kind {
             a::ItemKind::Fn(f) => {
@@ -1351,6 +1418,7 @@ impl<'a> HirCtx<'a> {
                 match &expr.kind {
                     a::ExprKind::Yield { .. }
                     | a::ExprKind::While { .. }
+                    | a::ExprKind::Loop { .. }
                     | a::ExprKind::For { .. }
                     | a::ExprKind::Return { .. }
                     | a::ExprKind::Break { .. }
@@ -1622,6 +1690,15 @@ impl<'a> HirCtx<'a> {
                         span: map_span(self.source, expr.span),
                     });
                 }
+                a::ExprKind::Loop { max_iters, body } => {
+                    out.push(h::Stmt::BoundedLoop {
+                        max_iters: max_iters
+                            .as_deref()
+                            .map(|m| self.lower_expr(m, Some(&h::Type::I64))),
+                        body: self.lower_block(body),
+                        span: map_span(self.source, expr.span),
+                    });
+                }
                 a::ExprKind::For {
                     binding,
                     iter,
@@ -1870,15 +1947,24 @@ impl<'a> HirCtx<'a> {
                     _ => None,
                 }),
                 "volatile_write" => Some(h::Type::Unit),
-                "sat_add" | "saturating_add" | "sat_sub" | "saturating_sub" | "sat_mul"
-                | "saturating_mul" | "sat_clamp" | "wrap_add" | "wrapping_add" | "wrap_sub"
-                | "wrapping_sub" | "wrap_mul" | "wrapping_mul" => {
-                    type_args.first().and_then(|ta| match ta {
-                        a::TypeArg::Type(t) => Some(self.lower_ty(t)),
-                        _ => None,
-                    })
+                "sat_add" | "sat_sub" | "sat_mul" | "sat_clamp" | "wrap_add" | "wrap_sub"
+                | "wrap_mul" => type_args.first().and_then(|ta| match ta {
+                    a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                    _ => None,
+                }),
+                "checked_add" | "checked_sub" | "checked_mul" | "checked_div" => {
+                    Some(h::Type::Bool)
                 }
-                "checked_add" | "checked_sub" | "checked_mul" => Some(h::Type::Bool),
+                "bf_get" | "bf_set" => type_args.first().and_then(|ta| match ta {
+                    a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                    _ => None,
+                }),
+                "mmio" => Some(h::Type::Usize),
+                "mmio_read" => type_args.first().and_then(|ta| match ta {
+                    a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                    _ => None,
+                }),
+                "mmio_write" => Some(h::Type::Unit),
                 _ => None,
             },
             a::ExprKind::Unary { expr: inner, .. } => self.peek_expr_type(inner),
@@ -2590,6 +2676,110 @@ impl<'a> HirCtx<'a> {
                     span,
                 }
             }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if matches!(name.name.as_str(), "bf_get" | "bf_set") => {
+                let kind = if name.name == "bf_get" {
+                    h::BitfieldIntrinsicKind::Get
+                } else {
+                    h::BitfieldIntrinsicKind::Set
+                };
+                let int_ty = type_args
+                    .first()
+                    .and_then(|ta| match ta {
+                        a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                        _ => None,
+                    })
+                    .unwrap_or(h::Type::Unit);
+                let mut lowered_args = Vec::with_capacity(args.len());
+                for (idx, arg) in args.iter().enumerate() {
+                    let arg_hint = if idx == 0 || idx == 3 {
+                        Some(&int_ty)
+                    } else {
+                        Some(&h::Type::U32)
+                    };
+                    lowered_args.push(self.lower_expr(&arg.expr, arg_hint));
+                }
+                h::Expr::BitfieldIntrinsic {
+                    kind,
+                    int_ty,
+                    args: lowered_args,
+                    span,
+                }
+            }
+            a::ExprKind::BuiltinCall {
+                name,
+                type_args,
+                args,
+            } if matches!(name.name.as_str(), "mmio" | "mmio_read" | "mmio_write") => {
+                let unit_expr = || h::Expr::Lit {
+                    lit: h::Literal::Unit,
+                    span: span.clone(),
+                };
+                let first_type_arg = type_args.first().and_then(|ta| match ta {
+                    a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                    _ => None,
+                });
+                let kind = match name.name.as_str() {
+                    "mmio" => {
+                        let val_ty = first_type_arg.unwrap_or(h::Type::Unit);
+                        let addr = args
+                            .first()
+                            .map(|a| self.lower_expr(&a.expr, Some(&h::Type::Usize)))
+                            .unwrap_or_else(unit_expr);
+                        let access = args.get(1).and_then(|a| parse_mmio_access_expr(&a.expr));
+                        h::MmioIntrinsicKind::Bind {
+                            val_ty,
+                            addr: Box::new(addr),
+                            access,
+                        }
+                    }
+                    "mmio_read" => {
+                        let reg_name = args.first().and_then(|a| match &a.expr.kind {
+                            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                                Some(segments[0].name.clone())
+                            }
+                            _ => None,
+                        });
+                        let reg_expr = args
+                            .first()
+                            .map(|a| self.lower_expr(&a.expr, Some(&h::Type::Usize)))
+                            .unwrap_or_else(unit_expr);
+                        h::MmioIntrinsicKind::Read {
+                            val_ty: first_type_arg,
+                            reg_name,
+                            reg_expr: Box::new(reg_expr),
+                        }
+                    }
+                    "mmio_write" => {
+                        let reg_name = args.first().and_then(|a| match &a.expr.kind {
+                            a::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                                Some(segments[0].name.clone())
+                            }
+                            _ => None,
+                        });
+                        let reg_expr = args
+                            .first()
+                            .map(|a| self.lower_expr(&a.expr, Some(&h::Type::Usize)))
+                            .unwrap_or_else(unit_expr);
+                        let val_hint = first_type_arg.as_ref();
+                        let value = args
+                            .get(1)
+                            .map(|a| self.lower_expr(&a.expr, val_hint))
+                            .unwrap_or_else(unit_expr);
+                        h::MmioIntrinsicKind::Write {
+                            val_ty: first_type_arg,
+                            reg_name,
+                            reg_expr: Box::new(reg_expr),
+                            value: Box::new(value),
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                h::Expr::MmioIntrinsic { kind, span }
+            }
             a::ExprKind::BuiltinCall { name, .. } if name.name == "zeroed" => {
                 if let Some(ty) = hint {
                     zeroed_hir_expr(ty, &span)
@@ -2827,16 +3017,89 @@ fn lower_place(source: &SourceFile, expr: &a::Expr) -> Option<h::Place> {
 
 fn parse_hir_arith_intrinsic(name: &str) -> Option<h::ArithIntrinsicKind> {
     match name {
-        "sat_add" | "saturating_add" => Some(h::ArithIntrinsicKind::SatAdd),
-        "sat_sub" | "saturating_sub" => Some(h::ArithIntrinsicKind::SatSub),
-        "sat_mul" | "saturating_mul" => Some(h::ArithIntrinsicKind::SatMul),
+        "sat_add" => Some(h::ArithIntrinsicKind::SatAdd),
+        "sat_sub" => Some(h::ArithIntrinsicKind::SatSub),
+        "sat_mul" => Some(h::ArithIntrinsicKind::SatMul),
         "sat_clamp" => Some(h::ArithIntrinsicKind::SatClamp),
-        "wrap_add" | "wrapping_add" => Some(h::ArithIntrinsicKind::WrapAdd),
-        "wrap_sub" | "wrapping_sub" => Some(h::ArithIntrinsicKind::WrapSub),
-        "wrap_mul" | "wrapping_mul" => Some(h::ArithIntrinsicKind::WrapMul),
+        "wrap_add" => Some(h::ArithIntrinsicKind::WrapAdd),
+        "wrap_sub" => Some(h::ArithIntrinsicKind::WrapSub),
+        "wrap_mul" => Some(h::ArithIntrinsicKind::WrapMul),
         "checked_add" => Some(h::ArithIntrinsicKind::CheckedAdd),
         "checked_sub" => Some(h::ArithIntrinsicKind::CheckedSub),
         "checked_mul" => Some(h::ArithIntrinsicKind::CheckedMul),
+        "checked_div" => Some(h::ArithIntrinsicKind::CheckedDiv),
         _ => None,
+    }
+}
+
+fn parse_attr_type_name(expr: &a::Expr) -> Option<h::Type> {
+    if let a::ExprKind::Path { segments, .. } = &expr.kind
+        && segments.len() == 1
+    {
+        return match segments[0].name.as_str() {
+            "u8" => Some(h::Type::U8),
+            "u16" => Some(h::Type::U16),
+            "u32" => Some(h::Type::U32),
+            "u64" => Some(h::Type::U64),
+            "i8" => Some(h::Type::I8),
+            "i16" => Some(h::Type::I16),
+            "i32" => Some(h::Type::I32),
+            "i64" => Some(h::Type::I64),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn parse_mmio_access_expr(expr: &a::Expr) -> Option<h::MmioAccess> {
+    if let a::ExprKind::Path { segments, .. } = &expr.kind
+        && segments.len() == 1
+    {
+        return match segments[0].name.as_str() {
+            "RO" => Some(h::MmioAccess::Ro),
+            "WO" => Some(h::MmioAccess::Wo),
+            "RW" => Some(h::MmioAccess::Rw),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn eval_attr_const_i64(expr: &a::Expr) -> Option<i64> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Int(raw)) => parse_int_literal_i128(raw).map(|v| v as i64),
+        a::ExprKind::Unary {
+            op: a::UnaryOp::Neg,
+            expr: inner,
+        } => eval_attr_const_i64(inner).map(|v| -v),
+        _ => None,
+    }
+}
+
+fn eval_attr_const_u64(expr: &a::Expr) -> Option<u64> {
+    match &expr.kind {
+        a::ExprKind::Literal(a::Literal::Int(raw)) => {
+            parse_int_literal_i128(raw).and_then(|v| u64::try_from(v).ok())
+        }
+        _ => None,
+    }
+}
+
+fn parse_int_literal_i128(raw: &str) -> Option<i128> {
+    let cleaned = raw.replace('_', "");
+    let body = [
+        "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
+    ]
+    .iter()
+    .find_map(|sfx| cleaned.strip_suffix(sfx))
+    .unwrap_or(cleaned.as_str());
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        i128::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+        i128::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+        i128::from_str_radix(oct, 8).ok()
+    } else {
+        body.parse::<i128>().ok()
     }
 }

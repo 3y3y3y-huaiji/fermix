@@ -663,6 +663,11 @@ FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(U a, U b, U *out) 
 FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { \
     *out = (U)((uint64_t)a * (uint64_t)b); \
     return (a == 0) || (b <= (U)((UMAX) / a)); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(U a, U b, U *out) { \
+    if (b == 0) { *out = (U)0; return false; } \
+    *out = (U)(a / b); \
+    return true; \
 }
 
 #define FMX_DEF_I_ARITH(sfx, S, U, SMIN, SMAX) \
@@ -719,6 +724,11 @@ FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_mul_##sfx(S a, S b) { \
 FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { \
     if (lo > hi) return lo; \
     return (x < lo) ? lo : ((x > hi) ? hi : x); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(S a, S b, S *out) { \
+    if (b == 0 || (a == (S)(SMIN) && b == (S)(-1))) { *out = (S)0; return false; } \
+    *out = (S)(a / b); \
+    return true; \
 }
 
 FMX_DEF_U_ARITH(u8,  uint8_t,  UINT8_MAX)
@@ -729,6 +739,39 @@ FMX_DEF_I_ARITH(i8,  int8_t,  uint8_t,  INT8_MIN,  INT8_MAX)
 FMX_DEF_I_ARITH(i16, int16_t, uint16_t, INT16_MIN, INT16_MAX)
 FMX_DEF_I_ARITH(i32, int32_t, uint32_t, INT32_MIN, INT32_MAX)
 FMX_DEF_I_ARITH(i64, int64_t, uint64_t, INT64_MIN, INT64_MAX)
+"#,
+        );
+    }
+
+    fn module_uses_bitfield_intrinsics(&self) -> bool {
+        self.module.functions.iter().any(|f| {
+            f.blocks.iter().any(|bb| {
+                bb.statements.iter().any(|s| {
+                    matches!(
+                        s,
+                        Statement::Assign {
+                            rvalue: Rvalue::BitfieldGet { .. } | Rvalue::BitfieldSet { .. },
+                            ..
+                        }
+                    )
+                })
+            })
+        })
+    }
+
+    fn emit_bitfield_helpers(&mut self) {
+        self.out.push_str(
+            r#"
+FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_mask(uint32_t width) {
+    return (width >= 64u) ? UINT64_MAX : (((uint64_t)1 << width) - (uint64_t)1);
+}
+FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_get(uint64_t raw, uint32_t off, uint32_t width) {
+    return (raw >> off) & fmx_bf_mask(width);
+}
+FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_bf_set(uint64_t raw, uint32_t off, uint32_t width, uint64_t val) {
+    uint64_t m = fmx_bf_mask(width);
+    return (raw & ~(m << off)) | ((val & m) << off);
+}
 "#,
         );
     }
@@ -938,6 +981,9 @@ FMX_MAYBE_UNUSED FERMIX_NORETURN static FMX_INLINE void fermix_trap(const char *
 
         if self.module_uses_arith_intrinsics() {
             self.emit_arith_helpers();
+        }
+        if self.module_uses_bitfield_intrinsics() {
+            self.emit_bitfield_helpers();
         }
 
         if !freestanding {
@@ -2964,6 +3010,40 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
                         )
                         .unwrap();
                     }
+                    Rvalue::BitfieldGet {
+                        raw,
+                        offset,
+                        width,
+                        int_ty,
+                    } => {
+                        let c_ty = mir_type_to_c(int_ty)?;
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({c_ty})fmx_bf_get((uint64_t)({}), (uint32_t)({}), (uint32_t)({}));",
+                            emit_operand(raw, inout_params),
+                            emit_operand(offset, inout_params),
+                            emit_operand(width, inout_params),
+                        )
+                        .unwrap();
+                    }
+                    Rvalue::BitfieldSet {
+                        raw,
+                        offset,
+                        width,
+                        val,
+                        int_ty,
+                    } => {
+                        let c_ty = mir_type_to_c(int_ty)?;
+                        writeln!(
+                            self.out,
+                            "{pad}{dst_lval} = ({c_ty})fmx_bf_set((uint64_t)({}), (uint32_t)({}), (uint32_t)({}), (uint64_t)({}));",
+                            emit_operand(raw, inout_params),
+                            emit_operand(offset, inout_params),
+                            emit_operand(width, inout_params),
+                            emit_operand(val, inout_params),
+                        )
+                        .unwrap();
+                    }
                     Rvalue::ArrayLit(elems) => {
                         if !elems.is_empty() {
                             if self.is_c89() || self.is_freestanding() {
@@ -4346,6 +4426,25 @@ fn count_rvalue_mentions<'a>(rvalue: &'a Rvalue, counts: &mut HashMap<&'a str, u
             for op in args {
                 count_operand_mentions(op, counts);
             }
+        }
+        Rvalue::BitfieldGet {
+            raw, offset, width, ..
+        } => {
+            count_operand_mentions(raw, counts);
+            count_operand_mentions(offset, counts);
+            count_operand_mentions(width, counts);
+        }
+        Rvalue::BitfieldSet {
+            raw,
+            offset,
+            width,
+            val,
+            ..
+        } => {
+            count_operand_mentions(raw, counts);
+            count_operand_mentions(offset, counts);
+            count_operand_mentions(width, counts);
+            count_operand_mentions(val, counts);
         }
         Rvalue::ArrayRepeat { value, .. } => {
             count_operand_mentions(value, counts);

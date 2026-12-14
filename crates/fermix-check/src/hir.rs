@@ -4,7 +4,7 @@
 //! `fermix-check` to parser internals.
 
 use crate::span::Span;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A complete Fermix module to be statically checked.
@@ -86,6 +86,56 @@ pub struct SubscriptDef {
     pub span: Span,
 }
 
+/// Access mode for typed hardware MMIO registers (`#43` P3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioAccess {
+    /// Read-only register (`RO`): reads allowed, writes statically rejected (`E1008`).
+    Ro,
+    /// Write-only register (`WO`): writes allowed, reads statically rejected (`E1008`).
+    Wo,
+    /// Read-write register (`RW`): both reads and writes allowed.
+    Rw,
+}
+
+impl MmioAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ro => "RO",
+            Self::Wo => "WO",
+            Self::Rw => "RW",
+        }
+    }
+}
+
+/// Top-level `@mmio(addr, RO | WO | RW) const NAME: T = ...;` specification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MmioRegSpec {
+    pub name: String,
+    pub addr: u64,
+    pub access: MmioAccess,
+    pub access_valid: bool,
+    pub val_ty: Type,
+    pub span: Span,
+}
+
+/// Bit-range specification `@bits(offset, width)` on a `@bitfield(T)` / `@packed` struct field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BitfieldFieldSpec {
+    pub field_name: String,
+    pub offset: i64,
+    pub width: i64,
+    pub span: Span,
+}
+
+/// Bitfield struct specification (`@bitfield(T)` or `@packed` with `@bits(...)` fields).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BitfieldStructSpec {
+    pub struct_name: String,
+    pub backing_ty: Type,
+    pub fields: Vec<BitfieldFieldSpec>,
+    pub span: Span,
+}
+
 /// Optional v0.2 static metadata attached to an [`ExtendedModule`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct V02ModuleMeta {
@@ -103,6 +153,12 @@ pub struct V02ModuleMeta {
     /// Types originating from trusted `std.*` modules whose `impl Drop` methods may
     /// encapsulate `raw(FFI)` and `extern "C"` cleanup without exposing `using(FFI)`.
     pub trusted_std_types: BTreeSet<String>,
+    /// Functions annotated with `@no_recursion` (`#43` P3.3).
+    pub no_recursion_fns: BTreeSet<String>,
+    /// Bitfield structs (`@bitfield(T)` / `@packed` + `@bits(off, w)`, `#43` P3.2).
+    pub bitfield_structs: BTreeMap<String, BitfieldStructSpec>,
+    /// Top-level `@mmio(addr, RO | WO | RW)` hardware register declarations (`#43` P3.2).
+    pub mmio_regs: BTreeMap<String, MmioRegSpec>,
 }
 
 /// Extended module container combining the core [`Module`] with enums, interfaces, and impls
@@ -642,6 +698,12 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// `loop { body }` or bounded `loop(max = N) { body }` (`#43` P3.3).
+    BoundedLoop {
+        max_iters: Option<Expr>,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     /// Exit the innermost enclosing loop (`break`).
     Break { span: Span },
     /// Skip to the next iteration of the innermost enclosing loop (`continue`).
@@ -885,6 +947,51 @@ pub enum Expr {
         out_is_inout: bool,
         span: Span,
     },
+    /// Compact bitfield extract/insert intrinsic (`@bf_get` / `@bf_set`, `#43` P3.2).
+    BitfieldIntrinsic {
+        kind: BitfieldIntrinsicKind,
+        int_ty: Type,
+        args: Vec<Expr>,
+        span: Span,
+    },
+    /// Typed MMIO register bind/read/write intrinsic (`@mmio` / `@mmio_read` / `@mmio_write`, `#43` P3.2).
+    MmioIntrinsic {
+        kind: MmioIntrinsicKind,
+        span: Span,
+    },
+}
+
+/// Bitfield extract / insert intrinsics (`#43` P3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldIntrinsicKind {
+    /// `@bf_get.[T](raw, offset, width) -> T`
+    Get,
+    /// `@bf_set.[T](raw, offset, width, val) -> T`
+    Set,
+}
+
+/// Typed MMIO register bind/read/write intrinsics (`#43` P3.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MmioIntrinsicKind {
+    /// `@mmio.[T](addr, RO | WO | RW) -> usize` (tracks access mode on the bound local).
+    Bind {
+        val_ty: Type,
+        addr: Box<Expr>,
+        access: Option<MmioAccess>,
+    },
+    /// `@mmio_read(REG)` or `@mmio_read.[T](reg_handle) -> T`
+    Read {
+        val_ty: Option<Type>,
+        reg_name: Option<String>,
+        reg_expr: Box<Expr>,
+    },
+    /// `@mmio_write(REG, val)` or `@mmio_write.[T](reg_handle, val) -> unit`
+    Write {
+        val_ty: Option<Type>,
+        reg_name: Option<String>,
+        reg_expr: Box<Expr>,
+        value: Box<Expr>,
+    },
 }
 
 /// Explicit three-state fixed-width integer arithmetic intrinsics (zero signed-overflow UB).
@@ -910,6 +1017,8 @@ pub enum ArithIntrinsicKind {
     CheckedSub,
     /// `@checked_mul.[T](a, b, inout out) -> bool`
     CheckedMul,
+    /// `@checked_div.[T](a, b, inout out) -> bool`
+    CheckedDiv,
 }
 
 impl ArithIntrinsicKind {
@@ -925,6 +1034,7 @@ impl ArithIntrinsicKind {
             Self::CheckedAdd => "@checked_add",
             Self::CheckedSub => "@checked_sub",
             Self::CheckedMul => "@checked_mul",
+            Self::CheckedDiv => "@checked_div",
         }
     }
 
@@ -936,12 +1046,19 @@ impl ArithIntrinsicKind {
             | Self::WrapAdd
             | Self::WrapSub
             | Self::WrapMul => 2,
-            Self::SatClamp | Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul => 3,
+            Self::SatClamp
+            | Self::CheckedAdd
+            | Self::CheckedSub
+            | Self::CheckedMul
+            | Self::CheckedDiv => 3,
         }
     }
 
     pub fn is_checked(self) -> bool {
-        matches!(self, Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul)
+        matches!(
+            self,
+            Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul | Self::CheckedDiv
+        )
     }
 }
 
@@ -996,7 +1113,9 @@ impl Expr {
             | Expr::Cast { span, .. }
             | Expr::RawBlock { span, .. }
             | Expr::MemIntrinsic { span, .. }
-            | Expr::ArithIntrinsic { span, .. } => span,
+            | Expr::ArithIntrinsic { span, .. }
+            | Expr::BitfieldIntrinsic { span, .. }
+            | Expr::MmioIntrinsic { span, .. } => span,
             Expr::Place(p) => &p.span,
         }
     }

@@ -1821,6 +1821,109 @@ def verify_three_state_arith(
     print("[PASS] stage1 three-state arithmetic (@sat_*/@wrap_*/@checked_* C23 ASan+UBSan, freestanding C99, C89, Lean verify, E1003/E1006/E1007/E1008)")
 
 
+def verify_bitfield_mmio_and_bounded_loops(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify Stage-1 compact bitfields, typed MMIO, bounded loops, @no_recursion, header budget metadata, and Lean obligations."""
+    src = root / "bootstrap/stage1/tests/test_bitfield_mmio_loops.fmx"
+    run_cmd([str(stage1), "check", str(src)], cwd=root, env=env)
+
+    # 1. C23 host compile + ASan/UBSan execution.
+    c23_path = work / "p32_host.c"
+    exe_path = work / f"p32_host{exe_suffix}"
+    run_cmd([str(stage1), "emit", str(src), str(c23_path)], cwd=root, env=env)
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd(
+        [cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *san_flags, str(c23_path), "-o", str(exe_path)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(exe_path)], cwd=root, env=env)
+
+    # 2. Freestanding C99 `--lib` (checks volatile MMIO, bitfield helpers, and `.h` static budget macros).
+    lib_prefix = work / "p32_lib_fs_c99"
+    run_cmd(
+        [str(stage1), "emit", "--lib", "--profile=freestanding", "--c-std=c99", str(src), str(lib_prefix)],
+        cwd=root,
+        env=env,
+    )
+    c99_text = (work / "p32_lib_fs_c99.c").read_text(encoding="utf-8")
+    h99_text = (work / "p32_lib_fs_c99.h").read_text(encoding="utf-8")
+    for tok in ("fmx_bf_get(", "fmx_bf_set(", "volatile uint32_t *"):
+        if tok not in c99_text:
+            raise RuntimeError(f"Stage-1 freestanding C99 missing `{tok}`")
+    if "#include <stdio.h>" in c99_text:
+        raise RuntimeError("Stage-1 freestanding C99 leaked <stdio.h>")
+    for tok in (
+        "FMX_STATIC_BUDGET(bounded_sum_even)",
+        "#define FMX_MAX_LOOP_ITERS_bounded_sum_even 16u",
+        "#define FMX_EST_STACK_BYTES_bounded_sum_even ",
+        "#define FMX_MAX_LOOP_ITERS_bounded_cap_10 10u",
+        "#define FMX_MAX_LOOP_ITERS_status_extract_mode 0u",
+    ):
+        if tok not in h99_text:
+            raise RuntimeError(f"Stage-1 `.h` missing static budget metadata `{tok}`:\n{h99_text}")
+    run_cmd(
+        [cc, "-std=c99", "-pedantic", "-ffreestanding", "-fno-builtin", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(work), "-c", str(work / "p32_lib_fs_c99.c"), "-o", str(work / "p32_lib_fs_c99.o")],
+        cwd=root,
+        env=env,
+    )
+
+    # 3. C89 strict pedantic compile.
+    c89_path = work / "p32_c89.c"
+    run_cmd([str(stage1), "emit", "--c-std=c89", str(src), str(c89_path)], cwd=root, env=env)
+    run_cmd(
+        [cc, "-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", "-c", str(c89_path), "-o", str(work / "p32_c89.o")],
+        cwd=root,
+        env=env,
+    )
+
+    # 4. `--profile=verify` Lean 4 projection (bitfield bounds + loop termination).
+    lean_path = work / "p32_verify.lean"
+    run_cmd([str(stage1), "emit", "--profile=verify", str(src), str(lean_path)], cwd=root, env=env)
+    lean_text = lean_path.read_text(encoding="utf-8")
+    for tok in ("status_extract_mode", "bounded_sum_even", "bounded_cap_10", "MotorStatusBits"):
+        if tok not in lean_text:
+            raise RuntimeError(f"Stage-1 Lean output missing `{tok}`")
+    if "sorry" in lean_text:
+        raise RuntimeError("Stage-1 Lean output must not contain `sorry`")
+
+    # 5. Negative static checks parity (E1008 RO/WO, E2007 raw(Mem), E3003 bitfield/loop, E3004 @no_recursion).
+    neg_cases = (
+        ("p32_ro_write", "E1008", "module n1;\n@mmio(0x4000_1000, RO) const SR: u32 = 0;\nfn f() using (Mem) { raw(Mem) { @mmio_write(SR, 1); } }\n"),
+        ("p32_wo_read", "E1008", "module n2;\n@mmio(0x4000_1004, WO) const TX: u32 = 0;\nfn f() -> u32 using (Mem) { return raw(Mem) { @mmio_read(TX) }; }\n"),
+        ("p32_local_ro", "E1008", "module n3;\nfn f(a: usize) using (Mem) { let r: usize = @mmio.[u32](a, RO); raw(Mem) { @mmio_write.[u32](r, 1); } }\n"),
+        ("p32_local_wo", "E1008", "module n4;\nfn f(a: usize) -> u32 using (Mem) { let r: usize = @mmio.[u32](a, WO); return raw(Mem) { @mmio_read.[u32](r) }; }\n"),
+        ("p32_no_raw", "E2007", "module n5;\n@mmio(0x4000_1000, RO) const SR: u32 = 0;\nfn f() -> u32 { return @mmio_read(SR); }\n"),
+        ("p32_bf_const", "E3003", "module n6;\nfn f(r: u8) -> u8 { return @bf_set.[u8](r, 1, 3, 8); }\n"),
+        ("p32_bf_range", "E3003", "module n7;\nfn f(r: u8) -> u8 { return @bf_get.[u8](r, 6, 4); }\n"),
+        ("p32_bf_overlap", "E3003", "module n8;\n@bitfield(u8)\nstruct S { @bits(0, 4) a: u8, @bits(3, 4) b: u8 }\n"),
+        ("p32_loop_zero", "E3003", "module n9;\nfn f() { loop(max = 0) { break; } }\n"),
+        ("p32_rec_direct", "E3004", "module n10;\n@no_recursion\nfn spin(n: i64) -> i64 { if n <= 0 { return 0; } return spin(n - 1); }\n"),
+        ("p32_rec_mutual", "E3004", "module n11;\n@no_recursion\nfn ping(n: i64) -> i64 { if n <= 0 { return 0; } return pong(n - 1); }\nfn pong(n: i64) -> i64 { return ping(n); }\n"),
+    )
+    for cname, code, body in neg_cases:
+        nf = work / f"{cname}.fmx"
+        nf.write_text(body, encoding="utf-8")
+        proc = subprocess.run(
+            [str(stage1), "check", str(nf)],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if proc.returncode == 0 or code not in combined:
+            raise RuntimeError(f"Expected Stage-1 `{code}` for {cname}, got rc={proc.returncode}:\n{combined}")
+
+    print("[PASS] stage1 bitfield/MMIO/loop(max=N)/@no_recursion (C23 ASan+UBSan, freestanding C99+budget .h, C89, Lean verify, 11 negative checks)")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unified Stage-1 self-hosted Fermix verification suite (zero Rust)."
@@ -1869,6 +1972,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_freestanding_and_c_std(stage1, cc, root, work, env, exe_suffix)
             verify_verify_and_audit_profiles(stage1, cc, root, work, env, exe_suffix)
             verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
+            verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

@@ -161,6 +161,28 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Zero-`raw(FFI)` RAII Standard Library (`std/sync.fmx`, `std/collections.fmx`):** All `extern "C"` declarations and `raw(FFI)` blocks are encapsulated inside audited stdlib modules with deterministic `impl Drop` cleanup. `std/sync.fmx` provides `Send` RAII handles (`AtomicI64`, `MutexI64`, `ChannelI64`, `JoinHandle`) and non-`Send` scoped `MutexGuardI64` (auto-unlocking on drop); `std/collections.fmx` provides owned RAII `SafeString` and `VecI64` holding raw pointers directly (making them automatically non-`Send`), eliminating `raw(FFI)` and manual `*_free` calls in business code.
 - **Scoped `parallel { ... }`, Auto-`Send`, & Explicit `using(Spawn)`:** Pure value types and audited sync handles (`AtomicI64`, `MutexI64`, `ChannelI64`, `JoinHandle`) are `Send`; transferring values across thread boundaries requires explicit `sink` ownership transfer. All cross-thread transfer calls (`fmx_thread_spawn_i64`, `spawn_*`, `scoped_spawn`, `fmx_chan_send`, `chan_send`) reject non-`Send` values (`*T`, `*var T`, `SafeString`, `VecI64`, `MutexGuardI64`, and pointer-bearing or non-`Send` structs) with `E5001`. Spawning threads or entering scoped `parallel { ... }` structured concurrency blocks requires explicit `using(Spawn)` (`E5002`, never implicitly granted to `main`).
 
+### 3.11 Embedded Primitives, Three-State Arithmetic & Compilation Profiles
+- **Three-State Explicit Arithmetic Intrinsics (Canonical Short Names Only):** Fixed-width integer overflow semantics are expressed exclusively through pure builtin intrinsics with explicit type argument `T ∈ { i8, i16, i32, i64, u8, u16, u32, u64 }` (`E1006` otherwise; no extra operator tokens and no redundant `@saturating_*`/`@wrapping_*` aliases), emitting zero-UB portable C89/C99/C23 inline helpers:
+  - *Saturating*: `@sat_add.[T](a, b) -> T`, `@sat_sub.[T](a, b) -> T`, `@sat_mul.[T](a, b) -> T`, `@sat_clamp.[T](x, lo, hi) -> T`.
+  - *Wrapping*: `@wrap_add.[T](a, b) -> T`, `@wrap_sub.[T](a, b) -> T`, `@wrap_mul.[T](a, b) -> T`.
+  - *Checked*: `@checked_add.[T](a, b, inout out) -> bool`, `@checked_sub.[T](a, b, inout out) -> bool`, `@checked_mul.[T](a, b, inout out) -> bool`, `@checked_div.[T](a, b, inout out) -> bool` (returns `true` on exact result; returns `false` on overflow, division by zero, or signed `T::MIN / -1` without UB; enforces `inout` mode `E1007`, mutability `E1008`, and non-aliasing `E1003`).
+- **Compact Bitfields (`@bitfield` / `@bits` / `@bf_get` / `@bf_set`):**
+  - `@bitfield(T)` structs (`T ∈ { u8, u16, u32, u64 }`) with `@bits(offset, width)` field annotations statically reject out-of-range offsets/widths, overlapping field ranges, and out-of-width constant initializers (`E3003`).
+  - `@bf_get.[T](raw, offset, width) -> T` and `@bf_set.[T](raw, offset, width, val) -> T` perform deterministic shift/mask bitfield access with static offset/width and constant-value bounds checks (`E3003`), projecting bit-width range propositions to Lean 4 under `--profile=verify`.
+- **Typed MMIO Register Abstractions (`@mmio` / `@mmio_read` / `@mmio_write`):**
+  - Top-level `@mmio(addr, RO | WO | RW) const REG: T = 0;` and local `@mmio.[T](addr, RO | WO | RW) -> usize` bind fixed-width unsigned registers (`u8`/`u16`/`u32`/`u64`, `E1006`).
+  - `@mmio_read` and `@mmio_write` require `raw(Mem)` + `using(Mem)` (`E2007`), emit fixed-width `volatile` reads/writes, and statically reject writes to `RO` registers and reads from `WO` registers (`E1008`).
+- **Bounded Loops (`loop(max = N)`), `@no_recursion`, & Static Budgets:**
+  - `loop(max = N) { ... }` requires a strictly positive compile-time constant integer `N > 0` (`E3003`), allows `break`/`continue` with guaranteed iteration-counter progression, and exports Lean 4 ranking-function termination obligations (`--profile=verify`).
+  - `@no_recursion` statically verifies that a function participates in no direct or mutual call-graph recursion cycle (`E3004`).
+  - Exported C headers (`export-h` / `emit --lib`) emit machine-readable `FMX_STATIC_BUDGET(<fn>)`, `#define FMX_MAX_LOOP_ITERS_<fn>`, and `#define FMX_EST_STACK_BYTES_<fn>` macros for bounded and `@no_recursion` `export "C"` functions.
+- **First-Class Compilation Profiles & C Standards (`--profile` & `--c-std`):**
+  - `--profile=hosted` (default) emits standard hosted C with diagnostic trap messages.
+  - `--profile=freestanding` omits `<stdio.h>`/`<stdlib.h>`/`<string.h>` and routes all traps through an overridable `FMX_TRAP(code)` hook (`FMX_TRAP_OOB = 1`, `FMX_TRAP_CONTRACT = 2`, `FMX_TRAP_UNREACHABLE = 3`, `FMX_TRAP_AUDIT = 4`).
+  - `--profile=audit` injects non-elidable boundary checks (null pointers/slices, unsigned enum discriminant bounds, and `where requires`/`static requires` assertions trapping with `FMX_TRAP_AUDIT = 4`) at every `export "C"` entry point.
+  - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v1`.
+  - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
+
 ---
 
 ## 4. Formal Context-Free Grammar (EBNF)
@@ -176,7 +198,8 @@ ImportItem     = Ident [ "as" Ident ] ;
 Item           = { Attribute } [ Visibility ] ItemBody ;
 Attribute      = "@" Ident [ "(" [ AttributeArg { "," AttributeArg } [ "," ] ] ")" ] ;
 AttributeArg   = Ident | IntLit | StringLit | Expr ;
-(* Covers @repr(C), @align(N), @section(".text.boot"), @interrupt, @packed, @must_use. *)
+(* Covers @repr(C), @align(N), @section(".text.boot"), @interrupt, @packed, @must_use,
+   @bitfield(T), @bits(off, width), @mmio(addr, RO|WO|RW), @no_recursion. *)
 Visibility     = "pub" | "export" [ "abi" "(" StringLit ")" | StringLit ] ;
 
 ItemBody       = ExternFnDecl
@@ -310,6 +333,7 @@ FieldInit      = Ident [ ":" Expr ] ;
 BuiltinCall    = "@" Ident [ TypeArgs ] [ "(" [ CallArg { "," CallArg } [ "," ] ] ")" ] ;
 
 RawExpr        = "raw" "(" Ident { "," Ident } [ "," ] ")" Block ;
+LoopExpr       = "loop" [ "(" "max" "=" Expr ")" ] Block ;
 ParallelExpr   = "parallel" Block ;
 YieldExpr      = "yield" [ "inout" ] Expr ;
 CallArg        = [ "inout" | "sink" ] Expr ;
@@ -355,6 +379,14 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 }
 ```
 
+### Frontend & Comptime Diagnostic Code Ranges
+
+| Code Range | Component | Meaning |
+| :--- | :--- | :--- |
+| `E00xx` | Lexer (`fermix-syntax`) | Invalid character, unterminated string/comment, or malformed numeric/escape literal |
+| `E01xx` | Parser (`fermix-syntax`) | Syntax error, unexpected token, missing delimiter/semicolon, or malformed declaration/clause |
+| `E04xx` | Comptime (`fermix-comptime`) | Compile-time evaluation error (fuel/recursion limit exceeded, invalid comptime operation, or monomorphization failure) |
+
 ### Static Checker Codes (`fermix-check`)
 
 | Code | Category | Meaning |
@@ -366,9 +398,9 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E1005` | Name Resolution | Undefined symbol (variable, function, struct, field) |
 | `E1006` | Type System | Type mismatch in expression, binding, call, or return |
 | `E1007` | Type System | Call arity or parameter mode (`let`/`inout`/`sink`) mismatch |
-| `E1008` | MVS / Ownership | Attempt to mutate or `inout`-borrow an immutable binding (`let` instead of `var`) |
+| `E1008` | MVS / Ownership | Attempt to mutate or `inout`-borrow an immutable binding, write an `RO` MMIO register, or read a `WO` MMIO register |
 | `E1009` | Projection | Invalid `yield` placement or mode mismatch with `subscript` signature |
-| `E1010` | Control Flow | `break` or `continue` used outside an enclosing `while` / `for` loop |
+| `E1010` | Control Flow | `break` or `continue` used outside an enclosing `while` / `for` / `loop` |
 | `E2001` | Effects | Missing required `using(...)` capability |
 | `E2002` | Errors | Unhandled fallible value (`! E`) discarded |
 | `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function |
@@ -378,8 +410,8 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E2007` | Effects | `raw(Cap)` block used without explicit `using(Cap)` capability (ADR-09, ADR-11) |
 | `E3001` | Initialization | Reading uninitialized or partially initialized `UninitBuf` |
 | `E3002` | Initialization | Freezing uninitialized `UninitBuf` |
-| `E3003` | Bounds | Invalid buffer operation or static out-of-bounds index |
-| `E3004` | Contracts | `where` contract statically proven `Violated` |
+| `E3003` | Bounds | Invalid buffer operation, static out-of-bounds index, invalid bitfield range/constant, or non-positive `loop(max = N)` bound |
+| `E3004` | Contracts | `where` contract statically proven `Violated` or `@no_recursion` call-graph cycle detected |
 | `E3005` | Exhaustiveness | Non-exhaustive `match` on enum or `bool` |
 | `E3006` | Interfaces | `impl Interface for Type` missing required method or mismatched signature |
 | `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) |

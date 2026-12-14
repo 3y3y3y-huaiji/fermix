@@ -1926,9 +1926,27 @@ impl Parser {
             TokenKind::KwFor => self.parse_for_expr(false),
             TokenKind::KwLoop => {
                 self.advance();
+                let mut max_iters = None;
+                if self.eat(&TokenKind::LParen).is_some() {
+                    if let Some(id) = self.expect_ident("loop bound key `max`") {
+                        if id.name != "max" {
+                            self.error(
+                                "E0105",
+                                format!(
+                                    "expected `max` in bounded `loop(max = N)`, found `{}`",
+                                    id.name
+                                ),
+                                id.span,
+                            );
+                        }
+                        let _ = self.expect(&TokenKind::Eq, "E0105");
+                        max_iters = Some(Box::new(self.parse_expr()));
+                    }
+                    let _ = self.expect(&TokenKind::RParen, "E0107");
+                }
                 let body = self.parse_block();
                 let span = Span::new(start, body.span.end);
-                Expr::new(ExprKind::Loop { body }, span)
+                Expr::new(ExprKind::Loop { max_iters, body }, span)
             }
             TokenKind::KwMatch => self.parse_match_expr(),
             TokenKind::KwWith => self.parse_with_expr(),
