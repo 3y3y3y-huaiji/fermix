@@ -27,7 +27,7 @@
 - `crates/fermix-std` — 精简标准库与跨平台 C23 静态运行时（`Vec`、`Str`、`HashMap`、代际 `Arena` + `compact()`、`UninitBuf`）。
 - `crates/fermix-pkg` — `fermix.toml` 清单解析、多文件 `import` 拓扑解析、幂等格式化器 `fmt` 与 JSON-RPC LSP。
 - `crates/fermix-cli` — 统一 `fermix` 命令行（`check`、`build`、`run`、`test`、`fmt`、`import-c`、`export-h`、`bindgen-rust`、`lsp`）。
-- `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举编译器（`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,src/,tests/}`）与可审计纯文本 ISO C23 引导种子（`bootstrap/seed/fermix1.c`）。
+- `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举编译器（`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,stdlib_generic.fmx,src/,tests/}`（含原生泛型容器 `Vec[T]`、`HashMap[K, V]`、`RingBuf[T]`））与可审计纯文本 ISO C23 引导种子（`bootstrap/seed/fermix1.c`）。
 - `examples/` — 可检查/可运行的 `.fmx` 示例（涵盖 `Drop`、`subscript`/`yield`、`static requires`、定义点泛型约束、枚举匹配、错误处理、接口分发、弹性 ABI 与 C FFI），以及跨版本弹性 ABI 热升级演示（`examples/resilient_abi_upgrade/`）。
 - `editors/vscode-fermix/` — 轻量级 VS Code `.fmx` 语法高亮扩展。
 - `install.sh` — 零 Rust POSIX 安装脚本，直接从 ISO C23 种子构建并安装 `fermix1`。
@@ -35,7 +35,7 @@
 ## 自举、ABI v1.0.1 RC 锁定与零 Rust 引导
 
 - **ABI v1.0.1 RC（`1.0.1-rc1`）黄金快照门禁**：ABI v1.0.1 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py`，基线位于 `tests/abi_v1_rc_golden/`）逐字节锁定。
-- **Stage-0 CI 机械冻结门禁**：依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除共享 C23 运行时 `crates/fermix-std/runtime/` 外的全部路径）现已在 **CI 中机械冻结**（`.github/workflows/stage0-freeze.yml`；紧急维护须添加 `stage0-break-glass` 标签并强制通过完整 `python3 scripts/verify-bootstrap.py` 自举等价性校验）。所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 特性与工程演进均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进。
+- **Stage-0 CI 机械冻结门禁**：依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除共享 C23 运行时 `crates/fermix-std/runtime/` 外的全部路径）现已在 **CI 中机械冻结**（`.github/workflows/stage0-freeze.yml`；紧急维护须添加 `stage0-break-glass` 标签并强制通过完整 `python3 scripts/verify-bootstrap.py` 自举等价性校验）。所有后续 `#52`、`#32` 剩余项、`#31`、`#34`、`#35` 特性与工程演进均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`，其中 `#30` 原生泛型容器 `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` 已落地于 `stdlib_generic.fmx`）中推进。
 
 无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路与 ABI v1.0.1 RC 黄金快照：
 
