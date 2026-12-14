@@ -1,0 +1,76 @@
+module uleb128;
+
+// Flagship Formal Verification Demo 3 (#68):
+// ULEB128 (Unsigned Little-Endian Base 128) varint decoder.
+// Combines `BitVec 64` + `bv_decide` byte payload/continuation proofs,
+// linear `omega` step-cap bounds, and bounded `while ... invariant(...)`
+// decoding over a slice `buf: [u8]` with `buf.len` memory safety.
+
+export "C" fn uleb128_payload(byte: u64) -> u64
+where ensures(result < 128)
+{
+    return byte & 127;
+}
+
+export "C" fn uleb128_has_more(byte: u64) -> u64
+where ensures(result <= 1)
+{
+    return (byte >> 7) & 1;
+}
+
+export "C" fn uleb128_max_steps(avail: u64) -> u64
+where requires(avail <= 1000000), ensures(result <= avail && result <= 9)
+{
+    if avail < 9 {
+        return avail;
+    } else {
+        return 9;
+    }
+}
+
+export "C" fn uleb128_decode_bounded(buf: [u8], limit: u64) -> u64
+where requires(limit <= buf.len && limit <= 9)
+{
+    var i: u64 = 0;
+    var acc: u64 = 0;
+    var shift: u64 = 0;
+    var done: u64 = 0;
+    while i < limit invariant(i <= limit && i <= buf.len) {
+        let b: u64 = buf[i] as u64;
+        if done == 0 {
+            let chunk: u64 = (b & 127) << shift;
+            acc = acc | chunk;
+            if (b & 128) == 0 {
+                done = 1;
+            } else {
+                shift = shift + 7;
+            }
+        }
+        i = i + 1;
+    }
+    return acc;
+}
+
+export "C" fn uleb128_self_test() -> i64 {
+    if uleb128_payload(0xE5) != 0x65 { return 1; }
+    if uleb128_has_more(0xE5) != 1 { return 2; }
+    if uleb128_has_more(0x26) != 0 { return 3; }
+    if uleb128_max_steps(4) != 4 { return 4; }
+    if uleb128_max_steps(64) != 9 { return 5; }
+
+    // Classic DWARF ULEB128 example: 624485 = [0xE5, 0x8E, 0x26]
+    let encoded: [u8; 4] = [0xE5, 0x8E, 0x26, 0x7F];
+    if uleb128_decode_bounded(encoded, 3) != 624485 { return 6; }
+    // Stops early on terminator byte 0x26, ignoring trailing 0x7F
+    if uleb128_decode_bounded(encoded, 4) != 624485 { return 7; }
+
+    // Single-byte value: 42
+    let single: [u8; 1] = [42];
+    if uleb128_decode_bounded(single, 1) != 42 { return 8; }
+    if uleb128_decode_bounded(single, 0) != 0 { return 9; }
+    return 0;
+}
+
+fn main() -> i64 {
+    return uleb128_self_test();
+}

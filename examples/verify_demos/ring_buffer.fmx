@@ -1,0 +1,69 @@
+module ring_buffer;
+
+// Flagship Formal Verification Demo 1 (#68):
+// Lock-free power-of-two ring buffer (capacity = 256, mask = 255).
+// Proves cursor wrap-around under 64-bit modular arithmetic (`BitVec 64` + `bv_decide`),
+// capacity/free-slot conservation (`Int` + `omega`), and bounded batch drain loop
+// invariants with slice `.len` bounds.
+
+export "C" fn ring_mask_slot(cursor: u64) -> u64
+where ensures(result < 256)
+{
+    return cursor & 255;
+}
+
+export "C" fn ring_advance(cursor: u64, step: u64) -> u64
+where ensures(result < 256)
+{
+    return @wrap_add.[u64](cursor, step) & 255;
+}
+
+export "C" fn ring_used_slots(head: u64, tail: u64) -> u64
+where ensures(result < 256)
+{
+    return @wrap_sub.[u64](head, tail) & 255;
+}
+
+export "C" fn ring_free_slots(used: u64) -> u64
+where requires(used <= 256), ensures(result <= 256 && result + used == 256)
+{
+    return 256 - used;
+}
+
+export "C" fn ring_drain_checksum(buf: [u8], head: u64, count: u64) -> u64
+where requires(buf.len == 256 && head < 256 && count <= 256)
+{
+    var i: u64 = 0;
+    var acc: u64 = 0;
+    while i < count invariant(i <= count && i <= buf.len) {
+        let slot: u64 = @wrap_add.[u64](head, i) & 255;
+        acc = @wrap_add.[u64](acc, buf[slot] as u64);
+        i = i + 1;
+    }
+    return acc;
+}
+
+export "C" fn ring_buffer_self_test() -> i64 {
+    if ring_mask_slot(0) != 0 { return 1; }
+    if ring_mask_slot(255) != 255 { return 2; }
+    if ring_mask_slot(256) != 0 { return 3; }
+    if ring_advance(255, 1) != 0 { return 4; }
+    if ring_advance(0xFFFFFFFFFFFFFFFF, 1) != 0 { return 5; }
+    if ring_advance(250, 10) != 4 { return 6; }
+    if ring_used_slots(5, 250) != 11 { return 7; }
+    if ring_free_slots(0) != 256 { return 8; }
+    if ring_free_slots(100) != 156 { return 9; }
+
+    var ring: [u8; 256] = [0; 256];
+    ring[254] = 10;
+    ring[255] = 20;
+    ring[0] = 30;
+    ring[1] = 40;
+    if ring_drain_checksum(ring, 254, 4) != 100 { return 10; }
+    if ring_drain_checksum(ring, 254, 0) != 0 { return 11; }
+    return 0;
+}
+
+fn main() -> i64 {
+    return ring_buffer_self_test();
+}
