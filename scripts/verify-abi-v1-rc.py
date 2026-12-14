@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Deterministic ABI v1.0 RC (`1.0-rc1`) golden snapshot verification gate.
+"""Deterministic ABI v1.0.1 RC (`1.0.1-rc1`) golden snapshot & cross-target verification gate.
 
 Builds the zero-Rust Stage-1 compiler (`fermix1`) from `bootstrap/seed/fermix1.c`
-(or uses `--compiler <path>`), regenerates all ABI v1.0 RC C header and Rust
-binding outputs in a temporary directory, verifies key ABI contract invariants,
-and diffs every generated file byte-for-byte against `tests/abi_v1_rc_golden/`.
+(or uses `--compiler <path>`), regenerates all ABI v1.0.1 RC C header and Rust
+binding outputs in a temporary directory, verifies key ABI contract invariants
+(including opaque resilient `"FMX1"` VWT headers, private-field non-leakage,
+fallible `! E` `__fmx_res_<T>_<E>` lowering, and versioned mangling contract),
+compiles freestanding C99/C23 `_Static_assert` layout probes on native LP64 and
+ILP32 (`-m32` when available), and diffs every generated file byte-for-byte
+against `tests/abi_v1_rc_golden/`.
 """
 
 from __future__ import annotations
@@ -25,13 +29,14 @@ DEFAULT_GOLDEN_DIR = ROOT / "tests" / "abi_v1_rc_golden"
 
 @dataclass(frozen=True)
 class SnapshotSpec:
-    """One deterministic ABI v1.0 RC output artifact to generate and verify."""
+    """One deterministic ABI v1.0.1 RC output artifact to generate and verify."""
 
     golden_name: str
     subcommand: str
     source_rel: str
     extra_args: tuple[str, ...] = ()
     required_substrings: tuple[str, ...] = ()
+    forbidden_substrings: tuple[str, ...] = ()
 
 
 ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
@@ -91,10 +96,17 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         subcommand="export-h",
         source_rel="examples/resilient_export.fmx",
         required_substrings=(
+            "#define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)",
+            "typedef struct fermix_vwt_t",
             "typedef struct Money",
-            "typedef struct Account",
+            "typedef struct Account Account;",
             "Money money_add(Money a, Money b);",
             "int64_t account_deposit(Account * FMX_RESTRICT acc, Money amount);",
+        ),
+        forbidden_substrings=(
+            "internal_flags",
+            "balance_cents",
+            "owner_id",
         ),
     ),
     SnapshotSpec(
@@ -107,16 +119,27 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
             "pub struct Account",
             "_private: [u8; 0],",
         ),
+        forbidden_substrings=(
+            "internal_flags",
+            "balance_cents",
+            "owner_id",
+        ),
     ),
     SnapshotSpec(
         golden_name="widget_v1.h",
         subcommand="export-h",
         source_rel="examples/resilient_abi_upgrade/widget_v1.fmx",
         required_substrings=(
-            "typedef struct Widget",
+            "#define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)",
+            "typedef struct fermix_vwt_t",
+            "typedef struct Widget Widget;",
             "uint32_t widget_abi_version(void);",
             "uint64_t widget_size(void);",
             "uint64_t widget_align(void);",
+        ),
+        forbidden_substrings=(
+            "int64_t id;",
+            "int64_t score;",
         ),
     ),
     SnapshotSpec(
@@ -128,6 +151,32 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
             "pub struct Widget",
             "_private: [u8; 0],",
             "pub fn widget_abi_version() -> u32",
+        ),
+    ),
+    SnapshotSpec(
+        golden_name="test_abi_v1_0_1_fallible.h",
+        subcommand="export-h",
+        source_rel="bootstrap/stage1/tests/test_abi_v1_0_1_fallible.fmx",
+        required_substrings=(
+            "typedef enum MathErr",
+            "typedef struct __fmx_res_i64_MathErr",
+            "bool is_err;",
+            "typedef struct __fmx_res_u32_i32",
+            "__fmx_res_i64_MathErr abi_checked_div(int64_t a, int64_t b);",
+            "__fmx_res_u32_i32 abi_checked_u32_narrow(uint64_t v);",
+        ),
+    ),
+    SnapshotSpec(
+        golden_name="test_abi_v1_0_1_fallible.rs",
+        subcommand="bindgen-rust",
+        source_rel="bootstrap/stage1/tests/test_abi_v1_0_1_fallible.fmx",
+        required_substrings=(
+            "pub enum MathErr",
+            "pub struct __fmx_res_i64_MathErr",
+            "pub is_err: bool,",
+            "pub struct __fmx_res_u32_i32",
+            "pub fn abi_checked_div(a: i64, b: i64) -> __fmx_res_i64_MathErr",
+            "pub fn abi_checked_u32_narrow(v: u64) -> __fmx_res_u32_i32",
         ),
     ),
 )
@@ -179,7 +228,7 @@ def generate_snapshots(
     out_dir: Path,
     specs: tuple[SnapshotSpec, ...] = ABI_V1_RC_SNAPSHOTS,
 ) -> dict[str, bytes]:
-    """Run `compiler` to regenerate all ABI v1.0 RC snapshots into `out_dir`."""
+    """Run `compiler` to regenerate all ABI v1.0.1 RC snapshots into `out_dir`."""
     generated: dict[str, bytes] = {}
     for spec in specs:
         src = root / spec.source_rel
@@ -200,7 +249,7 @@ def generate_snapshots(
 
 
 def verify_vwt_fmx1_signature(root: Path) -> list[str]:
-    """Verify the canonical `"FMX1"` (0x464D_5831) resilient VWT signature remains locked."""
+    """Verify the canonical `"FMX1"` VWT magic, mangler prefix, and SPEC §3.12 invariants."""
     errors: list[str] = []
     resilient_rs = root / "crates" / "fermix-abi" / "src" / "resilient.rs"
     if resilient_rs.is_file():
@@ -209,12 +258,140 @@ def verify_vwt_fmx1_signature(root: Path) -> list[str]:
             errors.append(
                 'crates/fermix-abi/src/resilient.rs: missing canonical "FMX1" (0x464D_5831) VWT magic'
             )
+    mangle_rs = root / "crates" / "fermix-abi" / "src" / "mangle.rs"
+    if mangle_rs.is_file():
+        mtext = mangle_rs.read_text(encoding="utf-8")
+        if "fermix_v1__" not in mtext:
+            errors.append(
+                'crates/fermix-abi/src/mangle.rs: missing canonical "fermix_v1__" symbol mangler prefix'
+            )
     spec_md = root / "SPEC.md"
     if spec_md.is_file():
         spec_text = spec_md.read_text(encoding="utf-8")
-        if "FMX1" not in spec_text:
-            errors.append('SPEC.md: missing canonical "FMX1" resilient VWT ABI specification')
+        for token, label in (
+            ("FMX1", 'canonical "FMX1" resilient VWT ABI specification'),
+            ("__fmx_res_", "fallible `! E` tagged-result C ABI specification"),
+            ("fermix_v1__", "versioned symbol mangling contract"),
+        ):
+            if token not in spec_text:
+                errors.append(f"SPEC.md: missing {label} (`{token}`)")
     return errors
+
+
+def verify_c_header_static_asserts(
+    gen_dir: Path,
+    work_dir: Path,
+    cc: str,
+) -> tuple[list[str], str]:
+    """Compile generated ABI v1.0.1 RC C headers with `_Static_assert` probes on LP64 and ILP32."""
+    errors: list[str] = []
+    probe_c = work_dir / "abi_v1_0_1_static_assert_probe.c"
+    probe_c.write_text(
+        """#include "test_abi_v1_rc_contracts.freestanding.c99.h"
+#include "resilient_export.h"
+#include "test_abi_v1_0_1_fallible.h"
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define FMX_SA(cond, msg) _Static_assert((cond), msg)
+#else
+#define FMX_SA_CAT_(a, b) a##b
+#define FMX_SA_CAT(a, b) FMX_SA_CAT_(a, b)
+#define FMX_SA(cond, msg) typedef char FMX_SA_CAT(fmx_sa_, __LINE__)[(cond) ? 1 : -1]
+#endif
+
+FMX_SA(sizeof(int8_t) == 1 && sizeof(uint8_t) == 1, "8-bit scalar width");
+FMX_SA(sizeof(int16_t) == 2 && sizeof(uint16_t) == 2, "16-bit scalar width");
+FMX_SA(sizeof(int32_t) == 4 && sizeof(uint32_t) == 4, "32-bit scalar width");
+FMX_SA(sizeof(int64_t) == 8 && sizeof(uint64_t) == 8, "64-bit scalar width");
+FMX_SA(sizeof(bool) == 1, "bool width");
+FMX_SA(sizeof(size_t) == sizeof(void *), "size_t matches pointer width");
+FMX_SA(sizeof(ptrdiff_t) == sizeof(void *), "ptrdiff_t matches pointer width");
+
+FMX_SA(sizeof(FixedLayoutFrame) == 32, "FixedLayoutFrame cross-target size");
+FMX_SA(offsetof(FixedLayoutFrame, lanes) == 16, "FixedLayoutFrame lanes offset");
+
+FMX_SA(
+    (sizeof(void *) == 4 && sizeof(PtrWidthSpan) == 12 &&
+     offsetof(PtrWidthSpan, delta) == 4 && offsetof(PtrWidthSpan, count) == 8) ||
+    (sizeof(void *) == 8 && sizeof(PtrWidthSpan) == 24 &&
+     offsetof(PtrWidthSpan, delta) == 8 && offsetof(PtrWidthSpan, count) == 16),
+    "PtrWidthSpan ILP32/LP64 layout"
+);
+
+FMX_SA(FERMIX_VWT_MAGIC == UINT32_C(0x464D5831), "canonical FMX1 VWT magic");
+FMX_SA(sizeof(fermix_vwt_t) >= 6 * sizeof(void *), "fermix_vwt_t holds 6 lifecycle pointers");
+FMX_SA(offsetof(fermix_vwt_t, magic) == 0, "fermix_vwt_t magic at offset 0");
+
+FMX_SA(offsetof(__fmx_res_i64_MathErr, is_err) == 0, "fallible result tag at offset 0");
+FMX_SA(sizeof(__fmx_res_i64_MathErr) >= sizeof(int64_t) + sizeof(MathErr), "fallible result payload size");
+FMX_SA(offsetof(__fmx_res_u32_i32, is_err) == 0, "fallible u32/i32 tag at offset 0");
+
+int fmx_abi_probe_anchor(const Account *acc, const fermix_vwt_t *vwt) {
+    return (acc != NULL && vwt != NULL && vwt->magic == FERMIX_VWT_MAGIC) ? 1 : 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    for std_flag in ("-std=c99", "-std=c23"):
+        out_obj = work_dir / f"abi_probe_{std_flag.lstrip('-')}.o"
+        proc = subprocess.run(
+            [
+                cc,
+                std_flag,
+                "-ffreestanding",
+                "-fno-builtin",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-I{gen_dir}",
+                "-c",
+                str(probe_c),
+                "-o",
+                str(out_obj),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            errors.append(
+                f"C header freestanding static_assert probe ({std_flag}) FAILED:\n{proc.stderr}"
+            )
+
+    ilp32_status = "skipped (no -m32 multilib)"
+    ilp32_obj = work_dir / "abi_probe_ilp32_c99.o"
+    m32_proc = subprocess.run(
+        [
+            cc,
+            "-m32",
+            "-std=c99",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{gen_dir}",
+            "-c",
+            str(probe_c),
+            "-o",
+            str(ilp32_obj),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if m32_proc.returncode == 0:
+        ilp32_status = "PASS (-m32)"
+    elif (
+        "unrecognized command-line option" not in m32_proc.stderr
+        and "unsupported option" not in m32_proc.stderr
+        and "gnu/stubs-32.h" not in m32_proc.stderr
+        and "cannot find" not in m32_proc.stderr
+    ):
+        errors.append(f"C header ILP32 (-m32) static_assert probe FAILED:\n{m32_proc.stderr}")
+
+    return errors, ilp32_status
 
 
 def diff_snapshots(
@@ -234,7 +411,13 @@ def diff_snapshots(
         actual_text = actual_bytes.decode("utf-8", errors="replace")
         for needle in spec.required_substrings:
             if needle not in actual_text:
-                errors.append(f"{name}: missing required ABI v1.0 RC contract token `{needle}`")
+                errors.append(f"{name}: missing required ABI v1.0.1 RC contract token `{needle}`")
+
+        for forbidden in spec.forbidden_substrings:
+            if forbidden in actual_text:
+                errors.append(
+                    f"{name}: leaked forbidden private/internal token `{forbidden}` across ABI boundary"
+                )
 
         golden_path = golden_dir / name
         if not golden_path.is_file():
@@ -265,7 +448,7 @@ def diff_snapshots(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Verify Fermix ABI v1.0 RC (`1.0-rc1`) golden snapshots."
+        description="Verify Fermix ABI v1.0.1 RC (`1.0.1-rc1`) golden snapshots and LP64/ILP32 static assertions."
     )
     parser.add_argument(
         "--compiler",
@@ -293,13 +476,13 @@ def main(argv: list[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="fermix_abi_v1_rc_") as tmp:
         work_dir = Path(tmp)
+        cc = find_c_compiler()
         if args.compiler is not None:
             compiler = args.compiler.resolve()
             if not compiler.is_file():
                 print(f"error: specified --compiler does not exist: {compiler}", file=sys.stderr)
                 return 1
         else:
-            cc = find_c_compiler()
             compiler = build_stage1_from_seed(ROOT, work_dir, cc)
 
         gen_dir = work_dir / "generated"
@@ -311,22 +494,25 @@ def main(argv: list[str] | None = None) -> int:
             for name, payload in generated.items():
                 (golden_dir / name).write_bytes(payload)
             print(
-                f"Updated {len(generated)} ABI v1.0 RC golden snapshots in "
+                f"Updated {len(generated)} ABI v1.0.1 RC golden snapshots in "
                 f"{golden_dir.relative_to(ROOT).as_posix() if golden_dir.is_relative_to(ROOT) else golden_dir}."
             )
             return 0
 
         errors = verify_vwt_fmx1_signature(ROOT)
         errors.extend(diff_snapshots(generated, golden_dir))
+        probe_errors, ilp32_status = verify_c_header_static_asserts(gen_dir, work_dir, cc)
+        errors.extend(probe_errors)
         if errors:
-            print("ABI v1.0 RC golden snapshot gate FAILED:", file=sys.stderr)
+            print("ABI v1.0.1 RC golden snapshot gate FAILED:", file=sys.stderr)
             for err in errors:
                 print(f"\n{err}", file=sys.stderr)
             return 1
 
     print(
-        f"ABI v1.0 RC golden snapshot gate PASSED: {len(ABI_V1_RC_SNAPSHOTS)} snapshots "
-        "matched byte-for-byte (C89/C99/C23 freestanding headers, Rust bindings, and resilient FMX1 ABI)."
+        f"ABI v1.0.1 RC golden snapshot gate PASSED: {len(ABI_V1_RC_SNAPSHOTS)} snapshots "
+        f"matched byte-for-byte (C89/C99/C23 freestanding headers, Rust bindings, opaque FMX1 VWT, "
+        f"fallible ! E ABI, LP64 + ILP32={ilp32_status})."
     )
     return 0
 

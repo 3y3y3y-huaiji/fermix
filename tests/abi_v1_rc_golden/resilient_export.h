@@ -23,15 +23,33 @@ typedef unsigned char fmx_bool;
 extern "C" {
 #endif
 
+/* Fermix ABI v1.0.1 RC canonical "FMX1" Value Witness Table */
+#ifndef FERMIX_VWT_T_DEFINED
+#define FERMIX_VWT_T_DEFINED
+#define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)
+typedef struct fermix_vwt_t {
+    uint32_t magic;
+    uint16_t abi_major;
+    uint16_t abi_minor;
+    size_t size;
+    size_t stride;
+    size_t align;
+    uint32_t flags;
+    void (*init_default)(uint8_t *dst);
+    void (*init_with_copy)(uint8_t *dst, const uint8_t *src);
+    void (*assign_with_copy)(uint8_t *dst, const uint8_t *src);
+    void (*destroy)(uint8_t *ptr);
+    void (*init_with_take)(uint8_t *dst, uint8_t *src);
+    void (*assign_with_take)(uint8_t *dst, uint8_t *src);
+} fermix_vwt_t;
+#endif
+
 typedef struct Money {
     int64_t cents;
     uint32_t currency_code;
 } Money;
-typedef struct Account {
-    uint64_t id;
-    Money balance;
-    uint32_t internal_flags;
-} Account;
+/* Opaque ABI-resilient handle (query layout via fermix_vwt_t) */
+typedef struct Account Account;
 
 Money money_add(Money a, Money b);
 int64_t account_deposit(Account * FMX_RESTRICT acc, Money amount);

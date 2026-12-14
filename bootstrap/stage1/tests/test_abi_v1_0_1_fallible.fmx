@@ -1,0 +1,23 @@
+module test_abi_v1_0_1_fallible;
+
+// Fermix ABI v1.0.1 RC (`1.0.1-rc1`) fallible (`! E`) C/Rust ABI contract fixture.
+// Exercises tagged-result lowering (`__fmx_res_<T>_<E>`) across both `export-h` and `bindgen-rust`.
+
+pub enum MathErr {
+    DivByZero,
+    Overflow,
+}
+
+export "C" fn abi_checked_div(a: i64, b: i64) -> i64 ! MathErr {
+    if b == 0 {
+        fail MathErr.DivByZero;
+    }
+    return a / b;
+}
+
+export "C" fn abi_checked_u32_narrow(v: u64) -> u32 ! i32 {
+    if v > 4294967295 {
+        fail 1;
+    }
+    return v as u32;
+}
