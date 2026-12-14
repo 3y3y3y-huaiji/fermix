@@ -20,7 +20,7 @@ where requires(a <= 1000 && b <= 1000), ensures(result <= 2000)
 }
 
 export "C" fn always_valid(x: u8) -> u16
-where requires(x <= 200), static requires(x <= 255)
+where requires(x <= 200), static requires(x <= 250)
 {
     return (x as u16) + 10;
 }
