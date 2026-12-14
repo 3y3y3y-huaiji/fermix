@@ -28,6 +28,7 @@ Verifies (single pass, no duplicate compilation across runners):
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -1182,6 +1183,8 @@ def verify_slice_views_and_bounds_elim(
         "xor_copy_early_return",
         "xor_copy_for_early_return",
         "xor_copy_where_eq",
+        "scan_frames_window8",
+        "scan_frames_signed_early_window",
     )
     for fn_name in proven_fns:
         body = _extract_c_fn_body(c_text, fn_name)
@@ -1202,6 +1205,32 @@ def verify_slice_views_and_bounds_elim(
         raise RuntimeError(
             f"Unguarded slice copy `xor_copy_unguarded_keeps_check` must retain 1 fmx_idx_check on dst[i], got:\n{unguarded_body}"
         )
+
+    for neg_fn in (
+        "scan_window_oob_keeps_check",
+    ):
+        neg_body = _extract_c_fn_body(c_text, neg_fn)
+        if neg_body.count("fmx_idx_check(") != 1:
+            raise RuntimeError(
+                f"Negative control `{neg_fn}` expected 1 fmx_idx_check, got:\n{neg_body}"
+            )
+
+    narrow_src = root / "bootstrap/stage1/tests/test_narrow_idx_bce.fmx"
+    narrow_c = work / "narrow_idx_bce.c"
+    narrow_bin = work / f"narrow_idx_bce{exe_suffix}"
+    run_cmd([str(stage1), "emit", str(narrow_src), str(narrow_c)], cwd=root, env=env)
+    narrow_c_text = narrow_c.read_text(encoding="utf-8")
+    for fn_name in ("lookup_u8_lut_256", "lookup_ring_bitmask_64"):
+        body = _extract_c_fn_body(narrow_c_text, fn_name)
+        if "fmx_idx_check" in body:
+            raise RuntimeError(f"Narrow-index proven function `{fn_name}` unexpectedly retained fmx_idx_check:\n{body}")
+    for neg_fn in ("lookup_u16_small_array_checked", "lookup_usize_small_array_checked"):
+        neg_body = _extract_c_fn_body(narrow_c_text, neg_fn)
+        if neg_body.count("fmx_idx_check(") != 1:
+            raise RuntimeError(f"Narrow-index negative control `{neg_fn}` expected 1 fmx_idx_check, got:\n{neg_body}")
+    narrow_san = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd([cc, "-std=c23", "-O2", "-fwrapv", "-Werror", *narrow_san, str(narrow_c), "-o", str(narrow_bin)], cwd=root, env=env)
+    run_cmd([str(narrow_bin)], cwd=root, env=env)
 
     if "(uint64_t)idx >= (uint64_t)len" not in c_text:
         raise RuntimeError("Expected unsigned single-compare fmx_idx_check (`(uint64_t)idx >= (uint64_t)len`) in emitted C")
@@ -2357,6 +2386,99 @@ def verify_generic_containers(
     print(f"[PASS] stage1 generic containers Vec/HashMap/RingBuf (#30, {len(neg_cases)} negative safety checks)")
 
 
+def verify_json_diagnostics_and_hints(
+    stage1: Path,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+) -> None:
+    """Verify #52 O4 (`--format=json`) and O5 (targeted cross-language `hint:` diagnostics)."""
+    # 1. Clean file emits empty JSON array `[]` and exits 0.
+    clean_proc = run_cmd(
+        [str(stage1), "check", "--format=json", "examples/hello.fmx"],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    clean_parsed = json.loads(clean_proc.stdout)
+    if clean_parsed != []:
+        raise RuntimeError(f"Expected empty JSON array for clean file, got: {clean_parsed!r}")
+
+    # 2. Existing negative checker fixture emits valid JSON with all 6 codes + line/col/function.
+    neg_proc = run_cmd(
+        [str(stage1), "check", "--format=json", NEGATIVE_CHECKER_REL],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if neg_proc.returncode == 0:
+        raise RuntimeError("Expected non-zero exit for test_checker.fmx in --format=json mode")
+    neg_items = json.loads(neg_proc.stdout)
+    if not isinstance(neg_items, list) or not neg_items:
+        raise RuntimeError(f"Expected non-empty JSON diagnostic list, got: {neg_items!r}")
+    required_keys = {"file", "line", "col", "code", "function", "message", "hint"}
+    for item in neg_items:
+        if not isinstance(item, dict) or not required_keys.issubset(item.keys()):
+            raise RuntimeError(f"JSON diagnostic missing required keys: {item!r}")
+        if not isinstance(item["line"], int) or item["line"] < 1:
+            raise RuntimeError(f"Invalid line in JSON diagnostic: {item!r}")
+        if not isinstance(item["col"], int) or item["col"] < 1:
+            raise RuntimeError(f"Invalid col in JSON diagnostic: {item!r}")
+    seen_codes = {item["code"] for item in neg_items}
+    missing_codes = [c for c in EXPECTED_DIAG_CODES if c not in seen_codes]
+    if missing_codes:
+        raise RuntimeError(f"JSON diagnostics missing codes {missing_codes}; got {seen_codes}")
+
+    # 3. Cross-language slips emit targeted `hint:` in both text and JSON modes.
+    slips_fmx = work / "neg_o5_slips.fmx"
+    slips_fmx.write_text(
+        "module neg_o5_slips;\n"
+        "fn bad_param(mut y: i64, raw: i64) -> i64 {\n"
+        "    return y;\n"
+        "}\n"
+        "fn bad_body() -> i64 {\n"
+        "    let mut x: i64 = 1;\n"
+        "    let raw: i64 = 2;\n"
+        "    let imm: i64 = 3;\n"
+        "    imm = 4;\n"
+        "    unsafe {\n"
+        "        x = 5;\n"
+        "    }\n"
+        "    return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    slips_txt = work / "neg_o5_slips.txt"
+    run_cmd(
+        [str(stage1), "check", str(slips_fmx), str(slips_txt)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    txt_out = slips_txt.read_text(encoding="utf-8")
+    for needle in ("hint:", "var", "inout", "reserved keyword", "raw(Mem)"):
+        if needle not in txt_out:
+            raise RuntimeError(f"Text diagnostics missing expected hint fragment `{needle}`:\n{txt_out}")
+
+    slips_json_file = work / "neg_o5_slips.json"
+    jproc = run_cmd(
+        [str(stage1), "check", "--format", "json", str(slips_fmx), str(slips_json_file)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if jproc.returncode == 0:
+        raise RuntimeError("Expected non-zero exit for O5 slips fixture")
+    jitems = json.loads(slips_json_file.read_text(encoding="utf-8"))
+    if len(jitems) < 5:
+        raise RuntimeError(f"Expected >= 5 diagnostics for O5 slips fixture, got {len(jitems)}: {jitems!r}")
+    hints_joined = "\n".join(str(it.get("hint") or "") for it in jitems)
+    for needle in ("var", "inout", "reserved", "raw(Mem)"):
+        if needle not in hints_joined:
+            raise RuntimeError(f"JSON hints missing expected fragment `{needle}`:\n{hints_joined}")
+    print(f"[PASS] stage1 --format=json & targeted hint: diagnostics (#52 O4/O5, {len(jitems)} hints verified)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -2390,6 +2512,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
+            verify_json_diagnostics_and_hints(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

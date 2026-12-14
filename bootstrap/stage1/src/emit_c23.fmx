@@ -1224,6 +1224,37 @@ fn cond_has_non_neg_guard(toks: i64, src: i64, start: i64, end: i64, idx_pos: i6
     return false;
 }
 
+// Matches `buf.len`, `buf.len as i64`, or `(buf.len as i64)` over `[s, e)` and returns `buf` token pos or -1.
+fn match_slice_len_tok(toks: i64, src: i64, raw_s: i64, raw_e: i64) -> i64 using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    let n: i64 = e - s;
+    if (n != 3 && n != 5) || tok_kind(toks, s) != TOK_IDENT || tok_kind(toks, s + 1) != TOK_DOT || !tok_is_kw(toks, src, s + 2, "len") {
+        return -1;
+    }
+    if n == 3 || (tok_is_kw(toks, src, s + 3, "as") && (tok_is_kw(toks, src, s + 4, "i64") || tok_is_kw(toks, src, s + 4, "usize") || tok_is_kw(toks, src, s + 4, "u64"))) {
+        return s;
+    }
+    return -1;
+}
+
+fn is_proven_nonneg(toks: i64, src: i64, fc: i64, locals_head: i64, start: i64, end: i64, idx_pos: i64) -> bool using (FFI) {
+    if is_local_unsigned_int(toks, src, fc, locals_head, idx_pos) {
+        return true;
+    }
+    if cond_has_non_neg_guard(toks, src, start, end, idx_pos) {
+        return true;
+    }
+    if fc >= 0 && tok_kind(toks, idx_pos) == TOK_IDENT {
+        return bounds_is_nonneg(fc_locals(fc), src, locals_head, fmx_ast_a(toks, idx_pos), fmx_ast_b(toks, idx_pos));
+    }
+    return false;
+}
+
 fn collect_cond_slice_bounds(toks: i64, src: i64, raw_start: i64, raw_end: i64, fc: i64, locals_head: i64) -> i64 using (FFI) {
     if fc < 0 || raw_start >= raw_end {
         return locals_head;
@@ -1287,43 +1318,85 @@ fn collect_cond_slice_bounds(toks: i64, src: i64, raw_start: i64, raw_end: i64, 
                 head = push_bound_min_len(locals, head, fmx_ast_a(toks, cs + 2), fmx_ast_b(toks, cs + 2), n + 1);
             }
         }
+        // Pattern 0: `idx >= 0` or `0 <= idx` (3 tokens) -> propagate non-negativity (#52 O1)
+        if ce - cs == 3 && tok_kind(toks, cs) == TOK_IDENT && (tok_kind(toks, cs + 1) == TOK_GE || tok_kind(toks, cs + 1) == TOK_GT) && tok_kind(toks, cs + 2) == TOK_INT && fmx_ast_c(toks, cs + 2) >= 0 {
+            head = push_bound_nonneg(locals, head, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
+        }
+        if ce - cs == 3 && tok_kind(toks, cs) == TOK_INT && fmx_ast_c(toks, cs) >= 0 && (tok_kind(toks, cs + 1) == TOK_LE || tok_kind(toks, cs + 1) == TOK_LT) && tok_kind(toks, cs + 2) == TOK_IDENT {
+            head = push_bound_nonneg(locals, head, fmx_ast_a(toks, cs + 2), fmx_ast_b(toks, cs + 2));
+        }
         // Pattern 3: `idx < buf.len` (5 tokens)
         if ce - cs == 5 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_LT && tok_kind(toks, cs + 2) == TOK_IDENT && tok_kind(toks, cs + 3) == TOK_DOT && tok_is_kw(toks, src, cs + 4, "len") {
-            if is_local_unsigned_int(toks, src, fc, locals_head, cs) || cond_has_non_neg_guard(toks, src, start, end, cs) {
+            if is_proven_nonneg(toks, src, fc, head, start, end, cs) {
                 head = push_bound_idx_lt(locals, head, cs, fmx_ast_a(toks, cs + 2), fmx_ast_b(toks, cs + 2));
             }
         }
         // Pattern 4: `buf.len > idx` (5 tokens)
         if ce - cs == 5 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && tok_kind(toks, cs + 3) == TOK_GT && tok_kind(toks, cs + 4) == TOK_IDENT {
-            if is_local_unsigned_int(toks, src, fc, locals_head, cs + 4) || cond_has_non_neg_guard(toks, src, start, end, cs + 4) {
+            if is_proven_nonneg(toks, src, fc, head, start, end, cs + 4) {
                 head = push_bound_idx_lt(locals, head, cs + 4, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
             }
         }
-        // Pattern 5a: `pos + N <= buf.len` (7 tokens)
-        if ce - cs == 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_PLUS && tok_kind(toks, cs + 2) == TOK_INT && tok_kind(toks, cs + 3) == TOK_LE && tok_kind(toks, cs + 4) == TOK_IDENT && tok_kind(toks, cs + 5) == TOK_DOT && tok_is_kw(toks, src, cs + 6, "len") {
-            let win_n: i64 = fmx_ast_c(toks, cs + 2);
-            if win_n > 0 && (is_local_unsigned_int(toks, src, fc, locals_head, cs) || cond_has_non_neg_guard(toks, src, start, end, cs)) {
-                head = push_bound_window(locals, head, cs, win_n, fmx_ast_a(toks, cs + 4), fmx_ast_b(toks, cs + 4));
+        // Pattern 5a: `pos + N <= buf.len` or `pos + N < (buf.len as i64)`
+        if ce - cs >= 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_PLUS && tok_kind(toks, cs + 2) == TOK_INT && (tok_kind(toks, cs + 3) == TOK_LE || tok_kind(toks, cs + 3) == TOK_LT) {
+            let sl_tok: i64 = match_slice_len_tok(toks, src, cs + 4, ce);
+            if sl_tok >= 0 {
+                var win_n: i64 = fmx_ast_c(toks, cs + 2);
+                if tok_kind(toks, cs + 3) == TOK_LT {
+                    win_n += 1;
+                }
+                if win_n > 0 && is_proven_nonneg(toks, src, fc, head, start, end, cs) {
+                    head = push_bound_window(locals, head, cs, win_n, fmx_ast_a(toks, sl_tok), fmx_ast_b(toks, sl_tok));
+                }
             }
         }
-        // Pattern 5b: `(pos + N) <= buf.len` (9 tokens)
-        if ce - cs == 9 && tok_kind(toks, cs) == TOK_LPAREN && tok_kind(toks, cs + 1) == TOK_IDENT && tok_kind(toks, cs + 2) == TOK_PLUS && tok_kind(toks, cs + 3) == TOK_INT && tok_kind(toks, cs + 4) == TOK_RPAREN && tok_kind(toks, cs + 5) == TOK_LE && tok_kind(toks, cs + 6) == TOK_IDENT && tok_kind(toks, cs + 7) == TOK_DOT && tok_is_kw(toks, src, cs + 8, "len") {
-            let win_n: i64 = fmx_ast_c(toks, cs + 3);
-            if win_n > 0 && (is_local_unsigned_int(toks, src, fc, locals_head, cs + 1) || cond_has_non_neg_guard(toks, src, start, end, cs + 1)) {
+        // Pattern 5a-comm: `N + pos <= buf.len` or `N + pos < buf.len` (7 tokens)
+        if ce - cs == 7 && tok_kind(toks, cs) == TOK_INT && tok_kind(toks, cs + 1) == TOK_PLUS && tok_kind(toks, cs + 2) == TOK_IDENT && (tok_kind(toks, cs + 3) == TOK_LE || tok_kind(toks, cs + 3) == TOK_LT) && tok_kind(toks, cs + 4) == TOK_IDENT && tok_kind(toks, cs + 5) == TOK_DOT && tok_is_kw(toks, src, cs + 6, "len") {
+            var win_n: i64 = fmx_ast_c(toks, cs);
+            if tok_kind(toks, cs + 3) == TOK_LT {
+                win_n += 1;
+            }
+            if win_n > 0 && is_proven_nonneg(toks, src, fc, head, start, end, cs + 2) {
+                head = push_bound_window(locals, head, cs + 2, win_n, fmx_ast_a(toks, cs + 4), fmx_ast_b(toks, cs + 4));
+            }
+        }
+        // Pattern 5b: `(pos + N) <= buf.len` or `(pos + N) < buf.len` (9 tokens)
+        if ce - cs == 9 && tok_kind(toks, cs) == TOK_LPAREN && tok_kind(toks, cs + 1) == TOK_IDENT && tok_kind(toks, cs + 2) == TOK_PLUS && tok_kind(toks, cs + 3) == TOK_INT && tok_kind(toks, cs + 4) == TOK_RPAREN && (tok_kind(toks, cs + 5) == TOK_LE || tok_kind(toks, cs + 5) == TOK_LT) && tok_kind(toks, cs + 6) == TOK_IDENT && tok_kind(toks, cs + 7) == TOK_DOT && tok_is_kw(toks, src, cs + 8, "len") {
+            var win_n: i64 = fmx_ast_c(toks, cs + 3);
+            if tok_kind(toks, cs + 5) == TOK_LT {
+                win_n += 1;
+            }
+            if win_n > 0 && is_proven_nonneg(toks, src, fc, head, start, end, cs + 1) {
                 head = push_bound_window(locals, head, cs + 1, win_n, fmx_ast_a(toks, cs + 6), fmx_ast_b(toks, cs + 6));
             }
         }
-        // Pattern 6a: `buf.len >= pos + N` (7 tokens)
-        if ce - cs == 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && tok_kind(toks, cs + 3) == TOK_GE && tok_kind(toks, cs + 4) == TOK_IDENT && tok_kind(toks, cs + 5) == TOK_PLUS && tok_kind(toks, cs + 6) == TOK_INT {
-            let win_n: i64 = fmx_ast_c(toks, cs + 6);
-            if win_n > 0 && (is_local_unsigned_int(toks, src, fc, locals_head, cs + 4) || cond_has_non_neg_guard(toks, src, start, end, cs + 4)) {
+        // Pattern 6a: `buf.len >= pos + N` or `buf.len > pos + N` (7 tokens)
+        if ce - cs == 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && (tok_kind(toks, cs + 3) == TOK_GE || tok_kind(toks, cs + 3) == TOK_GT) && tok_kind(toks, cs + 4) == TOK_IDENT && tok_kind(toks, cs + 5) == TOK_PLUS && tok_kind(toks, cs + 6) == TOK_INT {
+            var win_n: i64 = fmx_ast_c(toks, cs + 6);
+            if tok_kind(toks, cs + 3) == TOK_GT {
+                win_n += 1;
+            }
+            if win_n > 0 && is_proven_nonneg(toks, src, fc, head, start, end, cs + 4) {
                 head = push_bound_window(locals, head, cs + 4, win_n, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
             }
         }
-        // Pattern 6b: `buf.len >= (pos + N)` (9 tokens)
-        if ce - cs == 9 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && tok_kind(toks, cs + 3) == TOK_GE && tok_kind(toks, cs + 4) == TOK_LPAREN && tok_kind(toks, cs + 5) == TOK_IDENT && tok_kind(toks, cs + 6) == TOK_PLUS && tok_kind(toks, cs + 7) == TOK_INT && tok_kind(toks, cs + 8) == TOK_RPAREN {
-            let win_n: i64 = fmx_ast_c(toks, cs + 7);
-            if win_n > 0 && (is_local_unsigned_int(toks, src, fc, locals_head, cs + 5) || cond_has_non_neg_guard(toks, src, start, end, cs + 5)) {
+        // Pattern 6a-comm: `buf.len >= N + pos` or `buf.len > N + pos` (7 tokens)
+        if ce - cs == 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && (tok_kind(toks, cs + 3) == TOK_GE || tok_kind(toks, cs + 3) == TOK_GT) && tok_kind(toks, cs + 4) == TOK_INT && tok_kind(toks, cs + 5) == TOK_PLUS && tok_kind(toks, cs + 6) == TOK_IDENT {
+            var win_n: i64 = fmx_ast_c(toks, cs + 4);
+            if tok_kind(toks, cs + 3) == TOK_GT {
+                win_n += 1;
+            }
+            if win_n > 0 && is_proven_nonneg(toks, src, fc, head, start, end, cs + 6) {
+                head = push_bound_window(locals, head, cs + 6, win_n, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
+            }
+        }
+        // Pattern 6b: `buf.len >= (pos + N)` or `buf.len > (pos + N)` (9 tokens)
+        if ce - cs == 9 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && (tok_kind(toks, cs + 3) == TOK_GE || tok_kind(toks, cs + 3) == TOK_GT) && tok_kind(toks, cs + 4) == TOK_LPAREN && tok_kind(toks, cs + 5) == TOK_IDENT && tok_kind(toks, cs + 6) == TOK_PLUS && tok_kind(toks, cs + 7) == TOK_INT && tok_kind(toks, cs + 8) == TOK_RPAREN {
+            var win_n: i64 = fmx_ast_c(toks, cs + 7);
+            if tok_kind(toks, cs + 3) == TOK_GT {
+                win_n += 1;
+            }
+            if win_n > 0 && is_proven_nonneg(toks, src, fc, head, start, end, cs + 5) {
                 head = push_bound_window(locals, head, cs + 5, win_n, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
             }
         }
@@ -1435,6 +1508,36 @@ fn collect_negated_early_exit_bounds(toks: i64, src: i64, raw_start: i64, raw_en
                 head = push_bound_min_len(locals, head, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs), n5);
             } else if op5 == TOK_LE && n5 >= 0 {
                 head = push_bound_min_len(locals, head, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs), n5 + 1);
+            }
+        }
+        // Negate `pos < 0` / `0 > pos` -> `pos >= 0` (#52 O1)
+        if ce - cs == 3 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_LT && tok_kind(toks, cs + 2) == TOK_INT && fmx_ast_c(toks, cs + 2) >= 0 {
+            head = push_bound_nonneg(locals, head, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
+        }
+        if ce - cs == 3 && tok_kind(toks, cs) == TOK_INT && fmx_ast_c(toks, cs) >= 0 && tok_kind(toks, cs + 1) == TOK_GT && tok_kind(toks, cs + 2) == TOK_IDENT {
+            head = push_bound_nonneg(locals, head, fmx_ast_a(toks, cs + 2), fmx_ast_b(toks, cs + 2));
+        }
+        // Negate `pos + N > buf.len` / `pos + N >= (buf.len as i64)` -> window `N` / `N + 1` (#52 O1)
+        if ce - cs >= 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_PLUS && tok_kind(toks, cs + 2) == TOK_INT && (tok_kind(toks, cs + 3) == TOK_GT || tok_kind(toks, cs + 3) == TOK_GE) {
+            let sl_tok: i64 = match_slice_len_tok(toks, src, cs + 4, ce);
+            if sl_tok >= 0 {
+                var win_n: i64 = fmx_ast_c(toks, cs + 2);
+                if tok_kind(toks, cs + 3) == TOK_GE {
+                    win_n += 1;
+                }
+                if win_n > 0 && is_proven_nonneg(toks, src, fc, head, 0, 0, cs) {
+                    head = push_bound_window(locals, head, cs, win_n, fmx_ast_a(toks, sl_tok), fmx_ast_b(toks, sl_tok));
+                }
+            }
+        }
+        // Negate `buf.len < pos + N` / `buf.len <= pos + N` -> window `N` / `N + 1` (#52 O1)
+        if ce - cs == 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && (tok_kind(toks, cs + 3) == TOK_LT || tok_kind(toks, cs + 3) == TOK_LE) && tok_kind(toks, cs + 4) == TOK_IDENT && tok_kind(toks, cs + 5) == TOK_PLUS && tok_kind(toks, cs + 6) == TOK_INT {
+            var win_n: i64 = fmx_ast_c(toks, cs + 6);
+            if tok_kind(toks, cs + 3) == TOK_LE {
+                win_n += 1;
+            }
+            if win_n > 0 && is_proven_nonneg(toks, src, fc, head, 0, 0, cs + 4) {
+                head = push_bound_window(locals, head, cs + 4, win_n, fmx_ast_a(toks, cs), fmx_ast_b(toks, cs));
             }
         }
         // Negate `N > buf.len` -> `buf.len >= N`, `N >= buf.len` -> `buf.len >= N + 1` (5 tokens)
