@@ -104,6 +104,10 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "AGENTS.md").write_text("锁定 40 位完整 Commit SHA\n", encoding="utf-8")
+            (root / "SPEC.md").write_text(
+                "### 3.12 ABI v1.0.1 RC (`1.0.1-rc1`) Contract Specification\n",
+                encoding="utf-8",
+            )
 
             errors = gov.check_doc_ssot_invariants(root)
             self.assertTrue(any("README.md" in e and "stale Stage-0" in e for e in errors))
@@ -111,6 +115,8 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("`emit`" in e and "README.md" in e for e in errors))
             self.assertTrue(any("AGENTS.md" in e and "40-char-only" in e for e in errors))
             self.assertTrue(any("broken local markdown link" in e for e in errors))
+            self.assertTrue(any("ABI version drifted from SPEC.md" in e and "README.md" in e for e in errors))
+            self.assertTrue(any("ABI version drifted from SPEC.md" in e and "README.zh-CN.md" in e for e in errors))
 
 
 if __name__ == "__main__":
