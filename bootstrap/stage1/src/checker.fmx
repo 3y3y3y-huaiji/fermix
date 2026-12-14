@@ -1189,6 +1189,23 @@ fn infer_rhs_is_drop(
         }
         return 0;
     }
+    if p + 2 < end_p && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACKET {
+        let after_gb: i64 = skip_balanced(toks, p + 2, TOK_LBRACKET, TOK_RBRACKET);
+        if after_gb + 1 < end_p && tok_kind(toks, after_gb) == TOK_DOT && tok_kind(toks, after_gb + 1) == TOK_LBRACE {
+            if ctx_is_drop_type(ctx, toks, src, p) {
+                return 1;
+            }
+            return 0;
+        }
+        if after_gb < end_p && tok_kind(toks, after_gb) == TOK_LPAREN {
+            let rtp: i64 = ctx_find_fn_ret(ctx, toks, src, p);
+            if rtp >= 0 && tok_kind(toks, rtp) == TOK_IDENT && ctx_is_drop_type(ctx, toks, src, rtp) {
+                return 1;
+            }
+            return 0;
+        }
+        return 0;
+    }
     if p + 1 < end_p && tok_kind(toks, p + 1) == TOK_LPAREN {
         let rtp: i64 = ctx_find_fn_ret(ctx, toks, src, p);
         if rtp >= 0 && tok_kind(toks, rtp) == TOK_IDENT && ctx_is_drop_type(ctx, toks, src, rtp) {
@@ -1736,6 +1753,21 @@ fn infer_expr_type_class(
         return -2;
     }
     if tok_kind(toks, ep) == TOK_IDENT {
+        // Generic call `fn_name.[A1(, A2)](...)` or generic struct literal `Type.[A1(, A2)].{ ... }`
+        if ep + 2 < end_limit && tok_kind(toks, ep + 1) == TOK_DOT && tok_kind(toks, ep + 2) == TOK_LBRACKET {
+            let after_gb: i64 = skip_balanced(toks, ep + 2, TOK_LBRACKET, TOK_RBRACKET);
+            if after_gb < end_limit && tok_kind(toks, after_gb) == TOK_LPAREN {
+                let rtp: i64 = ctx_find_fn_ret(ctx, toks, src, ep);
+                if rtp >= 0 {
+                    return classify_type_pos_ex(toks, src, rtp, ns_arr, ns_count);
+                }
+                return -2;
+            }
+            if after_gb + 1 < end_limit && tok_kind(toks, after_gb) == TOK_DOT && tok_kind(toks, after_gb + 1) == TOK_LBRACE {
+                return ep;
+            }
+            return -2;
+        }
         // Function call `fn_name(...)` -> look up return type in `ctx`
         if ep + 1 < end_limit && tok_kind(toks, ep + 1) == TOK_LPAREN {
             let rtp: i64 = ctx_find_fn_ret(ctx, toks, src, ep);
@@ -3551,6 +3583,13 @@ fn check_p32_p33_block(
                         emit_diag(diag_out, src, toks, q, "E1006", fn_pos, "`@mmio` access mode must be `RO`, `WO`, or `RW`");
                         errs += 1;
                     }
+                }
+            }
+            // `@heap_alloc` / `@heap_realloc` / `@heap_free` require enclosing `raw(Mem)` (#30)
+            if tok_is_kw(toks, src, q + 1, "heap_alloc") || tok_is_kw(toks, src, q + 1, "heap_realloc") || tok_is_kw(toks, src, q + 1, "heap_free") {
+                if raw_mem_depth == 0 {
+                    emit_diag_ident(diag_out, src, toks, q, "E2007", fn_pos, "`@", q + 1, "` requires an enclosing `raw(Mem)` block");
+                    errs += 1;
                 }
             }
             // `@mmio_read` / `@mmio_write` validation (#43 P3.2)

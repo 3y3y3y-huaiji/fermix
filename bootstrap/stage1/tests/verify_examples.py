@@ -48,9 +48,12 @@ class EmitTarget:
 CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/fermix1.fmx",
     "bootstrap/stage1/stdlib_core.fmx",
+    "bootstrap/stage1/stdlib_generic.fmx",
     "bootstrap/stage1/tests/stage1_e2e_suite.fmx",
     "bootstrap/stage1/tests/test_stack_array_struct.fmx",
     "bootstrap/stage1/tests/test_stdlib_core.fmx",
+    "bootstrap/stage1/tests/test_generic_containers.fmx",
+    "bootstrap/stage1/tests/test_generic_containers_tsan.fmx",
     "bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx",
     "bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx",
     "bootstrap/stage1/tests/test_inout_inplace_and_e1008.fmx",
@@ -89,6 +92,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     # Stage-1 contract tests & multi-file import
     EmitTarget("bootstrap/stage1/stdlib_core.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_stdlib_core.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_generic_containers.fmx"),
     EmitTarget("bootstrap/stage1/tests/stage1_e2e_suite.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_bitwise_pack_and_result.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
@@ -2218,6 +2222,126 @@ FMX_SA(
     )
 
 
+def verify_generic_containers(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify Stage-1 native generic containers Vec[T], HashMap[K, V], RingBuf[T] (#30)."""
+    stdlib_src = root / "bootstrap/stage1/stdlib_generic.fmx"
+    stdlib_text = stdlib_src.read_text(encoding="utf-8")
+    for forbidden in ("raw(FFI)", 'extern "C"'):
+        if forbidden in stdlib_text:
+            raise RuntimeError(
+                f"stdlib_generic.fmx must be pure Fermix without {forbidden!r}"
+            )
+
+    test_src = root / "bootstrap/stage1/tests/test_generic_containers.fmx"
+    out_c = work / "test_generic_containers_audit.c"
+    run_cmd([str(stage1), "emit", str(test_src), str(out_c)], cwd=root, env=env, expect_success=True)
+    emitted = out_c.read_text(encoding="utf-8")
+    for expected in (
+        "typedef struct Vec__i64",
+        "typedef struct Vec__Point",
+        "typedef struct HashMap__i64__i64",
+        "typedef struct HashMap__u64__Point",
+        "typedef struct RingBuf__u8",
+        "Vec__i64_drop",
+        "HashMap__i64__i64_drop",
+        "RingBuf__u8_drop",
+        "Pipeline_drop",
+        "fmx_bytes_hash",
+        "fmx_bytes_eq",
+    ):
+        if expected not in emitted:
+            raise RuntimeError(f"Expected generic container C23 symbol missing: {expected!r}")
+
+    if os.name != "nt":
+        san_bin = work / f"test_generic_containers_san{exe_suffix}"
+        run_cmd(
+            [
+                cc,
+                "-std=c23",
+                "-O1",
+                "-g",
+                "-fwrapv",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(out_c),
+                "-o",
+                str(san_bin),
+            ],
+            cwd=root,
+            env=env,
+            expect_success=True,
+        )
+        proc = run_cmd([str(san_bin)], cwd=root, env=env, expect_success=True)
+        if "generic_containers_passed" not in proc.stdout:
+            raise RuntimeError(f"Unexpected stdout from ASan+UBSan generic containers test: {proc.stdout!r}")
+
+    neg_cases: tuple[tuple[str, str, str], ...] = (
+        (
+            "generic_vec_shallow_copy",
+            "E1002",
+            (
+                "module neg_gc1;\n"
+                "struct Vec[T] { data: *var T, len: i64, cap: i64 }\n"
+                "impl[T] Drop for Vec[T] { fn drop(sink self: Vec[T]) {} }\n"
+                "fn vec_new[T]() -> Vec[T] { return Vec.[T].{ data: @null_ptr.[T](), len: 0, cap: 0 }; }\n"
+                "fn bad() { let v = vec_new.[i64](); let v2 = v; }\n"
+            ),
+        ),
+        (
+            "generic_hashmap_use_after_sink",
+            "E1002",
+            (
+                "module neg_gc2;\n"
+                "struct HashMap[K, V] { keys: *var K, values: *var V, len: i64 }\n"
+                "impl[K, V] Drop for HashMap[K, V] { fn drop(sink self: HashMap[K, V]) {} }\n"
+                "fn eat(sink m: HashMap[i64, i64]) {}\n"
+                "fn bad() { let m: HashMap[i64, i64] = HashMap.[i64, i64].{ keys: @null_ptr.[i64](), values: @null_ptr.[i64](), len: 0 }; eat(sink m); let n: i64 = m.len; }\n"
+            ),
+        ),
+        (
+            "generic_vec_non_send_spawn",
+            "E5001",
+            (
+                "module neg_gc3;\n"
+                "struct Vec[T] { data: *var T, len: i64, cap: i64 }\n"
+                "impl[T] Drop for Vec[T] { fn drop(sink self: Vec[T]) {} }\n"
+                "fn worker(v: Vec[i64]) {}\n"
+                "fn spawn(f: fn(Vec[i64]), arg: Vec[i64]) using (Spawn) {}\n"
+                "fn bad() using (Spawn) { let v: Vec[i64] = Vec.[i64].{ data: @null_ptr.[i64](), len: 0, cap: 0 }; spawn(worker, sink v); }\n"
+            ),
+        ),
+        (
+            "generic_heap_alloc_outside_raw_mem",
+            "E2007",
+            (
+                "module neg_gc4;\n"
+                "fn bad() using (Mem) { let p: *var i64 = @heap_alloc.[i64](4); }\n"
+            ),
+        ),
+    )
+    for cname, expected_code, csrc in neg_cases:
+        cfmx = work / f"neg_gc_{cname}.fmx"
+        cdiag = work / f"neg_gc_{cname}.diag"
+        cfmx.write_text(csrc, encoding="utf-8")
+        proc = run_cmd([str(stage1), "check", str(cfmx), str(cdiag)], cwd=root, env=env, expect_success=False)
+        if proc.returncode == 0:
+            raise RuntimeError(f"Generic container negative case {cname} unexpectedly passed check")
+        ctext = cdiag.read_text(encoding="utf-8") if cdiag.is_file() else ""
+        if expected_code not in ctext:
+            raise RuntimeError(f"Generic container negative case {cname}: expected {expected_code}, got: {ctext!r}")
+    print(f"[PASS] stage1 generic containers Vec/HashMap/RingBuf (#30, {len(neg_cases)} negative safety checks)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -2250,6 +2374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_three_state_arith(stage1, cc, root, work, env, exe_suffix)
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
+            verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

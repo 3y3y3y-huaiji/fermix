@@ -1,0 +1,444 @@
+module stdlib_generic;
+
+// Pure-Fermix Stage-1 native generic containers (#30):
+//   - `Vec[T]`: dynamically growing heap-backed vector with deterministic `Drop`
+//   - `HashMap[K, V]`: open-addressing linear-probing hash table (FNV-1a 64-bit)
+//     with tombstone reuse, automatic 2x rehashing at 70% load, and `Drop`
+//   - `RingBuf[T]`: fixed-capacity heap-backed circular ring buffer with `Drop`
+//
+// Zero `raw(FFI)` and zero `extern "C"`: all dynamic memory management flows
+// exclusively through scoped `raw(Mem)` blocks (`@heap_alloc`, `@heap_realloc`,
+// `@heap_free`) gated by explicit `using (Mem)` capabilities.
+
+pub enum GenericStdErr {
+    OutOfBounds,
+    Empty,
+    Full,
+    NotFound,
+}
+
+// =========================================================================
+// 1. Vec[T] — Dynamic Generic Vector
+// =========================================================================
+
+pub struct Vec[T] {
+    pub data: *var T,
+    pub len: i64,
+    pub cap: i64,
+}
+
+impl[T] Drop for Vec[T] {
+    fn drop(sink self: Vec[T]) using (Mem) {
+        if self.cap > 0 {
+            raw(Mem) {
+                @heap_free(self.data);
+            }
+        }
+    }
+}
+
+pub fn vec_new[T]() -> Vec[T] {
+    return Vec.[T].{
+        data: @null_ptr.[T](),
+        len: 0,
+        cap: 0,
+    };
+}
+
+pub fn vec_with_cap[T](cap: i64) -> Vec[T] using (Mem) {
+    if cap <= 0 {
+        return Vec.[T].{
+            data: @null_ptr.[T](),
+            len: 0,
+            cap: 0,
+        };
+    }
+    var ptr: *var T = @null_ptr.[T]();
+    raw(Mem) {
+        ptr = @heap_alloc.[T](cap);
+    }
+    return Vec.[T].{
+        data: ptr,
+        len: 0,
+        cap: cap,
+    };
+}
+
+pub fn vec_len[T](inout v: Vec[T]) -> i64 {
+    return v.len;
+}
+
+pub fn vec_cap[T](inout v: Vec[T]) -> i64 {
+    return v.cap;
+}
+
+pub fn vec_is_empty[T](inout v: Vec[T]) -> bool {
+    return v.len == 0;
+}
+
+pub fn vec_push[T](inout v: Vec[T], item: T) using (Mem) {
+    if v.len >= v.cap {
+        var new_cap: i64 = 8;
+        if v.cap > 0 {
+            new_cap = v.cap * 2;
+        }
+        var new_data: *var T = @null_ptr.[T]();
+        if v.cap == 0 {
+            raw(Mem) {
+                new_data = @heap_alloc.[T](new_cap);
+            }
+        } else {
+            raw(Mem) {
+                new_data = @heap_realloc.[T](v.data, new_cap);
+            }
+        }
+        v.data = new_data;
+        v.cap = new_cap;
+    }
+    v.data[v.len] = item;
+    v.len += 1;
+}
+
+pub fn vec_pop[T](inout v: Vec[T]) -> T ! GenericStdErr {
+    if v.len <= 0 {
+        fail GenericStdErr.Empty;
+    }
+    v.len -= 1;
+    return v.data[v.len];
+}
+
+pub fn vec_get[T](inout v: Vec[T], idx: i64) -> T ! GenericStdErr {
+    if idx < 0 || idx >= v.len {
+        fail GenericStdErr.OutOfBounds;
+    }
+    return v.data[idx];
+}
+
+pub fn vec_set[T](inout v: Vec[T], idx: i64, item: T) -> i64 ! GenericStdErr {
+    if idx < 0 || idx >= v.len {
+        fail GenericStdErr.OutOfBounds;
+    }
+    v.data[idx] = item;
+    return 0;
+}
+
+pub fn vec_swap[T](inout v: Vec[T], i: i64, j: i64) -> i64 ! GenericStdErr {
+    if i < 0 || i >= v.len || j < 0 || j >= v.len {
+        fail GenericStdErr.OutOfBounds;
+    }
+    let tmp: T = v.data[i];
+    v.data[i] = v.data[j];
+    v.data[j] = tmp;
+    return 0;
+}
+
+pub fn vec_clear[T](inout v: Vec[T]) {
+    v.len = 0;
+}
+
+// =========================================================================
+// 2. HashMap[K, V] — Open-Addressing Linear-Probing Hash Map
+// =========================================================================
+
+pub struct HashMap[K, V] {
+    pub keys: *var K,
+    pub values: *var V,
+    pub states: *var u8,
+    pub len: i64,
+    pub used: i64,
+    pub cap: i64,
+}
+
+impl[K, V] Drop for HashMap[K, V] {
+    fn drop(sink self: HashMap[K, V]) using (Mem) {
+        if self.cap > 0 {
+            raw(Mem) {
+                @heap_free(self.keys);
+                @heap_free(self.values);
+                @heap_free(self.states);
+            }
+        }
+    }
+}
+
+pub fn hashmap_new[K, V]() -> HashMap[K, V] {
+    return HashMap.[K, V].{
+        keys: @null_ptr.[K](),
+        values: @null_ptr.[V](),
+        states: @null_ptr.[u8](),
+        len: 0,
+        used: 0,
+        cap: 0,
+    };
+}
+
+pub fn hashmap_len[K, V](inout m: HashMap[K, V]) -> i64 {
+    return m.len;
+}
+
+pub fn hashmap_cap[K, V](inout m: HashMap[K, V]) -> i64 {
+    return m.cap;
+}
+
+pub fn hashmap_is_empty[K, V](inout m: HashMap[K, V]) -> bool {
+    return m.len == 0;
+}
+
+pub fn hashmap_rehash[K, V](inout m: HashMap[K, V], new_cap: i64) using (Mem) {
+    var cap: i64 = 16;
+    while cap < new_cap {
+        cap = cap * 2;
+    }
+    var new_keys: *var K = @null_ptr.[K]();
+    var new_vals: *var V = @null_ptr.[V]();
+    var new_states: *var u8 = @null_ptr.[u8]();
+    raw(Mem) {
+        new_keys = @heap_alloc.[K](cap);
+        new_vals = @heap_alloc.[V](cap);
+        new_states = @heap_alloc.[u8](cap);
+    }
+
+    let mask: u64 = (cap - 1) as u64;
+    var old_i: i64 = 0;
+    while old_i < m.cap {
+        if m.states[old_i] == 1 {
+            let k: K = m.keys[old_i];
+            let v: V = m.values[old_i];
+            let h: u64 = @bytes_hash(k);
+            var slot: i64 = (h & mask) as i64;
+            while new_states[slot] == 1 {
+                slot = (slot + 1) & (cap - 1);
+            }
+            new_keys[slot] = k;
+            new_vals[slot] = v;
+            new_states[slot] = 1;
+        }
+        old_i += 1;
+    }
+
+    if m.cap > 0 {
+        raw(Mem) {
+            @heap_free(m.keys);
+            @heap_free(m.values);
+            @heap_free(m.states);
+        }
+    }
+    m.keys = new_keys;
+    m.values = new_vals;
+    m.states = new_states;
+    m.cap = cap;
+    m.used = m.len;
+}
+
+pub fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) {
+    if m.cap == 0 {
+        hashmap_rehash.[K, V](inout m, 16);
+    } else if (m.used + 1) * 10 >= m.cap * 7 {
+        var next_cap: i64 = m.cap;
+        if (m.len + 1) * 10 >= m.cap * 5 {
+            next_cap = m.cap * 2;
+        }
+        hashmap_rehash.[K, V](inout m, next_cap);
+    }
+
+    let mask: u64 = (m.cap - 1) as u64;
+    let h: u64 = @bytes_hash(key);
+    var slot: i64 = (h & mask) as i64;
+    var first_tomb: i64 = -1;
+    var probes: i64 = 0;
+
+    while probes < m.cap {
+        let st: u8 = m.states[slot];
+        if st == 0 {
+            var dst: i64 = slot;
+            if first_tomb >= 0 {
+                dst = first_tomb;
+            } else {
+                m.used += 1;
+            }
+            m.keys[dst] = key;
+            m.values[dst] = val;
+            m.states[dst] = 1;
+            m.len += 1;
+            return;
+        }
+        if st == 1 {
+            if @bytes_eq(m.keys[slot], key) {
+                m.values[slot] = val;
+                return;
+            }
+        } else if first_tomb < 0 {
+            first_tomb = slot;
+        }
+        slot = (slot + 1) & (m.cap - 1);
+        probes += 1;
+    }
+}
+
+pub fn hashmap_get[K, V](inout m: HashMap[K, V], key: K) -> V ! GenericStdErr {
+    if m.cap == 0 || m.len == 0 {
+        fail GenericStdErr.NotFound;
+    }
+    let mask: u64 = (m.cap - 1) as u64;
+    let h: u64 = @bytes_hash(key);
+    var slot: i64 = (h & mask) as i64;
+    var probes: i64 = 0;
+    while probes < m.cap {
+        let st: u8 = m.states[slot];
+        if st == 0 {
+            fail GenericStdErr.NotFound;
+        }
+        if st == 1 && @bytes_eq(m.keys[slot], key) {
+            return m.values[slot];
+        }
+        slot = (slot + 1) & (m.cap - 1);
+        probes += 1;
+    }
+    fail GenericStdErr.NotFound;
+}
+
+pub fn hashmap_contains[K, V](inout m: HashMap[K, V], key: K) -> bool {
+    if m.cap == 0 || m.len == 0 {
+        return false;
+    }
+    let mask: u64 = (m.cap - 1) as u64;
+    let h: u64 = @bytes_hash(key);
+    var slot: i64 = (h & mask) as i64;
+    var probes: i64 = 0;
+    while probes < m.cap {
+        let st: u8 = m.states[slot];
+        if st == 0 {
+            return false;
+        }
+        if st == 1 && @bytes_eq(m.keys[slot], key) {
+            return true;
+        }
+        slot = (slot + 1) & (m.cap - 1);
+        probes += 1;
+    }
+    return false;
+}
+
+pub fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool {
+    if m.cap == 0 || m.len == 0 {
+        return false;
+    }
+    let mask: u64 = (m.cap - 1) as u64;
+    let h: u64 = @bytes_hash(key);
+    var slot: i64 = (h & mask) as i64;
+    var probes: i64 = 0;
+    while probes < m.cap {
+        let st: u8 = m.states[slot];
+        if st == 0 {
+            return false;
+        }
+        if st == 1 && @bytes_eq(m.keys[slot], key) {
+            m.states[slot] = 2;
+            m.len -= 1;
+            return true;
+        }
+        slot = (slot + 1) & (m.cap - 1);
+        probes += 1;
+    }
+    return false;
+}
+
+pub fn hashmap_clear[K, V](inout m: HashMap[K, V]) {
+    var i: i64 = 0;
+    while i < m.cap {
+        m.states[i] = 0;
+        i += 1;
+    }
+    m.len = 0;
+    m.used = 0;
+}
+
+// =========================================================================
+// 3. RingBuf[T] — Fixed-Capacity Generic Circular Buffer
+// =========================================================================
+
+pub struct RingBuf[T] {
+    pub data: *var T,
+    pub head: i64,
+    pub len: i64,
+    pub cap: i64,
+}
+
+impl[T] Drop for RingBuf[T] {
+    fn drop(sink self: RingBuf[T]) using (Mem) {
+        if self.cap > 0 {
+            raw(Mem) {
+                @heap_free(self.data);
+            }
+        }
+    }
+}
+
+pub fn ringbuf_new[T](cap: i64) -> RingBuf[T] using (Mem) {
+    if cap <= 0 {
+        return RingBuf.[T].{
+            data: @null_ptr.[T](),
+            head: 0,
+            len: 0,
+            cap: 0,
+        };
+    }
+    var ptr: *var T = @null_ptr.[T]();
+    raw(Mem) {
+        ptr = @heap_alloc.[T](cap);
+    }
+    return RingBuf.[T].{
+        data: ptr,
+        head: 0,
+        len: 0,
+        cap: cap,
+    };
+}
+
+pub fn ringbuf_len[T](inout rb: RingBuf[T]) -> i64 {
+    return rb.len;
+}
+
+pub fn ringbuf_cap[T](inout rb: RingBuf[T]) -> i64 {
+    return rb.cap;
+}
+
+pub fn ringbuf_is_empty[T](inout rb: RingBuf[T]) -> bool {
+    return rb.len == 0;
+}
+
+pub fn ringbuf_is_full[T](inout rb: RingBuf[T]) -> bool {
+    return rb.len == rb.cap;
+}
+
+pub fn ringbuf_push[T](inout rb: RingBuf[T], item: T) -> i64 ! GenericStdErr {
+    if rb.cap <= 0 || rb.len >= rb.cap {
+        fail GenericStdErr.Full;
+    }
+    let tail: i64 = (rb.head + rb.len) % rb.cap;
+    rb.data[tail] = item;
+    rb.len += 1;
+    return 0;
+}
+
+pub fn ringbuf_pop[T](inout rb: RingBuf[T]) -> T ! GenericStdErr {
+    if rb.len <= 0 {
+        fail GenericStdErr.Empty;
+    }
+    let item: T = rb.data[rb.head];
+    rb.head = (rb.head + 1) % rb.cap;
+    rb.len -= 1;
+    return item;
+}
+
+pub fn ringbuf_peek[T](inout rb: RingBuf[T]) -> T ! GenericStdErr {
+    if rb.len <= 0 {
+        fail GenericStdErr.Empty;
+    }
+    return rb.data[rb.head];
+}
+
+pub fn ringbuf_clear[T](inout rb: RingBuf[T]) {
+    rb.head = 0;
+    rb.len = 0;
+}

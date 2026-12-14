@@ -127,6 +127,7 @@ CHECK1_TARGETS: tuple[TargetSpec, ...] = (
     TargetSpec("bootstrap/stage1/tests/test_exhaustive_match_and_catch.fmx"),
     TargetSpec("bootstrap/stage1/stdlib_core.fmx"),
     TargetSpec("bootstrap/stage1/tests/test_stdlib_core.fmx"),
+    TargetSpec("bootstrap/stage1/tests/test_generic_containers.fmx"),
     TargetSpec(
         "examples/prod_packet_kernel/packet_kernel.fmx",
         is_lib_with_host=True,
@@ -138,6 +139,11 @@ CHECK4_TSAN_TARGETS: tuple[TargetSpec, ...] = (
     TargetSpec("examples/concurrency_safe.fmx", link_std=True, link_pthread=True),
     TargetSpec(
         "bootstrap/stage1/tests/test_memory_safety_and_concurrency.fmx",
+        link_std=True,
+        link_pthread=True,
+    ),
+    TargetSpec(
+        "bootstrap/stage1/tests/test_generic_containers_tsan.fmx",
         link_std=True,
         link_pthread=True,
     ),
