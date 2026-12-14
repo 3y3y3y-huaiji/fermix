@@ -190,19 +190,25 @@ static int g_code = 0;
 
 int main(void) {
     uint8_t buf[2] = {3, 4};
-    Sample s;
+    fermix_enum_SensorState st_idle = {0};
+    fermix_enum_SensorState st_active = {0};
+    fermix_enum_SensorState st_bad = {0};
+    fermix_frozen_Sample s = {0};
+    st_idle.tag = 0u;
+    st_active.tag = 1u;
+    st_bad.tag = 99u;
     s.temp_c = 25;
-    s.state = SensorState_Active;
+    s.state = st_active;
 
     if (add_safe(100u, 200u) != 300u) return 1;
     if (always_valid(50u) != 60u) return 2;
-    if (check_state(SensorState_Active, buf, 2) != 27u) return 3;
+    if (check_state(st_active, buf, 2) != 27u) return 3;
     if (bump_sample(&s, 10) != 35) return 4;
 
     /* 1. Invalid enum discriminant must trigger FMX_TRAP_AUDIT (4). */
     g_code = 0;
     if (setjmp(g_env) == 0) {
-        (void)check_state((SensorState)99, buf, 2);
+        (void)check_state(st_bad, buf, 2);
         return 10;
     }
     if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 11;
@@ -210,7 +216,7 @@ int main(void) {
     /* 2. Null slice pointer with len > 0 must trigger FMX_TRAP_AUDIT (4). */
     g_code = 0;
     if (setjmp(g_env) == 0) {
-        (void)check_state(SensorState_Idle, NULL, 2);
+        (void)check_state(st_idle, NULL, 2);
         return 12;
     }
     if (g_code != FMX_TRAP_AUDIT || g_code != 4) return 13;

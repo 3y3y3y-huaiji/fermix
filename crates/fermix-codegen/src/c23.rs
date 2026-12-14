@@ -1805,14 +1805,7 @@ FMX_MAYBE_UNUSED static FMX_INLINE void fermix_resilient_free(const FermixValueW
                                 self.module.enums.iter().find(|e| e.name == *enum_name)
                             {
                                 let n = edef.variants.len();
-                                let is_unit = edef.variants.iter().all(|v| v.payload.is_empty());
-                                let tag_expr = if is_unit {
-                                    if p.is_inout {
-                                        format!("(*{c_name})")
-                                    } else {
-                                        c_name.clone()
-                                    }
-                                } else if p.is_inout {
+                                let tag_expr = if p.is_inout {
                                     format!("({c_name}->tag)")
                                 } else {
                                     format!("({c_name}.tag)")

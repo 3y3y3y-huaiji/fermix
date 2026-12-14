@@ -5488,7 +5488,7 @@ FMX_MAYBE_UNUSED static void emit_export_c_audit_checks(int64_t toks, int64_t sr
             emit_tok_text(toks, src, out, pname_pos);
             fmx_str_push_cstr(out, "_len) > 0 && !(");
             emit_tok_text(toks, src, out, pname_pos);
-            fmx_str_push_cstr(out, "_ptr))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: null slice pointer for `");
+            fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: null slice pointer for `");
             emit_tok_text(toks, src, out, pname_pos);
             fmx_str_push_cstr(out, "` in `");
             emit_tok_text(toks, src, out, fn_name_pos);
@@ -5501,6 +5501,9 @@ FMX_MAYBE_UNUSED static void emit_export_c_audit_checks(int64_t toks, int64_t sr
             fmx_str_free(dummy);
             if (is_inout || is_ptr) {
                 fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(!(");
+                if (is_inout) {
+                    fmx_str_push_cstr(out, "__fmx_inout_");
+                }
                 emit_tok_text(toks, src, out, pname_pos);
                 fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_AUDIT, \"audit: null pointer for `");
                 emit_tok_text(toks, src, out, pname_pos);
@@ -5514,28 +5517,32 @@ FMX_MAYBE_UNUSED static void emit_export_c_audit_checks(int64_t toks, int64_t sr
                     bool is_pe = ctx_is_payload_enum(ctx, toks, src, eff_type_pos);
                     fmx_str_push_cstr(out, "    if (FMX_UNLIKELY((int64_t)(");
                     if (is_pe) {
-                        emit_tok_text(toks, src, out, pname_pos);
                         if (is_inout) {
+                            fmx_str_push_cstr(out, "__fmx_inout_");
+                            emit_tok_text(toks, src, out, pname_pos);
                             fmx_str_push_cstr(out, "->tag");
                         } else {
+                            emit_tok_text(toks, src, out, pname_pos);
                             fmx_str_push_cstr(out, ".tag");
                         }
                     } else if (is_inout) {
-                        fmx_str_push_cstr(out, "*");
+                        fmx_str_push_cstr(out, "*__fmx_inout_");
                         emit_tok_text(toks, src, out, pname_pos);
                     } else {
                         emit_tok_text(toks, src, out, pname_pos);
                     }
                     fmx_str_push_cstr(out, ") < 0 || (int64_t)(");
                     if (is_pe) {
-                        emit_tok_text(toks, src, out, pname_pos);
                         if (is_inout) {
+                            fmx_str_push_cstr(out, "__fmx_inout_");
+                            emit_tok_text(toks, src, out, pname_pos);
                             fmx_str_push_cstr(out, "->tag");
                         } else {
+                            emit_tok_text(toks, src, out, pname_pos);
                             fmx_str_push_cstr(out, ".tag");
                         }
                     } else if (is_inout) {
-                        fmx_str_push_cstr(out, "*");
+                        fmx_str_push_cstr(out, "*__fmx_inout_");
                         emit_tok_text(toks, src, out, pname_pos);
                     } else {
                         emit_tok_text(toks, src, out, pname_pos);
