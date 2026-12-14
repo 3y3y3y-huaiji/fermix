@@ -58,7 +58,7 @@ fn emit_simple_stmt_inline(
             fmx_str_push_cstr(out, "; if (_fmx_drop_");
             emit_tok_text(toks, src, out, lhs_pos);
             fmx_str_push_cstr(out, ") { ");
-            emit_tok_text(toks, src, out, drop_tp);
+            emit_drop_type_name(ctx, toks, src, out, drop_tp, fc);
             fmx_str_push_cstr(out, "_drop(");
             emit_tok_text(toks, src, out, lhs_pos);
             fmx_str_push_cstr(out, "); } ");
@@ -129,7 +129,7 @@ fn emit_cleanup_entry(
         fmx_str_push_cstr(out, "if (_fmx_drop_");
         emit_tok_text(toks, src, out, name_pos);
         fmx_str_push_cstr(out, ") { ");
-        emit_tok_text(toks, src, out, type_pos);
+        emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
         fmx_str_push_cstr(out, "_drop(");
         emit_tok_text(toks, src, out, name_pos);
         fmx_str_push_cstr(out, "); }\n");

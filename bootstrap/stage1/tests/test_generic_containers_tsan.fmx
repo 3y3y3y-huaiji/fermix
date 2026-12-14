@@ -1,0 +1,99 @@
+module test_generic_containers_tsan;
+
+import "../stdlib_generic.fmx";
+
+// ThreadSanitizer (TSan) + ASan/LSan verification for Stage-1 native generic
+// containers (#30): 4 OS threads independently allocate, mutate, query, and
+// deterministically drop thread-local `Vec[Point]`, `HashMap[i64, Point]`, and
+// `RingBuf[u8]`, reporting their verified checksums via `fmx_atomic_fetch_add`.
+
+extern "C" fn fmx_atomic_new(init: i64) -> i64;
+extern "C" fn fmx_atomic_load(h: i64) -> i64;
+extern "C" fn fmx_atomic_fetch_add(h: i64, delta: i64) -> i64;
+extern "C" fn fmx_atomic_free(h: i64);
+extern "C" fn fmx_thread_spawn_i64(fn_ptr: fn(i64), arg: i64) -> i64;
+extern "C" fn fmx_thread_join(tid: i64) -> i64;
+
+frozen struct Point {
+    pub x: i64,
+    pub y: i64,
+}
+
+fn worker_run_containers() -> i64 using (Mem) {
+    var v: Vec[Point] = vec_new.[Point]();
+    var m: HashMap[i64, Point] = hashmap_new.[i64, Point]();
+    var rb: RingBuf[u8] = ringbuf_new.[u8](16);
+
+    var drop_sum: i64 = 0;
+    var i: i64 = 0;
+    while i < 40 {
+        let pt: Point = Point.{ x: i, y: i * 2 };
+        vec_push.[Point](inout v, pt);
+        hashmap_put.[i64, Point](inout m, i, pt);
+        if ringbuf_is_full.[u8](inout rb) {
+            let drop_b: u8 = ringbuf_pop.[u8](inout rb) catch _e => 0;
+            drop_sum += drop_b as i64;
+        }
+        let push_ok: i64 = ringbuf_push.[u8](inout rb, (i & 255) as u8) catch _e => -1;
+        if push_ok != 0 {
+            return -1;
+        }
+        i += 1;
+    }
+    if drop_sum < 0 {
+        return -2;
+    }
+
+    var acc: i64 = 0;
+    var j: i64 = 0;
+    while j < 40 {
+        let vp: Point = vec_get.[Point](inout v, j) catch _e => Point.{ x: -1, y: -1 };
+        let mp: Point = hashmap_get.[i64, Point](inout m, j) catch _e => Point.{ x: -1, y: -1 };
+        if vp.x == mp.x && vp.y == mp.y {
+            acc += vp.x;
+        }
+        j += 1;
+    }
+    // sum(0..39) = 780; rb.len == 16 -> 796
+    return acc + rb.len;
+}
+
+fn container_worker(total_h: i64) using (FFI, Mem) {
+    var iter: i64 = 0;
+    while iter < 10 {
+        let score: i64 = worker_run_containers();
+        raw(FFI) {
+            fmx_atomic_fetch_add(total_h, score);
+        }
+        iter += 1;
+    }
+}
+
+fn main() -> i32 using (Spawn, Mem, FFI) {
+    let total_h: i64 = raw(FFI) {
+        fmx_atomic_new(0)
+    };
+    let t0: i64 = raw(FFI) { fmx_thread_spawn_i64(container_worker, total_h) };
+    let t1: i64 = raw(FFI) { fmx_thread_spawn_i64(container_worker, total_h) };
+    let t2: i64 = raw(FFI) { fmx_thread_spawn_i64(container_worker, total_h) };
+    let t3: i64 = raw(FFI) { fmx_thread_spawn_i64(container_worker, total_h) };
+    raw(FFI) {
+        fmx_thread_join(t0);
+        fmx_thread_join(t1);
+        fmx_thread_join(t2);
+        fmx_thread_join(t3);
+    }
+    // 4 threads * 10 iterations * 796 = 31840
+    let got: i64 = raw(FFI) {
+        fmx_atomic_load(total_h)
+    };
+    raw(FFI) {
+        fmx_atomic_free(total_h);
+    }
+    if got != 31840 {
+        @print("tsan_generic_fail", got);
+        return 1;
+    }
+    @print("tsan_generic_passed", got);
+    return 0;
+}

@@ -1,0 +1,296 @@
+module test_generic_containers;
+
+import "../stdlib_generic.fmx";
+
+// Comprehensive E2E & RAII Drop contract test for Stage-1 native generic
+// containers (`Vec[T]`, `HashMap[K, V]`, `RingBuf[T]`, #30):
+//   - Primitive & struct type instantiations (`i64`, `u8`, `u64`, `Point`, `PairKey`)
+//   - Dynamic growth, linear probing, tombstone reuse, multi-level rehashing
+//   - Fallible `T ! GenericStdErr` / `V ! GenericStdErr` error propagation & `catch`
+//   - Deterministic LIFO `Drop`: early return, conditional `sink`, reassignment
+//     drop-before-overwrite, inferred-type `let v = vec_new.[i64]()`, and
+//     auto-derived recursive `Drop` on composite structs holding generic containers
+//   - Verified under ASan + UBSan + LSan (zero leaks, zero double-free, zero UB)
+
+frozen struct Point {
+    pub x: i64,
+    pub y: i64,
+}
+
+frozen struct PairKey {
+    pub hi: i64,
+    pub lo: i64,
+}
+
+struct Pipeline {
+    pub items: Vec[Point],
+    pub index: HashMap[i64, i64],
+    pub rx: RingBuf[u8],
+}
+
+fn consume_vec_i64(sink v: Vec[i64]) -> i64 {
+    return v.len;
+}
+
+fn test_vec_i64_and_point() -> i64 using (Mem) {
+    // Explicit & inferred type instantiation + multi-step growth
+    var vi: Vec[i64] = vec_new.[i64]();
+    if !vec_is_empty.[i64](inout vi) || vec_len.[i64](inout vi) != 0 {
+        return 1;
+    }
+    var i: i64 = 0;
+    while i < 64 {
+        vec_push.[i64](inout vi, i * 3 + 1);
+        i += 1;
+    }
+    if vec_len.[i64](inout vi) != 64 || vec_cap.[i64](inout vi) < 64 {
+        return 2;
+    }
+    let v10: i64 = vec_get.[i64](inout vi, 10) catch _e => -1;
+    if v10 != 31 {
+        return 3;
+    }
+    let oob: i64 = vec_get.[i64](inout vi, 99) catch _e => -999;
+    if oob != -999 {
+        return 4;
+    }
+    let set_ok: i64 = vec_set.[i64](inout vi, 10, 777) catch _e => -1;
+    let sw_ok: i64 = vec_swap.[i64](inout vi, 0, 10) catch _e => -1;
+    if set_ok != 0 || sw_ok != 0 {
+        return 40;
+    }
+    let v0: i64 = vec_get.[i64](inout vi, 0) catch _e => -1;
+    let v10_b: i64 = vec_get.[i64](inout vi, 10) catch _e => -1;
+    if v0 != 777 || v10_b != 1 {
+        return 5;
+    }
+    let popped: i64 = vec_pop.[i64](inout vi) catch _e => -1;
+    if popped != 63 * 3 + 1 || vec_len.[i64](inout vi) != 63 {
+        return 6;
+    }
+    vec_clear.[i64](inout vi);
+    let pop_empty: i64 = vec_pop.[i64](inout vi) catch _e => -77;
+    if pop_empty != -77 {
+        return 7;
+    }
+
+    // Struct element type `Vec[Point]` + `vec_with_cap`
+    var vp = vec_with_cap.[Point](4);
+    var k: i64 = 0;
+    while k < 20 {
+        vec_push.[Point](inout vp, Point.{ x: k, y: k * k });
+        k += 1;
+    }
+    let p15: Point = vec_get.[Point](inout vp, 15) catch _e => Point.{ x: -1, y: -1 };
+    if p15.x != 15 || p15.y != 225 {
+        return 8;
+    }
+    let p_last: Point = vec_pop.[Point](inout vp) catch _e => Point.{ x: -1, y: -1 };
+    if p_last.x != 19 || p_last.y != 361 || vp.len != 19 {
+        return 9;
+    }
+
+    // Narrow element type `Vec[u8]`
+    var vb: Vec[u8] = vec_new.[u8]();
+    var b: i64 = 0;
+    while b < 32 {
+        vec_push.[u8](inout vb, (b * 5) as u8);
+        b += 1;
+    }
+    let b7: u8 = vec_get.[u8](inout vb, 7) catch _e => 0;
+    if b7 != 35 {
+        return 10;
+    }
+    return 0;
+}
+
+fn test_hashmap_primitives_and_structs() -> i64 using (Mem) {
+    // 1. `HashMap[i64, i64]`: 120 inserts -> multiple rehashes, updates, tombstones
+    var m: HashMap[i64, i64] = hashmap_new.[i64, i64]();
+    var i: i64 = 0;
+    while i < 120 {
+        hashmap_put.[i64, i64](inout m, i * 17, i * 100 + 7);
+        i += 1;
+    }
+    if hashmap_len.[i64, i64](inout m) != 120 || hashmap_cap.[i64, i64](inout m) < 128 {
+        return 21;
+    }
+    // Overwrite existing keys
+    hashmap_put.[i64, i64](inout m, 17 * 5, 55555);
+    if hashmap_len.[i64, i64](inout m) != 120 {
+        return 22;
+    }
+    let g5: i64 = hashmap_get.[i64, i64](inout m, 17 * 5) catch _e => -1;
+    let g99: i64 = hashmap_get.[i64, i64](inout m, 17 * 99) catch _e => -1;
+    let miss: i64 = hashmap_get.[i64, i64](inout m, 999999) catch _e => -404;
+    if g5 != 55555 || g99 != 9907 || miss != -404 {
+        return 23;
+    }
+
+    // Remove half of the entries -> exercise tombstones + re-insert
+    var r: i64 = 0;
+    while r < 60 {
+        if !hashmap_remove.[i64, i64](inout m, r * 17) {
+            return 24;
+        }
+        r += 1;
+    }
+    if hashmap_len.[i64, i64](inout m) != 60 || hashmap_contains.[i64, i64](inout m, 0) {
+        return 25;
+    }
+    if !hashmap_contains.[i64, i64](inout m, 60 * 17) {
+        return 26;
+    }
+    // Re-insert into tombstone slots + trigger rehash
+    var re: i64 = 0;
+    while re < 80 {
+        hashmap_put.[i64, i64](inout m, re * 17, re + 1000);
+        re += 1;
+    }
+    let g12: i64 = hashmap_get.[i64, i64](inout m, 12 * 17) catch _e => -1;
+    let g119: i64 = hashmap_get.[i64, i64](inout m, 119 * 17) catch _e => -1;
+    if g12 != 1012 || g119 != 11907 || hashmap_len.[i64, i64](inout m) != 120 {
+        return 27;
+    }
+    hashmap_clear.[i64, i64](inout m);
+    if !hashmap_is_empty.[i64, i64](inout m) {
+        return 28;
+    }
+
+    // 2. `HashMap[u64, Point]`
+    var mp: HashMap[u64, Point] = hashmap_new.[u64, Point]();
+    hashmap_put.[u64, Point](inout mp, 1001, Point.{ x: 11, y: 22 });
+    hashmap_put.[u64, Point](inout mp, 2002, Point.{ x: 33, y: 44 });
+    let pt: Point = hashmap_get.[u64, Point](inout mp, 2002) catch _e => Point.{ x: -1, y: -1 };
+    if pt.x != 33 || pt.y != 44 {
+        return 29;
+    }
+
+    // 3. Struct key `HashMap[PairKey, i64]`
+    var mk: HashMap[PairKey, i64] = hashmap_new.[PairKey, i64]();
+    hashmap_put.[PairKey, i64](inout mk, PairKey.{ hi: 7, lo: 42 }, 742);
+    hashmap_put.[PairKey, i64](inout mk, PairKey.{ hi: 7, lo: 43 }, 743);
+    let pk_val: i64 = hashmap_get.[PairKey, i64](inout mk, PairKey.{ hi: 7, lo: 42 }) catch _e => -1;
+    let pk_miss: i64 = hashmap_get.[PairKey, i64](inout mk, PairKey.{ hi: 9, lo: 42 }) catch _e => -2;
+    if pk_val != 742 || pk_miss != -2 {
+        return 30;
+    }
+    return 0;
+}
+
+fn test_ringbuf_wraparound() -> i64 using (Mem) {
+    var rb: RingBuf[i64] = ringbuf_new.[i64](4);
+    if !ringbuf_is_empty.[i64](inout rb) || ringbuf_cap.[i64](inout rb) != 4 {
+        return 41;
+    }
+    let p0: i64 = ringbuf_push.[i64](inout rb, 10) catch _e => -1;
+    let p1: i64 = ringbuf_push.[i64](inout rb, 20) catch _e => -1;
+    let p2: i64 = ringbuf_push.[i64](inout rb, 30) catch _e => -1;
+    let p3: i64 = ringbuf_push.[i64](inout rb, 40) catch _e => -1;
+    if p0 != 0 || p1 != 0 || p2 != 0 || p3 != 0 || !ringbuf_is_full.[i64](inout rb) {
+        return 42;
+    }
+    let full_err: i64 = ringbuf_push.[i64](inout rb, 50) catch _e => -88;
+    if full_err != -88 {
+        return 43;
+    }
+    let pk0: i64 = ringbuf_peek.[i64](inout rb) catch _e => -1;
+    let a0: i64 = ringbuf_pop.[i64](inout rb) catch _e => -1;
+    let a1: i64 = ringbuf_pop.[i64](inout rb) catch _e => -1;
+    if pk0 != 10 || a0 != 10 || a1 != 20 || ringbuf_len.[i64](inout rb) != 2 {
+        return 44;
+    }
+    // Wraparound push/pop across tail->0 boundary
+    let p4: i64 = ringbuf_push.[i64](inout rb, 50) catch _e => -1;
+    let p5: i64 = ringbuf_push.[i64](inout rb, 60) catch _e => -1;
+    if p4 != 0 || p5 != 0 {
+        return 48;
+    }
+    let a2: i64 = ringbuf_pop.[i64](inout rb) catch _e => -1;
+    let a3: i64 = ringbuf_pop.[i64](inout rb) catch _e => -1;
+    let a4: i64 = ringbuf_pop.[i64](inout rb) catch _e => -1;
+    let a5: i64 = ringbuf_pop.[i64](inout rb) catch _e => -1;
+    if a2 != 30 || a3 != 40 || a4 != 50 || a5 != 60 || !ringbuf_is_empty.[i64](inout rb) {
+        return 45;
+    }
+    let empty_err: i64 = ringbuf_pop.[i64](inout rb) catch _e => -99;
+    if empty_err != -99 {
+        return 46;
+    }
+
+    // `RingBuf[Point]`
+    var rbp: RingBuf[Point] = ringbuf_new.[Point](2);
+    let rp0: i64 = ringbuf_push.[Point](inout rbp, Point.{ x: 3, y: 4 }) catch _e => -1;
+    let rp_out: Point = ringbuf_pop.[Point](inout rbp) catch _e => Point.{ x: -1, y: -1 };
+    if rp0 != 0 || rp_out.x != 3 || rp_out.y != 4 {
+        return 47;
+    }
+    return 0;
+}
+
+fn test_drop_lifecycle_and_composite(cond: bool) -> i64 using (Mem) {
+    // 1. Conditional `sink` + reassignment drop-before-overwrite (zero leak / zero double-free)
+    var v: Vec[i64] = vec_new.[i64]();
+    vec_push.[i64](inout v, 100);
+    vec_push.[i64](inout v, 200);
+    var got: i64 = 0;
+    if cond {
+        got = consume_vec_i64(sink v);
+    }
+    v = vec_with_cap.[i64](8);
+    vec_push.[i64](inout v, 300);
+    if cond && got != 2 {
+        return 61;
+    }
+    if v.len != 1 {
+        return 62;
+    }
+
+    // 2. Inferred-type `let` generic container dropped automatically on early return
+    let inferred_v = vec_with_cap.[i64](4);
+    if inferred_v.cap != 4 {
+        return 63;
+    }
+
+    // 3. Composite struct holding `Vec[Point]`, `HashMap[i64, i64]`, `RingBuf[u8]`
+    //    Auto-derived `Pipeline_drop` recursively frees all three buffers!
+    var pipe: Pipeline = Pipeline.{
+        items: vec_new.[Point](),
+        index: hashmap_new.[i64, i64](),
+        rx: ringbuf_new.[u8](8),
+    };
+    vec_push.[Point](inout pipe.items, Point.{ x: 5, y: 6 });
+    hashmap_put.[i64, i64](inout pipe.index, 5, 6);
+    let rx_ok: i64 = ringbuf_push.[u8](inout pipe.rx, 0xAB) catch _e => -1;
+    let rx_b: u8 = ringbuf_pop.[u8](inout pipe.rx) catch _e => 0;
+    if rx_ok != 0 || rx_b != 0xAB || pipe.items.len != 1 || pipe.index.len != 1 {
+        return 64;
+    }
+    return 0;
+}
+
+fn main() -> i32 using (Mem) {
+    let rc1: i64 = test_vec_i64_and_point();
+    if rc1 != 0 {
+        @print("vec_fail", rc1);
+        return 1;
+    }
+    let rc2: i64 = test_hashmap_primitives_and_structs();
+    if rc2 != 0 {
+        @print("hashmap_fail", rc2);
+        return 2;
+    }
+    let rc3: i64 = test_ringbuf_wraparound();
+    if rc3 != 0 {
+        @print("ringbuf_fail", rc3);
+        return 3;
+    }
+    let rc4: i64 = test_drop_lifecycle_and_composite(true);
+    let rc5: i64 = test_drop_lifecycle_and_composite(false);
+    if rc4 != 0 || rc5 != 0 {
+        @print("drop_fail", rc4 + rc5);
+        return 4;
+    }
+    @print("generic_containers_passed", 0);
+    return 0;
+}
