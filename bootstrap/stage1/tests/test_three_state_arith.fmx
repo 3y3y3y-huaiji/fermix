@@ -36,7 +36,7 @@ export "C" fn checked_add_forward_u8(a: u8, b: u8, inout out: u8) -> bool {
 export "C" fn arith_self_test() -> i64 {
     // --- u8 ---
     if @sat_add.[u8](200, 100) != 255 { return 1; }
-    if @saturating_add.[u8](100, 50) != 150 { return 2; }
+    if @sat_add.[u8](100, 50) != 150 { return 2; }
     if @sat_sub.[u8](10, 25) != 0 { return 3; }
     if @sat_sub.[u8](50, 20) != 30 { return 4; }
     if @sat_mul.[u8](20, 20) != 255 { return 5; }
@@ -48,7 +48,7 @@ export "C" fn arith_self_test() -> i64 {
     if @sat_clamp.[u8](50, 200, 10) != 200 { return 11; }
 
     if @wrap_add.[u8](200, 100) != 44 { return 12; }
-    if @wrapping_sub.[u8](10, 20) != 246 { return 13; }
+    if @wrap_sub.[u8](10, 20) != 246 { return 13; }
     if @wrap_mul.[u8](20, 20) != 144 { return 14; }
 
     var u8_out: u8 = 0;
@@ -62,6 +62,10 @@ export "C" fn arith_self_test() -> i64 {
     if u8_out != 144 { return 22; }
     if !@checked_mul.[u8](15, 17, inout u8_out) { return 23; }
     if u8_out != 255 { return 24; }
+    if @checked_div.[u8](10, 0, inout u8_out) { return 80; }
+    if u8_out != 0 { return 81; }
+    if !@checked_div.[u8](25, 4, inout u8_out) { return 82; }
+    if u8_out != 6 { return 83; }
 
     // --- u16 (signed-int promotion UB trap: 65535 * 65535 > INT32_MAX) ---
     let u16_max: u16 = 65535;
@@ -102,6 +106,11 @@ export "C" fn arith_self_test() -> i64 {
     if !@checked_mul.[i8](-64, 2, inout i8_out) { return 52; }
     if i8_out != -128 { return 53; }
     if @checked_mul.[i8](-65, 2, inout i8_out) { return 54; }
+    if @checked_div.[i8](i8_min, -1, inout i8_out) { return 84; }
+    if i8_out != 0 { return 85; }
+    if @checked_div.[i8](10, 0, inout i8_out) { return 86; }
+    if !@checked_div.[i8](i8_min, 2, inout i8_out) { return 87; }
+    if i8_out != -64 { return 88; }
 
     // --- i32 / u32 ---
     let i32_max: i32 = 2147483647;
@@ -123,6 +132,10 @@ export "C" fn arith_self_test() -> i64 {
     var i64_out: i64 = 0;
     if @checked_mul.[i64](i64_min, -1, inout i64_out) { return 75; }
     if i64_out != i64_min { return 76; }
+    if @checked_div.[i64](i64_min, -1, inout i64_out) { return 89; }
+    if @checked_div.[i64](42, 0, inout i64_out) { return 90; }
+    if !@checked_div.[i64](-100, 4, inout i64_out) { return 91; }
+    if i64_out != -25 { return 92; }
 
     let u64_max: u64 = @wrap_sub.[u64](0, 1);
     if @sat_add.[u64](u64_max, 1) != u64_max { return 77; }

@@ -399,6 +399,7 @@ pub enum ArithIntrinsicOp {
     CheckedAdd,
     CheckedSub,
     CheckedMul,
+    CheckedDiv,
 }
 
 impl ArithIntrinsicOp {
@@ -414,6 +415,7 @@ impl ArithIntrinsicOp {
             Self::CheckedAdd => "fmx_checked_add_",
             Self::CheckedSub => "fmx_checked_sub_",
             Self::CheckedMul => "fmx_checked_mul_",
+            Self::CheckedDiv => "fmx_checked_div_",
         }
     }
 }

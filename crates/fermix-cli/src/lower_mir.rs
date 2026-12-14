@@ -3627,7 +3627,8 @@ impl<'a> FnLowerer<'a> {
                 match op {
                     m::ArithIntrinsicOp::CheckedAdd
                     | m::ArithIntrinsicOp::CheckedSub
-                    | m::ArithIntrinsicOp::CheckedMul => {
+                    | m::ArithIntrinsicOp::CheckedMul
+                    | m::ArithIntrinsicOp::CheckedDiv => {
                         if args.len() != 3 {
                             return Err(LowerError {
                                 message: format!(
@@ -4793,16 +4794,17 @@ fn emit_proven_slice_bounds_from_requires(
 
 fn parse_mir_arith_intrinsic(name: &str) -> Option<m::ArithIntrinsicOp> {
     match name {
-        "sat_add" | "saturating_add" => Some(m::ArithIntrinsicOp::SatAdd),
-        "sat_sub" | "saturating_sub" => Some(m::ArithIntrinsicOp::SatSub),
-        "sat_mul" | "saturating_mul" => Some(m::ArithIntrinsicOp::SatMul),
+        "sat_add" => Some(m::ArithIntrinsicOp::SatAdd),
+        "sat_sub" => Some(m::ArithIntrinsicOp::SatSub),
+        "sat_mul" => Some(m::ArithIntrinsicOp::SatMul),
         "sat_clamp" => Some(m::ArithIntrinsicOp::SatClamp),
-        "wrap_add" | "wrapping_add" => Some(m::ArithIntrinsicOp::WrapAdd),
-        "wrap_sub" | "wrapping_sub" => Some(m::ArithIntrinsicOp::WrapSub),
-        "wrap_mul" | "wrapping_mul" => Some(m::ArithIntrinsicOp::WrapMul),
+        "wrap_add" => Some(m::ArithIntrinsicOp::WrapAdd),
+        "wrap_sub" => Some(m::ArithIntrinsicOp::WrapSub),
+        "wrap_mul" => Some(m::ArithIntrinsicOp::WrapMul),
         "checked_add" => Some(m::ArithIntrinsicOp::CheckedAdd),
         "checked_sub" => Some(m::ArithIntrinsicOp::CheckedSub),
         "checked_mul" => Some(m::ArithIntrinsicOp::CheckedMul),
+        "checked_div" => Some(m::ArithIntrinsicOp::CheckedDiv),
         _ => None,
     }
 }

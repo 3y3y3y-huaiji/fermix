@@ -1947,15 +1947,14 @@ impl<'a> HirCtx<'a> {
                     _ => None,
                 }),
                 "volatile_write" => Some(h::Type::Unit),
-                "sat_add" | "saturating_add" | "sat_sub" | "saturating_sub" | "sat_mul"
-                | "saturating_mul" | "sat_clamp" | "wrap_add" | "wrapping_add" | "wrap_sub"
-                | "wrapping_sub" | "wrap_mul" | "wrapping_mul" => {
-                    type_args.first().and_then(|ta| match ta {
-                        a::TypeArg::Type(t) => Some(self.lower_ty(t)),
-                        _ => None,
-                    })
+                "sat_add" | "sat_sub" | "sat_mul" | "sat_clamp" | "wrap_add" | "wrap_sub"
+                | "wrap_mul" => type_args.first().and_then(|ta| match ta {
+                    a::TypeArg::Type(t) => Some(self.lower_ty(t)),
+                    _ => None,
+                }),
+                "checked_add" | "checked_sub" | "checked_mul" | "checked_div" => {
+                    Some(h::Type::Bool)
                 }
-                "checked_add" | "checked_sub" | "checked_mul" => Some(h::Type::Bool),
                 "bf_get" | "bf_set" => type_args.first().and_then(|ta| match ta {
                     a::TypeArg::Type(t) => Some(self.lower_ty(t)),
                     _ => None,
@@ -3018,16 +3017,17 @@ fn lower_place(source: &SourceFile, expr: &a::Expr) -> Option<h::Place> {
 
 fn parse_hir_arith_intrinsic(name: &str) -> Option<h::ArithIntrinsicKind> {
     match name {
-        "sat_add" | "saturating_add" => Some(h::ArithIntrinsicKind::SatAdd),
-        "sat_sub" | "saturating_sub" => Some(h::ArithIntrinsicKind::SatSub),
-        "sat_mul" | "saturating_mul" => Some(h::ArithIntrinsicKind::SatMul),
+        "sat_add" => Some(h::ArithIntrinsicKind::SatAdd),
+        "sat_sub" => Some(h::ArithIntrinsicKind::SatSub),
+        "sat_mul" => Some(h::ArithIntrinsicKind::SatMul),
         "sat_clamp" => Some(h::ArithIntrinsicKind::SatClamp),
-        "wrap_add" | "wrapping_add" => Some(h::ArithIntrinsicKind::WrapAdd),
-        "wrap_sub" | "wrapping_sub" => Some(h::ArithIntrinsicKind::WrapSub),
-        "wrap_mul" | "wrapping_mul" => Some(h::ArithIntrinsicKind::WrapMul),
+        "wrap_add" => Some(h::ArithIntrinsicKind::WrapAdd),
+        "wrap_sub" => Some(h::ArithIntrinsicKind::WrapSub),
+        "wrap_mul" => Some(h::ArithIntrinsicKind::WrapMul),
         "checked_add" => Some(h::ArithIntrinsicKind::CheckedAdd),
         "checked_sub" => Some(h::ArithIntrinsicKind::CheckedSub),
         "checked_mul" => Some(h::ArithIntrinsicKind::CheckedMul),
+        "checked_div" => Some(h::ArithIntrinsicKind::CheckedDiv),
         _ => None,
     }
 }

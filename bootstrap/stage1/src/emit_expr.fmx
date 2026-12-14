@@ -643,7 +643,8 @@ fn emit_arith_helpers(out: i64) using (FFI) {
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE U fmx_sat_clamp_##sfx(U x, U lo, U hi) { if (lo > hi) return lo; return (x < lo) ? lo : ((x > hi) ? hi : x); } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_add_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a + (uint64_t)b); return a <= (U)((UMAX) - b); } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a - (uint64_t)b); return a >= b; } \\\n");
-    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a * (uint64_t)b); return (a == 0) || (b <= (U)((UMAX) / a)); }\n\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a * (uint64_t)b); return (a == 0) || (b <= (U)((UMAX) / a)); } \\\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(U a, U b, U *out) { if (b == 0) { *out = (U)0; return false; } *out = (U)(a / b); return true; }\n\n");
     fmx_str_push_cstr(out, "#define FMX_DEF_I_ARITH(sfx, S, U, SMIN, SMAX) \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_from_u_##sfx(U u) { return (u <= (U)(SMAX)) ? (S)u : (S)((S)(u - (U)(SMAX) - (U)1) + (S)(SMIN)); } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_wrap_add_##sfx(S a, S b) { return fmx_from_u_##sfx((U)((uint64_t)(U)a + (uint64_t)(U)b)); } \\\n");
@@ -655,7 +656,8 @@ fn emit_arith_helpers(out: i64) using (FFI) {
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(S a, S b, S *out) { *out = fmx_wrap_sub_##sfx(a, b); if (b < 0 && a > (S)((SMAX) + b)) return false; if (b > 0 && a < (S)((SMIN) + b)) return false; return true; } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(S a, S b, S *out) { *out = fmx_wrap_mul_##sfx(a, b); if (a == 0 || b == 0) return true; { int neg = (a < 0) != (b < 0); U ua = (a < 0) ? (U)((uint64_t)0 - (uint64_t)(U)a) : (U)a; U ub = (b < 0) ? (U)((uint64_t)0 - (uint64_t)(U)b) : (U)b; U lim = neg ? (U)((U)(SMAX) + (U)1) : (U)(SMAX); return ua <= (U)(lim / ub); } } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_mul_##sfx(S a, S b) { S res; if (fmx_checked_mul_##sfx(a, b, &res)) return res; return ((a < 0) != (b < 0)) ? (S)(SMIN) : (S)(SMAX); } \\\n");
-    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { if (lo > hi) return lo; return (x < lo) ? lo : ((x > hi) ? hi : x); }\n\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { if (lo > hi) return lo; return (x < lo) ? lo : ((x > hi) ? hi : x); } \\\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(S a, S b, S *out) { if (b == 0 || (a == (S)(SMIN) && b == (S)(-1))) { *out = (S)0; return false; } *out = (S)(a / b); return true; }\n\n");
     fmx_str_push_cstr(out, "FMX_DEF_U_ARITH(u8,  uint8_t,  UINT8_MAX)\n");
     fmx_str_push_cstr(out, "FMX_DEF_U_ARITH(u16, uint16_t, UINT16_MAX)\n");
     fmx_str_push_cstr(out, "FMX_DEF_U_ARITH(u32, uint32_t, UINT32_MAX)\n");
@@ -702,8 +704,10 @@ fn emit_arith_intrinsic_prefix(out: i64, akind: i64) using (FFI) {
         fmx_str_push_cstr(out, "fmx_checked_add_");
     } else if akind == 9 {
         fmx_str_push_cstr(out, "fmx_checked_sub_");
-    } else {
+    } else if akind == 10 {
         fmx_str_push_cstr(out, "fmx_checked_mul_");
+    } else {
+        fmx_str_push_cstr(out, "fmx_checked_div_");
     }
 }
 

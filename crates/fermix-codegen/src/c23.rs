@@ -663,6 +663,11 @@ FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(U a, U b, U *out) 
 FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { \
     *out = (U)((uint64_t)a * (uint64_t)b); \
     return (a == 0) || (b <= (U)((UMAX) / a)); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(U a, U b, U *out) { \
+    if (b == 0) { *out = (U)0; return false; } \
+    *out = (U)(a / b); \
+    return true; \
 }
 
 #define FMX_DEF_I_ARITH(sfx, S, U, SMIN, SMAX) \
@@ -719,6 +724,11 @@ FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_mul_##sfx(S a, S b) { \
 FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { \
     if (lo > hi) return lo; \
     return (x < lo) ? lo : ((x > hi) ? hi : x); \
+} \
+FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(S a, S b, S *out) { \
+    if (b == 0 || (a == (S)(SMIN) && b == (S)(-1))) { *out = (S)0; return false; } \
+    *out = (S)(a / b); \
+    return true; \
 }
 
 FMX_DEF_U_ARITH(u8,  uint8_t,  UINT8_MAX)

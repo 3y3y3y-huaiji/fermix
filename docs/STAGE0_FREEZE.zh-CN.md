@@ -86,7 +86,7 @@ python3 scripts/verify-quality.py
 
 该门禁包含以下四项检查（构成 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器门禁）：
 1. **ASan + UBSan 运行时验证**：在 AddressSanitizer 与 UndefinedBehaviorSanitizer 保护下编译并运行示例、测试与内核目标。
-2. **剥离后二进制体积上限**：强制校验剥离符号后的二进制体积不超过预算上限：`hello`（`<= 24 KiB`）与 `fermix1`（`<= 256 KiB`）。
+2. **剥离后二进制体积上限**：强制校验剥离符号后的二进制体积不超过预算上限：`hello`（`<= 24 KiB`）与 `fermix1`（`<= 320 KiB`）。
 3. **严格 C23 洁净度校验**：使用 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror`（依据 [ADR-12](DECISIONS.md#adr-12)）编译生成的 ISO C23 代码，确保确定性二补码回绕、零告警与严格标准合规。
 4. **TSan 并发安全验证（Check 4，[ADR-12](DECISIONS.md#adr-12)）**：在 ThreadSanitizer（`-fsanitize=thread`）保护下编译并运行并发目标（含 `examples/concurrency_safe.fmx`），与 ASan + UBSan 构成 CI 零数据竞争三合一门禁。
 
@@ -144,4 +144,4 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | **跨版本弹性 ABI 热升级演示** | `examples/resilient_abi_upgrade/` | 端到端跨版本 `.so` 热升级示例，结合 Stage-1 `resilient` Value Witness Table（`emit --lib`、`bindgen-rust`）与零 `unsafe` Rust 调用方，在不重新编译调用方的前提下平滑替换动态库版本。 |
 | **零数据竞争并发演示** | `examples/concurrency_safe.fmx` | 端到端 [ADR-12](DECISIONS.md#adr-12) 并发示例，演示显式 `using(Spawn)`、跨线程 `sink` 所有权移交与受审计共享状态原语，并由 ThreadSanitizer（TSan Check 4）机械验证零数据竞争。 |
 | **VS Code 语法高亮扩展** | `editors/vscode-fermix/` | 轻量级 TextMate 语法与语言配置扩展，为 VS Code 提供 `.fmx` 源码语法高亮与基础编辑支持。 |
-| **定量质量门禁** | `scripts/verify-quality.py` | 已接入 CI 的定量校验门禁，强制执行 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器检查（示例、测试、内核以及针对 `examples/concurrency_safe.fmx` 的 Check 4 TSan）、剥离后二进制体积上限（`hello <= 24 KiB`、`fermix1 <= 256 KiB`）以及严格 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 洁净度检查。 |
+| **定量质量门禁** | `scripts/verify-quality.py` | 已接入 CI 的定量校验门禁，强制执行 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器检查（示例、测试、内核以及针对 `examples/concurrency_safe.fmx` 的 Check 4 TSan）、剥离后二进制体积上限（`hello <= 24 KiB`、`fermix1 <= 320 KiB`）以及严格 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 洁净度检查。 |

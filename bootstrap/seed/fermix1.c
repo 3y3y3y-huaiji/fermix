@@ -2583,25 +2583,25 @@ FMX_MAYBE_UNUSED static int64_t arith_intrinsic_kind(int64_t toks, int64_t src, 
     if (tok_kind(toks, pos) != TOK_IDENT) {
         return 0;
     }
-    if (tok_is_kw(toks, src, pos, "sat_add") || tok_is_kw(toks, src, pos, "saturating_add")) {
+    if (tok_is_kw(toks, src, pos, "sat_add")) {
         return 1;
     }
-    if (tok_is_kw(toks, src, pos, "sat_sub") || tok_is_kw(toks, src, pos, "saturating_sub")) {
+    if (tok_is_kw(toks, src, pos, "sat_sub")) {
         return 2;
     }
-    if (tok_is_kw(toks, src, pos, "sat_mul") || tok_is_kw(toks, src, pos, "saturating_mul")) {
+    if (tok_is_kw(toks, src, pos, "sat_mul")) {
         return 3;
     }
     if (tok_is_kw(toks, src, pos, "sat_clamp")) {
         return 4;
     }
-    if (tok_is_kw(toks, src, pos, "wrap_add") || tok_is_kw(toks, src, pos, "wrapping_add")) {
+    if (tok_is_kw(toks, src, pos, "wrap_add")) {
         return 5;
     }
-    if (tok_is_kw(toks, src, pos, "wrap_sub") || tok_is_kw(toks, src, pos, "wrapping_sub")) {
+    if (tok_is_kw(toks, src, pos, "wrap_sub")) {
         return 6;
     }
-    if (tok_is_kw(toks, src, pos, "wrap_mul") || tok_is_kw(toks, src, pos, "wrapping_mul")) {
+    if (tok_is_kw(toks, src, pos, "wrap_mul")) {
         return 7;
     }
     if (tok_is_kw(toks, src, pos, "checked_add")) {
@@ -2612,6 +2612,9 @@ FMX_MAYBE_UNUSED static int64_t arith_intrinsic_kind(int64_t toks, int64_t src, 
     }
     if (tok_is_kw(toks, src, pos, "checked_mul")) {
         return 10;
+    }
+    if (tok_is_kw(toks, src, pos, "checked_div")) {
+        return 11;
     }
     return 0;
 }
@@ -3320,7 +3323,8 @@ FMX_MAYBE_UNUSED static void emit_arith_helpers(int64_t out) {
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE U fmx_sat_clamp_##sfx(U x, U lo, U hi) { if (lo > hi) return lo; return (x < lo) ? lo : ((x > hi) ? hi : x); } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_add_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a + (uint64_t)b); return a <= (U)((UMAX) - b); } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a - (uint64_t)b); return a >= b; } \\\n");
-    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a * (uint64_t)b); return (a == 0) || (b <= (U)((UMAX) / a)); }\n\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(U a, U b, U *out) { *out = (U)((uint64_t)a * (uint64_t)b); return (a == 0) || (b <= (U)((UMAX) / a)); } \\\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(U a, U b, U *out) { if (b == 0) { *out = (U)0; return false; } *out = (U)(a / b); return true; }\n\n");
     fmx_str_push_cstr(out, "#define FMX_DEF_I_ARITH(sfx, S, U, SMIN, SMAX) \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_from_u_##sfx(U u) { return (u <= (U)(SMAX)) ? (S)u : (S)((S)(u - (U)(SMAX) - (U)1) + (S)(SMIN)); } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_wrap_add_##sfx(S a, S b) { return fmx_from_u_##sfx((U)((uint64_t)(U)a + (uint64_t)(U)b)); } \\\n");
@@ -3332,7 +3336,8 @@ FMX_MAYBE_UNUSED static void emit_arith_helpers(int64_t out) {
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_sub_##sfx(S a, S b, S *out) { *out = fmx_wrap_sub_##sfx(a, b); if (b < 0 && a > (S)((SMAX) + b)) return false; if (b > 0 && a < (S)((SMIN) + b)) return false; return true; } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_mul_##sfx(S a, S b, S *out) { *out = fmx_wrap_mul_##sfx(a, b); if (a == 0 || b == 0) return true; { int neg = (a < 0) != (b < 0); U ua = (a < 0) ? (U)((uint64_t)0 - (uint64_t)(U)a) : (U)a; U ub = (b < 0) ? (U)((uint64_t)0 - (uint64_t)(U)b) : (U)b; U lim = neg ? (U)((U)(SMAX) + (U)1) : (U)(SMAX); return ua <= (U)(lim / ub); } } \\\n");
     fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_mul_##sfx(S a, S b) { S res; if (fmx_checked_mul_##sfx(a, b, &res)) return res; return ((a < 0) != (b < 0)) ? (S)(SMIN) : (S)(SMAX); } \\\n");
-    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { if (lo > hi) return lo; return (x < lo) ? lo : ((x > hi) ? hi : x); }\n\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE S fmx_sat_clamp_##sfx(S x, S lo, S hi) { if (lo > hi) return lo; return (x < lo) ? lo : ((x > hi) ? hi : x); } \\\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE bool fmx_checked_div_##sfx(S a, S b, S *out) { if (b == 0 || (a == (S)(SMIN) && b == (S)(-1))) { *out = (S)0; return false; } *out = (S)(a / b); return true; }\n\n");
     fmx_str_push_cstr(out, "FMX_DEF_U_ARITH(u8,  uint8_t,  UINT8_MAX)\n");
     fmx_str_push_cstr(out, "FMX_DEF_U_ARITH(u16, uint16_t, UINT16_MAX)\n");
     fmx_str_push_cstr(out, "FMX_DEF_U_ARITH(u32, uint32_t, UINT32_MAX)\n");
@@ -3379,8 +3384,10 @@ FMX_MAYBE_UNUSED static void emit_arith_intrinsic_prefix(int64_t out, int64_t ak
         fmx_str_push_cstr(out, "fmx_checked_add_");
     } else if (akind == 9) {
         fmx_str_push_cstr(out, "fmx_checked_sub_");
-    } else {
+    } else if (akind == 10) {
         fmx_str_push_cstr(out, "fmx_checked_mul_");
+    } else {
+        fmx_str_push_cstr(out, "fmx_checked_div_");
     }
 }
 

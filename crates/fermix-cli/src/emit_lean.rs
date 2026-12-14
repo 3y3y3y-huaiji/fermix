@@ -181,15 +181,12 @@ fn expr_to_lean_int(expr: &a::Expr, ctx: &LeanExprCtx<'_>) -> Option<String> {
                         "(if {l} > {h} then {l} else if {x} < {l} then {l} else if {x} > {h} then {h} else {x})"
                     ))
                 }
-                "sat_add" | "saturating_add" | "sat_sub" | "saturating_sub" | "sat_mul"
-                | "saturating_mul"
-                    if args.len() == 2 =>
-                {
+                "sat_add" | "sat_sub" | "sat_mul" if args.len() == 2 => {
                     let a = expr_to_lean_int(&args[0].expr, ctx)?;
                     let b = expr_to_lean_int(&args[1].expr, ctx)?;
                     let op_sym = match name.name.as_str() {
-                        "sat_add" | "saturating_add" => "+",
-                        "sat_sub" | "saturating_sub" => "-",
+                        "sat_add" => "+",
+                        "sat_sub" => "-",
                         _ => "*",
                     };
                     let expr_s = format!("({a} {op_sym} {b})");
@@ -197,15 +194,12 @@ fn expr_to_lean_int(expr: &a::Expr, ctx: &LeanExprCtx<'_>) -> Option<String> {
                         "(if {expr_s} > ({hi} : Int) then ({hi} : Int) else if {expr_s} < ({lo} : Int) then ({lo} : Int) else {expr_s})"
                     ))
                 }
-                "wrap_add" | "wrapping_add" | "wrap_sub" | "wrapping_sub" | "wrap_mul"
-                | "wrapping_mul"
-                    if args.len() == 2 =>
-                {
+                "wrap_add" | "wrap_sub" | "wrap_mul" if args.len() == 2 => {
                     let a = expr_to_lean_int(&args[0].expr, ctx)?;
                     let b = expr_to_lean_int(&args[1].expr, ctx)?;
                     let op_sym = match name.name.as_str() {
-                        "wrap_add" | "wrapping_add" => "+",
-                        "wrap_sub" | "wrapping_sub" => "-",
+                        "wrap_add" => "+",
+                        "wrap_sub" => "-",
                         _ => "*",
                     };
                     let modulus: i128 = hi - lo + 1;

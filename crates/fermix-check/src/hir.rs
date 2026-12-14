@@ -1017,6 +1017,8 @@ pub enum ArithIntrinsicKind {
     CheckedSub,
     /// `@checked_mul.[T](a, b, inout out) -> bool`
     CheckedMul,
+    /// `@checked_div.[T](a, b, inout out) -> bool`
+    CheckedDiv,
 }
 
 impl ArithIntrinsicKind {
@@ -1032,6 +1034,7 @@ impl ArithIntrinsicKind {
             Self::CheckedAdd => "@checked_add",
             Self::CheckedSub => "@checked_sub",
             Self::CheckedMul => "@checked_mul",
+            Self::CheckedDiv => "@checked_div",
         }
     }
 
@@ -1043,12 +1046,19 @@ impl ArithIntrinsicKind {
             | Self::WrapAdd
             | Self::WrapSub
             | Self::WrapMul => 2,
-            Self::SatClamp | Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul => 3,
+            Self::SatClamp
+            | Self::CheckedAdd
+            | Self::CheckedSub
+            | Self::CheckedMul
+            | Self::CheckedDiv => 3,
         }
     }
 
     pub fn is_checked(self) -> bool {
-        matches!(self, Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul)
+        matches!(
+            self,
+            Self::CheckedAdd | Self::CheckedSub | Self::CheckedMul | Self::CheckedDiv
+        )
     }
 }
 
