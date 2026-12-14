@@ -1,22 +1,38 @@
 {
   "name": "fermix",
   "displayName": "Fermix Language Support",
-  "description": "Minimal zero-dependency syntax highlighting and language configuration for the Fermix (.fmx) programming language.",
-  "version": "0.1.0",
+  "description": "Zero-dependency syntax highlighting, language configuration, and live fermix1 --format=json diagnostics (with fermix lsp fallback) for the Fermix (.fmx) programming language.",
+  "version": "0.2.0",
   "publisher": "fermix-lang",
   "license": "MIT",
   "engines": {
     "vscode": "^1.75.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Linters"
   ],
   "keywords": [
     "fermix",
     "fmx",
     "systems",
-    "syntax"
+    "syntax",
+    "diagnostics",
+    "lsp"
   ],
+  "activationEvents": [
+    "onLanguage:fermix"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "compile": "tsc -p .",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
   "contributes": {
     "languages": [
       {
@@ -37,6 +53,58 @@
         "scopeName": "source.fermix",
         "path": "./syntaxes/fermix.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "fermix.checkCurrentFile",
+        "title": "Fermix: Check Current File"
+      }
+    ],
+    "configuration": {
+      "title": "Fermix",
+      "properties": {
+        "fermix.compilerPath": {
+          "type": "string",
+          "default": "fermix1",
+          "description": "Path to the Stage-1 `fermix1` compiler executable used for `fermix1 check --format=json` diagnostics."
+        },
+        "fermix.useStage1Diagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use native `fermix1 check --format=json` diagnostics on open, save, and change. Disable to use the `fermix lsp` fallback server directly."
+        },
+        "fermix.diagnosticsOnChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run `fermix1 check --format=json` automatically as you type (debounced)."
+        },
+        "fermix.diagnosticsDebounceMs": {
+          "type": "number",
+          "default": 350,
+          "minimum": 50,
+          "description": "Debounce interval in milliseconds before running Stage-1 diagnostics after a document edit."
+        },
+        "fermix.lspPath": {
+          "type": "string",
+          "default": "fermix",
+          "description": "Path to the Fermix executable used when running the fallback `fermix lsp` language server."
+        },
+        "fermix.lspArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lsp"
+          ],
+          "description": "Command-line arguments passed to `fermix.lspPath` when starting the fallback language server."
+        },
+        "fermix.enableLspFallback": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically fall back to `fermix lsp` if `fermix.compilerPath` is unavailable on PATH."
+        }
+      }
+    }
   }
 }
