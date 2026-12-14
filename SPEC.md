@@ -183,10 +183,10 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v1`.
   - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
 
-### 3.12 ABI v1.0 RC (`1.0-rc1`) Contract Specification
-> **Status: Release Candidate (`ABI v1.0 RC` / `1.0-rc1`)** — All C/Rust ABI contracts below are stabilized for external review and cross-toolchain verification prior to the final ABI v1.0 GA freeze.
+### 3.12 ABI v1.0.1 RC (`1.0.1-rc1`) Contract Specification
+> **Status: Release Candidate (`ABI v1.0.1 RC` / `1.0.1-rc1`)** — All C/Rust ABI contracts below (including opaque `"FMX1"` resilient VWT headers, fallible `! E` result lowering, and versioned symbol mangling) are stabilized for external review and cross-toolchain (`LP64` & `ILP32`) verification prior to the final ABI v1.0 GA freeze.
 
-All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0 RC` rules:
+All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0.1 RC` rules:
 
 1. **`export "C"` Scalar Type Mappings (`ILP32` & `LP64`):**
 
@@ -232,11 +232,32 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
    - Integrators may either link a platform implementation of `void fermix_trap(uint32_t trap_code)` (e.g. MCU fault handler, watchdog reset, or host `longjmp` harness) or override `#define FMX_TRAP(code)` at compile time before including the generated `.c` translation unit.
 
 7. **`"FMX1"` Value Witness Table (`pub resilient struct`):**
-   - Resilient structs remain opaque across ABI boundaries (`typedef struct Foo Foo;`) and expose a read-only `const fermix_vwt_t *` descriptor carrying magic `FERMIX_VWT_MAGIC = UINT32_C(0x464D5831)` (`"FMX1"`), `uint16_t abi_major`, `uint16_t abi_minor`, `size_t size`, `size_t stride`, `size_t align`, `uint32_t flags`, and lifecycle function pointers (`init_default`, `init_with_copy`, `assign_with_copy`, `destroy`, `init_with_take`, `assign_with_take`).
+   - Resilient structs remain strictly opaque across public ABI boundaries (`export-h` emits `typedef struct Foo Foo;` without leaking private fields; `bindgen-rust` emits `#[repr(C)] pub struct Foo { _private: [u8; 0] }`).
+   - Whenever a public header exports a `resilient struct`, `export-h` emits the canonical `FERMIX_VWT_T_DEFINED` guard declaring `FERMIX_VWT_MAGIC = UINT32_C(0x464D5831)` (`"FMX1"`) and `typedef struct fermix_vwt_t` containing `uint32_t magic`, `uint16_t abi_major`, `uint16_t abi_minor`, `size_t size`, `size_t stride`, `size_t align`, `uint32_t flags`, and the 6 lifecycle function pointers (`init_default`, `init_with_copy`, `assign_with_copy`, `destroy`, `init_with_take`, `assign_with_take`).
 
 8. **`ILP32` / `LP64` Data Width & Alignment Rules:**
    - **Fixed-width invariants:** `sizeof(int8_t)==1`, `sizeof(int16_t)==2`, `sizeof(int32_t)==4`, `sizeof(int64_t)==8`, `sizeof(float)==4`, `sizeof(double)==8`, `sizeof(bool)==1` on both `ILP32` and `LP64`.
    - **Pointer-width invariants:** `sizeof(size_t) == sizeof(ptrdiff_t) == sizeof(void *)` (`4` on `ILP32`, `8` on `LP64`); fat slice struct `(ptr, len)` has size `2 * sizeof(void *)` (`8` on `ILP32`, `16` on `LP64`) and alignment `alignof(void *)`.
+
+9. **Fallible Return ABI (`-> T ! E`):**
+   - Across `export "C"`, `export-h`, `emit --lib`, and `bindgen-rust`, a fallible function returning `T ! E` lowers to a C-layout tagged result struct:
+     ```c
+     typedef struct __fmx_res_<T>_<E> {
+         bool is_err;
+         C_T ok;
+         C_E err;
+     } __fmx_res_<T>_<E>;
+     ```
+     (and matching `#[repr(C)] pub struct __fmx_res_<T>_<E> { pub is_err: bool, pub ok: T, pub err: E }` in Rust FFI).
+   - `is_err == false` (`0`) indicates `ok` holds the valid return value; `is_err == true` (`1`) indicates `err` holds the error value.
+   - Values are returned by value under the target platform's native C ABI calling convention (multi-register return for small structs per System V AMD64 / AAPCS64, or hidden `sret` pointer for larger aggregates), preserving deterministic `ILP32` and `LP64` layout.
+
+10. **Versioned Symbol Mangling Contract (`export abi("1.0")` vs. `export "C"`):**
+    - `export "C"` functions emit unmangled C linker symbols matching their declared identifier.
+    - Versioned Fermix ABI exports (`export abi("major.minor")`) use deterministic SHA-256 mangling (`crates/fermix-abi/src/mangle.rs`):
+      `fermix_v1__<module>__<name>__<hash>`
+      where `<hash>` is a 16-hex-character (64-bit) truncated SHA-256 digest over `(abi_version, symbol_kind, canonical_module_path, symbol_name, canonical_signature)` with `SymbolKind` tags (`fn`, `vwt`, `get`, `set`, `init`, `copy`, `assign`, `destroy`, `init_take`, `assign_take`, `data`).
+    - By default (`pin_minor_version = false`), only `abi_major` is hashed so compatible minor upgrades (`v1.0` -> `v1.1`) preserve symbol identity; setting `pin_minor_version = true` includes `abi_minor` for side-by-side coexistence.
 
 ---
 

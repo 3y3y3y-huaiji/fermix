@@ -85,6 +85,21 @@ class VerifyAbiV1RcTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("FMX_TRAP_OOB", errors[0])
 
+    def test_diff_snapshots_detects_forbidden_private_field_leak(self) -> None:
+        spec = abi_gate.SnapshotSpec(
+            golden_name="resilient_export.h",
+            subcommand="export-h",
+            source_rel="examples/resilient_export.fmx",
+            forbidden_substrings=("internal_flags",),
+        )
+        leaked = b"typedef struct Account { uint32_t internal_flags; } Account;\n"
+        with tempfile.TemporaryDirectory() as td:
+            golden_dir = Path(td)
+            (golden_dir / "resilient_export.h").write_bytes(leaked)
+            errors = abi_gate.diff_snapshots({"resilient_export.h": leaked}, golden_dir, (spec,))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("internal_flags", errors[0])
+
     def test_repo_vwt_fmx1_signature_and_golden_files_exist(self) -> None:
         self.assertEqual(abi_gate.verify_vwt_fmx1_signature(ROOT), [])
         for spec in abi_gate.ABI_V1_RC_SNAPSHOTS:
