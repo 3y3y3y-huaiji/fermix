@@ -490,9 +490,9 @@ FMX_MAYBE_UNUSED static void abi_emit_lean_verify(const AbiModule * FMX_RESTRICT
 FMX_MAYBE_UNUSED static int64_t line_of_offset(int64_t src, int64_t byte_off);
 FMX_MAYBE_UNUSED static int64_t col_of_offset(int64_t src, int64_t byte_off);
 FMX_MAYBE_UNUSED static bool diag_is_structured(int64_t diag_out);
+FMX_MAYBE_UNUSED static void emit_diag_ident_with_hint(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * prefix, int64_t ident_pos, const char * suffix, const char * hint);
 FMX_MAYBE_UNUSED static void emit_diag_with_hint(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * msg, const char * hint);
 FMX_MAYBE_UNUSED static void emit_diag(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * msg);
-FMX_MAYBE_UNUSED static void emit_diag_ident_with_hint(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * prefix, int64_t ident_pos, const char * suffix, const char * hint);
 FMX_MAYBE_UNUSED static void emit_diag_ident(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * prefix, int64_t ident_pos, const char * suffix);
 FMX_MAYBE_UNUSED static int64_t parse_using_flags(int64_t toks, int64_t src, int64_t pos);
 FMX_MAYBE_UNUSED static bool has_flag_ffi(int64_t flags);
@@ -581,9 +581,8 @@ FMX_MAYBE_UNUSED static int64_t check_p32_p33_block(int64_t toks, int64_t src, i
 FMX_MAYBE_UNUSED static int64_t check_no_recursion_cycles(int64_t toks, int64_t src, int64_t diag_out);
 FMX_MAYBE_UNUSED static int64_t check_p32_p33(int64_t toks, int64_t src, int64_t diag_out);
 FMX_MAYBE_UNUSED static int64_t check_syntax_ergonomics(int64_t toks, int64_t src, int64_t diag_out);
-FMX_MAYBE_UNUSED static void emit_json_escaped_byte(int64_t out, int64_t b);
-FMX_MAYBE_UNUSED static void emit_json_escaped_cstr(int64_t out, const char * s);
 FMX_MAYBE_UNUSED static void emit_json_escaped_range(int64_t buf, int64_t out, int64_t start, int64_t end);
+FMX_MAYBE_UNUSED static void emit_json_escaped_cstr(int64_t out, const char * s);
 FMX_MAYBE_UNUSED static int64_t find_byte_or_end(int64_t buf, int64_t start, int64_t end, int64_t target);
 FMX_MAYBE_UNUSED static int64_t check_module(int64_t toks, int64_t src, int64_t diag_out);
 FMX_MAYBE_UNUSED static int64_t check_module_json(int64_t toks, int64_t src, const char * file_path, int64_t json_out);
@@ -6821,10 +6820,11 @@ FMX_MAYBE_UNUSED static int64_t match_slice_len_tok(int64_t toks, int64_t src, i
         s += 1;
         e -= 1;
     }
-    if (e - s == 3 && tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 1) == TOK_DOT && tok_is_kw(toks, src, s + 2, "len")) {
-        return s;
+    int64_t n = e - s;
+    if ((n != 3 && n != 5) || tok_kind(toks, s) != TOK_IDENT || tok_kind(toks, s + 1) != TOK_DOT || (!tok_is_kw(toks, src, s + 2, "len"))) {
+        return (-1);
     }
-    if (e - s == 5 && tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 1) == TOK_DOT && tok_is_kw(toks, src, s + 2, "len") && tok_is_kw(toks, src, s + 3, "as") && (tok_is_kw(toks, src, s + 4, "i64") || tok_is_kw(toks, src, s + 4, "usize") || tok_is_kw(toks, src, s + 4, "u64"))) {
+    if (n == 3 || (tok_is_kw(toks, src, s + 3, "as") && (tok_is_kw(toks, src, s + 4, "i64") || tok_is_kw(toks, src, s + 4, "usize") || tok_is_kw(toks, src, s + 4, "u64")))) {
         return s;
     }
     return (-1);
@@ -11101,50 +11101,6 @@ FMX_MAYBE_UNUSED static bool diag_is_structured(int64_t diag_out) {
     return fmx_str_len(diag_out) > 0 && fmx_str_byte_at(diag_out, 0) == 1;
 }
 
-FMX_MAYBE_UNUSED static void emit_diag_with_hint(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * msg, const char * hint) {
-    int64_t off = fmx_ast_a(toks, pos);
-    int64_t line = line_of_offset(src, off);
-    if (diag_is_structured(diag_out)) {
-        int64_t col = col_of_offset(src, off);
-        fmx_str_push_byte(diag_out, 2);
-        fmx_str_push_i64(diag_out, line);
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_i64(diag_out, col);
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_cstr(diag_out, code);
-        fmx_str_push_byte(diag_out, 9);
-        if (fn_pos >= 0) {
-            emit_tok_text(toks, src, diag_out, fn_pos);
-        }
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_cstr(diag_out, msg);
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_cstr(diag_out, hint);
-        fmx_str_push_byte(diag_out, 10);
-        return;
-    }
-    fmx_str_push_cstr(diag_out, "line ");
-    fmx_str_push_i64(diag_out, line);
-    fmx_str_push_cstr(diag_out, ": error[");
-    fmx_str_push_cstr(diag_out, code);
-    fmx_str_push_cstr(diag_out, "] in `");
-    if (fn_pos >= 0) {
-        emit_tok_text(toks, src, diag_out, fn_pos);
-    }
-    fmx_str_push_cstr(diag_out, "`: ");
-    fmx_str_push_cstr(diag_out, msg);
-    fmx_str_push_byte(diag_out, 10);
-    if ((!cstr_eq(hint, ""))) {
-        fmx_str_push_cstr(diag_out, "  hint: ");
-        fmx_str_push_cstr(diag_out, hint);
-        fmx_str_push_byte(diag_out, 10);
-    }
-}
-
-FMX_MAYBE_UNUSED static void emit_diag(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * msg) {
-    emit_diag_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, "");
-}
-
 FMX_MAYBE_UNUSED static void emit_diag_ident_with_hint(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * prefix, int64_t ident_pos, const char * suffix, const char * hint) {
     int64_t off = fmx_ast_a(toks, pos);
     int64_t line = line_of_offset(src, off);
@@ -11162,7 +11118,9 @@ FMX_MAYBE_UNUSED static void emit_diag_ident_with_hint(int64_t diag_out, int64_t
         }
         fmx_str_push_byte(diag_out, 9);
         fmx_str_push_cstr(diag_out, prefix);
-        emit_tok_text(toks, src, diag_out, ident_pos);
+        if (ident_pos >= 0) {
+            emit_tok_text(toks, src, diag_out, ident_pos);
+        }
         fmx_str_push_cstr(diag_out, suffix);
         fmx_str_push_byte(diag_out, 9);
         fmx_str_push_cstr(diag_out, hint);
@@ -11179,7 +11137,9 @@ FMX_MAYBE_UNUSED static void emit_diag_ident_with_hint(int64_t diag_out, int64_t
     }
     fmx_str_push_cstr(diag_out, "`: ");
     fmx_str_push_cstr(diag_out, prefix);
-    emit_tok_text(toks, src, diag_out, ident_pos);
+    if (ident_pos >= 0) {
+        emit_tok_text(toks, src, diag_out, ident_pos);
+    }
     fmx_str_push_cstr(diag_out, suffix);
     fmx_str_push_byte(diag_out, 10);
     if ((!cstr_eq(hint, ""))) {
@@ -11187,6 +11147,14 @@ FMX_MAYBE_UNUSED static void emit_diag_ident_with_hint(int64_t diag_out, int64_t
         fmx_str_push_cstr(diag_out, hint);
         fmx_str_push_byte(diag_out, 10);
     }
+}
+
+FMX_MAYBE_UNUSED static void emit_diag_with_hint(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * msg, const char * hint) {
+    emit_diag_ident_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, (-1), "", hint);
+}
+
+FMX_MAYBE_UNUSED static void emit_diag(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * msg) {
+    emit_diag_ident_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, (-1), "", "");
 }
 
 FMX_MAYBE_UNUSED static void emit_diag_ident(int64_t diag_out, int64_t src, int64_t toks, int64_t pos, const char * code, int64_t fn_pos, const char * prefix, int64_t ident_pos, const char * suffix) {
@@ -14782,39 +14750,31 @@ FMX_MAYBE_UNUSED static int64_t check_syntax_ergonomics(int64_t toks, int64_t sr
     return errs;
 }
 
-FMX_MAYBE_UNUSED static void emit_json_escaped_byte(int64_t out, int64_t b) {
-    if (b == 34) {
-        fmx_str_push_cstr(out, "\\\"");
-    } else if (b == 92) {
-        fmx_str_push_cstr(out, "\\\\");
-    } else if (b == 10) {
-        fmx_str_push_cstr(out, "\\n");
-    } else if (b == 13) {
-        fmx_str_push_cstr(out, "\\r");
-    } else if (b == 9) {
-        fmx_str_push_cstr(out, "\\t");
-    } else if (b >= 32) {
-        fmx_str_push_byte(out, b);
+FMX_MAYBE_UNUSED static void emit_json_escaped_range(int64_t buf, int64_t out, int64_t start, int64_t end) {
+    int64_t i = start;
+    while (i < end) {
+        int64_t b = fmx_str_byte_at(buf, i);
+        if (b == 34) {
+            fmx_str_push_cstr(out, "\\\"");
+        } else if (b == 92) {
+            fmx_str_push_cstr(out, "\\\\");
+        } else if (b == 10) {
+            fmx_str_push_cstr(out, "\\n");
+        } else if (b == 13) {
+            fmx_str_push_cstr(out, "\\r");
+        } else if (b == 9) {
+            fmx_str_push_cstr(out, "\\t");
+        } else if (b >= 32) {
+            fmx_str_push_byte(out, b);
+        }
+        i += 1;
     }
 }
 
 FMX_MAYBE_UNUSED static void emit_json_escaped_cstr(int64_t out, const char * s) {
     int64_t tmp = fmx_str_from_cstr(s);
-    int64_t n = fmx_str_len(tmp);
-    int64_t i = 0;
-    while (i < n) {
-        emit_json_escaped_byte(out, fmx_str_byte_at(tmp, i));
-        i += 1;
-    }
+    emit_json_escaped_range(tmp, out, 0, fmx_str_len(tmp));
     fmx_str_free(tmp);
-}
-
-FMX_MAYBE_UNUSED static void emit_json_escaped_range(int64_t buf, int64_t out, int64_t start, int64_t end) {
-    int64_t i = start;
-    while (i < end) {
-        emit_json_escaped_byte(out, fmx_str_byte_at(buf, i));
-        i += 1;
-    }
 }
 
 FMX_MAYBE_UNUSED static int64_t find_byte_or_end(int64_t buf, int64_t start, int64_t end, int64_t target) {

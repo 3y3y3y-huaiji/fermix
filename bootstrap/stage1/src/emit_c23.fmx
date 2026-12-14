@@ -1232,10 +1232,11 @@ fn match_slice_len_tok(toks: i64, src: i64, raw_s: i64, raw_e: i64) -> i64 using
         s += 1;
         e -= 1;
     }
-    if e - s == 3 && tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 1) == TOK_DOT && tok_is_kw(toks, src, s + 2, "len") {
-        return s;
+    let n: i64 = e - s;
+    if (n != 3 && n != 5) || tok_kind(toks, s) != TOK_IDENT || tok_kind(toks, s + 1) != TOK_DOT || !tok_is_kw(toks, src, s + 2, "len") {
+        return -1;
     }
-    if e - s == 5 && tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 1) == TOK_DOT && tok_is_kw(toks, src, s + 2, "len") && tok_is_kw(toks, src, s + 3, "as") && (tok_is_kw(toks, src, s + 4, "i64") || tok_is_kw(toks, src, s + 4, "usize") || tok_is_kw(toks, src, s + 4, "u64")) {
+    if n == 3 || (tok_is_kw(toks, src, s + 3, "as") && (tok_is_kw(toks, src, s + 4, "i64") || tok_is_kw(toks, src, s + 4, "usize") || tok_is_kw(toks, src, s + 4, "u64"))) {
         return s;
     }
     return -1;

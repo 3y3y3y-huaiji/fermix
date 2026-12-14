@@ -47,59 +47,6 @@ fn diag_is_structured(diag_out: i64) -> bool using (FFI) {
     return fmx_str_len(diag_out) > 0 && fmx_str_byte_at(diag_out, 0) == 1;
 }
 
-fn emit_diag_with_hint(
-    diag_out: i64,
-    src: i64,
-    toks: i64,
-    pos: i64,
-    code: str,
-    fn_pos: i64,
-    msg: str,
-    hint: str
-) using (FFI) {
-    let off: i64 = fmx_ast_a(toks, pos);
-    let line: i64 = line_of_offset(src, off);
-    if diag_is_structured(diag_out) {
-        let col: i64 = col_of_offset(src, off);
-        fmx_str_push_byte(diag_out, 2);
-        fmx_str_push_i64(diag_out, line);
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_i64(diag_out, col);
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_cstr(diag_out, code);
-        fmx_str_push_byte(diag_out, 9);
-        if fn_pos >= 0 {
-            emit_tok_text(toks, src, diag_out, fn_pos);
-        }
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_cstr(diag_out, msg);
-        fmx_str_push_byte(diag_out, 9);
-        fmx_str_push_cstr(diag_out, hint);
-        fmx_str_push_byte(diag_out, 10);
-        return;
-    }
-    fmx_str_push_cstr(diag_out, "line ");
-    fmx_str_push_i64(diag_out, line);
-    fmx_str_push_cstr(diag_out, ": error[");
-    fmx_str_push_cstr(diag_out, code);
-    fmx_str_push_cstr(diag_out, "] in `");
-    if fn_pos >= 0 {
-        emit_tok_text(toks, src, diag_out, fn_pos);
-    }
-    fmx_str_push_cstr(diag_out, "`: ");
-    fmx_str_push_cstr(diag_out, msg);
-    fmx_str_push_byte(diag_out, 10);
-    if !cstr_eq(hint, "") {
-        fmx_str_push_cstr(diag_out, "  hint: ");
-        fmx_str_push_cstr(diag_out, hint);
-        fmx_str_push_byte(diag_out, 10);
-    }
-}
-
-fn emit_diag(diag_out: i64, src: i64, toks: i64, pos: i64, code: str, fn_pos: i64, msg: str) using (FFI) {
-    emit_diag_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, "");
-}
-
 fn emit_diag_ident_with_hint(
     diag_out: i64,
     src: i64,
@@ -128,7 +75,9 @@ fn emit_diag_ident_with_hint(
         }
         fmx_str_push_byte(diag_out, 9);
         fmx_str_push_cstr(diag_out, prefix);
-        emit_tok_text(toks, src, diag_out, ident_pos);
+        if ident_pos >= 0 {
+            emit_tok_text(toks, src, diag_out, ident_pos);
+        }
         fmx_str_push_cstr(diag_out, suffix);
         fmx_str_push_byte(diag_out, 9);
         fmx_str_push_cstr(diag_out, hint);
@@ -145,7 +94,9 @@ fn emit_diag_ident_with_hint(
     }
     fmx_str_push_cstr(diag_out, "`: ");
     fmx_str_push_cstr(diag_out, prefix);
-    emit_tok_text(toks, src, diag_out, ident_pos);
+    if ident_pos >= 0 {
+        emit_tok_text(toks, src, diag_out, ident_pos);
+    }
     fmx_str_push_cstr(diag_out, suffix);
     fmx_str_push_byte(diag_out, 10);
     if !cstr_eq(hint, "") {
@@ -153,6 +104,23 @@ fn emit_diag_ident_with_hint(
         fmx_str_push_cstr(diag_out, hint);
         fmx_str_push_byte(diag_out, 10);
     }
+}
+
+fn emit_diag_with_hint(
+    diag_out: i64,
+    src: i64,
+    toks: i64,
+    pos: i64,
+    code: str,
+    fn_pos: i64,
+    msg: str,
+    hint: str
+) using (FFI) {
+    emit_diag_ident_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, -1, "", hint);
+}
+
+fn emit_diag(diag_out: i64, src: i64, toks: i64, pos: i64, code: str, fn_pos: i64, msg: str) using (FFI) {
+    emit_diag_ident_with_hint(diag_out, src, toks, pos, code, fn_pos, msg, -1, "", "");
 }
 
 fn emit_diag_ident(
@@ -4054,39 +4022,31 @@ fn check_syntax_ergonomics(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI
     return errs;
 }
 
-fn emit_json_escaped_byte(out: i64, b: i64) using (FFI) {
-    if b == 34 {
-        fmx_str_push_cstr(out, "\\\"");
-    } else if b == 92 {
-        fmx_str_push_cstr(out, "\\\\");
-    } else if b == 10 {
-        fmx_str_push_cstr(out, "\\n");
-    } else if b == 13 {
-        fmx_str_push_cstr(out, "\\r");
-    } else if b == 9 {
-        fmx_str_push_cstr(out, "\\t");
-    } else if b >= 32 {
-        fmx_str_push_byte(out, b);
+fn emit_json_escaped_range(buf: i64, out: i64, start: i64, end: i64) using (FFI) {
+    var i: i64 = start;
+    while i < end {
+        let b: i64 = fmx_str_byte_at(buf, i);
+        if b == 34 {
+            fmx_str_push_cstr(out, "\\\"");
+        } else if b == 92 {
+            fmx_str_push_cstr(out, "\\\\");
+        } else if b == 10 {
+            fmx_str_push_cstr(out, "\\n");
+        } else if b == 13 {
+            fmx_str_push_cstr(out, "\\r");
+        } else if b == 9 {
+            fmx_str_push_cstr(out, "\\t");
+        } else if b >= 32 {
+            fmx_str_push_byte(out, b);
+        }
+        i += 1;
     }
 }
 
 fn emit_json_escaped_cstr(out: i64, s: str) using (FFI) {
     let tmp: i64 = fmx_str_from_cstr(s);
-    let n: i64 = fmx_str_len(tmp);
-    var i: i64 = 0;
-    while i < n {
-        emit_json_escaped_byte(out, fmx_str_byte_at(tmp, i));
-        i += 1;
-    }
+    emit_json_escaped_range(tmp, out, 0, fmx_str_len(tmp));
     fmx_str_free(tmp);
-}
-
-fn emit_json_escaped_range(buf: i64, out: i64, start: i64, end: i64) using (FFI) {
-    var i: i64 = start;
-    while i < end {
-        emit_json_escaped_byte(out, fmx_str_byte_at(buf, i));
-        i += 1;
-    }
 }
 
 fn find_byte_or_end(buf: i64, start: i64, end: i64, target: i64) -> i64 using (FFI) {
