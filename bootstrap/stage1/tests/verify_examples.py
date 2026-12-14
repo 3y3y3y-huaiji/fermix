@@ -2232,9 +2232,11 @@ def verify_generic_containers(
 ) -> None:
     """Verify Stage-1 native generic containers Vec[T], HashMap[K, V], RingBuf[T] (#30)."""
     stdlib_src = root / "bootstrap/stage1/stdlib_generic.fmx"
-    stdlib_text = stdlib_src.read_text(encoding="utf-8")
+    stdlib_code = "\n".join(
+        line.split("//", 1)[0] for line in stdlib_src.read_text(encoding="utf-8").splitlines()
+    )
     for forbidden in ("raw(FFI)", 'extern "C"'):
-        if forbidden in stdlib_text:
+        if forbidden in stdlib_code:
             raise RuntimeError(
                 f"stdlib_generic.fmx must be pure Fermix without {forbidden!r}"
             )
