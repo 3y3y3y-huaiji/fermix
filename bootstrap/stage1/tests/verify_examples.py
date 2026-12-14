@@ -64,6 +64,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_slice_views.fmx",
     "bootstrap/stage1/tests/test_verify_triple_check.fmx",
     "bootstrap/stage1/tests/test_native_asm_and_bare_metal.fmx",
+    "bootstrap/stage1/tests/test_syntax_expressiveness_e2_e4.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -2858,6 +2859,187 @@ export "C" fn fs_irq_stub() using (Asm) {
     print("[PASS] stage1 native @asm under raw(Asm), @section/@align/@interrupt, and @atomic_* (#32)")
 
 
+def verify_syntax_expressiveness_e2_e4(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify SPEC #35 P1: E2 non-escaping stack closures, E4 capability aliases, and type aliases."""
+    ex_dir = work / "syntax_e2_e4"
+    ex_dir.mkdir(parents=True, exist_ok=True)
+
+    test_src = root / "bootstrap/stage1/tests/test_syntax_expressiveness_e2_e4.fmx"
+    out_c = ex_dir / "test_syntax_expressiveness_e2_e4.c"
+    run_cmd([str(stage1), "emit", str(test_src), str(out_c)], cwd=root, env=env, expect_success=True)
+    emitted = out_c.read_text(encoding="utf-8")
+
+    for expected in (
+        "typedef uint64_t PhysAddr;",
+        "typedef struct { FmxClosureFn fn; void *env; } FmxClosure;",
+        "__fmx_cl_",
+        "__fmx_cenv_",
+        "FmxClosure",
+    ):
+        if expected not in emitted:
+            raise RuntimeError(f"Expected E2/E4 C23 lowering missing: {expected!r}")
+
+    san_flags = (
+        ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        if os.name != "nt"
+        else []
+    )
+    run_bin = ex_dir / f"test_syntax_expressiveness_e2_e4{exe_suffix}"
+    run_cmd(
+        [
+            cc,
+            "-std=c23",
+            "-O1",
+            "-g",
+            "-fwrapv",
+            *san_flags,
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(out_c),
+            "-o",
+            str(run_bin),
+        ],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    proc = run_cmd([str(run_bin)], cwd=root, env=env, expect_success=True)
+    if "syntax_expressiveness_e2_e4_passed" not in proc.stdout:
+        raise RuntimeError(f"Unexpected stdout from E2/E4 test: {proc.stdout!r}")
+
+    # Freestanding C99 (with capturing closures) & C89 (zero-capture closure + type/cap aliases)
+    fs_c99_fmx = ex_dir / "fs_e2_e4_c99.fmx"
+    fs_c99_fmx.write_text(
+        "module fs_e2_e4_c99;\n"
+        "type PhysAddr = u64;\n"
+        "type BareMetal = using(Mem, Asm);\n"
+        "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x); }\n"
+        'export "C" fn fs_entry(a: PhysAddr, bias: i64) -> i64 using (BareMetal) {\n'
+        '    raw(Mem, Asm) { @asm("nop"); }\n'
+        "    return apply((a as i64), fn(v: i64) -> i64 => v + bias);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    fs_c99_c = ex_dir / "fs_e2_e4_c99.c"
+    run_cmd(
+        [str(stage1), "emit", "--profile=freestanding", "--c-std=c99", str(fs_c99_fmx), str(fs_c99_c)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    run_cmd(
+        [cc, "-std=c99", "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror", "-c", str(fs_c99_c), "-o", str(ex_dir / "fs_e2_e4_c99.o")],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+
+    fs_c89_fmx = ex_dir / "fs_e2_e4_c89.fmx"
+    fs_c89_fmx.write_text(
+        "module fs_e2_e4_c89;\n"
+        "type PhysAddr = u64;\n"
+        "type BareMetal = using(Mem, Asm);\n"
+        "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x); }\n"
+        'export "C" fn fs_entry89(a: PhysAddr) -> i64 using (BareMetal) {\n'
+        '    raw(Mem, Asm) { @asm("nop"); }\n'
+        "    return apply((a as i64), fn(v: i64) -> i64 => v + 1);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    fs_c89_c = ex_dir / "fs_e2_e4_c89.c"
+    run_cmd(
+        [str(stage1), "emit", "--profile=freestanding", "--c-std=c89", str(fs_c89_fmx), str(fs_c89_c)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    run_cmd(
+        [cc, "-std=c89", "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror", "-c", str(fs_c89_c), "-o", str(ex_dir / "fs_e2_e4_c89.o")],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+
+    # Negative checker tests for E2 non-escaping closures (E1004) and E4 capability alias enforcement (E2007)
+    neg_cases: tuple[tuple[str, str, str], ...] = (
+        (
+            "closure_return_lit",
+            "E1004",
+            (
+                "module neg_cl1;\n"
+                "fn bad() {\n"
+                "    return fn(x: i64) -> i64 => x + 1;\n"
+                "}\n"
+            ),
+        ),
+        (
+            "closure_return_type",
+            "E1004",
+            (
+                "module neg_cl2;\n"
+                "fn bad(f: fn(i64) -> i64) -> fn(i64) -> i64 {\n"
+                "    return f;\n"
+                "}\n"
+            ),
+        ),
+        (
+            "closure_struct_field",
+            "E1004",
+            (
+                "module neg_cl3;\n"
+                "struct BadHolder { cb: fn(i64) -> i64 }\n"
+            ),
+        ),
+        (
+            "cap_alias_missing_asm",
+            "E2007",
+            (
+                "module neg_cap1;\n"
+                "type OnlyMem = using(Mem);\n"
+                "fn bad() using (OnlyMem) {\n"
+                '    raw(Asm) { @asm("nop"); }\n'
+                "}\n"
+            ),
+        ),
+        (
+            "cap_alias_propagation_missing",
+            "E2007",
+            (
+                "module neg_cap2;\n"
+                "type BareMetal = using(Mem, Asm);\n"
+                "type OnlyMem = using(Mem);\n"
+                'fn need_bm() using (BareMetal) { raw(Asm) { @asm("nop"); } }\n'
+                "fn caller() using (OnlyMem) { need_bm(); }\n"
+            ),
+        ),
+    )
+    for name, expected_code, code in neg_cases:
+        nf = ex_dir / f"{name}.fmx"
+        df = ex_dir / f"{name}.diag"
+        nf.write_text(code, encoding="utf-8")
+        res = run_cmd(
+            [str(stage1), "check", str(nf), str(df)],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        if res.returncode == 0:
+            raise RuntimeError(f"Expected {expected_code} rejection for {name}, got exit 0")
+        diag = df.read_text(encoding="utf-8") if df.is_file() else (res.stdout + res.stderr)
+        if expected_code not in diag:
+            raise RuntimeError(f"Expected {expected_code} for {name}, got:\n{diag}")
+
+    print("[PASS] stage1 syntax expressiveness: E2 non-escaping stack closures, E4 capability aliases & type aliases (#35)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -2893,6 +3075,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
             verify_native_asm_and_bare_metal(stage1, cc, root, work, env, exe_suffix)
+            verify_syntax_expressiveness_e2_e4(stage1, cc, root, work, env, exe_suffix)
             verify_json_diagnostics_and_hints(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 

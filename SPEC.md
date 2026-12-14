@@ -115,6 +115,8 @@ fn submit_read(
 - Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
 - Low-level escape hatches are capability-scoped rather than monolithic (ADR-09, ADR-11): bare `raw { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`raw(Mem)`, `raw(Asm)`, `raw(FFI)`, or comma-separated combinations such as `raw(Mem, Asm)`) and declare all matching `using(Mem)` / `using(Asm)` / `using(FFI)` capabilities on the enclosing function (`E2007`). `Mem` and `Asm` are never granted implicitly, even to `main`.
 - Thread spawning requires the explicit `Spawn` capability (`using(Spawn)`, ADR-12): spawning threads without `using(Spawn)` emits `E5002`. Alongside `Mem` and `Asm`, `Spawn` is never granted implicitly, even to `main`.
+- **Capability Set Aliases (E4):** Reusable capability bundles are declared without new keywords via `type KernelCaps = using(Mem, Asm, FFI);` (and may compose other capability aliases such as `type BareMetal = using(Mem, Asm); type Kernel = using(BareMetal, FFI);`). Expanding aliases inside `using(...)` preserves full `E2007`/`E5002` capability checking and call-graph propagation.
+- **Non-Escaping Stack Closures (E2):** Anonymous stack closures (`fn(x: i64) -> i64 => x + offset` or block-bodied `fn(x: i64) -> i64 { ... }`) capture outer locals by MVS value snapshot into a stack-allocated environment fat pointer (`FmxClosure`) with zero heap allocation and zero `'a` lifetime annotations. Closure types `fn(T...) -> R` are strictly non-escaping: returning a closure or storing `fn(...)` in a `struct` field is rejected with `E1004`.
 
 ### 3.6 Register Error Returns (`! ErrorType`)
 Functions that can fail declare `! ErrorType` immediately after the return type (or after the parameter list when returning `unit`):
@@ -354,7 +356,7 @@ InterfaceDecl  = "interface" Ident [ GenericParams ]
 ImplDecl       = "impl" [ GenericParams ] [ TypeExpr "for" ] TypeExpr [ WhereClause ]
                  "{" { Item } "}" ;
 
-TypeAliasDecl  = [ "comptime" ] "type" Ident [ GenericParams ] [ "=" TypeExpr ] ";" ;
+TypeAliasDecl  = [ "comptime" ] "type" Ident [ GenericParams ] [ "=" ( UsingClause | TypeExpr ) ] ";" ;
 ConstDecl      = [ "comptime" ] "const" Ident ":" TypeExpr "=" Expr ";" ;
 
 (* Types *)
@@ -406,7 +408,7 @@ ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolo
   16. Postfix:          .field  .[TypeArgs]  .method.[..](args)  [idx]  (args)  ?   (left-assoc)
   17. Primary:          literals, paths (Enum.Variant), StructLit, ArrayLit,
                         TupleLit, Block, If, While, For, Loop, Match,
-                        With, Comptime, Raw, Parallel, Continue, @builtin(args)
+                        With, Comptime, Raw, Parallel, ClosureExpr, Continue, @builtin(args)
 *)
 
 (* Struct literals are strictly LL(2) context-free (no `allow_struct` parser state):
@@ -420,6 +422,7 @@ BuiltinCall    = "@" Ident [ TypeArgs ] [ "(" [ CallArg { "," CallArg } [ "," ] 
 RawExpr        = "raw" "(" Ident { "," Ident } [ "," ] ")" Block ;
 LoopExpr       = "loop" [ "(" "max" "=" Expr ")" ] Block ;
 ParallelExpr   = "parallel" Block ;
+ClosureExpr    = "fn" "(" [ Param { "," Param } [ "," ] ] ")" [ "->" TypeExpr ] ( "=>" Expr | Block ) ;
 YieldExpr      = "yield" [ "inout" ] Expr ;
 CallArg        = [ "inout" | "sink" ] Expr ;
 WithExpr       = "with" "(" WithBinding { "," WithBinding } [ "," ] ")" Block ;

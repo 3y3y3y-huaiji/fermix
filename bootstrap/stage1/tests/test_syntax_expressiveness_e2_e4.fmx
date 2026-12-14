@@ -1,0 +1,108 @@
+module test_syntax_expressiveness_e2_e4;
+
+// SPEC #35 P1 Syntax Expressiveness:
+// - Type aliases (`type PhysAddr = u64;`)
+// - Capability set aliases (`E4`: `type BareMetal = using(Mem, Asm);`)
+// - Non-escaping stack closures (`E2`: `fn(x: i64) -> i64 => ...` & block bodies)
+
+type PhysAddr = u64;
+type BareMetal = using(Mem, Asm);
+type KernelCaps = using(BareMetal, FFI);
+
+fn bare_metal_nop(addr: PhysAddr) -> PhysAddr using (BareMetal) {
+    var out_addr: PhysAddr = addr;
+    raw(Mem, Asm) {
+        @asm("nop");
+        out_addr += 8;
+    }
+    return out_addr;
+}
+
+fn kernel_step(addr: PhysAddr) -> PhysAddr using (KernelCaps) {
+    let next: PhysAddr = bare_metal_nop(addr);
+    raw(Asm) {
+        @asm("pause");
+    }
+    return next + 4;
+}
+
+fn apply_i64(x: i64, f: fn(i64) -> i64) -> i64 {
+    return f(x);
+}
+
+fn apply_pair(a: i64, b: i64, f: fn(i64, i64) -> i64) -> i64 {
+    return f(a, b);
+}
+
+fn call_thunk(f: fn() -> i64) -> i64 {
+    return f();
+}
+
+fn fold_range(n: i64, init: i64, step: fn(i64, i64) -> i64) -> i64 {
+    var acc: i64 = init;
+    var i: i64 = 0;
+    while i < n {
+        acc = step(acc, i);
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() -> i32 using (KernelCaps) {
+    // 1. Type alias + composed capability set alias (E4)
+    let addr: PhysAddr = kernel_step(4096);
+    if addr != 4108 {
+        return 1;
+    }
+
+    // 2. Zero-capture closure bound to local `fn(...)` variable and invoked directly
+    let double_it: fn(i64) -> i64 = fn(x: i64) -> i64 => x * 2;
+    if double_it(21) != 42 {
+        return 2;
+    }
+
+    // 3. Capturing single-expression stack closure passed to higher-order fn
+    let scale: i64 = 3;
+    let bias: i64 = 5;
+    let r1: i64 = apply_i64(10, fn(x: i64) -> i64 => x * scale + bias);
+    if r1 != 35 {
+        return 3;
+    }
+
+    // 4. Capturing block-bodied stack closure with local control flow
+    let limit: i64 = 28;
+    let r2: i64 = apply_i64(25, fn(x: i64) -> i64 {
+        let v: i64 = x + bias;
+        if v > limit {
+            return limit;
+        }
+        return v;
+    });
+    if r2 != 28 {
+        return 4;
+    }
+
+    // 5. Multi-argument capturing closure + fold_range
+    let weight: i64 = 10;
+    let r3: i64 = apply_pair(4, 2, fn(a: i64, b: i64) -> i64 => a * weight + b);
+    if r3 != 42 {
+        return 5;
+    }
+
+    let factor: i64 = 2;
+    let sum: i64 = fold_range(5, 1, fn(acc: i64, i: i64) -> i64 => acc + i * factor);
+    // 1 + (0 + 2 + 4 + 6 + 8) = 21
+    if sum != 21 {
+        return 6;
+    }
+
+    // 6. Zero-argument capturing thunk
+    let base: i64 = 93;
+    let r4: i64 = call_thunk(fn() -> i64 => base + 7);
+    if r4 != 100 {
+        return 7;
+    }
+
+    @print("syntax_expressiveness_e2_e4_passed");
+    return 0;
+}

@@ -18,6 +18,7 @@ const CTX_CONFIG: i64 = 10;
 const CTX_GENERIC_STRUCTS: i64 = 11;
 const CTX_MONO_STRUCTS: i64 = 12;
 const CTX_GENERIC_DROPS: i64 = 13;
+const CTX_CLOSURES: i64 = 14;
 
 const PROFILE_HOSTED: i64 = 0;
 const PROFILE_FREESTANDING: i64 = 1;
@@ -587,6 +588,19 @@ fn free_ctx(ctx: i64) using (FFI) {
     fmx_ast_free(fmx_ast_tag(ctx, CTX_GENERIC_STRUCTS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_MONO_STRUCTS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_GENERIC_DROPS));
+    let cl_arr: i64 = fmx_ast_tag(ctx, CTX_CLOSURES);
+    let cl_cnt: i64 = fmx_ast_a(ctx, CTX_CLOSURES);
+    let cl_n: i64 = fmx_str_len(cl_cnt);
+    var cli: i64 = 0;
+    while cli < cl_n {
+        let caps_h: i64 = fmx_ast_a(cl_arr, cli);
+        if caps_h >= 0 {
+            fmx_ast_free(caps_h);
+        }
+        cli += 1;
+    }
+    fmx_ast_free(cl_arr);
+    fmx_str_free(cl_cnt);
     fmx_ast_free(ctx);
 }
 
@@ -1358,6 +1372,9 @@ fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64,
     fmx_ast_push(ctx, generic_structs, gs_count, 0, 0);
     fmx_ast_push(ctx, mono_structs, ms_count, 0, 0);
     fmx_ast_push(ctx, generic_drops, gd_count, 0, 0);
+    let closures_arr: i64 = fmx_ast_new();
+    let closures_cnt: i64 = fmx_str_new();
+    fmx_ast_push(ctx, closures_arr, closures_cnt, 0, 0);
     return ctx;
 }
 
@@ -1390,6 +1407,32 @@ fn ctx_free(ctx: i64) using (FFI) {
     fmx_ast_free(fmx_ast_tag(ctx, CTX_MONO_STRUCTS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_GENERIC_DROPS));
     fmx_ast_free(ctx);
+}
+
+fn ctx_register_closure(ctx: i64, fn_pos: i64, caps_h: i64, cap_n: i64) using (FFI) {
+    if ctx < 0 {
+        return;
+    }
+    let cl_arr: i64 = fmx_ast_tag(ctx, CTX_CLOSURES);
+    let cl_cnt: i64 = fmx_ast_a(ctx, CTX_CLOSURES);
+    fmx_ast_push(cl_arr, fn_pos, caps_h, cap_n, 0);
+    fmx_str_push_byte(cl_cnt, 1);
+}
+
+fn ctx_find_closure_idx(ctx: i64, fn_pos: i64) -> i64 using (FFI) {
+    if ctx < 0 {
+        return -1;
+    }
+    let cl_arr: i64 = fmx_ast_tag(ctx, CTX_CLOSURES);
+    let n: i64 = fmx_str_len(fmx_ast_a(ctx, CTX_CLOSURES));
+    var i: i64 = 0;
+    while i < n {
+        if fmx_ast_tag(cl_arr, i) == fn_pos {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
 }
 
 // ---- Per-function context (`fc`) helpers ----
