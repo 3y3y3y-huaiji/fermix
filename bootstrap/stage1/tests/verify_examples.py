@@ -63,6 +63,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_unit_enum_match.fmx",
     "bootstrap/stage1/tests/test_slice_views.fmx",
     "bootstrap/stage1/tests/test_verify_triple_check.fmx",
+    "bootstrap/stage1/tests/test_native_asm_and_bare_metal.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -2644,6 +2645,219 @@ int main(void) {
     )
 
 
+def verify_native_asm_and_bare_metal(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify native @asm under raw(Asm), @section/@align/@interrupt, and @atomic_* (#32)."""
+    bm_dir = work / "native_asm_bare_metal"
+    bm_dir.mkdir(parents=True, exist_ok=True)
+
+    test_src = root / "bootstrap/stage1/tests/test_native_asm_and_bare_metal.fmx"
+    out_c = bm_dir / "test_native_asm_and_bare_metal.c"
+    run_cmd([str(stage1), "emit", str(test_src), str(out_c)], cwd=root, env=env, expect_success=True)
+    emitted = out_c.read_text(encoding="utf-8")
+
+    for expected in (
+        '__asm__ __volatile__("nop");',
+        '__asm__ __volatile__("pause");',
+        '__asm__ __volatile__("add %1, %0"',
+        '__asm__ __volatile__("rdtsc"',
+        '__attribute__((section(".text.boot")))',
+        "__attribute__((aligned(64)))",
+        "__attribute__((aligned(32)))",
+        "__attribute__((aligned(16)))",
+        "FMX_INTERRUPT",
+        "__atomic_thread_fence(__ATOMIC_SEQ_CST)",
+        "__atomic_store_n(",
+        "__ATOMIC_RELEASE",
+        "__atomic_fetch_add(",
+        "__ATOMIC_ACQ_REL",
+        "__atomic_load_n(",
+        "__ATOMIC_ACQUIRE",
+    ):
+        if expected not in emitted:
+            raise RuntimeError(f"Expected bare-metal/asm C23 lowering missing: {expected!r}")
+
+    # Compile & run positive runtime test (ASan+UBSan on POSIX, strict C23 on Windows).
+    san_flags = (
+        ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        if os.name != "nt"
+        else []
+    )
+    run_bin = bm_dir / f"test_native_asm_and_bare_metal{exe_suffix}"
+    run_cmd(
+        [
+            cc,
+            "-std=c23",
+            "-O1",
+            "-g",
+            "-fwrapv",
+            *san_flags,
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(out_c),
+            "-o",
+            str(run_bin),
+        ],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    proc = run_cmd([str(run_bin)], cwd=root, env=env, expect_success=True)
+    if "native_asm_and_bare_metal_passed" not in proc.stdout:
+        raise RuntimeError(f"Unexpected stdout from native asm/bare-metal test: {proc.stdout!r}")
+
+    # Freestanding C99 & C89 syntax + codegen check (-ffreestanding -c).
+    fs_fmx = bm_dir / "freestanding_asm_atomic.fmx"
+    fs_fmx.write_text(
+        """module freestanding_asm_atomic;
+
+@align(64)
+pub struct CpuSlot {
+    ticks: u64,
+    flags: u64,
+}
+
+@section(".text.boot")
+@align(16)
+export "C" fn fs_boot_tick(inout slot: CpuSlot, delta: u64) -> u64 using (Asm) {
+    var acc: u64 = slot.ticks;
+    raw(Asm) {
+        @asm("nop");
+        @asm("add %1, %0", inout("+r", acc), in("r", delta), clobber("cc"));
+    }
+    @atomic_fence(SeqCst);
+    @atomic_store(@ptr_mut(slot.ticks), acc, Release);
+    let prev: u64 = @atomic_fetch_add(@ptr_mut(slot.flags), 1, AcqRel);
+    return @atomic_load(@ptr_of(slot.ticks), Acquire) + prev;
+}
+
+@interrupt
+export "C" fn fs_irq_stub() using (Asm) {
+    raw(Asm) {
+        @asm("nop");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    for c_std in ("c99", "c89"):
+        fs_c = bm_dir / f"fs_asm_{c_std}.c"
+        run_cmd(
+            [
+                str(stage1),
+                "emit",
+                "--profile=freestanding",
+                f"--c-std={c_std}",
+                str(fs_fmx),
+                str(fs_c),
+            ],
+            cwd=root,
+            env=env,
+            expect_success=True,
+        )
+        run_cmd(
+            [
+                cc,
+                f"-std={c_std}",
+                "-pedantic",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-c",
+                str(fs_c),
+                "-o",
+                str(bm_dir / f"fs_asm_{c_std}.o"),
+            ],
+            cwd=root,
+            env=env,
+            expect_success=True,
+        )
+
+    # Negative checker tests for @asm, raw(Asm), out() immutability, @align, and @atomic_*.
+    neg_cases: tuple[tuple[str, str, str], ...] = (
+        (
+            "asm_outside_raw",
+            "E2007",
+            (
+                "module neg_asm1;\n"
+                "fn bad() using (Asm) {\n"
+                '    @asm("nop");\n'
+                "}\n"
+            ),
+        ),
+        (
+            "raw_asm_without_using",
+            "E2007",
+            (
+                "module neg_asm2;\n"
+                "fn bad() {\n"
+                "    raw(Asm) {\n"
+                '        @asm("nop");\n'
+                "    }\n"
+                "}\n"
+            ),
+        ),
+        (
+            "asm_out_immutable_let",
+            "E1008",
+            (
+                "module neg_asm3;\n"
+                "fn bad() using (Asm) {\n"
+                "    let dst: u64 = 0;\n"
+                "    raw(Asm) {\n"
+                '        @asm("xor %0, %0", out("=r", dst));\n'
+                "    }\n"
+                "}\n"
+            ),
+        ),
+        (
+            "align_not_power_of_two",
+            "E3003",
+            (
+                "module neg_align1;\n"
+                "@align(3)\n"
+                "struct BadAlign { x: u64 }\n"
+            ),
+        ),
+        (
+            "atomic_invalid_order",
+            "E1006",
+            (
+                "module neg_atomic1;\n"
+                "fn bad() {\n"
+                "    @atomic_fence(BogusOrder);\n"
+                "}\n"
+            ),
+        ),
+    )
+    for name, expected_code, code in neg_cases:
+        nf = bm_dir / f"{name}.fmx"
+        df = bm_dir / f"{name}.diag"
+        nf.write_text(code, encoding="utf-8")
+        res = run_cmd(
+            [str(stage1), "check", str(nf), str(df)],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        if res.returncode == 0:
+            raise RuntimeError(f"Expected {expected_code} rejection for {name}, got exit 0")
+        diag = df.read_text(encoding="utf-8") if df.is_file() else (res.stdout + res.stderr)
+        if expected_code not in diag:
+            raise RuntimeError(f"Expected {expected_code} for {name}, got:\n{diag}")
+
+    print("[PASS] stage1 native @asm under raw(Asm), @section/@align/@interrupt, and @atomic_* (#32)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -2678,6 +2892,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_bitfield_mmio_and_bounded_loops(stage1, cc, root, work, env, exe_suffix)
             verify_abi_v1_rc_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
+            verify_native_asm_and_bare_metal(stage1, cc, root, work, env, exe_suffix)
             verify_json_diagnostics_and_hints(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 

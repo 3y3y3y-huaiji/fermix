@@ -172,6 +172,15 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Typed MMIO Register Abstractions (`@mmio` / `@mmio_read` / `@mmio_write`):**
   - Top-level `@mmio(addr, RO | WO | RW) const REG: T = 0;` and local `@mmio.[T](addr, RO | WO | RW) -> usize` bind fixed-width unsigned registers (`u8`/`u16`/`u32`/`u64`, `E1006`).
   - `@mmio_read` and `@mmio_write` require `raw(Mem)` + `using(Mem)` (`E2007`), emit fixed-width `volatile` reads/writes, and statically reject writes to `RO` registers and reads from `WO` registers (`E1008`).
+- **Native Inline Assembly (`@asm(...)` under `raw(Asm)` + `using(Asm)`):**
+  - `@asm("template")` and `@asm("template", out("=r", dst), in("r", src), inout("+r", acc), clobber("memory"), clobber("cc"))` lower directly to strict-ISO-safe GNU extended inline assembly (`__asm__ __volatile__(...)`).
+  - `@asm(...)` must appear inside an enclosing `raw(Asm)` block (in a function declaring `using(Asm)`, `E2007`); template and constraint/clobber arguments must be string literals (`E1006`), and `out(...)`/`inout(...)` target bindings must be mutable `var` places (`E1008`).
+- **Bare-Metal Layout & Linker Attributes (`@section`, `@align` / `@aligned`, `@interrupt`):**
+  - `@section(".text.boot")` on `fn` lowers to `__attribute__((section(".text.boot")))` (string literal required, `E1006`).
+  - `@align(N)` / `@aligned(N)` on `fn` and `struct` lowers to `__attribute__((aligned(N)))` with static positive power-of-two validation (`E3003`).
+  - `@interrupt` on `fn` lowers via the guarded `FMX_INTERRUPT` macro (`__attribute__((interrupt))` on bare-metal targets with target-safe override support).
+- **Explicit Atomic Memory Orderings (`@atomic_fence`, `@atomic_load`, `@atomic_store`, `@atomic_fetch_add`):**
+  - Ordering identifiers `Relaxed`, `Acquire`, `Release`, `AcqRel`, and `SeqCst` (`E1006` on invalid ordering) lower directly to compiler built-ins (`__atomic_thread_fence`, `__atomic_load_n`, `__atomic_store_n`, `__atomic_fetch_add` with `__ATOMIC_*` constants) requiring zero `<stdatomic.h>` or C runtime glue in `--profile=freestanding`.
 - **Bounded Loops (`loop(max = N)`), `@no_recursion`, & Static Budgets:**
   - `loop(max = N) { ... }` requires a strictly positive compile-time constant integer `N > 0` (`E3003`), allows `break`/`continue` with guaranteed iteration-counter progression, and exports Lean 4 ranking-function termination obligations (`--profile=verify`).
   - `@no_recursion` statically verifies that a function participates in no direct or mutual call-graph recursion cycle (`E3004`).
