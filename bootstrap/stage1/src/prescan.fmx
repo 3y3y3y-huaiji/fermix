@@ -1604,6 +1604,26 @@ fn ctx_find_closure_idx(ctx: i64, fn_pos: i64) -> i64 using (FFI) {
 }
 
 // ---- Per-function context (`fc`) helpers ----
+fn make_fn_ctx_core(
+    subst_from: i64,
+    subst_to: i64,
+    subst_from2: i64,
+    subst_to2: i64,
+    res_ok: i64,
+    res_err: i64,
+    locals: i64,
+    cleanups: i64,
+    ret_tuple_pos: i64,
+    core_matches: i64,
+    core_n_matches: i64
+) -> i64 using (FFI) {
+    let fc: i64 = fmx_ast_new();
+    fmx_ast_push(fc, subst_from, subst_to, res_ok, res_err);
+    fmx_ast_push(fc, locals, cleanups, ret_tuple_pos, 0);
+    fmx_ast_push(fc, subst_from2, subst_to2, core_matches, core_n_matches);
+    return fc;
+}
+
 fn make_fn_ctx_ret(
     subst_from: i64,
     subst_to: i64,
@@ -1615,11 +1635,7 @@ fn make_fn_ctx_ret(
     cleanups: i64,
     ret_tuple_pos: i64
 ) -> i64 using (FFI) {
-    let fc: i64 = fmx_ast_new();
-    fmx_ast_push(fc, subst_from, subst_to, res_ok, res_err);
-    fmx_ast_push(fc, locals, cleanups, ret_tuple_pos, 0);
-    fmx_ast_push(fc, subst_from2, subst_to2, 0, 0);
-    return fc;
+    return make_fn_ctx_core(subst_from, subst_to, subst_from2, subst_to2, res_ok, res_err, locals, cleanups, ret_tuple_pos, -1, 0);
 }
 
 fn make_fn_ctx_2(
@@ -1673,6 +1689,20 @@ fn fc_cleanups(fc: i64) -> i64 using (FFI) {
 
 fn fc_ret_tuple_pos(fc: i64) -> i64 using (FFI) {
     return fmx_ast_b(fc, 1);
+}
+
+fn fc_core_matches(fc: i64) -> i64 using (FFI) {
+    if fc < 0 {
+        return -1;
+    }
+    return fmx_ast_b(fc, 2);
+}
+
+fn fc_core_n_matches(fc: i64) -> i64 using (FFI) {
+    if fc < 0 {
+        return 0;
+    }
+    return fmx_ast_c(fc, 2);
 }
 
 fn resolve_type_pos(toks: i64, src: i64, fc: i64, type_pos: i64) -> i64 using (FFI) {
