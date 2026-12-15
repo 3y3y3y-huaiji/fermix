@@ -53,6 +53,7 @@ const BOUND_WINDOW_BASE: i64 = -40000000;
 const BOUND_BITMASK_MAX_BASE: i64 = -50000000;
 const BOUND_INTERVAL_BASE: i64 = -60000000;
 const BOUND_VAR_LT_BASE: i64 = -70000000;
+const BOUND_ARR_ELEM_BASE: i64 = -80000000;
 
 // Synthetic primitive type IDs for local & operand-driven type inference
 // (strictly above any realistic token index so `encode_local_tag` & `local_tag_type`
@@ -69,6 +70,7 @@ const INFER_TY_U64: i64 = 200000008;
 const INFER_TY_F64: i64 = 200000009;
 const INFER_TY_BOOL: i64 = 200000010;
 const INFER_TY_STR: i64 = 200000011;
+const INFER_TY_USIZE: i64 = 200000012;
 
 // ---- Cursor navigation helpers ----
 fn skip_balanced(toks: i64, pos: i64, open_tok: i64, close_tok: i64) -> i64 using (FFI) {
@@ -2195,4 +2197,152 @@ fn find_expr_arg_end(toks: i64, start: i64, limit: i64) -> i64 using (FFI) {
         p += 1;
     }
     return p;
+}
+
+// ---- Shared fixed-array element type, struct field, and const type helpers ----
+fn push_bound_arr_elem(locals: i64, head: i64, name_a: i64, name_b: i64, elem_tp: i64) -> i64 using (FFI) {
+    if elem_tp < 0 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_ARR_ELEM_BASE - elem_tp, name_a, name_b, head);
+}
+
+fn bounds_lookup_arr_elem(locals: i64, src: i64, head: i64, start: i64, end: i64) -> i64 using (FFI) {
+    while true {
+        var cur: i64 = head;
+        while cur >= 0 {
+            let tag: i64 = fmx_ast_tag(locals, cur);
+            if tag <= BOUND_ARR_ELEM_BASE && tag > BOUND_ARR_ELEM_BASE - 5000000 {
+                if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), start, end) {
+                    return BOUND_ARR_ELEM_BASE - tag;
+                }
+            }
+            cur = fmx_ast_c(locals, cur);
+        }
+        return -1;
+        break;
+    }
+    return -1;
+}
+
+fn unwrap_struct_type_pos(toks: i64, src: i64, tp: i64) -> i64 using (FFI) {
+    var p: i64 = tp;
+    if p < 0 || p >= INFER_TY_BASE {
+        return p;
+    }
+    if tok_kind(toks, p) == TOK_STAR {
+        p += 1;
+        if tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "mut") {
+            p += 1;
+        }
+    }
+    return p;
+}
+
+fn extract_index_elem_type_pos(toks: i64, src: i64, tp: i64) -> i64 using (FFI) {
+    while true {
+        if tp < 0 || tp >= INFER_TY_BASE {
+            return -1;
+        }
+        var p: i64 = tp;
+        if tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "mut") {
+            p += 1;
+        }
+        if tok_kind(toks, p) == TOK_LBRACKET {
+            if tok_kind(toks, p + 1) == TOK_RBRACKET {
+                var ep: i64 = p + 2;
+                if tok_is_kw(toks, src, ep, "var") || tok_is_kw(toks, src, ep, "mut") {
+                    ep += 1;
+                }
+                return ep;
+            }
+            if (tok_is_kw(toks, src, p + 1, "mut") || tok_is_kw(toks, src, p + 1, "var")) && tok_kind(toks, p + 2) == TOK_RBRACKET {
+                return p + 3;
+            }
+            return p + 1;
+        }
+        if tok_kind(toks, p) == TOK_STAR {
+            var ep: i64 = p + 1;
+            if tok_is_kw(toks, src, ep, "var") || tok_is_kw(toks, src, ep, "const") || tok_is_kw(toks, src, ep, "mut") {
+                ep += 1;
+            }
+            return ep;
+        }
+        return -1;
+        break;
+    }
+    return -1;
+}
+
+fn ctx_find_struct_field_type_pos(ctx: i64, toks: i64, src: i64, struct_tp: i64, field_pos: i64) -> i64 using (FFI) {
+    while true {
+        let base_tp: i64 = unwrap_struct_type_pos(toks, src, struct_tp);
+        if ctx < 0 || base_tp < 0 || base_tp >= INFER_TY_BASE || field_pos < 0 {
+            return -1;
+        }
+        let sd_arr: i64 = fmx_ast_tag(ctx, CTX_STRUCT_DEFS);
+        let sd_n: i64 = fmx_ast_a(ctx, CTX_STRUCT_DEFS);
+        var i: i64 = 0;
+        while i < sd_n {
+            if tok_eq_tok(toks, src, fmx_ast_a(sd_arr, i), base_tp) {
+                let lb: i64 = fmx_ast_b(sd_arr, i);
+                let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE) - 1;
+                var fp: i64 = lb + 1;
+                while fp < rb && tok_kind(toks, fp) != TOK_EOF {
+                    if tok_is_kw(toks, src, fp, "pub") {
+                        fp += 1;
+                    }
+                    if tok_kind(toks, fp) == TOK_IDENT && tok_kind(toks, fp + 1) == TOK_COLON {
+                        if tok_eq_tok(toks, src, fp, field_pos) {
+                            return fp + 2;
+                        }
+                        fp += 2;
+                        while fp < rb && tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_EOF {
+                            if tok_kind(toks, fp) == TOK_LPAREN {
+                                fp = skip_balanced(toks, fp, TOK_LPAREN, TOK_RPAREN);
+                            } else if tok_kind(toks, fp) == TOK_LBRACKET {
+                                fp = skip_balanced(toks, fp, TOK_LBRACKET, TOK_RBRACKET);
+                            } else {
+                                fp += 1;
+                            }
+                        }
+                        if tok_kind(toks, fp) == TOK_COMMA {
+                            fp += 1;
+                        }
+                        continue;
+                    }
+                    fp += 1;
+                }
+                return -1;
+            }
+            i += 1;
+        }
+        return -1;
+        break;
+    }
+    return -1;
+}
+
+fn lookup_module_const_type_pos(toks: i64, src: i64, ident_pos: i64) -> i64 using (FFI) {
+    while true {
+        if ident_pos < 0 || tok_kind(toks, ident_pos) != TOK_IDENT {
+            return -1;
+        }
+        var p: i64 = 0;
+        while tok_kind(toks, p) != TOK_EOF {
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "const") && tok_kind(toks, p + 1) == TOK_IDENT {
+                if tok_eq_tok(toks, src, p + 1, ident_pos) && tok_kind(toks, p + 2) == TOK_COLON {
+                    return p + 3;
+                }
+            }
+            p += 1;
+        }
+        return -1;
+        break;
+    }
+    return -1;
 }
