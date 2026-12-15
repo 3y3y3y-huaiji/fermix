@@ -239,6 +239,17 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "elf64_checksum_window",
         ),
     ),
+    StressCase(
+        name="21_slice_views_and_flat_branch",
+        file="21_slice_views_and_flat_branch.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+        bce_zero_checks=(
+            "slice_xor_checksum",
+            "slice_cursor_copy_xor",
+            "slice_window_sum",
+        ),
+    ),
 )
 
 

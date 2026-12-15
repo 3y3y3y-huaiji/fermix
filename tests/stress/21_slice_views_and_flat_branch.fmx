@@ -1,0 +1,146 @@
+module stress_21_slice_views_and_flat_branch;
+
+// Adversarial Stress Case 21: First-Class Non-Escaping Slice Views + Flattened CORE_BRANCH (#124 A2 + A3 Step 1)
+// Exercises:
+//   - `in s: [u8]` read-only slice view + `inout dst: [u8]` mutable slice view (zero-copy ptr+len)
+//   - Zero-copy sub-slicing from `[u8; 4096]` (`buf[lo..hi]`) and from existing slices (`s[lo..hi]`)
+//   - `@flatten` cursor-BCE loops over `in [u8]` and `inout [u8]` slices with 0 traps
+//   - Local slice view bindings (`let view: [u8] = ...;`, `var mview: [u8] = ...;`)
+//   - Payload enum `match` & fallible `catch =>` lowered through flattened binary `CORE_BRANCH` + `CORE_BIND`
+
+enum PacketTag {
+    Empty,
+    Data(u64),
+    Checksum(u64),
+}
+
+enum ParseErr {
+    TooShort,
+    BadMagic,
+}
+
+@flatten
+export "C" fn slice_xor_checksum(in s: [u8]) -> u64 {
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while i < s.len {
+        acc = acc ^ (s[i] as u64);
+        i += 1;
+    }
+    return acc;
+}
+
+@flatten
+export "C" fn slice_cursor_copy_xor(inout dst: [u8], in src: [u8], key: u8) -> usize {
+    var pos: usize = 0;
+    while pos + 4 <= src.len && pos + 4 <= dst.len {
+        dst[pos] = src[pos] ^ key;
+        dst[pos + 1] = src[pos + 1] ^ key;
+        dst[pos + 2] = src[pos + 2] ^ key;
+        dst[pos + 3] = src[pos + 3] ^ key;
+        pos += 4;
+    }
+    return pos;
+}
+
+@flatten
+export "C" fn slice_window_sum(in s: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if base <= s.len && n <= s.len - base {
+        for i in 0..n {
+            acc = acc + (s[base + i] as u64);
+        }
+    }
+    return acc;
+}
+
+fn parse_header_magic(in frame: [u8]) -> u64 ! ParseErr {
+    if frame.len < 4 {
+        fail ParseErr.TooShort;
+    }
+    if frame[0] != 0x46 || frame[1] != 0x4D {
+        fail ParseErr.BadMagic;
+    }
+    let hi: u64 = frame[2] as u64;
+    let lo: u64 = frame[3] as u64;
+    return (hi << 8) | lo;
+}
+
+fn eval_packet_tag(pkt: PacketTag) -> u64 {
+    var out: u64 = 0;
+    match pkt {
+        PacketTag.Empty => {
+            out = 0;
+        }
+        PacketTag.Data(v) => {
+            out = v + 10;
+        }
+        PacketTag.Checksum(c) => {
+            out = c ^ 0x55;
+        }
+    }
+    return out;
+}
+
+fn main() -> i32 {
+    var backing: [u8; 4096] = [0; 4096];
+    var out_buf: [u8; 4096] = [0; 4096];
+
+    // Populate backing[64..128] with test header + payload
+    backing[64] = 0x46; // 'F'
+    backing[65] = 0x4D; // 'M'
+    backing[66] = 0x12;
+    backing[67] = 0x34;
+    for i in 4..64 {
+        backing[64 + i] = ((i * 5 + 1) & 0xFF) as u8;
+    }
+
+    // 1. Direct zero-copy sub-slicing from fixed array [u8; 4096] into @flatten functions
+    let copied: usize = slice_cursor_copy_xor(inout out_buf[0..64], in backing[64..128], 0x5A);
+    @assert(copied == 64);
+    @assert(out_buf[0] == (0x46 ^ 0x5A));
+    @assert(out_buf[3] == (0x34 ^ 0x5A));
+
+    // 2. Local slice views + nested sub-slicing from an existing slice (`hdr_view[0..4]`)
+    let frame_view: [u8] = backing[64..128];
+    let sub_hdr: [u8] = frame_view[0..4];
+    @assert(frame_view.len == 64);
+    @assert(sub_hdr.len == 4);
+
+    let chk_full: u64 = slice_xor_checksum(in frame_view);
+    let chk_sub: u64 = slice_xor_checksum(in frame_view[0..4]);
+    @assert(chk_sub == (0x46 ^ 0x4D ^ 0x12 ^ 0x34));
+    @assert(chk_full != 0);
+
+    // 3. Mutable local slice view + zero-copy sub-slice mutation
+    var mut_dst: [u8] = out_buf[128..192];
+    let copied2: usize = slice_cursor_copy_xor(inout mut_dst, in frame_view, 0xA5);
+    @assert(copied2 == 64);
+    @assert(out_buf[128] == (0x46 ^ 0xA5));
+
+    // 4. Dominated interval BCE on `in [u8]` slice view
+    let wsum: u64 = slice_window_sum(in sub_hdr, 0, 4);
+    @assert(wsum == (0x46 + 0x4D + 0x12 + 0x34));
+
+    // 5. Fallible `catch =>` + payload enum `match` (flattened CORE_BRANCH + CORE_BIND)
+    let ok_val: u64 = parse_header_magic(in sub_hdr) catch _e => 999;
+    @assert(ok_val == 0x1234);
+
+    let bad_val: u64 = parse_header_magic(in backing[0..2]) catch e => {
+        var code: u64 = 0;
+        match e {
+            ParseErr.TooShort => { code = 777; }
+            ParseErr.BadMagic => { code = 888; }
+        }
+        code
+    };
+    @assert(bad_val == 777);
+
+    let t1: u64 = eval_packet_tag(PacketTag.Data(32));
+    let t2: u64 = eval_packet_tag(PacketTag.Checksum(0xFF));
+    @assert(t1 == 42);
+    @assert(t2 == (0xFF ^ 0x55));
+
+    @print("stress_21_slice_views_and_flat_branch_ok", ok_val);
+    return 0;
+}

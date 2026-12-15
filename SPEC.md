@@ -525,7 +525,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E1001` | MVS / Ownership | Struct field stores a bare reference |
 | `E1002` | MVS / Ownership | Use of a value after `sink` move |
 | `E1003` | MVS / Ownership | Simultaneous mutable/shared aliasing violation |
-| `E1004` | MVS / Ownership | `inout` reference or `subscript` projection escapes local scope |
+| `E1004` | MVS / Ownership | `inout` reference, non-escaping slice view (`[T]`), closure, or `subscript` projection escapes local scope |
 | `E1005` | Name Resolution | Undefined symbol (variable, function, struct, field, or removed arithmetic alias) |
 | `E1006` | Type System | Type mismatch in expression, binding, call, or return |
 | `E1007` | Type System | Call arity or parameter mode (`let`/`inout`/`sink`) mismatch |

@@ -365,8 +365,13 @@ fn core_lower_block(
                     handler_head = core_push_link(inout cmod, hn, -1);
                     rhs_end = h_end;
                 }
-                let cond_v: i64 = core_mk_value_ident(inout cmod, name_pos);
-                let br: i64 = core_mk_branch(inout cmod, CORE_BRANCH_CATCH, cond_v, handler_head, -1, err_bind, err_bind + 1);
+                if err_bind < rhs_end && tok_kind(toks, err_bind) == TOK_IDENT && !tok_is_kw(toks, src, err_bind, "_") {
+                    let err_src: i64 = core_mk_value_ident(inout cmod, name_pos);
+                    let bind_n: i64 = core_mk_bind(inout cmod, err_bind, err_src, CORE_BIND_ERR);
+                    handler_head = core_push_link(inout cmod, bind_n, handler_head);
+                }
+                let cond_v: i64 = core_mk_value_is_err(inout cmod, name_pos);
+                let br: i64 = core_mk_branch(inout cmod, cond_v, handler_head, -1);
                 rev_head = core_push_link(inout cmod, br, rev_head);
                 p = rhs_end;
                 if tok_kind(toks, p) == TOK_SEMI {
@@ -408,13 +413,13 @@ fn core_lower_block(
             continue;
         }
 
-        // 3. `if cond { ... } [else ...]` -> CORE_BRANCH(CORE_BRANCH_IF)
+        // 3. `if cond { ... } [else ...]` -> CORE_BRANCH
         if tok_is_kw(toks, src, p, "if") {
             p = core_lower_if(inout cmod, toks, src, p, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
             continue;
         }
 
-        // 4. `match scrutinee { Pat => body, ... }` -> nested CORE_BRANCH(CORE_BRANCH_MATCH)
+        // 4. `match scrutinee { Pat => body, ... }` -> nested CORE_BRANCH + CORE_BIND
         if tok_is_kw(toks, src, p, "match") {
             p = core_lower_match(inout cmod, toks, src, p, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
             continue;
@@ -627,7 +632,7 @@ fn core_lower_block(
     return core_reverse_links(inout cmod, rev_head);
 }
 
-// ---- `if` / `else if` / `else` -> CORE_BRANCH(CORE_BRANCH_IF) ----
+// ---- `if` / `else if` / `else` -> CORE_BRANCH ----
 fn core_lower_if(
     inout cmod: CoreModule,
     toks: i64,
@@ -666,14 +671,14 @@ fn core_lower_if(
             }
         }
 
-        let br: i64 = core_mk_branch(inout cmod, CORE_BRANCH_IF, cond_node, then_head, else_head, -1, -1);
+        let br: i64 = core_mk_branch(inout cmod, cond_node, then_head, else_head);
         rev_head = core_push_link(inout cmod, br, rev_head);
         return p;
     }
     return if_pos;
 }
 
-// ---- `match scrutinee { Pat => body, ... }` -> nested CORE_BRANCH(CORE_BRANCH_MATCH) ----
+// ---- `match scrutinee { Pat => body, ... }` -> nested CORE_BRANCH + CORE_BIND ----
 fn core_lower_match_arms(
     inout cmod: CoreModule,
     toks: i64,
@@ -728,8 +733,36 @@ fn core_lower_match_arms(
             inout cmod, toks, src, p, end_brace, scrut_start, scrut_end,
             cleanups, cur_top, scope_depth, is_fallible, err_type_pos
         );
-        let scrut_node: i64 = core_mk_value_expr(inout cmod, scrut_start, scrut_end);
-        let br: i64 = core_mk_branch(inout cmod, CORE_BRANCH_MATCH, scrut_node, arm_body, rest_head, pat_start, pat_end);
+        var cond_node: i64 = -1;
+        if pat_end == pat_start + 1 && tok_is_kw(toks, src, pat_start, "_") {
+            cond_node = core_mk_value_const_bool(inout cmod, 1);
+        } else {
+            var lp_pat: i64 = -1;
+            var pq: i64 = pat_start;
+            while pq < pat_end {
+                if tok_kind(toks, pq) == TOK_LPAREN {
+                    lp_pat = pq;
+                    break;
+                }
+                pq += 1;
+            }
+            var tag_end: i64 = pat_end;
+            if lp_pat >= 0 {
+                tag_end = lp_pat;
+                let rp_pat: i64 = core_skip_balanced(toks, lp_pat, TOK_LPAREN, TOK_RPAREN);
+                var bq: i64 = rp_pat - 2;
+                while bq > lp_pat {
+                    if tok_kind(toks, bq) == TOK_IDENT && !tok_is_kw(toks, src, bq, "_") {
+                        let pay_src: i64 = core_mk_value_expr(inout cmod, scrut_start, scrut_end);
+                        let bind_n: i64 = core_mk_bind(inout cmod, bq, pay_src, CORE_BIND_PAYLOAD);
+                        arm_body = core_push_link(inout cmod, bind_n, arm_body);
+                    }
+                    bq -= 1;
+                }
+            }
+            cond_node = core_mk_value_tag_eq(inout cmod, scrut_start, scrut_end, pat_start, tag_end);
+        }
+        let br: i64 = core_mk_branch(inout cmod, cond_node, arm_body, rest_head);
         return core_push_link(inout cmod, br, -1);
     }
     return -1;
@@ -1417,6 +1450,16 @@ fn core_opt_value(
         if vkind == CORE_VAL_IDENT {
             return core_mk_value_ident(inout dst, va);
         }
+        if vkind == CORE_VAL_IS_ERR {
+            return core_mk_value_is_err(inout dst, va);
+        }
+        if vkind == CORE_VAL_TAG_EQ {
+            let ss: i64 = fmx_ast_tag(src_mod.extras, va);
+            let se: i64 = fmx_ast_a(src_mod.extras, va);
+            let ts: i64 = fmx_ast_b(src_mod.extras, va);
+            let te: i64 = fmx_ast_c(src_mod.extras, va);
+            return core_mk_value_tag_eq(inout dst, ss, se, ts, te);
+        }
         // Try constant-folding CORE_VAL_EXPR [va, vb)
         let scratch: i64 = fmx_ast_new();
         let ir: i64 = core_eval_const_int(toks, src, va, vb, env, env_head, scratch);
@@ -1506,15 +1549,11 @@ fn core_opt_links(
             }
         } else if tag == CORE_BRANCH {
             let opt_cond: i64 = core_opt_value(src_mod, inout dst, na, toks, src, env, cur_env);
-            let bkind: i64 = fmx_ast_tag(src_mod.extras, nc);
-            let else_head: i64 = fmx_ast_a(src_mod.extras, nc);
-            let pat_s: i64 = fmx_ast_b(src_mod.extras, nc);
-            let pat_e: i64 = fmx_ast_c(src_mod.extras, nc);
             let opt_then: i64 = core_opt_links(src_mod, inout dst, nb, toks, src, env, cur_env);
-            let opt_else: i64 = core_opt_links(src_mod, inout dst, else_head, toks, src, env, cur_env);
+            let opt_else: i64 = core_opt_links(src_mod, inout dst, nc, toks, src, env, cur_env);
 
-            // Fold constant `if true` / `if false`
-            if bkind == CORE_BRANCH_IF && opt_cond >= 0 && fmx_ast_a(dst.nodes, opt_cond) == CORE_VAL_CONST_BOOL {
+            // Fold constant binary conditional (`const_bool(true)` / `const_bool(false)`)
+            if opt_cond >= 0 && fmx_ast_a(dst.nodes, opt_cond) == CORE_VAL_CONST_BOOL {
                 var taken: i64 = opt_else;
                 if fmx_ast_b(dst.nodes, opt_cond) != 0 {
                     taken = opt_then;
@@ -1526,9 +1565,13 @@ fn core_opt_links(
                     tc = fmx_ast_a(dst.links, tc);
                 }
             } else {
-                let new_n: i64 = core_mk_branch(inout dst, bkind, opt_cond, opt_then, opt_else, pat_s, pat_e);
+                let new_n: i64 = core_mk_branch(inout dst, opt_cond, opt_then, opt_else);
                 rev_head = core_push_link(inout dst, new_n, rev_head);
             }
+        } else if tag == CORE_BIND {
+            let opt_src: i64 = core_opt_value(src_mod, inout dst, nb, toks, src, env, cur_env);
+            let new_n: i64 = core_mk_bind(inout dst, na, opt_src, nc);
+            rev_head = core_push_link(inout dst, new_n, rev_head);
         } else if tag == CORE_BOUNDED_LOOP {
             let c_start: i64 = fmx_ast_tag(src_mod.extras, na);
             let c_end: i64 = fmx_ast_a(src_mod.extras, na);
@@ -1684,6 +1727,20 @@ fn core_dump_value(cmod: CoreModule, val_nid: i64, toks: i64, src: i64, out: i64
             }
         } else if vkind == CORE_VAL_IDENT {
             emit_tok_text(toks, src, out, va);
+        } else if vkind == CORE_VAL_IS_ERR {
+            fmx_str_push_cstr(out, "is_err(");
+            emit_tok_text(toks, src, out, va);
+            fmx_str_push_cstr(out, ")");
+        } else if vkind == CORE_VAL_TAG_EQ {
+            let ss: i64 = fmx_ast_tag(cmod.extras, va);
+            let se: i64 = fmx_ast_a(cmod.extras, va);
+            let ts: i64 = fmx_ast_b(cmod.extras, va);
+            let te: i64 = fmx_ast_c(cmod.extras, va);
+            fmx_str_push_cstr(out, "tag_eq(");
+            core_dump_tok_span(toks, src, out, ss, se);
+            fmx_str_push_cstr(out, ", ");
+            core_dump_tok_span(toks, src, out, ts, te);
+            fmx_str_push_cstr(out, ")");
         } else {
             fmx_str_push_cstr(out, "expr(");
             core_dump_tok_span(toks, src, out, va, vb);
@@ -1714,33 +1771,28 @@ fn core_dump_links(cmod: CoreModule, head_link: i64, toks: i64, src: i64, out: i
             core_dump_value(cmod, nb, toks, src, out);
             fmx_str_push_cstr(out, "\n");
         } else if tag == CORE_BRANCH {
-            let bkind: i64 = fmx_ast_tag(cmod.extras, nc);
-            let else_head: i64 = fmx_ast_a(cmod.extras, nc);
-            let pat_s: i64 = fmx_ast_b(cmod.extras, nc);
-            let pat_e: i64 = fmx_ast_c(cmod.extras, nc);
-            if bkind == CORE_BRANCH_IF {
-                fmx_str_push_cstr(out, "CORE_BRANCH[if] ");
-            } else if bkind == CORE_BRANCH_MATCH {
-                fmx_str_push_cstr(out, "CORE_BRANCH[match] ");
-            } else {
-                fmx_str_push_cstr(out, "CORE_BRANCH[catch] ");
-            }
+            fmx_str_push_cstr(out, "CORE_BRANCH ");
             core_dump_value(cmod, na, toks, src, out);
-            if pat_s >= 0 && pat_e > pat_s {
-                fmx_str_push_cstr(out, " pat(");
-                core_dump_tok_span(toks, src, out, pat_s, pat_e);
-                fmx_str_push_cstr(out, ")");
-            }
             fmx_str_push_cstr(out, " {\n");
             core_dump_links(cmod, nb, toks, src, out, depth + 1);
             core_dump_indent(out, depth);
             fmx_str_push_cstr(out, "}");
-            if else_head >= 0 {
+            if nc >= 0 {
                 fmx_str_push_cstr(out, " else {\n");
-                core_dump_links(cmod, else_head, toks, src, out, depth + 1);
+                core_dump_links(cmod, nc, toks, src, out, depth + 1);
                 core_dump_indent(out, depth);
                 fmx_str_push_cstr(out, "}");
             }
+            fmx_str_push_cstr(out, "\n");
+        } else if tag == CORE_BIND {
+            if nc == CORE_BIND_ERR {
+                fmx_str_push_cstr(out, "CORE_BIND[err] ");
+            } else {
+                fmx_str_push_cstr(out, "CORE_BIND[payload] ");
+            }
+            emit_tok_text(toks, src, out, na);
+            fmx_str_push_cstr(out, " = ");
+            core_dump_value(cmod, nb, toks, src, out);
             fmx_str_push_cstr(out, "\n");
         } else if tag == CORE_BOUNDED_LOOP {
             let c_start: i64 = fmx_ast_tag(cmod.extras, na);

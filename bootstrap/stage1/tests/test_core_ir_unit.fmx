@@ -16,6 +16,7 @@ fn test_node_kind_orthogonality() -> i32 {
     if core_node_kind_to_id(CoreNodeKind.Assert) != CORE_ASSERT { return 7; }
     if core_node_kind_to_id(CoreNodeKind.TaggedRet) != CORE_TAGGED_RET { return 8; }
     if core_node_kind_to_id(CoreNodeKind.EffectCall) != CORE_EFFECT_CALL { return 9; }
+    if core_node_kind_to_id(CoreNodeKind.Bind) != CORE_BIND { return 99; }
 
     // 8 pure primitives vs 1 explicit TCB effect boundary
     if !core_node_is_pure(CORE_LET) { return 10; }
@@ -27,6 +28,7 @@ fn test_node_kind_orthogonality() -> i32 {
     if !core_node_is_pure(CORE_ASSERT) { return 16; }
     if !core_node_is_pure(CORE_TAGGED_RET) { return 17; }
     if core_node_is_pure(CORE_EFFECT_CALL) { return 18; }
+    if !core_node_is_pure(CORE_BIND) { return 19; }
     return 0;
 }
 

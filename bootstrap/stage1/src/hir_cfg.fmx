@@ -3983,6 +3983,41 @@ fn flatten_analyze_fn(
                     var proven: bool = false;
                     if !has_wrap {
                         let fixed_n: i64 = flatten_fixed_array_len(toks, src, fmx_ast_b(g.syms, asym));
+                        // Sub-slice `arr[lo..hi]` BCE inside `@flatten`
+                        var sub_dd: i64 = -1;
+                        var sq: i64 = idx_s;
+                        var sd: i64 = 0;
+                        while sq + 1 < idx_e {
+                            let sk: i64 = tok_kind(toks, sq);
+                            if sk == TOK_LPAREN || sk == TOK_LBRACKET { sd += 1; }
+                            else if sk == TOK_RPAREN || sk == TOK_RBRACKET { sd -= 1; }
+                            else if sd == 0 && sk == TOK_DOT && tok_kind(toks, sq + 1) == TOK_DOT {
+                                sub_dd = sq;
+                                break;
+                            }
+                            sq += 1;
+                        }
+                        if sub_dd >= 0 {
+                            let lo_empty: bool = idx_s >= sub_dd;
+                            let hi_empty: bool = sub_dd + 2 >= idx_e;
+                            let lo_zero: bool = lo_empty || (sub_dd == idx_s + 1 && tok_kind(toks, idx_s) == TOK_INT && fmx_ast_c(toks, idx_s) == 0);
+                            if lo_zero && hi_empty {
+                                proven = true;
+                            } else if lo_zero && idx_e == sub_dd + 5 && tok_kind(toks, sub_dd + 2) == TOK_IDENT && tok_eq_tok(toks, src, sub_dd + 2, q) && tok_kind(toks, sub_dd + 3) == TOK_DOT && tok_is_kw(toks, src, sub_dd + 4, "len") {
+                                proven = true;
+                            } else if fixed_n > 0 && !lo_empty && !hi_empty && sub_dd == idx_s + 1 && idx_e == sub_dd + 3 && tok_kind(toks, idx_s) == TOK_INT && tok_kind(toks, sub_dd + 2) == TOK_INT {
+                                let lv: i64 = fmx_ast_c(toks, idx_s);
+                                let hv: i64 = fmx_ast_c(toks, sub_dd + 2);
+                                if lv >= 0 && hv >= lv && hv <= fixed_n {
+                                    proven = true;
+                                }
+                            } else if fixed_n > 0 && lo_empty && !hi_empty && idx_e == sub_dd + 3 && tok_kind(toks, sub_dd + 2) == TOK_INT {
+                                let hv: i64 = fmx_ast_c(toks, sub_dd + 2);
+                                if hv >= 0 && hv <= fixed_n {
+                                    proven = true;
+                                }
+                            }
+                        }
                         if fixed_n > 0 && idx_s + 1 == idx_e && tok_kind(toks, idx_s) == TOK_INT {
                             let kv: i64 = fmx_ast_c(toks, idx_s);
                             if kv >= 0 && kv < fixed_n {

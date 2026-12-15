@@ -1271,8 +1271,12 @@ fn check_mvs_block(
             } else if p < block_end && tok_kind(toks, p) == TOK_IDENT {
                 let name_pos: i64 = p;
                 p += 1;
+                var decl_is_slice: bool = false;
                 if tok_kind(toks, p) == TOK_COLON {
                     p += 1;
+                    if is_slice_type(toks, src, p) {
+                        decl_is_slice = true;
+                    }
                     while p < block_end && tok_kind(toks, p) != TOK_EQ && tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
                         if tok_kind(toks, p) == TOK_LBRACKET {
                             p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
@@ -1285,6 +1289,17 @@ fn check_mvs_block(
                 }
                 if tok_kind(toks, p) == TOK_EQ {
                     p += 1;
+                    if is_mut == 1 && decl_is_slice && tok_kind(toks, p) == TOK_IDENT {
+                        let base_mut: i64 = env_lookup(env, src, cur_head, fmx_ast_a(toks, p), fmx_ast_b(toks, p));
+                        if base_mut == 0 {
+                            emit_diag_ident_with_hint(
+                                diag_out, src, toks, p, "E1008", fn_pos,
+                                "cannot create mutable slice view from immutable binding `", p, "`",
+                                "declare the view with `let` or back it with a mutable `var`/`inout` binding"
+                            );
+                            errs += 1;
+                        }
+                    }
                 }
                 cur_head = fmx_ast_push(env, is_mut, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), cur_head);
             }
@@ -4188,6 +4203,10 @@ fn check_closures_and_aliases(toks: i64, src: i64, diag_out: i64) -> i64 using (
                         emit_diag(diag_out, src, toks, fp + 1, "E1004", sname, "non-escaping stack closure type `fn(...)` cannot be stored in a struct field");
                         errs += 1;
                     }
+                    if tok_kind(toks, fp) == TOK_COLON && is_slice_type(toks, src, fp + 1) {
+                        emit_diag(diag_out, src, toks, fp + 1, "E1004", sname, "non-escaping slice view type `[T]` cannot be stored in a struct field");
+                        errs += 1;
+                    }
                     fp += 1;
                 }
                 p = srb;
@@ -5100,6 +5119,7 @@ fn check_inout_and_projection_safety(toks: i64, src: i64, diag_out: i64) -> i64 
                 let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
                 let expects_inout: bool = is_sub && tok_kind(toks, rp_end) == TOK_ARROW && tok_is_kw(toks, src, rp_end + 1, "inout");
 
+                var ret_is_slice: bool = false;
                 if is_fn && tok_kind(toks, rp_end) == TOK_ARROW {
                     let ret_end: i64 = skip_fn_ret(toks, src, rp_end);
                     let rref: i64 = scan_type_for_bare_ref(toks, src, rp_end + 1, ret_end);
@@ -5108,6 +5128,15 @@ fn check_inout_and_projection_safety(toks: i64, src: i64, diag_out: i64) -> i64 
                             diag_out, src, toks, rref, "E1004", fn_name,
                             "function cannot return bare or `inout` reference type",
                             "return an owned value instead of a reference"
+                        );
+                        errs += 1;
+                    }
+                    if is_slice_type(toks, src, rp_end + 1) {
+                        ret_is_slice = true;
+                        emit_diag_with_hint(
+                            diag_out, src, toks, rp_end + 1, "E1004", fn_name,
+                            "non-escaping slice view type `[T]` cannot escape via function return type",
+                            "pass an `inout [T]` output slice parameter or return an owned value instead"
                         );
                         errs += 1;
                     }
@@ -5231,6 +5260,25 @@ fn check_inout_and_projection_safety(toks: i64, src: i64, diag_out: i64) -> i64 
                                     "return an owned value instead of a `subscript` projection"
                                 );
                                 errs += 1;
+                            } else if !ret_is_slice && tok_kind(toks, q + 1) == TOK_IDENT && tok_kind(toks, q + 2) == TOK_LBRACKET {
+                                let ret_rb: i64 = skip_balanced(toks, q + 2, TOK_LBRACKET, TOK_RBRACKET);
+                                var rscan: i64 = q + 3;
+                                var has_dd: bool = false;
+                                while rscan + 1 < ret_rb - 1 {
+                                    if tok_kind(toks, rscan) == TOK_DOT && tok_kind(toks, rscan + 1) == TOK_DOT {
+                                        has_dd = true;
+                                        break;
+                                    }
+                                    rscan += 1;
+                                }
+                                if has_dd {
+                                    emit_diag_with_hint(
+                                        diag_out, src, toks, q + 1, "E1004", fn_name,
+                                        "non-escaping slice view cannot escape function scope via `return`",
+                                        "pass an `inout [T]` output slice parameter instead of returning a sub-slice"
+                                    );
+                                    errs += 1;
+                                }
                             }
                         }
                         if tok_kind(toks, q) == TOK_EQ && tok_is_kw(toks, src, q + 1, "inout") {

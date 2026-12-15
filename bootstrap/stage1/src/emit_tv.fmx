@@ -1786,8 +1786,7 @@ fn tv_count_core_links(cmod: CoreModule, head_link: i64, depth: i64) -> i64 usin
             let tag: i64 = fmx_ast_tag(cmod.nodes, nid);
             if tag == CORE_BRANCH {
                 let then_h: i64 = fmx_ast_b(cmod.nodes, nid);
-                let ex: i64 = fmx_ast_c(cmod.nodes, nid);
-                let else_h: i64 = fmx_ast_a(cmod.extras, ex);
+                let else_h: i64 = fmx_ast_c(cmod.nodes, nid);
                 cnt += tv_count_core_links(cmod, then_h, depth + 1);
                 cnt += tv_count_core_links(cmod, else_h, depth + 1);
             } else if tag == CORE_BOUNDED_LOOP {

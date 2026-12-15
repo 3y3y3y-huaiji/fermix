@@ -3516,9 +3516,10 @@ def verify_core_ir_lowering(
         "; F-Core IR v1 (orthogonal primitives <= 10)",
         "abi_mode=static",
         "CORE_LET",
-        "CORE_BRANCH[if]",
-        "CORE_BRANCH[match]",
-        "CORE_BRANCH[catch]",
+        "CORE_BRANCH ",
+        "tag_eq(",
+        "is_err(",
+        "CORE_BIND[err]",
         "CORE_BOUNDED_LOOP[max=16]",
         "CORE_BOUNDED_LOOP[max=unbounded]",
         "CORE_VALUE",
@@ -3555,7 +3556,10 @@ def verify_core_ir_lowering(
     if "fn control_and_match(effects=none)" not in opt_text:
         raise RuntimeError("Expected pure function `control_and_match(effects=none)` in F-Core IR dump")
 
-    print("[PASS] stage1 F-Core IR: 9 orthogonal primitives, desugaring, tautological assert elimination & TCB isolation")
+    for forbidden in ("CORE_BRANCH[if]", "CORE_BRANCH[match]", "CORE_BRANCH[catch]"):
+        if forbidden in opt_text or forbidden in raw_text:
+            raise RuntimeError(f"Legacy non-flattened branch tag `{forbidden}` still present in F-Core IR output")
+    print("[PASS] stage1 F-Core IR: 10 orthogonal primitives, flattened CORE_BRANCH + CORE_BIND, tautological assert elimination & TCB isolation")
 
 
 
@@ -5720,6 +5724,126 @@ def verify_in_readonly_borrow_124(
 
     print(f"[PASS] stage1 #124 A1 `in` read-only borrow + @flatten >64B audit (1 positive + {len(neg_cases)} negative cases verified)")
 
+
+
+def verify_slice_views_and_flat_branch_124(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify #124 A2 (non-escaping slice views + sub-slicing) & A3 Step 1 (flattened CORE_BRANCH + CORE_BIND)."""
+    fdir = work / "slice_views_flat_branch_124"
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Positive E2E: `in [u8]` / `inout [u8]`, zero-copy sub-slicing from `[u8; N]` and `[u8]`,
+    #    local slice views, and `@flatten` cursor-BCE (0 traps).
+    pos_fmx = fdir / "pos_slice_views.fmx"
+    pos_c = fdir / "pos_slice_views.c"
+    pos_exe = fdir / f"pos_slice_views{exe_suffix}"
+    pos_fmx.write_text(
+        "module pos_slice_views;\n"
+        "@flatten fn sum_in(in s: [u8]) -> u64 {\n"
+        "    var acc: u64 = 0;\n"
+        "    var i: usize = 0;\n"
+        "    while i < s.len { acc = acc + (s[i] as u64); i += 1; }\n"
+        "    return acc;\n"
+        "}\n"
+        "@flatten fn xor_mut(inout dst: [u8], in src: [u8], k: u8) -> usize {\n"
+        "    var p: usize = 0;\n"
+        "    while p + 4 <= dst.len && p + 4 <= src.len {\n"
+        "        dst[p] = src[p] ^ k;\n"
+        "        dst[p + 1] = src[p + 1] ^ k;\n"
+        "        dst[p + 2] = src[p + 2] ^ k;\n"
+        "        dst[p + 3] = src[p + 3] ^ k;\n"
+        "        p += 4;\n"
+        "    }\n"
+        "    return p;\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    var a: [u8; 32] = [0; 32];\n"
+        "    var b: [u8; 32] = [0; 32];\n"
+        "    for i in 0..16 { a[i] = (i + 1) as u8; }\n"
+        "    let n: usize = xor_mut(inout b[4..12], in a[0..8], 0xFF);\n"
+        "    @assert(n == 8);\n"
+        "    @assert(b[4] == (1 ^ 0xFF));\n"
+        "    let v: [u8] = a[0..8];\n"
+        "    let sub: [u8] = v[2..6];\n"
+        "    @assert(sum_in(in sub) == (3 + 4 + 5 + 6));\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit", str(pos_fmx), str(pos_c)], cwd=root, env=env)
+    c_src = pos_c.read_text(encoding="utf-8")
+    if "const uint8_t * FMX_RESTRICT s, size_t s_len" not in c_src:
+        raise RuntimeError(f"Expected zero-copy `const uint8_t * FMX_RESTRICT s, size_t s_len` in {pos_c}")
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(pos_c), "-o", str(pos_exe)], cwd=root, env=env)
+    run_cmd([str(pos_exe)], cwd=root, env=env)
+
+    # 2. Negative tests: `in [u8]` element mutation (`E1008`), mutable view from immutable binding (`E1008`),
+    #    and slice view escape via return type / return sub-slice / struct field (`E1004`).
+    neg_cases = [
+        (
+            "slice_in_elem_write_e1008",
+            "module t; fn bad(in s: [u8]) { if s.len > 0 { s[0] = 1; } }\n",
+            "E1008",
+        ),
+        (
+            "slice_var_view_of_in_e1008",
+            "module t; fn bad(in s: [u8]) { var m: [u8] = s[0..2]; m[0] = 1; }\n",
+            "E1008",
+        ),
+        (
+            "slice_return_type_escape_e1004",
+            "module t; fn bad() -> [u8] { var a: [u8; 4] = [1, 2, 3, 4]; return a[0..2]; }\n",
+            "E1004",
+        ),
+        (
+            "slice_return_subslice_escape_e1004",
+            "module t; fn bad() -> i64 { var a: [u8; 4] = [1, 2, 3, 4]; return a[0..2]; }\n",
+            "E1004",
+        ),
+        (
+            "slice_struct_field_escape_e1004",
+            "module t; struct Holder { pub view: [u8] }\n",
+            "E1004",
+        ),
+    ]
+    for name, code, expected_code in neg_cases:
+        nf = fdir / f"{name}.fmx"
+        nf.write_text(code, encoding="utf-8")
+        proc = subprocess.run([str(stage1), "check", str(nf)], cwd=root, env=env, capture_output=True, text=True)
+        out_all = proc.stdout + proc.stderr
+        if proc.returncode == 0 or expected_code not in out_all:
+            raise RuntimeError(f"Expected {expected_code} for {name}, got rc={proc.returncode} output={out_all!r}")
+
+    # 3. Flattened CORE_BRANCH + CORE_BIND verification on payload-enum `match` and `catch =>`
+    flat_fmx = fdir / "flat_branch.fmx"
+    flat_core = fdir / "flat_branch.fcore"
+    flat_fmx.write_text(
+        "module flat_branch;\n"
+        "enum Ev { Empty, Val(i64) }\n"
+        "fn may_fail(x: i64) -> i64 ! i64 { if x < 0 { fail 9; } return x; }\n"
+        "fn test_all(ev: Ev, x: i64) -> i64 {\n"
+        "    var acc: i64 = may_fail(x) catch e => e;\n"
+        "    match ev {\n"
+        "        Ev.Empty => { acc += 1; }\n"
+        "        Ev.Val(v) => { acc += v; }\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit-core", str(flat_fmx), str(flat_core)], cwd=root, env=env)
+    core_txt = flat_core.read_text(encoding="utf-8")
+    for tok in ("CORE_BRANCH ", "CORE_BIND[payload] v", "CORE_BIND[err] e", "tag_eq(", "is_err("):
+        if tok not in core_txt:
+            raise RuntimeError(f"Expected `{tok}` in flattened F-Core dump, got:\n{core_txt}")
+    for bad in ("CORE_BRANCH[if]", "CORE_BRANCH[match]", "CORE_BRANCH[catch]"):
+        if bad in core_txt:
+            raise RuntimeError(f"Unexpected legacy `{bad}` in flattened F-Core dump")
+
+    print("[PASS] stage1 #124 A2+A3: non-escaping slice views, sub-slicing BCE, E1008/E1004, and flattened CORE_BRANCH + CORE_BIND")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -5775,6 +5899,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_emit_tv_witness(stage1, root, work, env)
             verify_flatten_audit_120(stage1, root, work, env)
             verify_in_readonly_borrow_124(stage1, cc, root, work, env, exe_suffix)
+            verify_slice_views_and_flat_branch_124(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
