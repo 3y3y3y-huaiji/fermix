@@ -741,9 +741,6 @@ FMX_MAYBE_UNUSED static int64_t cleanup_push_errdefer(int64_t cleanups, int64_t 
 FMX_MAYBE_UNUSED static int64_t cleanup_push_drop(int64_t cleanups, int64_t top, int64_t scope_depth, int64_t name_pos, int64_t type_pos);
 FMX_MAYBE_UNUSED static void emit_indent(int64_t out, int64_t depth);
 FMX_MAYBE_UNUSED static int64_t emit_simple_stmt_inline(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth);
-FMX_MAYBE_UNUSED static void emit_cleanup_entry(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t entry_id, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error);
-FMX_MAYBE_UNUSED static void emit_scope_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t min_scope, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth);
-FMX_MAYBE_UNUSED static void emit_return_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error);
 FMX_MAYBE_UNUSED static int64_t eval_const_int_operand(int64_t toks, int64_t pos, int64_t out_arena);
 FMX_MAYBE_UNUSED static int64_t eval_const_int_expr_fuel(int64_t toks, int64_t pos, int64_t out_arena, int64_t fuel_limit);
 FMX_MAYBE_UNUSED static int64_t eval_const_int_expr(int64_t toks, int64_t pos, int64_t out_arena);
@@ -757,6 +754,8 @@ FMX_MAYBE_UNUSED static int64_t emit_return_value_expr(int64_t toks, int64_t src
 FMX_MAYBE_UNUSED static int64_t emit_match_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t scope_depth, int64_t depth, bool is_return);
 FMX_MAYBE_UNUSED static int64_t emit_raw_block(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t scope_depth, int64_t depth);
 FMX_MAYBE_UNUSED static int64_t emit_print_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth);
+FMX_MAYBE_UNUSED static int64_t emit_assert_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth);
+FMX_MAYBE_UNUSED static int64_t emit_panic_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth);
 FMX_MAYBE_UNUSED static int64_t emit_asm_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth);
 FMX_MAYBE_UNUSED static int64_t emit_global_asm_item(int64_t toks, int64_t src, int64_t out, int64_t pos);
 FMX_MAYBE_UNUSED static int64_t emit_global_asm_block(int64_t toks, int64_t src, int64_t out, int64_t lb_pos);
@@ -773,6 +772,9 @@ FMX_MAYBE_UNUSED static void emit_slice_ptr_and_len(int64_t toks, int64_t src, i
 FMX_MAYBE_UNUSED static int64_t emit_slice_bulk_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth);
 FMX_MAYBE_UNUSED static int64_t emit_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t scope_depth, int64_t depth);
 FMX_MAYBE_UNUSED static int64_t emit_block_body(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t parent_locals, int64_t parent_top, int64_t scope_depth, int64_t depth);
+FMX_MAYBE_UNUSED static void emit_cleanup_entry(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t entry_id, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error);
+FMX_MAYBE_UNUSED static void emit_scope_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t min_scope, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth);
+FMX_MAYBE_UNUSED static void emit_return_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error);
 FMX_MAYBE_UNUSED static bool is_local_unsigned_int(int64_t toks, int64_t src, int64_t fc, int64_t locals_head, int64_t ident_pos);
 FMX_MAYBE_UNUSED static bool cond_has_non_neg_guard(int64_t toks, int64_t src, int64_t start, int64_t end, int64_t idx_pos);
 FMX_MAYBE_UNUSED static int64_t match_slice_len_tok(int64_t toks, int64_t src, int64_t raw_s, int64_t raw_e);
@@ -12572,58 +12574,6 @@ FMX_MAYBE_UNUSED static int64_t emit_simple_stmt_inline(int64_t toks, int64_t sr
     return p;
 }
 
-FMX_MAYBE_UNUSED static void emit_cleanup_entry(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t entry_id, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error) {
-    int64_t kind = fmx_ast_tag(cleanups, entry_id) % 4;
-    if (kind == CLEANUP_INOUT || (kind == CLEANUP_ERRDEFER && (!is_error))) {
-        return;
-    }
-    if (kind == CLEANUP_DROP) {
-        int64_t name_pos = fmx_ast_a(cleanups, entry_id);
-        int64_t type_pos = fmx_ast_b(cleanups, entry_id);
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "if (_fmx_drop_");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, ") { ");
-        emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
-        fmx_str_push_cstr(out, "_drop(");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, "); }\n");
-        return;
-    }
-    int64_t defer_pos = fmx_ast_a(cleanups, entry_id);
-    if (tok_kind(toks, defer_pos) == TOK_LBRACE) {
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "{ /* defer */\n");
-        int64_t p = defer_pos + 1;
-        while (tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF) {
-            p = emit_simple_stmt_inline(toks, src, out, p, ctx, fc, locals_head, (-1), depth + 1);
-        }
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "}\n");
-    } else {
-        emit_simple_stmt_inline(toks, src, out, defer_pos, ctx, fc, locals_head, (-1), depth);
-    }
-}
-
-FMX_MAYBE_UNUSED static void emit_scope_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t min_scope, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth) {
-    int64_t cur = top;
-    while (cur >= 0) {
-        if (cleanup_entry_scope(cleanups, cur) < min_scope) {
-            break;
-        }
-        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, false);
-        cur = fmx_ast_c(cleanups, cur);
-    }
-}
-
-FMX_MAYBE_UNUSED static void emit_return_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error) {
-    int64_t cur = top;
-    while (cur >= 0) {
-        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, is_error);
-        cur = fmx_ast_c(cleanups, cur);
-    }
-}
-
 FMX_MAYBE_UNUSED static int64_t eval_const_int_operand(int64_t toks, int64_t pos, int64_t out_arena) {
     int64_t p = pos;
     int64_t sign = 1;
@@ -13178,6 +13128,63 @@ FMX_MAYBE_UNUSED static int64_t emit_print_stmt(int64_t toks, int64_t src, int64
         fmx_str_push_cstr(out, ");\n");
     }
     fmx_str_free(arg1_buf);
+    if (tok_kind(toks, p) == TOK_RPAREN) {
+        p += 1;
+    }
+    if (tok_kind(toks, p) == TOK_SEMI) {
+        p += 1;
+    }
+    return p;
+}
+
+FMX_MAYBE_UNUSED static int64_t emit_assert_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth) {
+    int64_t p = pos + 2;
+    if (tok_kind(toks, p) == TOK_LPAREN) {
+        p += 1;
+    }
+    int64_t cond_buf = fmx_str_new();
+    p = emit_expr_ctx(toks, src, cond_buf, p, ctx, fc, locals_head, cur_top);
+    int64_t msg_buf = fmx_str_new();
+    bool has_msg = false;
+    if (tok_kind(toks, p) == TOK_COMMA) {
+        p += 1;
+        p = emit_expr_ctx(toks, src, msg_buf, p, ctx, fc, locals_head, cur_top);
+        has_msg = true;
+    }
+    emit_indent(out, depth);
+    fmx_str_push_cstr(out, "if (FMX_UNLIKELY(!(");
+    fmx_str_push_handle(out, cond_buf);
+    if (has_msg) {
+        fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_CONTRACT, ");
+        fmx_str_push_handle(out, msg_buf);
+        fmx_str_push_cstr(out, "); }\n");
+    } else {
+        fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"fermix assertion failed\"); }\n");
+    }
+    fmx_str_free(cond_buf);
+    fmx_str_free(msg_buf);
+    if (tok_kind(toks, p) == TOK_RPAREN) {
+        p += 1;
+    }
+    if (tok_kind(toks, p) == TOK_SEMI) {
+        p += 1;
+    }
+    return p;
+}
+
+FMX_MAYBE_UNUSED static int64_t emit_panic_stmt(int64_t toks, int64_t src, int64_t out, int64_t pos, int64_t ctx, int64_t fc, int64_t locals_head, int64_t cur_top, int64_t depth) {
+    int64_t p = pos + 2;
+    if (tok_kind(toks, p) == TOK_LPAREN) {
+        p += 1;
+    }
+    emit_indent(out, depth);
+    if (tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF) {
+        fmx_str_push_cstr(out, "FMX_TRAP_MSG(FMX_TRAP_CONTRACT, ");
+        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+        fmx_str_push_cstr(out, ");\n");
+    } else {
+        fmx_str_push_cstr(out, "FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"fermix panic\");\n");
+    }
     if (tok_kind(toks, p) == TOK_RPAREN) {
         p += 1;
     }
@@ -14008,6 +14015,12 @@ FMX_MAYBE_UNUSED static int64_t emit_stmt(int64_t toks, int64_t src, int64_t out
         }
         if (tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "print")) {
             return emit_print_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+        }
+        if (tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "assert")) {
+            return emit_assert_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+        }
+        if (tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "panic")) {
+            return emit_panic_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
         }
         if (tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "asm")) {
             return emit_asm_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
@@ -14870,6 +14883,55 @@ FMX_MAYBE_UNUSED static int64_t emit_block_body(int64_t toks, int64_t src, int64
         p += 1;
     }
     return p;
+}
+
+FMX_MAYBE_UNUSED static void emit_cleanup_entry(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t entry_id, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error) {
+    int64_t kind = fmx_ast_tag(cleanups, entry_id) % 4;
+    if (kind == CLEANUP_INOUT || (kind == CLEANUP_ERRDEFER && (!is_error))) {
+        return;
+    }
+    if (kind == CLEANUP_DROP) {
+        int64_t name_pos = fmx_ast_a(cleanups, entry_id);
+        int64_t type_pos = fmx_ast_b(cleanups, entry_id);
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "if (_fmx_drop_");
+        emit_tok_text(toks, src, out, name_pos);
+        fmx_str_push_cstr(out, ") { ");
+        emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
+        fmx_str_push_cstr(out, "_drop(");
+        emit_tok_text(toks, src, out, name_pos);
+        fmx_str_push_cstr(out, "); }\n");
+        return;
+    }
+    int64_t defer_pos = fmx_ast_a(cleanups, entry_id);
+    if (tok_kind(toks, defer_pos) == TOK_LBRACE) {
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "{ /* defer */\n");
+        emit_block_body(toks, src, out, defer_pos, ctx, fc, locals_head, (-1), 1, depth + 1);
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "}\n");
+    } else {
+        emit_stmt(toks, src, out, defer_pos, ctx, fc, locals_head, (-1), 1, depth);
+    }
+}
+
+FMX_MAYBE_UNUSED static void emit_scope_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t min_scope, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth) {
+    int64_t cur = top;
+    while (cur >= 0) {
+        if (cleanup_entry_scope(cleanups, cur) < min_scope) {
+            break;
+        }
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, false);
+        cur = fmx_ast_c(cleanups, cur);
+    }
+}
+
+FMX_MAYBE_UNUSED static void emit_return_cleanups(int64_t toks, int64_t src, int64_t out, int64_t cleanups, int64_t top, int64_t ctx, int64_t fc, int64_t locals_head, int64_t depth, bool is_error) {
+    int64_t cur = top;
+    while (cur >= 0) {
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, is_error);
+        cur = fmx_ast_c(cleanups, cur);
+    }
 }
 
 FMX_MAYBE_UNUSED static bool is_local_unsigned_int(int64_t toks, int64_t src, int64_t fc, int64_t locals_head, int64_t ident_pos) {

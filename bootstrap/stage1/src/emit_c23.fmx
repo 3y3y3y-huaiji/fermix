@@ -427,6 +427,83 @@ fn emit_print_stmt(
     return p;
 }
 
+fn emit_assert_stmt(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    depth: i64
+) -> i64 using (FFI) {
+    var p: i64 = pos + 2;
+    if tok_kind(toks, p) == TOK_LPAREN {
+        p += 1;
+    }
+    let cond_buf: i64 = fmx_str_new();
+    p = emit_expr_ctx(toks, src, cond_buf, p, ctx, fc, locals_head, cur_top);
+    let msg_buf: i64 = fmx_str_new();
+    var has_msg: bool = false;
+    if tok_kind(toks, p) == TOK_COMMA {
+        p += 1;
+        p = emit_expr_ctx(toks, src, msg_buf, p, ctx, fc, locals_head, cur_top);
+        has_msg = true;
+    }
+    emit_indent(out, depth);
+    fmx_str_push_cstr(out, "if (FMX_UNLIKELY(!(");
+    fmx_str_push_handle(out, cond_buf);
+    if has_msg {
+        fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_CONTRACT, ");
+        fmx_str_push_handle(out, msg_buf);
+        fmx_str_push_cstr(out, "); }\n");
+    } else {
+        fmx_str_push_cstr(out, "))) { FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"fermix assertion failed\"); }\n");
+    }
+    fmx_str_free(cond_buf);
+    fmx_str_free(msg_buf);
+    if tok_kind(toks, p) == TOK_RPAREN {
+        p += 1;
+    }
+    if tok_kind(toks, p) == TOK_SEMI {
+        p += 1;
+    }
+    return p;
+}
+
+fn emit_panic_stmt(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    depth: i64
+) -> i64 using (FFI) {
+    var p: i64 = pos + 2;
+    if tok_kind(toks, p) == TOK_LPAREN {
+        p += 1;
+    }
+    emit_indent(out, depth);
+    if tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
+        fmx_str_push_cstr(out, "FMX_TRAP_MSG(FMX_TRAP_CONTRACT, ");
+        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+        fmx_str_push_cstr(out, ");\n");
+    } else {
+        fmx_str_push_cstr(out, "FMX_TRAP_MSG(FMX_TRAP_CONTRACT, \"fermix panic\");\n");
+    }
+    if tok_kind(toks, p) == TOK_RPAREN {
+        p += 1;
+    }
+    if tok_kind(toks, p) == TOK_SEMI {
+        p += 1;
+    }
+    return p;
+}
+
 fn emit_asm_stmt(
     toks: i64,
     src: i64,
@@ -1336,6 +1413,13 @@ fn emit_stmt(
     // `@print(...)` intrinsic
     if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "print") {
         return emit_print_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+    }
+    // `@assert(...)` and `@panic(...)` intrinsics
+    if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "assert") {
+        return emit_assert_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+    }
+    if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "panic") {
+        return emit_panic_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
     }
     // `@asm(...)` native inline assembly (#32)
     if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "asm") {
@@ -2250,6 +2334,88 @@ fn emit_block_body(
         p += 1;
     }
     return p;
+}
+
+fn emit_cleanup_entry(
+    toks: i64,
+    src: i64,
+    out: i64,
+    cleanups: i64,
+    entry_id: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    depth: i64,
+    is_error: bool
+) using (FFI) {
+    let kind: i64 = fmx_ast_tag(cleanups, entry_id) % 4;
+    if kind == CLEANUP_INOUT || (kind == CLEANUP_ERRDEFER && !is_error) {
+        return;
+    }
+    if kind == CLEANUP_DROP {
+        let name_pos: i64 = fmx_ast_a(cleanups, entry_id);
+        let type_pos: i64 = fmx_ast_b(cleanups, entry_id);
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "if (_fmx_drop_");
+        emit_tok_text(toks, src, out, name_pos);
+        fmx_str_push_cstr(out, ") { ");
+        emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
+        fmx_str_push_cstr(out, "_drop(");
+        emit_tok_text(toks, src, out, name_pos);
+        fmx_str_push_cstr(out, "); }\n");
+        return;
+    }
+    let defer_pos: i64 = fmx_ast_a(cleanups, entry_id);
+    if tok_kind(toks, defer_pos) == TOK_LBRACE {
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "{ /* defer */\n");
+        emit_block_body(toks, src, out, defer_pos, ctx, fc, locals_head, -1, 1, depth + 1);
+        emit_indent(out, depth);
+        fmx_str_push_cstr(out, "}\n");
+    } else {
+        emit_stmt(toks, src, out, defer_pos, ctx, fc, locals_head, -1, 1, depth);
+    }
+}
+
+fn emit_scope_cleanups(
+    toks: i64,
+    src: i64,
+    out: i64,
+    cleanups: i64,
+    top: i64,
+    min_scope: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    depth: i64
+) using (FFI) {
+    var cur: i64 = top;
+    while cur >= 0 {
+        if cleanup_entry_scope(cleanups, cur) < min_scope {
+            break;
+        }
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, false);
+        cur = fmx_ast_c(cleanups, cur);
+    }
+}
+
+fn emit_return_cleanups(
+    toks: i64,
+    src: i64,
+    out: i64,
+    cleanups: i64,
+    top: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    depth: i64,
+    is_error: bool
+) using (FFI) {
+    var cur: i64 = top;
+    while cur >= 0 {
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, is_error);
+        cur = fmx_ast_c(cleanups, cur);
+    }
 }
 
 // ---- Static slice bounds-proof collectors (`where requires`, `while`, `if`) ----

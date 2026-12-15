@@ -113,90 +113,9 @@ fn emit_simple_stmt_inline(
     return p;
 }
 
-fn emit_cleanup_entry(
-    toks: i64,
-    src: i64,
-    out: i64,
-    cleanups: i64,
-    entry_id: i64,
-    ctx: i64,
-    fc: i64,
-    locals_head: i64,
-    depth: i64,
-    is_error: bool
-) using (FFI) {
-    let kind: i64 = fmx_ast_tag(cleanups, entry_id) % 4;
-    if kind == CLEANUP_INOUT || (kind == CLEANUP_ERRDEFER && !is_error) {
-        return;
-    }
-    if kind == CLEANUP_DROP {
-        let name_pos: i64 = fmx_ast_a(cleanups, entry_id);
-        let type_pos: i64 = fmx_ast_b(cleanups, entry_id);
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "if (_fmx_drop_");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, ") { ");
-        emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
-        fmx_str_push_cstr(out, "_drop(");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, "); }\n");
-        return;
-    }
-    let defer_pos: i64 = fmx_ast_a(cleanups, entry_id);
-    if tok_kind(toks, defer_pos) == TOK_LBRACE {
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "{ /* defer */\n");
-        var p: i64 = defer_pos + 1;
-        while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
-            p = emit_simple_stmt_inline(toks, src, out, p, ctx, fc, locals_head, -1, depth + 1);
-        }
-        emit_indent(out, depth);
-        fmx_str_push_cstr(out, "}\n");
-    } else {
-        emit_simple_stmt_inline(toks, src, out, defer_pos, ctx, fc, locals_head, -1, depth);
-    }
-}
-
-fn emit_scope_cleanups(
-    toks: i64,
-    src: i64,
-    out: i64,
-    cleanups: i64,
-    top: i64,
-    min_scope: i64,
-    ctx: i64,
-    fc: i64,
-    locals_head: i64,
-    depth: i64
-) using (FFI) {
-    var cur: i64 = top;
-    while cur >= 0 {
-        if cleanup_entry_scope(cleanups, cur) < min_scope {
-            break;
-        }
-        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, false);
-        cur = fmx_ast_c(cleanups, cur);
-    }
-}
-
-fn emit_return_cleanups(
-    toks: i64,
-    src: i64,
-    out: i64,
-    cleanups: i64,
-    top: i64,
-    ctx: i64,
-    fc: i64,
-    locals_head: i64,
-    depth: i64,
-    is_error: bool
-) using (FFI) {
-    var cur: i64 = top;
-    while cur >= 0 {
-        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, is_error);
-        cur = fmx_ast_c(cleanups, cur);
-    }
-}
+// Note: `emit_cleanup_entry`, `emit_scope_cleanups`, and `emit_return_cleanups`
+// live in `emit_c23.fmx` so `defer`/`errdefer` bodies lower through `emit_stmt`
+// and `emit_block_body` (supporting `@print`, `@assert`, `@panic`, `let`/`var`, `if`, etc.).
 
 // ---- `where [static] requires <expr>` contract lowering ----
 fn eval_const_int_operand(toks: i64, pos: i64, out_arena: i64) -> i64 using (FFI) {
