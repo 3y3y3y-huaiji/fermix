@@ -34,7 +34,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "35d2ca68680dedfe9d8848a3fe3be772241c9fed")
+        self.assertEqual(sha, "9f3a294715c0be498f65b64a594d1da42b0ffac2")
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]
@@ -194,6 +194,10 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertIn("name: Governance, Format & Clippy", ci_text)
         self.assertIn("name: Test Matrix (${{ matrix.os }})", ci_text)
         self.assertIn("name: Lean 4.36 Triple-Check Gate", ci_text)
+        self.assertIn("python3 scripts/verify-stress.py", ci_text)
+        tv_text = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("17_lz4_cursor_bce_wildcopy.fmx", tv_text)
+        self.assertIn("--mode=cursor-bce", tv_text)
 
 
 if __name__ == "__main__":

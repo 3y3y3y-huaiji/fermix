@@ -189,5 +189,43 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertIn("fmx_ghost_runtime_fn", errors[0])
 
 
+    def test_binary_size_budget_doc_passes_on_repo_and_catches_drift(self) -> None:
+        self.assertEqual(gov.check_binary_size_budget_doc(ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertEqual(len(gov.check_binary_size_budget_doc(root)), 1)
+            (root / "docs").mkdir()
+            (root / "docs" / "BINARY_SIZE_BUDGET.md").write_text("# Budget\n", encoding="utf-8")
+            errors = gov.check_binary_size_budget_doc(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("FERMIX1_SIZE_LIMIT_BYTES", errors[0])
+            (root / "docs" / "BINARY_SIZE_BUDGET.md").write_text(
+                "# Budget\nTracks `FERMIX1_SIZE_LIMIT_BYTES`.\n", encoding="utf-8"
+            )
+            self.assertEqual(gov.check_binary_size_budget_doc(root), [])
+
+    def test_spec_diagnostic_codes_covers_checker_and_stress(self) -> None:
+        self.assertEqual(gov.check_spec_diagnostic_codes(ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "crates" / "fermix-check" / "src").mkdir(parents=True)
+            (root / "bootstrap" / "stage1" / "src").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / "SPEC.md").write_text("E1001 E1002\n", encoding="utf-8")
+            (root / "crates" / "fermix-check" / "src" / "diag.rs").write_text(
+                'const A: &str = "E1001";\n', encoding="utf-8"
+            )
+            (root / "bootstrap" / "stage1" / "src" / "checker.fmx").write_text(
+                'emit_diag("E9991");\n', encoding="utf-8"
+            )
+            (root / "scripts" / "verify-stress.py").write_text(
+                'EXPECTED = "E9992"\n', encoding="utf-8"
+            )
+            errors = gov.check_spec_diagnostic_codes(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("E9991" in e and "checker.fmx" in e for e in errors))
+            self.assertTrue(any("E9992" in e and "verify-stress.py" in e for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()

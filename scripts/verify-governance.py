@@ -348,19 +348,41 @@ def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
     return errors
 
 
-def check_spec_diagnostic_codes() -> list[str]:
+def check_binary_size_budget_doc(root: Path = ROOT) -> list[str]:
+    """Ensure docs/BINARY_SIZE_BUDGET.md exists and references FERMIX1_SIZE_LIMIT_BYTES."""
+    budget_doc = root / "docs" / "BINARY_SIZE_BUDGET.md"
+    if not budget_doc.is_file():
+        return ["Missing required binary size budget policy doc: docs/BINARY_SIZE_BUDGET.md"]
+    text = budget_doc.read_text(encoding="utf-8")
+    if "FERMIX1_SIZE_LIMIT_BYTES" not in text:
+        return [
+            "docs/BINARY_SIZE_BUDGET.md must reference `FERMIX1_SIZE_LIMIT_BYTES` "
+            "(budget SSOT in scripts/verify-bootstrap.py)."
+        ]
+    return []
+
+
+def check_spec_diagnostic_codes(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    diag_rs = ROOT / "crates" / "fermix-check" / "src" / "diag.rs"
-    spec_md = ROOT / "SPEC.md"
+    diag_rs = root / "crates" / "fermix-check" / "src" / "diag.rs"
+    spec_md = root / "SPEC.md"
     if not diag_rs.is_file() or not spec_md.is_file():
         return ["Missing diag.rs or SPEC.md for diagnostic sync audit."]
 
-    diag_text = diag_rs.read_text(encoding="utf-8")
     spec_text = spec_md.read_text(encoding="utf-8")
-    codes = sorted(set(re.findall(r'"(E\d{4})"', diag_text)))
-    for code in codes:
-        if code not in spec_text:
-            errors.append(f"Diagnostic code {code} exists in fermix-check/src/diag.rs but is undocumented in SPEC.md")
+    sources: tuple[tuple[str, Path], ...] = (
+        ("crates/fermix-check/src/diag.rs", diag_rs),
+        ("bootstrap/stage1/src/checker.fmx", root / "bootstrap" / "stage1" / "src" / "checker.fmx"),
+        ("scripts/verify-stress.py", root / "scripts" / "verify-stress.py"),
+    )
+    diag_code_re = re.compile(r"""['"](E\d{4})['"]""")
+    for rel, src_path in sources:
+        if not src_path.is_file():
+            continue
+        codes = sorted(set(diag_code_re.findall(src_path.read_text(encoding="utf-8"))))
+        for code in codes:
+            if code not in spec_text:
+                errors.append(f"Diagnostic code {code} exists in {rel} but is undocumented in SPEC.md")
     return errors
 
 
@@ -517,6 +539,7 @@ def main() -> int:
     all_errors.extend(check_zero_external_deps())
     all_errors.extend(check_crates_hygiene())
     all_errors.extend(check_actions_sha_pinning())
+    all_errors.extend(check_binary_size_budget_doc())
     all_errors.extend(check_spec_diagnostic_codes())
     all_errors.extend(check_doc_ssot_invariants())
     all_errors.extend(check_stage1_runtime_abi_contract())
