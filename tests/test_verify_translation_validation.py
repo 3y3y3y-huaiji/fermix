@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import sys
 import re
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ def load_tv_module() -> Any:
     spec = importlib.util.spec_from_file_location("verify_translation_validation", SCRIPT_PATH)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
