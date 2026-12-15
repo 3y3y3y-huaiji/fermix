@@ -105,6 +105,14 @@ class TestVerifyStress(unittest.TestCase):
         self.assertIsNotNone(err)
         self.assertIn("expected 0 fmx_idx_check", err)
 
+        bad_range_c = (
+            "int64_t guarded_fn(const uint8_t *buf, size_t len) { return fmx_slice_check_range(len, 0, 16); }\n"
+            "int64_t unguarded_fn(const uint8_t *buf, size_t len) { return buf[fmx_idx_check(0, len)]; }\n"
+        )
+        err_range = self.mod.verify_bce_counts(bad_range_c, case)
+        self.assertIsNotNone(err_range)
+        self.assertIn("expected 0 fmx_slice_check_range", err_range)
+
     def test_strip_line_comments_ignores_comment_raw_ffi(self) -> None:
         src = "// Zero-raw(FFI) comment\nfn main() -> i32 { return 0; }\n"
         self.assertNotIn("raw(FFI)", self.mod.strip_line_comments(src))

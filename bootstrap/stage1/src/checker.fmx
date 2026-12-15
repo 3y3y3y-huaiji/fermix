@@ -1125,8 +1125,9 @@ fn check_slice_bulk_intrinsic(
     var errs: i64 = 0;
     let name_pos: i64 = at_pos + 1;
     let is_fill: bool = tok_is_kw(toks, src, name_pos, "fill_slice");
+    let is_fixed_copy: bool = tok_is_kw(toks, src, name_pos, "copy_8") || tok_is_kw(toks, src, name_pos, "copy_16");
     var expected: i64 = 5;
-    if is_fill {
+    if is_fill || is_fixed_copy {
         expected = 4;
     }
     let lp: i64 = at_pos + 2;
@@ -1159,11 +1160,14 @@ fn check_slice_bulk_intrinsic(
         errs += 1;
     }
     if a0_s >= 0 {
-        if !tok_is_kw(toks, src, a0_s, "inout") {
+        if !tok_is_kw(toks, src, a0_s, "inout") && !is_fixed_copy {
             emit_diag_ident(diag_out, src, toks, a0_s, "E1007", fn_pos, "missing `inout` on 1st destination slice argument of `@", name_pos, "`");
             errs += 1;
         } else {
-            let place_s: i64 = a0_s + 1;
+            var place_s: i64 = a0_s;
+            if tok_is_kw(toks, src, a0_s, "inout") {
+                place_s = a0_s + 1;
+            }
             var valid_p: bool = false;
             if place_s < a0_e && tok_kind(toks, place_s) == TOK_IDENT && !is_sink_ignored_kw(toks, src, place_s) {
                 let place_e: i64 = parse_place_end(toks, place_s, a0_e);
@@ -1312,7 +1316,9 @@ fn check_mvs_block(
         if tok_kind(toks, p) == TOK_AT
             && (tok_is_kw(toks, src, p + 1, "copy_slice")
                 || tok_is_kw(toks, src, p + 1, "move_slice")
-                || tok_is_kw(toks, src, p + 1, "fill_slice")) {
+                || tok_is_kw(toks, src, p + 1, "fill_slice")
+                || tok_is_kw(toks, src, p + 1, "copy_8")
+                || tok_is_kw(toks, src, p + 1, "copy_16")) {
             errs += check_slice_bulk_intrinsic(toks, src, diag_out, p, fn_pos, env, cur_head);
             if tok_kind(toks, p + 2) == TOK_LPAREN {
                 p = skip_balanced(toks, p + 2, TOK_LPAREN, TOK_RPAREN);
@@ -2792,6 +2798,11 @@ fn infer_int_expr_nty(toks: i64, src: i64, ctx: i64, tenv: i64, thead: i64, raw_
     if last_as >= 0 && last_as + 1 < end {
         return classify_int_type(toks, src, last_as + 1);
     }
+    if tok_kind(toks, start) == TOK_AT && start + 1 < end {
+        if tok_is_kw(toks, src, start + 1, "load_u16_le") { return NTY_U16; }
+        if tok_is_kw(toks, src, start + 1, "load_u32_le") { return NTY_U32; }
+        if tok_is_kw(toks, src, start + 1, "load_u64_le") { return NTY_U64; }
+    }
     if tok_kind(toks, start) == TOK_AT && start + 5 < end {
         let ak: i64 = arith_intrinsic_kind(toks, src, start + 1);
         if ak >= 1 && ak <= 7 && tok_kind(toks, start + 2) == TOK_DOT && tok_kind(toks, start + 3) == TOK_LBRACKET && tok_kind(toks, start + 5) == TOK_RBRACKET {
@@ -3704,6 +3715,9 @@ fn checker_infer_arith_operand_tp(toks: i64, src: i64, ctx: i64, tenv: i64, thea
         return -1;
     }
     if tok_kind(toks, p) == TOK_AT && p + 1 < end {
+        if tok_is_kw(toks, src, p + 1, "load_u16_le") { return INFER_TY_U16; }
+        if tok_is_kw(toks, src, p + 1, "load_u32_le") { return INFER_TY_U32; }
+        if tok_is_kw(toks, src, p + 1, "load_u64_le") { return INFER_TY_U64; }
         let ak2: i64 = arith_intrinsic_kind(toks, src, p + 1);
         if ak2 > 0 && ak2 < 8 {
             if p + 5 < end && tok_kind(toks, p + 2) == TOK_DOT && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET {

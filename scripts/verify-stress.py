@@ -195,6 +195,21 @@ STRESS_CASES: tuple[StressCase, ...] = (
         category="enums_match",
         mode="asan_ubsan",
     ),
+    StressCase(
+        name="17_lz4_cursor_bce_wildcopy",
+        file="17_lz4_cursor_bce_wildcopy.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+        bce_zero_checks=(
+            "lz4_hot_loop_cursor_bce",
+            "lz4_stepped_cursor_bce",
+            "lz4_if_guard_cursor_bce",
+        ),
+        bce_nonzero_checks=(
+            "lz4_control_insufficient_margin",
+            "lz4_control_unguarded",
+        ),
+    ),
 )
 
 
@@ -282,13 +297,16 @@ def verify_bce_counts(c_source: str, case: StressCase) -> str | None:
         count = body.count("fmx_idx_check")
         if count != 0:
             return f"BCE check: `{fn_name}` expected 0 fmx_idx_check, found {count}"
+        range_count = body.count("fmx_slice_check_range") + body.count("_le_checked(")
+        if range_count != 0:
+            return f"BCE check: `{fn_name}` expected 0 fmx_slice_check_range/checked loads, found {range_count}"
     for fn_name in case.bce_nonzero_checks:
         body = extract_c_function_body(c_source, fn_name)
         if body is None:
             return f"BCE control: missing function `{fn_name}` in emitted C"
-        count = body.count("fmx_idx_check")
+        count = body.count("fmx_idx_check") + body.count("fmx_slice_check_range") + body.count("_le_checked(")
         if count < 1:
-            return f"BCE control: `{fn_name}` expected >= 1 fmx_idx_check, found {count}"
+            return f"BCE control: `{fn_name}` expected >= 1 runtime bounds check, found {count}"
     return None
 
 

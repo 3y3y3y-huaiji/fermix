@@ -43,6 +43,10 @@ V2_BCE_CORE_OPS = frozenset(
     {"nop", "checkedIdx", "uncheckedIdx", "guardedUncheckedLoop", "uncheckedLoop", "seq"}
 )
 
+V2_CURSOR_BCE_ACCESS_OPS = frozenset(
+    {"idx", "load_u16_le", "load_u32_le", "load_u64_le", "copy_8", "copy_16"}
+)
+
 
 @dataclass(frozen=True)
 class TvCorpusCase:
@@ -305,6 +309,36 @@ def validate_v2_witness_structure(witness: dict[str, Any], expected_kind: str, e
         raise RuntimeError(f"expected kind {expected_kind!r}, got {witness.get('kind')!r}")
     if witness.get("name") != expected_fn:
         raise RuntimeError(f"expected fn name {expected_fn!r}, got {witness.get('name')!r}")
+    if expected_kind == "cursor-bce":
+        guard = witness.get("guard")
+        accesses = witness.get("accesses")
+        if not isinstance(guard, dict) or not isinstance(accesses, list):
+            raise RuntimeError("cursor-bce witness missing 'guard' object or 'accesses' list")
+        for key in ("pos", "margin", "len"):
+            val = guard.get(key)
+            if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+                raise RuntimeError(f"cursor-bce guard.{key} must be a non-negative integer")
+        if guard["pos"] + guard["margin"] > guard["len"]:
+            raise RuntimeError("cursor-bce guard invariant pos + margin <= len violated")
+        for acc in accesses:
+            if not isinstance(acc, dict):
+                raise RuntimeError("cursor-bce access entry must be an object")
+            if acc.get("op") not in V2_CURSOR_BCE_ACCESS_OPS:
+                raise RuntimeError(f"cursor-bce invalid access op: {acc.get('op')!r}")
+            off = acc.get("offset")
+            width = acc.get("width")
+            elided = acc.get("elided")
+            if not isinstance(off, int) or isinstance(off, bool) or off < 0:
+                raise RuntimeError("cursor-bce access.offset must be a non-negative integer")
+            if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
+                raise RuntimeError("cursor-bce access.width must be a positive integer")
+            if not isinstance(elided, bool):
+                raise RuntimeError("cursor-bce access.elided must be a boolean")
+            if elided and off + width > guard["margin"]:
+                raise RuntimeError(
+                    f"cursor-bce unsound elision: offset({off}) + width({width}) > margin({guard['margin']})"
+                )
+        return
     surface = witness.get("surface")
     lowered = witness.get("lowered")
     if not isinstance(surface, dict) or not isinstance(lowered, dict):

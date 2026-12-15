@@ -1,0 +1,135 @@
+module stress_17_lz4_cursor_bce_wildcopy;
+
+// Adversarial Stress Case 17: Dynamic Cursor-Guard BCE Propagation & Fixed-Width LE/Wildcopy (#102)
+// Verifies that LZ4-class cursor-guarded `while`/`if` loops elide all `fmx_idx_check`,
+// `fmx_slice_check_range`, and `fmx_load_*_checked` calls, while insufficient-margin
+// and unguarded controls retain runtime bounds checks.
+
+export "C" fn lz4_hot_loop_cursor_bce(inout dst: [u8], src: [u8]) -> u64 {
+    var ip: usize = 0;
+    var op: usize = 0;
+    var acc: u64 = 0;
+    while ip + 16 <= src.len && op + 32 <= dst.len {
+        let b0: u8 = src[ip];
+        let b1: u8 = src[ip + 1];
+        let b15: u8 = src[ip + 15];
+        let w16: u16 = @load_u16_le(src, ip + 2);
+        let w32: u32 = @load_u32_le(src, ip + 4);
+        let w64: u64 = @load_u64_le(src, ip + 8);
+        @copy_8(inout dst, op, src, ip);
+        @copy_16(inout dst, op + 8, src, ip);
+        acc = @wrap_add.[u64](acc, (b0 as u64) + (b1 as u64) + (b15 as u64) + (w16 as u64) + (w32 as u64) + w64);
+        ip += 16;
+        op += 24;
+    }
+    return acc;
+}
+
+export "C" fn lz4_stepped_cursor_bce(inout dst: [u8], src: [u8]) -> u64 {
+    var ip: usize = 0;
+    var op: usize = 0;
+    var acc: u64 = 0;
+    while ip + 16 <= src.len && op + 24 <= dst.len {
+        let tok: u8 = src[ip];
+        ip += 1;
+        let off16: u16 = @load_u16_le(src, ip);
+        ip += 2;
+        let w32: u32 = @load_u32_le(src, ip);
+        ip += 4;
+        @copy_8(inout dst, op, src, ip);
+        acc = @wrap_add.[u64](acc, (tok as u64) + (off16 as u64) + (w32 as u64));
+        ip += 9;
+        op += 8;
+    }
+    return acc;
+}
+
+export "C" fn lz4_if_guard_cursor_bce(inout dst: [u8], src: [u8], off: usize) -> u64 {
+    if off + 16 <= src.len && off + 16 <= dst.len {
+        let lo: u64 = @load_u64_le(src, off);
+        let hi: u64 = @load_u64_le(src, off + 8);
+        @copy_16(inout dst, off, src, off);
+        return @wrap_add.[u64](lo, hi);
+    }
+    return 0;
+}
+
+export "C" fn lz4_control_insufficient_margin(inout dst: [u8], src: [u8], ip: usize, op: usize) -> u64 {
+    var acc: u64 = 0;
+    if ip + 8 <= src.len && op + 8 <= dst.len {
+        // Offset 8 is NOT < margin 8 -> MUST keep fmx_idx_check!
+        let b: u8 = src[ip + 8];
+        // Offset 7 + width 2 = 9 > margin 8 -> MUST keep checked load!
+        let w: u16 = @load_u16_le(src, ip + 7);
+        // Width 16 > margin 8 -> MUST keep fmx_slice_check_range!
+        @copy_16(inout dst, op, src, ip);
+        acc = (b as u64) + (w as u64);
+    }
+    return acc;
+}
+
+export "C" fn lz4_control_unguarded(inout dst: [u8], src: [u8], ip: usize, op: usize) -> u64 {
+    let b: u8 = src[ip];
+    let w: u32 = @load_u32_le(src, ip);
+    @copy_8(inout dst, op, src, ip);
+    return (b as u64) + (w as u64);
+}
+
+fn main() -> i32 {
+    var src: [u8; 32] = [0; 32];
+    var dst: [u8; 64] = [0; 64];
+    for i in 0..32 {
+        src[i] = i as u8;
+    }
+
+    let r1: u64 = lz4_hot_loop_cursor_bce(inout dst, src);
+    // First 16-byte chunk: b0=0, b1=1, b15=15, w16=0x0302, w32=0x07060504, w64=0x0F0E0D0C0B0A0908
+    @assert(r1 > 0);
+    // Check @copy_8 (dst[0..8] == src[0..8]) and @copy_16 (dst[8..24] == src[0..16])
+    for i in 0..8 {
+        @assert(dst[i] == src[i]);
+    }
+    for i in 0..16 {
+        @assert(dst[8 + i] == src[i]);
+    }
+    // Second 16-byte chunk at op=24: dst[24..32] == src[16..24], dst[32..48] == src[16..32]
+    for i in 0..8 {
+        @assert(dst[24 + i] == src[16 + i]);
+    }
+    for i in 0..16 {
+        @assert(dst[32 + i] == src[16 + i]);
+    }
+
+    var dst2: [u8; 48] = [0; 48];
+    let r2: u64 = lz4_stepped_cursor_bce(inout dst2, src);
+    @assert(r2 > 0);
+    // After ip += 1 + 2 + 4 = 7, @copy_8 copied src[7..15] to dst2[0..8]
+    for i in 0..8 {
+        @assert(dst2[i] == src[7 + i]);
+    }
+
+    var dst3: [u8; 32] = [0; 32];
+    let r3: u64 = lz4_if_guard_cursor_bce(inout dst3, src, 8);
+    @assert(r3 > 0);
+    for i in 0..16 {
+        @assert(dst3[8 + i] == src[8 + i]);
+    }
+    @assert(lz4_if_guard_cursor_bce(inout dst3, src, 24) == 0);
+
+    var dst4: [u8; 32] = [0; 32];
+    let r4: u64 = lz4_control_insufficient_margin(inout dst4, src, 0, 0);
+    @assert(r4 == 8 + 0x0807);
+    for i in 0..16 {
+        @assert(dst4[i] == src[i]);
+    }
+
+    var dst5: [u8; 32] = [0; 32];
+    let r5: u64 = lz4_control_unguarded(inout dst5, src, 4, 2);
+    @assert(r5 == 4 + 0x07060504);
+    for i in 0..8 {
+        @assert(dst5[2 + i] == src[4 + i]);
+    }
+
+    @print("stress_17_ok", r4);
+    return 0;
+}
