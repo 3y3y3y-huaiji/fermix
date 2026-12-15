@@ -23,6 +23,20 @@ fn resolve_cc_compiler() -> str using (FFI) {
     return "gcc";
 }
 
+fn resolve_static_cc_compiler() -> str using (FFI) {
+    let cc_env: str = fermix_os_getenv("CC");
+    if !cstr_eq(cc_env, "") {
+        return cc_env;
+    }
+    let os_env: str = fermix_os_getenv("OS");
+    if !cstr_eq(os_env, "Windows_NT") {
+        if fermix_os_exec("command -v musl-gcc >/dev/null 2>&1") == 0 {
+            return "musl-gcc";
+        }
+    }
+    return "gcc";
+}
+
 // Derive `<stem><ext>` from `<in_path>`, stripping a trailing `.fmx` if present.
 fn derive_out_path_with_ext(in_path: str, ext: str) -> i64 using (FFI) {
     let in_h: i64 = fmx_str_from_cstr(in_path);
@@ -121,7 +135,7 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "build") {
-        puts("Usage: fermix1 build [options] <in.fmx> -o <out_bin>\n       fermix1 build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix1 build [options] <in.fmx> -o <out_bin>\n       fermix1 build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "run") {
@@ -554,7 +568,7 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     return 0;
 }
 
-fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_cache: bool, fuel_limit: i64) -> i32 using (FFI) {
+fn build_file_to_bin_ex(in_path: str, out_bin: str, link_std: bool, static_link: bool, no_cache: bool, fuel_limit: i64) -> i32 using (FFI) {
     let c_buf: i64 = compile_file_to_c_buf_with_fuel(in_path, PROFILE_HOSTED, C_STD_C23, fuel_limit);
     if c_buf == -2 {
         return 1;
@@ -563,9 +577,15 @@ fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_ca
         return 3;
     }
 
-    let cc: str = resolve_cc_compiler();
+    var cc: str = resolve_cc_compiler();
+    if static_link {
+        cc = resolve_static_cc_compiler();
+    }
     let flags_h: i64 = fmx_str_new();
     fmx_str_push_cstr(flags_h, "-std=c23 -O2 -fwrapv -Wall -Wextra -Werror");
+    if static_link {
+        fmx_str_push_cstr(flags_h, " -static");
+    }
     if link_std {
         fmx_str_push_cstr(flags_h, " --std");
     }
@@ -610,6 +630,9 @@ fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_ca
     let cmd: i64 = fmx_str_new();
     fmx_str_push_cstr(cmd, cc);
     fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
+    if static_link {
+        fmx_str_push_cstr(cmd, "-static ");
+    }
     fmx_str_push_handle(cmd, c_path);
     if link_std {
         fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");
@@ -634,8 +657,12 @@ fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_ca
     return rc;
 }
 
+fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_cache: bool, fuel_limit: i64) -> i32 using (FFI) {
+    return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, fuel_limit);
+}
+
 fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool) -> i32 using (FFI) {
-    return build_file_to_bin_with_fuel(in_path, out_bin, link_std, no_cache, DEFAULT_COMPTIME_FUEL);
+    return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, DEFAULT_COMPTIME_FUEL);
 }
 
 fn compile_file_to_lean(in_path: str, out_path: str) -> i32 using (FFI) {
@@ -851,6 +878,7 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     var out_bin: str = "";
     var has_out: bool = false;
     var link_std: bool = false;
+    var static_link: bool = false;
     var no_cache: bool = false;
     var emit_c: bool = false;
     var profile: i64 = PROFILE_HOSTED;
@@ -876,6 +904,11 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--std") {
             link_std = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--static") {
+            static_link = true;
             i += 1;
             continue;
         }
@@ -1008,7 +1041,7 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         return 2;
     }
 
-    return build_file_to_bin_with_fuel(in_path, out_bin, link_std, no_cache, fuel_limit);
+    return build_file_to_bin_ex(in_path, out_bin, link_std, static_link, no_cache, fuel_limit);
     }
     return 0;
 }

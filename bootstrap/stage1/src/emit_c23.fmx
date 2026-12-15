@@ -571,6 +571,15 @@ fn emit_while_invariants(toks: i64, src: i64, out: i64, inv_start: i64, inv_end:
     }
 }
 
+fn tok_starts_with_underscore(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    if pos < 0 {
+        return false;
+    }
+    let off: i64 = fmx_ast_a(toks, pos);
+    let len: i64 = fmx_ast_b(toks, pos);
+    return len > 0 && fmx_str_byte_at(src, off) == 95;
+}
+
 fn emit_stmt(
     toks: i64,
     src: i64,
@@ -606,6 +615,9 @@ fn emit_stmt(
         if has_colon && tok_kind(toks, p) == TOK_LBRACKET {
             p += 1;
             emit_indent(out, depth);
+            if tok_starts_with_underscore(toks, src, name_pos) {
+                fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED ");
+            }
             p = emit_c_type_subst(toks, src, out, p, fc);
             fmx_str_push_cstr(out, " ");
             emit_tok_text(toks, src, out, name_pos);
@@ -727,10 +739,26 @@ fn emit_stmt(
             return p;
         }
         let type_buf: i64 = fmx_str_new();
+        if tok_starts_with_underscore(toks, src, name_pos) {
+            fmx_str_push_cstr(type_buf, "FMX_MAYBE_UNUSED ");
+        }
         if has_colon {
             p = emit_c_type_subst(toks, src, type_buf, p, fc);
         } else {
-            fmx_str_push_cstr(type_buf, "auto");
+            var inf_tp: i64 = -1;
+            if tok_kind(toks, p) == TOK_EQ {
+                let rhs_end: i64 = find_infer_expr_end(toks, src, p + 1);
+                inf_tp = infer_expr_type_range(toks, src, p + 1, rhs_end, ctx, fc, locals_head);
+            }
+            if inf_tp >= INFER_TY_BASE {
+                if !emit_inferred_c_type(type_buf, inf_tp) {
+                    fmx_str_push_cstr(type_buf, "auto");
+                }
+            } else if inf_tp >= 0 {
+                emit_c_type_subst(toks, src, type_buf, inf_tp, fc);
+            } else {
+                fmx_str_push_cstr(type_buf, "auto");
+            }
         }
         if tok_kind(toks, p) == TOK_EQ && tok_is_kw(toks, src, p + 1, "raw") {
             emit_indent(out, depth);
@@ -1241,12 +1269,19 @@ fn emit_block_body(
                         }
                     }
                 }
+                if type_pos == -1 {
+                    let rhs_end: i64 = find_infer_expr_end(toks, src, rhs_p);
+                    type_pos = infer_expr_type_range(toks, src, rhs_p, rhs_end, ctx, fc, locals_head);
+                }
             }
             if c89_hoist && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET {
                 p = emit_stmt(toks, src, decl_buf, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
             } else if c89_hoist && tok_kind(toks, p + 2) == TOK_COLON {
                 var tp_end: i64 = p + 3;
                 emit_indent(decl_buf, depth);
+                if tok_starts_with_underscore(toks, src, name_pos) {
+                    fmx_str_push_cstr(decl_buf, "FMX_MAYBE_UNUSED ");
+                }
                 tp_end = emit_c_type_subst(toks, src, decl_buf, tp_end, fc);
                 fmx_str_push_cstr(decl_buf, " ");
                 emit_tok_text(toks, src, decl_buf, name_pos);
