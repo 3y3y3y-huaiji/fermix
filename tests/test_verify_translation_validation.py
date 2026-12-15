@@ -1,11 +1,11 @@
-"""Unit tests for scripts/verify-translation-validation.py and CI wiring (Issue #106)."""
+"""Unit tests for scripts/verify-translation-validation.py, fmx-tv-v2, and token-bypass retirement (Issue #106)."""
 
 from __future__ import annotations
 
 import copy
 import importlib.util
-import sys
 import re
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -13,6 +13,8 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "verify-translation-validation.py"
 CI_YML_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+STAGE1_SRC_DIR = REPO_ROOT / "bootstrap" / "stage1" / "src"
+SEED_C_PATH = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
 
 
 def load_tv_module() -> Any:
@@ -44,6 +46,16 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertIn("inout_sink_reinit_with_defer", names)
         self.assertIn("if_branch_assert_and_defer", names)
 
+    def test_v2_corpuses_defined(self) -> None:
+        drop_names = [case.name for case in self.mod.V2_DROP_CORPUS]
+        bce_names = [case.name for case in self.mod.V2_BCE_CORPUS]
+        self.assertGreaterEqual(len(drop_names), 2)
+        self.assertGreaterEqual(len(bce_names), 2)
+        for c in self.mod.V2_DROP_CORPUS:
+            self.assertEqual(c.mode, "drop")
+        for c in self.mod.V2_BCE_CORPUS:
+            self.assertEqual(c.mode, "bce")
+
     def test_collect_ops_and_mutations(self) -> None:
         tree: dict[str, Any] = {
             "op": "seq",
@@ -64,6 +76,92 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertEqual(self.mod.mutate_swap_print_vals(swapped, 40, 30), 2)
         self.assertEqual(swapped["s1"]["val"], 30)
         self.assertEqual(swapped["s2"]["s1"]["val"], 40)
+
+    def test_v2_witness_structural_validation_and_mutations(self) -> None:
+        drop_witness: dict[str, Any] = {
+            "schema": "fmx-tv-v2",
+            "kind": "drop",
+            "name": "main",
+            "surface": {
+                "op": "seq",
+                "s1": {"op": "varDecl", "varId": 120},
+                "s2": {
+                    "op": "branch",
+                    "cond": True,
+                    "t": {"op": "sinkMove", "varId": 120},
+                    "e": {"op": "overwrite", "varId": 120},
+                },
+            },
+            "lowered": {
+                "op": "seq",
+                "s1": {"op": "flagSet", "varId": 120},
+                "s2": {
+                    "op": "branch",
+                    "cond": True,
+                    "t": {"op": "flagClear", "varId": 120},
+                    "e": {"op": "ifFlagDrop", "varId": 120},
+                },
+            },
+        }
+        self.mod.validate_v2_witness_structure(drop_witness, "drop", "main")
+        self.assertEqual(
+            self.mod.collect_ops(drop_witness["lowered"]),
+            {"seq", "flagSet", "branch", "flagClear", "ifFlagDrop"},
+        )
+
+        mut_drop = copy.deepcopy(drop_witness)
+        self.assertTrue(self.mod.mutate_v2_drop_clear_to_nop(mut_drop["lowered"]))
+        self.assertEqual(mut_drop["lowered"]["s2"]["t"], {"op": "nop"})
+
+        bad_drop = copy.deepcopy(drop_witness)
+        bad_drop["lowered"] = {"op": "varDecl", "varId": 120}
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v2_witness_structure(bad_drop, "drop", "main")
+
+        bce_witness: dict[str, Any] = {
+            "schema": "fmx-tv-v2",
+            "kind": "bce",
+            "name": "main",
+            "surface": {
+                "op": "seq",
+                "s1": {"op": "guardedLoop", "bound": 5, "len": 8},
+                "s2": {"op": "checkedIdx", "idx": 9, "len": 8},
+            },
+            "lowered": {
+                "op": "seq",
+                "s1": {"op": "guardedUncheckedLoop", "bound": 5, "len": 8},
+                "s2": {"op": "checkedIdx", "idx": 9, "len": 8},
+            },
+        }
+        self.mod.validate_v2_witness_structure(bce_witness, "bce", "main")
+
+        mut_bce = copy.deepcopy(bce_witness)
+        self.assertTrue(self.mod.mutate_v2_bce_oob_to_unchecked(mut_bce["lowered"]))
+        self.assertEqual(mut_bce["lowered"]["s2"], {"op": "uncheckedIdx", "idx": 9})
+
+        bad_bce = copy.deepcopy(bce_witness)
+        bad_bce["lowered"] = {"op": "guardedLoop", "bound": 5, "len": 8}
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v2_witness_structure(bad_bce, "bce", "main")
+
+    def test_parse_args_supports_check_v2(self) -> None:
+        default_args = self.mod.parse_args([])
+        self.assertFalse(default_args.check_v2)
+        v2_args = self.mod.parse_args(["--check-v2"])
+        self.assertTrue(v2_args.check_v2)
+
+    def test_legacy_emit_simple_stmt_inline_retired(self) -> None:
+        for fmx_file in sorted(STAGE1_SRC_DIR.glob("*.fmx")):
+            self.assertNotIn(
+                "emit_simple_stmt_inline",
+                fmx_file.read_text(encoding="utf-8"),
+                f"Retired emit_simple_stmt_inline found in {fmx_file.name}",
+            )
+        self.assertNotIn(
+            "emit_simple_stmt_inline",
+            SEED_C_PATH.read_text(encoding="utf-8"),
+            "Retired emit_simple_stmt_inline found in bootstrap/seed/fermix1.c",
+        )
 
     def test_ci_wires_tv_gate_and_preserves_ruleset_names(self) -> None:
         ci_text = CI_YML_PATH.read_text(encoding="utf-8")

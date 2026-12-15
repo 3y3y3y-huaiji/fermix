@@ -1663,7 +1663,7 @@ fn emit_stmt(
                     p = next_p;
                 } else {
                     fmx_str_free(expr_buf);
-                    p = emit_simple_stmt_inline(toks, src, out, p, ctx, fc, locals_head, cur_top, depth + 1);
+                    p = emit_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth + 1, depth + 1);
                 }
             }
             if tok_kind(toks, p) == TOK_RBRACE {
@@ -1969,8 +1969,64 @@ fn emit_stmt(
         fmx_str_free(probe_buf);
     }
 
-    // Assignment or expression statement
-    return emit_simple_stmt_inline(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+    // Assignment or expression statement (lowered directly in emit_stmt)
+    if fc >= 0 && tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_EQ {
+        let drop_tp: i64 = find_drop_local_type(toks, src, fc_cleanups(fc), cur_top, p);
+        if drop_tp >= 0 {
+            let lhs_pos: i64 = p;
+            emit_indent(out, depth);
+            fmx_str_push_cstr(out, "{ auto __fmx_assign_rhs = ");
+            p = emit_expr_ctx(toks, src, out, p + 2, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, "; if (_fmx_drop_");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, ") { ");
+            emit_drop_type_name(ctx, toks, src, out, drop_tp, fc);
+            fmx_str_push_cstr(out, "_drop(");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, "); } ");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, " = __fmx_assign_rhs; _fmx_drop_");
+            emit_tok_text(toks, src, out, lhs_pos);
+            fmx_str_push_cstr(out, " = true; }\n");
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            return p;
+        }
+    }
+    emit_indent(out, depth);
+    p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+    let assign_op: i64 = tok_kind(toks, p);
+    if assign_op == TOK_EQ {
+        fmx_str_push_cstr(out, " = ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_PLUS_EQ {
+        fmx_str_push_cstr(out, " += ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_MINUS_EQ {
+        fmx_str_push_cstr(out, " -= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_AMP_EQ {
+        fmx_str_push_cstr(out, " &= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_PIPE_EQ {
+        fmx_str_push_cstr(out, " |= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_CARET_EQ {
+        fmx_str_push_cstr(out, " ^= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_SHL_EQ {
+        fmx_str_push_cstr(out, " <<= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    } else if assign_op == TOK_SHR_EQ {
+        fmx_str_push_cstr(out, " >>= ");
+        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    }
+    fmx_str_push_cstr(out, ";\n");
+    if tok_kind(toks, p) == TOK_SEMI {
+        p += 1;
+    }
+    return p;
     }
     return pos;
 }
@@ -2178,7 +2234,7 @@ fn emit_block_body(
                             p = next_p;
                         } else {
                             fmx_str_free(expr_buf);
-                            p = emit_simple_stmt_inline(toks, src, body_buf, p, ctx, fc, locals_head, cur_top, depth + 1);
+                            p = emit_stmt(toks, src, body_buf, p, ctx, fc, locals_head, cur_top, scope_depth + 1, depth + 1);
                         }
                     }
                     if tok_kind(toks, p) == TOK_RBRACE {
