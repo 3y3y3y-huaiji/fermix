@@ -19,6 +19,8 @@ const CTX_GENERIC_STRUCTS: i64 = 11;
 const CTX_MONO_STRUCTS: i64 = 12;
 const CTX_GENERIC_DROPS: i64 = 13;
 const CTX_CLOSURES: i64 = 14;
+const CTX_EMBED_SLICES: i64 = 15;
+const CTX_BASE_PATH: i64 = 16;
 
 const PROFILE_HOSTED: i64 = 0;
 const PROFILE_FREESTANDING: i64 = 1;
@@ -619,11 +621,20 @@ fn free_ctx(ctx: i64) using (FFI) {
     }
     fmx_ast_free(cl_arr);
     fmx_str_free(cl_cnt);
+    fmx_ast_free(fmx_ast_tag(ctx, CTX_EMBED_SLICES));
+    fmx_str_free(fmx_ast_tag(ctx, CTX_BASE_PATH));
     fmx_ast_free(ctx);
 }
 
+fn ctx_base_path(ctx: i64) -> i64 using (FFI) {
+    if ctx < 0 {
+        return -1;
+    }
+    return fmx_ast_tag(ctx, CTX_BASE_PATH);
+}
+
 fn prescan_module(toks: i64, src: i64, lib_mode: bool) -> i64 using (FFI) {
-    return prescan_module_with_config(toks, src, lib_mode, PROFILE_HOSTED, C_STD_C23);
+    return prescan_module_with_path(toks, src, lib_mode, PROFILE_HOSTED, C_STD_C23, "");
 }
 
 fn ctx_is_freestanding(ctx: i64) -> bool using (FFI) {
@@ -853,7 +864,7 @@ fn scan_range_for_monos(
     return fmx_ast_push(out_counts, 1, mi_count, ms_count, 0);
 }
 
-fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64, c_std: i64) -> i64 using (FFI) {
+fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c_std: i64, base_path: str) -> i64 using (FFI) {
     let payload_enums: i64 = fmx_ast_new();
     var pe_count: i64 = 0;
     let drop_types: i64 = fmx_ast_new();
@@ -880,6 +891,8 @@ fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64,
     var ms_count: i64 = 0;
     let generic_drops: i64 = fmx_ast_new();
     var gd_count: i64 = 0;
+    let embed_slices: i64 = fmx_ast_new();
+    var es_count: i64 = 0;
 
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -970,6 +983,10 @@ fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64,
             continue;
         }
         if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "static") || tok_is_kw(toks, src, p, "type") {
+            if tok_is_kw(toks, src, p, "const") && tok_kind(toks, p + 1) == TOK_IDENT && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET {
+                fmx_ast_push(embed_slices, 1, p + 1, 0, 0);
+                es_count += 1;
+            }
             p = skip_extern_decl(toks, p + 1);
             continue;
         }
@@ -1404,6 +1421,8 @@ fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64,
     let closures_arr: i64 = fmx_ast_new();
     let closures_cnt: i64 = fmx_str_new();
     fmx_ast_push(ctx, closures_arr, closures_cnt, 0, 0);
+    fmx_ast_push(ctx, embed_slices, es_count, 0, 0);
+    fmx_ast_push(ctx, fmx_str_from_cstr(base_path), 0, 0, 0);
     return ctx;
 }
 
@@ -1435,6 +1454,8 @@ fn ctx_free(ctx: i64) using (FFI) {
     fmx_ast_free(fmx_ast_tag(ctx, CTX_GENERIC_STRUCTS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_MONO_STRUCTS));
     fmx_ast_free(fmx_ast_tag(ctx, CTX_GENERIC_DROPS));
+    fmx_ast_free(fmx_ast_tag(ctx, CTX_EMBED_SLICES));
+    fmx_str_free(fmx_ast_tag(ctx, CTX_BASE_PATH));
     fmx_ast_free(ctx);
 }
 

@@ -1,0 +1,224 @@
+module test_issue77_p2b_p3;
+
+// Comprehensive Stage-1 regression test for #77 remaining primitives:
+// 1. `errdefer { ... }` and single-stmt `errdefer stmt;` (LIFO only on `fail` / `?`)
+// 2. `@calling_conv("ms_abi")` + `extern "efiapi"` / `export "efiapi"`
+// 3. `@embed_bytes("relative/path")` -> read-only `[u8]` slice backed by `static const uint8_t`
+// 4. `@used`, `@weak`, `@link_name("sym")`
+
+pub enum IoErr {
+    BadArg,
+    Overflow,
+}
+
+static var g_log: i64 = 0;
+
+fn push_log(digit: i64) using (Mem) {
+    raw(Mem) {
+        g_log = g_log * 10 + digit;
+    }
+}
+
+fn reset_log() using (Mem) {
+    raw(Mem) {
+        g_log = 0;
+    }
+}
+
+fn read_log() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_log;
+    }
+    return v;
+}
+
+fn may_fail(should_fail: bool) -> i64 ! IoErr {
+    if should_fail {
+        fail IoErr.BadArg;
+    }
+    return 10;
+}
+
+fn errdefer_on_fail() -> i64 ! IoErr using (Mem) {
+    defer push_log(1);
+    errdefer push_log(2);
+    errdefer {
+        push_log(3);
+        push_log(4);
+    }
+    if true {
+        errdefer push_log(5);
+        fail IoErr.Overflow;
+    }
+    return 0;
+}
+
+fn errdefer_on_try_prop(do_fail: bool) -> i64 ! IoErr using (Mem) {
+    errdefer push_log(7);
+    if true {
+        errdefer push_log(9);
+        // Normal block exit discards inner errdefer(9)
+    }
+    let v: i64 = may_fail(do_fail)?;
+    return v + 5;
+}
+
+fn errdefer_on_stmt_try_prop(do_fail: bool) -> i64 ! IoErr using (Mem) {
+    errdefer push_log(8);
+    may_fail(do_fail)?;
+    return 42;
+}
+
+// 2. Calling conventions: `@calling_conv("ms_abi")` + `export "efiapi"` + `extern "efiapi"`
+@calling_conv("ms_abi")
+fn ms_abi_helper(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    return a + b * 2 + c * 3 + d * 4;
+}
+
+@calling_conv("ms_abi")
+export "C" fn ms_abi_exported(x: i64, y: i64) -> i64 {
+    return ms_abi_helper(x, y, 1, 2);
+}
+
+export "efiapi" fn efi_entry_stub(handle: i64, table: i64) -> i64 {
+    return handle ^ table;
+}
+
+@calling_conv("C")
+fn c_abi_explicit(x: i64) -> i64 {
+    return x + 1;
+}
+
+// 3. `@embed_bytes("relative/path")`
+@used
+const EMBED_FIXTURE: [u8] = @embed_bytes("test_embed_fixture.bin");
+
+fn sum_u8_slice(buf: [u8]) -> u64 {
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while i < buf.len {
+        acc = acc + (buf[i] as u64);
+        i += 1;
+    }
+    return acc;
+}
+
+// 4. Linker symbol attributes: `@used`, `@weak`, `@link_name("sym")`
+@used
+static var g_used_marker: i64 = 12345;
+
+@used
+const C_USED_MAGIC: u32 = 0x55AA1234;
+
+@used
+fn used_helper_fn(x: i64) -> i64 {
+    return x + 7;
+}
+
+@weak
+export "C" fn weak_hook_fn(x: i64) -> i64 {
+    return x * 3;
+}
+
+@weak
+static var g_weak_counter: i64 = 77;
+
+@link_name("fmx_custom_linked_fn")
+export "C" fn renamed_fn_impl(x: i64) -> i64 {
+    return x + 100;
+}
+
+@link_name("fmx_custom_linked_var")
+pub static var g_renamed_var: i64 = 88;
+
+fn main() -> i32 using (Mem) {
+    // Test 1a: `errdefer` + `defer` LIFO on `fail` inside nested block
+    // Expected order: inner errdefer(5), block errdefer(3, 4), single errdefer(2), defer(1) => 53421
+    reset_log();
+    let r1: i64 = errdefer_on_fail() catch 99;
+    if r1 != 99 || read_log() != 53421 {
+        return 1;
+    }
+
+    // Test 1b: `errdefer` does NOT run on normal return
+    reset_log();
+    let r2: i64 = errdefer_on_try_prop(false) catch -1;
+    if r2 != 15 || read_log() != 0 {
+        return 2;
+    }
+
+    // Test 1c: `errdefer` runs on `?` propagation, and discarded inner block errdefer does NOT run
+    reset_log();
+    let r3: i64 = errdefer_on_try_prop(true) catch 55;
+    if r3 != 55 || read_log() != 7 {
+        return 3;
+    }
+
+    // Test 1d: standalone `expr?;` statement triggers `errdefer`
+    reset_log();
+    let r4: i64 = errdefer_on_stmt_try_prop(true) catch 66;
+    if r4 != 66 || read_log() != 8 {
+        return 4;
+    }
+    reset_log();
+    let r5: i64 = errdefer_on_stmt_try_prop(false) catch -1;
+    if r5 != 42 || read_log() != 0 {
+        return 5;
+    }
+
+    // Test 2: ms_abi & efiapi calling conventions
+    if ms_abi_exported(10, 20) != 61 {
+        return 6;
+    }
+    if efi_entry_stub(0x1234, 0x00FF) != 0x12CB {
+        return 7;
+    }
+    if c_abi_explicit(41) != 42 {
+        return 8;
+    }
+
+    // Test 3: `@embed_bytes` top-level, local typed, local inferred, and direct arg
+    // Fixture bytes: [0x46, 0x4D, 0x58, 0x00, 0xDE, 0xAD, 0xBE, 0xEF] (len = 8, sum = 1059)
+    if EMBED_FIXTURE.len != 8 {
+        return 9;
+    }
+    if EMBED_FIXTURE[0] != 0x46 || EMBED_FIXTURE[3] != 0x00 || EMBED_FIXTURE[7] != 0xEF {
+        return 10;
+    }
+    if sum_u8_slice(EMBED_FIXTURE) != 1059 {
+        return 11;
+    }
+    let local_bin: [u8] = @embed_bytes("test_embed_fixture.bin");
+    if local_bin.len != 8 || local_bin[4] != 0xDE || sum_u8_slice(local_bin) != 1059 {
+        return 12;
+    }
+    let inferred_bin = @embed_bytes("test_embed_fixture.bin");
+    if inferred_bin.len != 8 || inferred_bin[5] != 0xAD {
+        return 13;
+    }
+    if sum_u8_slice(@embed_bytes("test_embed_fixture.bin")) != 1059 {
+        return 14;
+    }
+
+    // Test 4: `@used`, `@weak`, `@link_name`
+    var v_used: i64 = 0;
+    var v_weak: i64 = 0;
+    var v_ren: i64 = 0;
+    raw(Mem) {
+        v_used = g_used_marker;
+        v_weak = g_weak_counter;
+        v_ren = g_renamed_var;
+    }
+    if v_used != 12345 || C_USED_MAGIC != 0x55AA1234 || used_helper_fn(3) != 10 {
+        return 15;
+    }
+    if weak_hook_fn(9) != 27 || v_weak != 77 {
+        return 16;
+    }
+    if renamed_fn_impl(23) != 123 || v_ren != 88 {
+        return 17;
+    }
+
+    return 0;
+}

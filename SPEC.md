@@ -183,12 +183,22 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Top-Level Global Assembly (`@global_asm(...)`):**
   - Module-level `@global_asm("...")` (or multiline `\\` assembly literal, optionally wrapped in top-level `raw(Asm) { ... }` or `comptime { ... }` and with optional `using (Asm)`) emits file-scope `__asm__("...");` in C source files (omitted from `.h` headers).
   - `@global_asm(...)` accepts a single template argument with no operand clauses (`E1006`), is forbidden inside function bodies (`E1006`), and top-level `raw(...)` wrappers around `@global_asm` must specify `Asm` (`E2007`).
-- **Bare-Metal Layout & Linker Attributes (`@section`, `@align` / `@aligned`, `@packed`, `@interrupt`, `@naked`):**
+- **Error-Path Scoped Cleanup (`errdefer`):**
+  - `errdefer { ... }` and single-statement `errdefer stmt;` register lexically-scoped cleanup actions that execute in LIFO order (interleaved with `defer` and `Drop`) **only** on error exits (`fail expr;` or `?` error propagation), and are skipped on normal `return` or normal block exit.
+  - `errdefer` is statically restricted to fallible functions (`-> T ! E`; rejected in non-fallible functions with a line-numbered `E1006` diagnostic).
+- **Calling Conventions (`@calling_conv("ms_abi")`, `extern "efiapi"`, `export "efiapi"`):**
+  - `@calling_conv("ms_abi")` (or `"efiapi"` / `"C"`) on `fn`, `export "C" fn`, and `extern "C" fn`, as well as `extern "efiapi" fn` / `export "efiapi" fn` shorthands, emit the guarded `FMX_MS_ABI` macro (`__attribute__((ms_abi))` under GCC/Clang, empty fallback otherwise) across C23/C99/C89 and freestanding headers; unknown calling conventions are rejected (`E1006`).
+- **Compile-Time Binary Embedding (`@embed_bytes("relative/path")`):**
+  - `@embed_bytes("relative/path")` embeds a binary file at compile time as a read-only `[u8]` slice backed by `static const uint8_t` storage, resolved safely relative to the source file's directory; absolute paths, `..` directory traversal, and missing files are rejected with line-numbered `E3004` diagnostics.
+- **Bare-Metal Layout & Linker Attributes (`@section`, `@align` / `@aligned`, `@packed`, `@interrupt`, `@naked`, `@used`, `@weak`, `@link_name`):**
   - `@section(".text.boot")` on `fn`, `const`, and `static var` lowers to `__attribute__((section("...")))` (string literal required, `E1006`).
   - `@align(N)` / `@aligned(N)` on `fn`, `struct`, `const`, and `static var` lowers to `__attribute__((aligned(N)))` with static positive power-of-two validation (`E3003`).
   - `@packed` on `struct` (no arguments permitted, `E1006`) emits `FMX_PACKED` (`__attribute__((packed))` under GCC/Clang, portable macro fallback) in both emitted C sources and `export-h` / `emit --lib` headers, eliminating inter-field padding and setting struct alignment to `1`.
   - `@interrupt` on `fn` lowers via the guarded `FMX_INTERRUPT` macro (`__attribute__((interrupt))` on bare-metal targets with target-safe override support).
   - `@naked` on `fn` (no arguments permitted, `E1006`; valid only on `fn`, `E1006`) lowers via the portable `FMX_NAKED` macro (`__attribute__((naked))` on GCC/Clang) with `FMX_MAYBE_UNUSED` parameters and zero C prologue/epilogue statements. `@naked` functions must declare `using(Asm)` (`E2007`) and their body must consist exclusively of one or more `raw(Asm) { @asm(...); }` statements (rejecting local variables, `return`, and other C statements with line-numbered `E1006` diagnostics).
+  - `@used` (no arguments, `E1006`) emits `FMX_USED` (`__attribute__((used))`) on `fn`, `const`, and `static var`.
+  - `@weak` (no arguments, `E1006`) emits `FMX_WEAK` (`__attribute__((weak))`) with non-`static` linkage on `fn` and `static var`.
+  - `@link_name("sym")` (non-empty string literal required, `E1006`) emits `FMX_LINK_NAME("sym")` (`__asm__("sym")`) on function prototypes, `extern`/`export` declarations, `const`, and `static var` to override the emitted linker symbol name cleanly under `-Wall -Wextra -Werror`.
 - **Module-Level Mutable Static Storage (`static var`) & External Linker Symbols (`extern "C" static`):**
   - `[pub | export "C"] static var NAME: TYPE [= EXPR];` declares file-scope mutable static storage (with optional `@section(...)`, `@align(...)`, fixed-size arrays `[T; N]`, and `@zeroed` zero-initialization); non-exported declarations emit `static` internal linkage, while `pub`/`export "C"` declarations emit external linkage and matching `extern` declarations in C headers (`emit --lib` / `export-h`).
   - `extern "C" static [var] NAME: TYPE;` declares external C or linker-script symbols (zero-length `[T; 0]` arrays lower to ISO C `extern T NAME[];`).

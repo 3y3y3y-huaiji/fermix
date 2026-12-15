@@ -6,6 +6,7 @@ import prescan;
 import emit_expr;
 
 // ---- Lowering constants ----
+const CLEANUP_ERRDEFER: i64 = 0;
 const CLEANUP_DEFER: i64 = 1;
 const CLEANUP_INOUT: i64 = 2;
 const CLEANUP_DROP: i64 = 3;
@@ -20,6 +21,11 @@ fn cleanup_entry_scope(cleanups: i64, entry_id: i64) -> i64 using (FFI) {
 
 fn cleanup_push_defer(cleanups: i64, top: i64, scope_depth: i64, defer_pos: i64) -> i64 using (FFI) {
     let encoded_tag: i64 = scope_depth * 4 + CLEANUP_DEFER;
+    return fmx_ast_push(cleanups, encoded_tag, defer_pos, 0, top);
+}
+
+fn cleanup_push_errdefer(cleanups: i64, top: i64, scope_depth: i64, defer_pos: i64) -> i64 using (FFI) {
+    let encoded_tag: i64 = scope_depth * 4 + CLEANUP_ERRDEFER;
     return fmx_ast_push(cleanups, encoded_tag, defer_pos, 0, top);
 }
 
@@ -116,10 +122,11 @@ fn emit_cleanup_entry(
     ctx: i64,
     fc: i64,
     locals_head: i64,
-    depth: i64
+    depth: i64,
+    is_error: bool
 ) using (FFI) {
     let kind: i64 = fmx_ast_tag(cleanups, entry_id) % 4;
-    if kind == CLEANUP_INOUT {
+    if kind == CLEANUP_INOUT || (kind == CLEANUP_ERRDEFER && !is_error) {
         return;
     }
     if kind == CLEANUP_DROP {
@@ -167,7 +174,7 @@ fn emit_scope_cleanups(
         if cleanup_entry_scope(cleanups, cur) < min_scope {
             break;
         }
-        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth);
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, false);
         cur = fmx_ast_c(cleanups, cur);
     }
 }
@@ -181,11 +188,12 @@ fn emit_return_cleanups(
     ctx: i64,
     fc: i64,
     locals_head: i64,
-    depth: i64
+    depth: i64,
+    is_error: bool
 ) using (FFI) {
     var cur: i64 = top;
     while cur >= 0 {
-        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth);
+        emit_cleanup_entry(toks, src, out, cleanups, cur, ctx, fc, locals_head, depth, is_error);
         cur = fmx_ast_c(cleanups, cur);
     }
 }
