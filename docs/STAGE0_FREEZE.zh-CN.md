@@ -14,7 +14,7 @@
 - **CI 机械冻结门禁（`.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py`）**：
   - 未触碰 `Cargo.toml`、`Cargo.lock` 或 `crates/`（`crates/fermix-std/runtime/` 除外）的 PR 走快速通道立即通过。
   - 任何修改冻结 Rust Stage-0 路径且未附加 `stage0-break-glass` 标签的 PR 将自动标红拦截，并输出中英双语诊断提示。
-  - 如确需紧急维护，维护者可为 PR 添加 `stage0-break-glass` 标签以放行，门禁将同时**强制执行**完整 Stage-0 → Stage-1 → Stage-1 自举等价性校验（`python3 scripts/verify-bootstrap.py`）。
+  - 如确需紧急维护，维护者可为 PR 添加 `stage0-break-glass` 标签以放行，门禁将同时**强制执行**完整 Stage-0 → Stage-1 → Stage-1 自举等价性校验（`python3 scripts/verify-bootstrap.py --with-stage0`）。
 - **活跃开发目录（`bootstrap/stage1/`）**：所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作，以及全部新语言特性、语义检查、降级（lowering）管线、优化与编译器架构演进均严格直接在 `bootstrap/stage1/` 下使用纯 Fermix 编写。经过目录整合后，`bootstrap/stage1/` 顶层仅保留干净的四项：`fermix1.fmx`（薄编排入口）、`stdlib_core.fmx`（纯 Fermix、零 C 运行时标准库）、`src/`（模块化编译器源码）以及 `tests/`（按契约组织的 Stage-1 测试夹具与统一运行器 `verify_examples.py`）。
 - **ABI v1.0 RC（`1.0-rc1`）黄金快照门禁（`scripts/verify-abi-v1-rc.py`）**：所有 ABI v1.0 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物均已在 CI 中与 `tests/abi_v1_rc_golden/` 逐字节锁定。
 - **不可回退的治理红线**：
@@ -72,7 +72,7 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
 运行端到端零 Rust 自举门禁与 ABI v1.0 RC 黄金快照门禁：
 
 ```bash
-python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 ```
 
@@ -80,7 +80,7 @@ python3 scripts/verify-abi-v1-rc.py
 1. 以 `-std=c23 -O2 -Wall -Wextra -Werror` 将 `bootstrap/seed/fermix1.c` 与 `crates/fermix-std/runtime/fermix_std.c` 编译为 `stage1_seed`。
 2. 使用 `stage1_seed` 编译薄编排入口 `bootstrap/stage1/fermix1.fmx`（导入 `bootstrap/stage1/src/` 下的内聚编译器模块），生成 `stage2.c`。
 3. 断言 `bootstrap/seed/fermix1.c` 与 `stage2.c` 的 **SHA-256 逐字节完全一致**。
-4. 若需在零 Rust 环境下同时运行完整示例与契约测试矩阵，可追加 `--full`（或运行默认的 `python3 scripts/verify-bootstrap.py`），通过统一的 `bootstrap/stage1/tests/verify_examples.py` 与 `examples/prod_packet_kernel` 双宿主完成端到端校验。
+4. 默认同步检查剥离后 `stage1_seed` 二进制体积（`<= 600 KiB`）并执行统一的 `bootstrap/stage1/tests/verify_examples.py` 与 `examples/prod_packet_kernel` 双宿主端到端校验（`--from-seed` 与 `--full` 保留向后兼容；如需审计历史 Rust Stage-0 等价性可显式传入 `--with-stage0`）。
 5. `python3 scripts/verify-abi-v1-rc.py` 基于零 Rust `fermix1` 重新生成 ABI v1.0 RC（`1.0-rc1`）的 C89/C99/C23 独立头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 产物，并与 `tests/abi_v1_rc_golden/` 逐字节比对。
 
 ### 定量质量门禁（已接入 CI）
@@ -128,7 +128,7 @@ cmp -s /tmp/stage2.c /tmp/stage3.c
 cp /tmp/stage3.c bootstrap/seed/fermix1.c
 
 # 6. 运行零 Rust 自举门禁、ABI v1.0 RC 黄金快照门禁、定量质量门禁与仓库治理门禁
-python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 python3 scripts/verify-quality.py
 python3 scripts/verify-governance.py

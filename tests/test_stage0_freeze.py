@@ -6,6 +6,7 @@ import importlib.util
 import unittest
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -80,6 +81,7 @@ class Stage0FreezeTests(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertIn("stage0-break-glass", msg)
+        self.assertIn("--with-stage0", msg)
         self.assertIn("简体中文", msg)
         self.assertIn("English", msg)
         self.assertIn("crates/fermix-abi/src/layout.rs", msg)
@@ -102,7 +104,19 @@ class Stage0FreezeTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [ROOT])
+        self.assertIn("--with-stage0", msg)
         self.assertIn("PASSED", msg)
+
+    def test_default_bootstrap_runner_passes_with_stage0_flag(self) -> None:
+        fake_proc = mock.Mock(returncode=0)
+        with mock.patch.object(freeze.subprocess, "run", return_value=fake_proc) as run_mock:
+            rc = freeze.default_bootstrap_runner(ROOT)
+        self.assertEqual(rc, 0)
+        run_mock.assert_called_once_with(
+            [freeze.sys.executable, str(ROOT / "scripts" / "verify-bootstrap.py"), "--with-stage0"],
+            cwd=ROOT,
+            check=False,
+        )
 
     def test_break_glass_propagates_bootstrap_failure(self) -> None:
         rc, msg = freeze.evaluate_stage0_freeze(
@@ -112,6 +126,7 @@ class Stage0FreezeTests(unittest.TestCase):
             bootstrap_runner=lambda _root: 1,
         )
         self.assertEqual(rc, 1)
+        self.assertIn("--with-stage0", msg)
         self.assertIn("FAILED", msg)
 
     def test_parse_labels_supports_json_and_csv(self) -> None:

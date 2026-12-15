@@ -1,0 +1,77 @@
+"""Unit tests for scripts/verify-bootstrap.py seed-first CLI and binary size gate."""
+
+from __future__ import annotations
+
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_verify_bootstrap() -> ModuleType:
+    script = ROOT / "scripts" / "verify-bootstrap.py"
+    spec = importlib.util.spec_from_file_location("verify_bootstrap_script", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bootstrap = _load_verify_bootstrap()
+
+
+class VerifyBootstrapTests(unittest.TestCase):
+    def test_cli_flags_default_seed_first_and_optional_stage0(self) -> None:
+        default_args = bootstrap.parse_args([])
+        self.assertFalse(default_args.with_stage0)
+        self.assertFalse(default_args.from_seed)
+
+        compat_args = bootstrap.parse_args(["--from-seed", "--full"])
+        self.assertTrue(compat_args.from_seed)
+        self.assertTrue(compat_args.full)
+        self.assertFalse(compat_args.with_stage0)
+
+        stage0_args = bootstrap.parse_args(["--with-stage0"])
+        self.assertTrue(stage0_args.with_stage0)
+
+    def test_main_routes_default_and_from_seed_to_seed_bootstrap(self) -> None:
+        with (
+            mock.patch.object(bootstrap, "find_c_compiler", return_value="gcc"),
+            mock.patch.object(bootstrap, "verify_from_seed", return_value=0) as seed_mock,
+            mock.patch.object(bootstrap, "verify_with_stage0", return_value=0) as stage0_mock,
+        ):
+            self.assertEqual(bootstrap.main([]), 0)
+            self.assertEqual(bootstrap.main(["--from-seed"]), 0)
+            self.assertEqual(seed_mock.call_count, 2)
+            stage0_mock.assert_not_called()
+
+    def test_main_routes_with_stage0_to_legacy_stage0_bootstrap(self) -> None:
+        with (
+            mock.patch.object(bootstrap, "find_c_compiler", return_value="gcc"),
+            mock.patch.object(bootstrap, "verify_from_seed", return_value=0) as seed_mock,
+            mock.patch.object(bootstrap, "verify_with_stage0", return_value=0) as stage0_mock,
+        ):
+            self.assertEqual(bootstrap.main(["--with-stage0"]), 0)
+            stage0_mock.assert_called_once()
+            seed_mock.assert_not_called()
+
+    def test_binary_size_limit_enforces_600_kib_budget(self) -> None:
+        self.assertEqual(bootstrap.FERMIX1_SIZE_LIMIT_BYTES, 600 * 1024)
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            ok_bin = work / "stage1_ok"
+            ok_bin.write_bytes(b"\0" * 1024)
+            big_bin = work / "stage1_big"
+            big_bin.write_bytes(b"\0" * (bootstrap.FERMIX1_SIZE_LIMIT_BYTES + 1))
+
+            with mock.patch.object(bootstrap.shutil, "which", return_value=None):
+                self.assertEqual(bootstrap.check_binary_size(ok_bin, work), 0)
+                self.assertEqual(bootstrap.check_binary_size(big_bin, work), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

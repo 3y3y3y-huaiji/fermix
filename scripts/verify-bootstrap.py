@@ -2,27 +2,29 @@
 """Verify the Fermix Stage-1 self-hosting fixed-point bootstrap chain.
 
 Modes:
-  default:
+  default (and backward-compatible `--from-seed`):
+    1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` directly with the C23 compiler
+       (`-std=c23 -O2 -Wall -Wextra -Werror`, zero Rust required) -> `stage1_seed`.
+    2. Assert stripped `stage1_seed` binary size <= 600 KiB (`614,400` bytes).
+    3. `stage1_seed` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`.
+    4. Assert SHA-256(`bootstrap/seed/fermix1.c`) == SHA-256(`stage2.c`) (byte-for-byte fixed point).
+    5. Run the unified Stage-1 example & contract test suite (`verify_examples.py`)
+       plus `examples/prod_packet_kernel` C + Python hosts using `stage1_seed`.
+
+  --with-stage0 (optional legacy Stage-0 Rust parity audit):
     1. Stage-0 (`fermix build --std`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage1`
     2. Stage-1 (`stage1`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`
     3. System C23 compiler compiles `stage2.c` + `libfermix_std.a` -> `stage2`
-    4. Stage-2 (`stage2`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`
-    5. Assert SHA-256(`stage2.c`) == SHA-256(`stage3.c`) (byte-for-byte fixed point).
-    6. Run the unified Stage-1 example & contract test suite (`verify_examples.py`)
+    4. Assert stripped `stage2` binary size <= 600 KiB (`614,400` bytes).
+    5. Stage-2 (`stage2`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`
+    6. Assert SHA-256(`stage2.c`) == SHA-256(`stage3.c`) (byte-for-byte fixed point).
+    7. Run the unified Stage-1 example & contract test suite (`verify_examples.py`)
        plus `examples/prod_packet_kernel` C + Python hosts using `stage2`.
-
-  --from-seed:
-    1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` directly with the C23 compiler
-       (zero Rust required) -> `stage1_seed`.
-    2. `stage1_seed` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`.
-    3. Assert SHA-256(`bootstrap/seed/fermix1.c`) == SHA-256(`stage2.c`).
-    4. Pass `--full` alongside `--from-seed` to also execute the Stage-1 example &
-       contract suite with `stage1_seed` (omitted by default so CI does not repeat
-       the full example matrix twice).
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import shutil
@@ -30,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+FERMIX1_SIZE_LIMIT_BYTES: int = 614_400  # 600 KiB
 
 
 def sha256_file(path: Path) -> str:
@@ -55,6 +59,34 @@ def find_fermix_bin(root: Path) -> Path:
             return cand
     subprocess.run(["cargo", "build", "--bin", "fermix"], cwd=root, check=True)
     return target_dir / "debug" / f"fermix{exe}"
+
+
+def check_binary_size(binary: Path, work: Path, limit_bytes: int = FERMIX1_SIZE_LIMIT_BYTES) -> int:
+    """Check stripped (when `strip` is available) binary size against `limit_bytes`."""
+    measured = binary
+    strip_bin = shutil.which("strip")
+    if strip_bin:
+        stripped_copy = work / f"{binary.stem}_stripped{binary.suffix}"
+        shutil.copy2(binary, stripped_copy)
+        proc = subprocess.run([strip_bin, str(stripped_copy)], check=False)
+        if proc.returncode == 0:
+            measured = stripped_copy
+
+    size_bytes = measured.stat().st_size
+    size_kib = size_bytes / 1024.0
+    limit_kib = limit_bytes / 1024.0
+    if size_bytes > limit_bytes:
+        print(
+            f"BINARY SIZE CHECK FAILED: {binary.name} is {size_bytes} bytes ({size_kib:.2f} KiB) "
+            f"> {limit_bytes} bytes ({limit_kib:.2f} KiB)",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"BINARY SIZE CHECK PASSED: {binary.name} {size_bytes} bytes ({size_kib:.2f} KiB) "
+        f"<= {limit_bytes} bytes ({limit_kib:.2f} KiB)"
+    )
+    return 0
 
 
 def verify_stage1_suite(root: Path, compiler: Path, cc: str, exe: str, work: Path) -> None:
@@ -102,7 +134,7 @@ def verify_stage1_suite(root: Path, compiler: Path, cc: str, exe: str, work: Pat
         )
 
 
-def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: bool) -> int:
+def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: bool = True) -> int:
     seed = root / "bootstrap" / "seed" / "fermix1.c"
     std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
     std_inc = root / "crates" / "fermix-std" / "runtime"
@@ -130,6 +162,8 @@ def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: b
             cwd=root,
             check=True,
         )
+        if check_binary_size(stage1, work) != 0:
+            return 1
         subprocess.run([str(stage1), str(src), str(stage2_c)], cwd=root, check=True)
         h_seed = sha256_file(seed)
         h2 = sha256_file(stage2_c)
@@ -145,19 +179,7 @@ def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: b
         return 0
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parent.parent
-    src = root / "bootstrap" / "stage1" / "fermix1.fmx"
-    if not src.is_file():
-        print(f"error: missing {src}", file=sys.stderr)
-        return 1
-
-    cc = find_c_compiler()
-    exe = ".exe" if os.name == "nt" else ""
-    args = sys.argv[1:]
-    if "--from-seed" in args:
-        return verify_from_seed(root, src, cc, exe, run_full_suite="--full" in args)
-
+def verify_with_stage0(root: Path, src: Path, cc: str, exe: str) -> int:
     fermix = find_fermix_bin(root)
 
     with tempfile.TemporaryDirectory(prefix="fermix_bootstrap_") as tmp:
@@ -201,6 +223,8 @@ def main() -> int:
             cwd=root,
             check=True,
         )
+        if check_binary_size(stage2, work) != 0:
+            return 1
         subprocess.run([str(stage2), str(src), str(stage3_c)], cwd=root, check=True)
 
         h2 = sha256_file(stage2_c)
@@ -215,6 +239,46 @@ def main() -> int:
         print(f"BOOTSTRAP FIXED-POINT PASSED ({stage2_c.stat().st_size} bytes, SHA-256: {h2})")
         verify_stage1_suite(root, stage2, cc, exe, work)
         return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Verify the Fermix Stage-1 self-hosting fixed-point bootstrap chain "
+            "(zero-Rust C23 seed-first by default)."
+        )
+    )
+    parser.add_argument(
+        "--from-seed",
+        action="store_true",
+        help="Backward-compatible flag for zero-Rust C23 seed-first bootstrap (now the default).",
+    )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Backward-compatible flag; the full Stage-1 unified suite now runs by default.",
+    )
+    parser.add_argument(
+        "--with-stage0",
+        action="store_true",
+        help="Run legacy Stage-0 Rust -> Stage-1 -> Stage-2 fixed-point parity verification.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    root = Path(__file__).resolve().parent.parent
+    src = root / "bootstrap" / "stage1" / "fermix1.fmx"
+    if not src.is_file():
+        print(f"error: missing {src}", file=sys.stderr)
+        return 1
+
+    cc = find_c_compiler()
+    exe = ".exe" if os.name == "nt" else ""
+    if args.with_stage0:
+        return verify_with_stage0(root, src, cc, exe)
+    return verify_from_seed(root, src, cc, exe, run_full_suite=True)
 
 
 if __name__ == "__main__":

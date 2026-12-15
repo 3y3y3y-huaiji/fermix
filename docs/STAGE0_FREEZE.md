@@ -14,7 +14,7 @@ In accordance with [ADR-10](DECISIONS.en.md#adr-10), the Rust Stage-0 compiler w
 - **CI Mechanical Freeze Gate (`.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py`)**:
   - Any PR that does **not** touch `Cargo.toml`, `Cargo.lock`, or `crates/` (outside `crates/fermix-std/runtime/`) passes immediately on the fast path.
   - Any PR that modifies a frozen Rust Stage-0 path **without** the `stage0-break-glass` label fails red automatically with a bilingual diagnostic.
-  - For emergency maintenance, applying the `stage0-break-glass` label allows the PR to proceed and **mandatorily executes** full Stage-0 → Stage-1 → Stage-1 bootstrap parity (`python3 scripts/verify-bootstrap.py`) directly inside the gate.
+  - For emergency maintenance, applying the `stage0-break-glass` label allows the PR to proceed and **mandatorily executes** full Stage-0 → Stage-1 → Stage-1 bootstrap parity (`python3 scripts/verify-bootstrap.py --with-stage0`) directly inside the gate.
 - **Active Development (`bootstrap/stage1/`)**: All subsequent `#52`, `#32` remaining items, `#30`, `#31`, `#34`, and `#35` work — along with all new language features, semantic checks, lowering passes, optimizations, and compiler architecture work — proceeds strictly in pure Fermix under `bootstrap/stage1/`. Following directory consolidation, `bootstrap/stage1/` keeps a clean top-level layout containing only `fermix1.fmx` (orchestrator), `stdlib_core.fmx` (pure-Fermix, zero-C-runtime standard library), `src/` (modular compiler sources), and `tests/` (contract-scoped Stage-1 test fixtures and the unified `verify_examples.py` runner).
 - **ABI v1.0 RC (`1.0-rc1`) Golden Snapshot Gate (`scripts/verify-abi-v1-rc.py`)**: All ABI v1.0 RC C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI against `tests/abi_v1_rc_golden/`.
 - **Non-Negotiable Invariants**:
@@ -72,7 +72,7 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
 Run the end-to-end zero-Rust bootstrap and ABI v1.0 RC golden snapshot gates:
 
 ```bash
-python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 ```
 
@@ -80,7 +80,7 @@ This single command:
 1. Compiles `bootstrap/seed/fermix1.c` + `crates/fermix-std/runtime/fermix_std.c` into `stage1_seed` with `-std=c23 -O2 -Wall -Wextra -Werror`.
 2. Runs `stage1_seed` on the thin orchestrator `bootstrap/stage1/fermix1.fmx` (which imports the cohesive compiler modules under `bootstrap/stage1/src/`) to emit `stage2.c`.
 3. Asserts **byte-for-byte SHA-256 parity** between `bootstrap/seed/fermix1.c` and `stage2.c`.
-4. Pass `--full` alongside `--from-seed` (or run the default `python3 scripts/verify-bootstrap.py`) to also execute the unified Stage-1 example/contract test runner (`bootstrap/stage1/tests/verify_examples.py`) and `examples/prod_packet_kernel` C + Python hosts.
+4. Verifies the stripped `stage1_seed` binary size (`<= 600 KiB`) and runs the unified Stage-1 example/contract test runner (`bootstrap/stage1/tests/verify_examples.py`) plus `examples/prod_packet_kernel` C + Python hosts by default (`--from-seed` and `--full` remain accepted for backward compatibility; pass `--with-stage0` to audit legacy Rust Stage-0 parity).
 5. `python3 scripts/verify-abi-v1-rc.py` regenerates the ABI v1.0 RC (`1.0-rc1`) freestanding C89/C99/C23 headers, Rust bindings, and `"FMX1"` resilient ABI outputs using zero-Rust `fermix1` and diffs them byte-for-byte against `tests/abi_v1_rc_golden/`.
 
 ### Quantitative Quality Gate (Wired into CI)
@@ -128,7 +128,7 @@ cmp -s /tmp/stage2.c /tmp/stage3.c
 cp /tmp/stage3.c bootstrap/seed/fermix1.c
 
 # 6. Run the zero-Rust bootstrap, ABI v1.0 RC snapshot, quantitative quality, and repository governance gates
-python3 scripts/verify-bootstrap.py --from-seed
+python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 python3 scripts/verify-quality.py
 python3 scripts/verify-governance.py
