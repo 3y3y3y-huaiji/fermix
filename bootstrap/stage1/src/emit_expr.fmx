@@ -3,6 +3,8 @@ module emit_expr;
 import runtime;
 import lexer;
 import prescan;
+import core_ir;
+import lower_core;
 
 // ---- Type & top-level struct/enum/interface/result emitters ----
 fn skip_c_type_tokens(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
@@ -1108,10 +1110,15 @@ fn emit_call_args(
         }
         first = false;
         let expects_slice: bool = ctx >= 0 && fn_name_pos >= 0 && ctx_find_fn_param_is_slice(ctx, toks, src, fn_name_pos, arg_idx);
+        let expects_fixed_arr: bool = ctx >= 0 && fn_name_pos >= 0 && ctx_find_fn_param_is_fixed_array(ctx, toks, src, fn_name_pos, arg_idx);
         if tok_is_kw(toks, src, p, "inout") {
             let arg_p: i64 = p + 1;
             var emitted_direct_inout: bool = false;
-            if fc >= 0 && tok_kind(toks, arg_p) == TOK_IDENT && (tok_kind(toks, arg_p + 1) == TOK_COMMA || tok_kind(toks, arg_p + 1) == TOK_RPAREN) {
+            if expects_fixed_arr {
+                p = emit_expr_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
+                emitted_direct_inout = true;
+            }
+            if !emitted_direct_inout && fc >= 0 && tok_kind(toks, arg_p) == TOK_IDENT && (tok_kind(toks, arg_p + 1) == TOK_COMMA || tok_kind(toks, arg_p + 1) == TOK_RPAREN) {
                 let ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, arg_p), fmx_ast_b(toks, arg_p));
                 if expects_slice && local_tag_kind(ltag) == PARAM_SLICE {
                     emit_tok_text(toks, src, out, arg_p);
@@ -2225,13 +2232,14 @@ fn emit_primary_ctx(
                 return p;
             }
         }
-        // Struct literal `TypeName.{ field: expr, ... }` -> `(TypeName){ .field = expr, ... }` (LL(2), E3)
-        if tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACE {
+        // Struct literal `TypeName.{ field: expr, ... }` or `TypeName { field: expr, ... }` via F-Core
+        let slit_lb: i64 = core_struct_lit_lbrace(toks, src, p, -1);
+        if slit_lb >= 0 {
             let type_pos: i64 = p;
             fmx_str_push_cstr(out, "(");
             emit_tok_text(toks, src, out, type_pos);
             fmx_str_push_cstr(out, "){ ");
-            p += 3;
+            p = slit_lb + 1;
             var first_field: bool = true;
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
                 if !first_field {
@@ -2409,6 +2417,36 @@ fn emit_primary_ctx(
                             skip_slice_check = true;
                         }
                     }
+                    if !skip_slice_check && fc >= 0 {
+                        let min_len: i64 = bounds_lookup_min_len(fc_locals(fc), src, locals_head, fmx_ast_a(toks, ident_pos), fmx_ast_b(toks, ident_pos));
+                        if min_len > 0 {
+                            if tok_kind(toks, idx_start) == TOK_IDENT && tok_kind(toks, idx_start + 1) == TOK_RBRACKET {
+                                let bm_max: i64 = bounds_lookup_bitmask_max(fc_locals(fc), src, locals_head, fmx_ast_a(toks, idx_start), fmx_ast_b(toks, idx_start));
+                                if bm_max >= 0 && bm_max < min_len {
+                                    skip_slice_check = true;
+                                }
+                            } else {
+                                var sbe: i64 = idx_start;
+                                var sbdepth: i64 = 0;
+                                while tok_kind(toks, sbe) != TOK_EOF {
+                                    let sbk: i64 = tok_kind(toks, sbe);
+                                    if sbk == TOK_RBRACKET && sbdepth == 0 {
+                                        break;
+                                    }
+                                    if sbk == TOK_LPAREN || sbk == TOK_LBRACKET {
+                                        sbdepth += 1;
+                                    } else if sbk == TOK_RPAREN || sbk == TOK_RBRACKET {
+                                        sbdepth -= 1;
+                                    }
+                                    sbe += 1;
+                                }
+                                let ub: i64 = core_eval_bitmask_upper_bound(toks, src, idx_start, sbe);
+                                if ub >= 0 && ub < min_len {
+                                    skip_slice_check = true;
+                                }
+                            }
+                        }
+                    }
                     if skip_slice_check {
                         fmx_str_push_cstr(out, "[");
                         p = emit_expr_ctx(toks, src, out, idx_start, ctx, fc, locals_head, cur_top);
@@ -2440,6 +2478,11 @@ fn emit_primary_ctx(
                     let idx_max: i64 = unsigned_type_max_bound(toks, src, local_tag_type(idx_ltag));
                     if idx_max > 0 && idx_max <= cur_arr_len {
                         skip_check = true;
+                    } else {
+                        let bm_max: i64 = bounds_lookup_bitmask_max(fc_locals(fc), src, locals_head, fmx_ast_a(toks, idx_start), fmx_ast_b(toks, idx_start));
+                        if bm_max >= 0 && bm_max < cur_arr_len {
+                            skip_check = true;
+                        }
                     }
                 } else if cur_arr_len > 0 {
                     // Sound bitmask range BCE (FermixFormal.bit_and_nonneg_sound): `x & c` in `[0, c]`.
@@ -2458,7 +2501,8 @@ fn emit_primary_ctx(
                         }
                         be += 1;
                     }
-                    if is_pure_bitmask_idx_expr(toks, bs, be, cur_arr_len) {
+                    let arr_ub: i64 = core_eval_bitmask_upper_bound(toks, src, bs, be);
+                    if (arr_ub >= 0 && arr_ub < cur_arr_len) || is_pure_bitmask_idx_expr(toks, bs, be, cur_arr_len) {
                         skip_check = true;
                     }
                 }

@@ -4,6 +4,8 @@ import runtime;
 import lexer;
 import prescan;
 import abi_ir;
+import core_ir;
+import lower_core;
 
 // ============================================================================
 // Standalone Lean 4 Real Code Extraction & Contract Verification (`fmx-lean-v1`)
@@ -724,9 +726,8 @@ fn lean_extract_expr(
             // 2. Struct literal: `StructName.{ field: expr, ... }` or `StructName { field: expr, ... }`
             var slit_lb: i64 = -1;
             if !bv_mode && lean_is_emitted_struct(lctx.es, lctx.n_es, toks, src, p) {
-                if p + 2 < end_pos && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACE {
-                    slit_lb = p + 2;
-                } else if p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_LBRACE {
+                slit_lb = core_struct_lit_lbrace(toks, src, p, end_pos);
+                if slit_lb < 0 && p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_LBRACE && tok_kind(toks, p + 2) == TOK_RBRACE {
                     slit_lb = p + 1;
                 }
             }

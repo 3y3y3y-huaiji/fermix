@@ -3327,6 +3327,119 @@ def verify_cli_ux_bitmask_bce_and_comptime_fuel(
             + guard_c[m_idx:]
         )
 
+    # 5b. Slice bitmask BCE (`where requires(arr.len == 256)` / `>= 256`) inline and across `let` bindings,
+    #     plus fixed-size array function parameters `[u8; 256]` and `inout [u8; 256]`.
+    slice_bce = bce_dir / "slice_let_bce.fmx"
+    slice_bce_c = bce_dir / "slice_let_bce.c"
+    slice_bce_bin = bce_dir / f"slice_let_bce{exe_suffix}"
+    slice_bce.write_text(
+        "module slice_let_bce;\n\n"
+        "fn sum_inline(arr: [u8], base: usize, i: usize) -> u8\n"
+        "    where requires(arr.len == 256)\n"
+        "{\n"
+        "    return arr[(base + i + 13) & 255];\n"
+        "}\n\n"
+        "fn sum_let(arr: [u8], base: usize, i: usize) -> u8\n"
+        "    where requires(arr.len >= 256)\n"
+        "{\n"
+        "    let idx: usize = (base + i + 13) & 255;\n"
+        "    return arr[idx];\n"
+        "}\n\n"
+        "fn sum_let_chained(arr: [u8], base: usize, i: usize) -> u8\n"
+        "    where requires(arr.len >= 256)\n"
+        "{\n"
+        "    let m: usize = (base + i + 13) & 255;\n"
+        "    let idx: usize = m;\n"
+        "    return arr[idx];\n"
+        "}\n\n"
+        "fn sum_fixed(arr: [u8; 256], n: usize) -> u64 {\n"
+        "    var acc: u64 = 0;\n"
+        "    var i: usize = 0;\n"
+        "    while i < n && i < 256 {\n"
+        "        acc = acc + (arr[i] as u64);\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n\n"
+        "fn bump_fixed(inout arr: [u8; 256], idx: usize, delta: u8) {\n"
+        "    let safe_idx: usize = idx & 255;\n"
+        "    arr[safe_idx] = arr[safe_idx] + delta;\n"
+        "}\n\n"
+        "fn main() -> i32 {\n"
+        "    var buf: [u8; 256] = [0; 256];\n"
+        "    buf[0] = 10;\n"
+        "    buf[1] = 20;\n"
+        "    buf[17] = 42;\n"
+        "    bump_fixed(inout buf, 1, 5);\n"
+        "    if sum_fixed(buf, 2) != 35 { return 1; }\n"
+        "    if sum_inline(buf, 1, 3) != 42 { return 2; }\n"
+        "    if sum_let(buf, 1, 3) != 42 { return 3; }\n"
+        "    if sum_let_chained(buf, 1, 3) != 42 { return 4; }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(slice_bce)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(stage1), "emit", str(slice_bce), str(slice_bce_c)], cwd=root, env=env, expect_success=True)
+    slice_c_text = slice_bce_c.read_text(encoding="utf-8")
+    si_idx = slice_c_text.find("sum_inline(")
+    if si_idx < 0 or "const uint8_t arr[256]" not in slice_c_text or "uint8_t arr[256]" not in slice_c_text:
+        raise RuntimeError("Missing expected slice BCE or fixed-array param C signatures:\n" + slice_c_text)
+    sf_idx = slice_c_text.find("sum_fixed(")
+    if "fmx_idx_check(" in slice_c_text[si_idx:sf_idx]:
+        raise RuntimeError(
+            "Expected zero fmx_idx_check calls in slice inline/let bitmask BCE functions:\n"
+            + slice_c_text[si_idx:sf_idx]
+        )
+    run_cmd([cc, *C23_FLAGS, str(slice_bce_c), "-o", str(slice_bce_bin)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(slice_bce_bin)], cwd=root, env=env, expect_success=True)
+
+    # 5c. Check-phase F-Core validation rejects unsupported/malformed expressions before GCC
+    neg_expr_cases = [
+        (
+            "neg_pipe_closure.fmx",
+            "module neg_pipe_closure;\n"
+            "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x); }\n"
+            "fn main() -> i32 { return apply(4, |a| a * 2) as i32; }\n",
+            "E1007",
+        ),
+        (
+            "neg_malformed_closure.fmx",
+            "module neg_malformed_closure;\n"
+            "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x); }\n"
+            "fn main() -> i32 { return apply(4, fn(a) => a * 2) as i32; }\n",
+            "E1007",
+        ),
+        (
+            "neg_malformed_struct.fmx",
+            "module neg_malformed_struct;\n"
+            "struct Point { x: i64, y: i64 }\n"
+            "fn main() -> i32 { let p: Point = Point { 10, 20 }; return p.x as i32; }\n",
+            "E1007",
+        ),
+        (
+            "neg_zero_array_param.fmx",
+            "module neg_zero_array_param;\n"
+            "fn bad(arr: [u8; 0]) -> i32 { return 0; }\n"
+            "fn main() -> i32 { return 0; }\n",
+            "E1006",
+        ),
+        (
+            "neg_slice_capture.fmx",
+            "module neg_slice_capture;\n"
+            "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x); }\n"
+            "fn bad(arr: [u8]) -> i64 { return apply(1, fn(a: i64) -> i64 => (arr[0] as i64) + a); }\n",
+            "E1004",
+        ),
+    ]
+    for fname, fsrc, expected_code in neg_expr_cases:
+        nf = bce_dir / fname
+        nf.write_text(fsrc, encoding="utf-8")
+        res_neg = run_cmd([str(stage1), "check", str(nf)], cwd=root, env=env, expect_success=False)
+        combined = (res_neg.stdout or "") + (res_neg.stderr or "")
+        if expected_code not in combined:
+            raise RuntimeError(f"Expected {expected_code} for {fname}, got: {combined!r}")
+
     # 6. Comptime fuel budget: default succeeds, low `--comptime-fuel` emits E0401 (text + JSON + emit),
     #    invalid non-positive values exit 2.
     fuel_src = bce_dir / "fuel_budget.fmx"
