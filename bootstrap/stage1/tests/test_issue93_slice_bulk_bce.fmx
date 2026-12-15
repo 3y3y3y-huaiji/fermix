@@ -1,0 +1,232 @@
+module test_issue93_slice_bulk_bce;
+
+// ---- 1. Safe bulk slice intrinsics (@copy_slice, @move_slice, @fill_slice) ----
+
+export "C" fn bulk_copy_u8(inout dst: [u8], dst_off: i64, src: [u8], src_off: i64, len: i64) {
+    @copy_slice(inout dst, dst_off, src, src_off, len);
+}
+
+export "C" fn bulk_move_u8(inout dst: [u8], dst_off: i64, src_off: i64, len: i64) {
+    @move_slice(inout dst, dst_off, dst, src_off, len);
+}
+
+export "C" fn bulk_fill_u8(inout dst: [u8], dst_off: i64, len: i64, val: u8) {
+    @fill_slice(inout dst, dst_off, len, val);
+}
+
+export "C" fn bulk_fill_u32(inout dst: [u32], dst_off: i64, len: i64, val: u32) {
+    @fill_slice(inout dst, dst_off, len, val);
+}
+
+export "C" fn bulk_copy_i64(inout dst: [i64], dst_off: i64, src: [i64], src_off: i64, len: i64) {
+    @copy_slice(inout dst, dst_off, src, src_off, len);
+}
+
+// ---- 2. Dominated interval-guard BCE (0 fmx_idx_check expected) ----
+
+export "C" fn sum_interval_if_bce(buf: [u8], base: i64, n: i64) -> i64 {
+    var acc: i64 = 0;
+    if base >= 0 && n >= 0 && base + n <= (buf.len as i64) {
+        for i in 0..n {
+            acc += buf[base + i] as i64;
+        }
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_comm_bce(buf: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if n + base <= buf.len {
+        for i in 0..n {
+            acc += buf[i + base] as u64;
+        }
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_split_bce(buf: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if base <= buf.len && n <= buf.len - base {
+        for i in 0..n {
+            acc += buf[base + i] as u64;
+        }
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_early_ret_bce(buf: [u8], base: i64, n: i64) -> i64 {
+    if base < 0 || n < 0 || base + n > (buf.len as i64) {
+        return -1;
+    }
+    var acc: i64 = 0;
+    for i in 0..n {
+        acc += buf[base + i] as i64;
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_early_break_bce(buf: [u8], stride: usize) -> u64 {
+    var acc: u64 = 0;
+    var base: usize = 0;
+    if stride == 0 {
+        return 0;
+    }
+    while base < buf.len {
+        if base > buf.len || stride > buf.len - base {
+            break;
+        }
+        for i in 0..stride {
+            acc += buf[base + i] as u64;
+        }
+        base += stride;
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_while_bce(buf: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if base <= buf.len && n <= buf.len - base {
+        var i: usize = 0;
+        while i < n {
+            acc += buf[base + i] as u64;
+            i += 1;
+        }
+    }
+    return acc;
+}
+
+// ---- 3. Unguarded / mutated controls (>= 1 fmx_idx_check MUST remain) ----
+
+export "C" fn sum_interval_unguarded_keeps_check(buf: [u8], base: i64, n: i64) -> i64 {
+    var acc: i64 = 0;
+    for i in 0..n {
+        acc += buf[base + i] as i64;
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_mutated_base_keeps_check(buf: [u8], init_base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    var base: usize = init_base;
+    if base <= buf.len && n <= buf.len - base {
+        for i in 0..n {
+            acc += buf[base + i] as u64;
+            base += 0;
+        }
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_mutated_n_keeps_check(buf: [u8], base: usize, init_n: usize) -> u64 {
+    var acc: u64 = 0;
+    var n: usize = init_n;
+    if base <= buf.len && n <= buf.len - base {
+        for i in 0..n {
+            acc += buf[base + i] as u64;
+            n -= 0;
+        }
+    }
+    return acc;
+}
+
+export "C" fn sum_interval_wrong_slice_keeps_check(a: [u8], b: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if base <= a.len && n <= a.len - base {
+        for i in 0..n {
+            acc += (a[base + i] as u64) - (a[base + i] as u64) + (b[base + i] as u64);
+        }
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    // 1. Test @fill_slice (u8 & u32)
+    var buf: [u8; 16] = zeroed();
+    bulk_fill_u8(inout buf, 0, 16, 0x2A);
+    for i in 0..16 {
+        if buf[i] != 0x2A {
+            return 1;
+        }
+    }
+    bulk_fill_u8(inout buf, 4, 6, 0x55);
+    if buf[3] != 0x2A || buf[4] != 0x55 || buf[9] != 0x55 || buf[10] != 0x2A {
+        return 2;
+    }
+    // Zero-length fill at end of slice must succeed without trapping
+    bulk_fill_u8(inout buf, 16, 0, 0xFF);
+
+    var u32s: [u32; 8] = zeroed();
+    bulk_fill_u32(inout u32s, 2, 4, 0xCAFEBABE);
+    if u32s[1] != 0 || u32s[2] != 0xCAFEBABE || u32s[5] != 0xCAFEBABE || u32s[6] != 0 {
+        return 3;
+    }
+
+    // 2. Test @copy_slice (u8 & i64)
+    var src: [u8; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    bulk_copy_u8(inout buf, 2, src, 1, 6);
+    if buf[2] != 2 || buf[3] != 3 || buf[7] != 7 || buf[8] != 0x55 {
+        return 4;
+    }
+    // Zero-length copy at slice end must succeed
+    bulk_copy_u8(inout buf, 16, src, 10, 0);
+
+    var i64_src: [i64; 4] = [100, -200, 300, -400];
+    var i64_dst: [i64; 6] = zeroed();
+    bulk_copy_i64(inout i64_dst, 1, i64_src, 0, 4);
+    if i64_dst[0] != 0 || i64_dst[1] != 100 || i64_dst[2] != -200 || i64_dst[4] != -400 || i64_dst[5] != 0 {
+        return 5;
+    }
+
+    // 3. Test @move_slice (overlapping forward & backward)
+    var mv: [u8; 10] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    // Overlapping forward shift: dst_off > src_off
+    bulk_move_u8(inout mv, 3, 1, 5);
+    // Expected: [10, 20, 30, 20, 30, 40, 50, 60, 90, 100]
+    if mv[2] != 30 || mv[3] != 20 || mv[4] != 30 || mv[5] != 40 || mv[6] != 50 || mv[7] != 60 || mv[8] != 90 {
+        return 6;
+    }
+    // Overlapping backward shift: dst_off < src_off
+    bulk_move_u8(inout mv, 1, 3, 5);
+    // Expected: [10, 20, 30, 40, 50, 60, 50, 60, 90, 100]
+    if mv[0] != 10 || mv[1] != 20 || mv[2] != 30 || mv[3] != 40 || mv[4] != 50 || mv[5] != 60 {
+        return 7;
+    }
+
+    // 4. Test dominated interval-guard BCE runtime results
+    var seq: [u8; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    if sum_interval_if_bce(seq, 2, 5) != 25 {
+        return 8;
+    }
+    if sum_interval_comm_bce(seq, 2, 5) != 25 {
+        return 9;
+    }
+    if sum_interval_split_bce(seq, 2, 5) != 25 {
+        return 10;
+    }
+    if sum_interval_early_ret_bce(seq, 2, 5) != 25 {
+        return 11;
+    }
+    if sum_interval_early_ret_bce(seq, 8, 5) != -1 {
+        return 12;
+    }
+    if sum_interval_early_break_bce(seq, 3) != 45 {
+        return 13;
+    }
+    if sum_interval_while_bce(seq, 3, 4) != 22 {
+        return 14;
+    }
+    if sum_interval_unguarded_keeps_check(seq, 2, 5) != 25 {
+        return 15;
+    }
+    if sum_interval_mutated_base_keeps_check(seq, 2, 5) != 25 {
+        return 16;
+    }
+    if sum_interval_mutated_n_keeps_check(seq, 2, 5) != 25 {
+        return 17;
+    }
+    if sum_interval_wrong_slice_keeps_check(seq, seq, 2, 5) != 25 {
+        return 18;
+    }
+
+    return 0;
+}

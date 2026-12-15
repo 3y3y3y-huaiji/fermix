@@ -383,6 +383,9 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
         if module_uses_bytes_intrinsics(toks, src) {
             emit_bytes_helpers(c_out);
         }
+        if module_uses_slice_bulk_intrinsics(toks, src) {
+            emit_slice_bulk_helpers(c_out, ctx);
+        }
         if fmx_ast_a(ctx, CTX_CLOSURES) > 0 {
             fmx_str_push_cstr(c_out, "#ifndef FMX_CLOSURE_DEFINED\n#define FMX_CLOSURE_DEFINED\n");
             fmx_str_push_cstr(c_out, "typedef void (*FmxClosureFn)(void);\n");

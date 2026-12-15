@@ -4304,6 +4304,205 @@ def verify_issue89_ergonomics(
 
     print("[PASS] stage1 #89 ergonomics (tagged enum struct/tuple match + E3005, for-loop BCE=0 traps, shorthand, tuples, ASan+UBSan)")
 
+
+def verify_issue93_slice_bulk_bce(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify #93: safe bulk slice intrinsics (@copy_slice, @move_slice, @fill_slice)
+    and dominated interval-guard BCE (runtime, OOB/overflow traps, BCE audit, freestanding C23/C99/C89, checker E1007/E1008)."""
+    d = work / "issue93_slice_bulk_bce"
+    d.mkdir(parents=True, exist_ok=True)
+    src = root / "bootstrap/stage1/tests/test_issue93_slice_bulk_bce.fmx"
+
+    # 1. Static check must pass cleanly
+    run_cmd([str(stage1), "check", str(src)], cwd=root, env=env)
+
+    # 2. Emit C23 and run BCE trap-count audit
+    out_c = d / "test_issue93_slice_bulk_bce.c"
+    run_cmd([str(stage1), "emit", str(src), str(out_c)], cwd=root, env=env)
+    c_text = out_c.read_text(encoding="utf-8")
+
+    for guarded_fn in (
+        "sum_interval_if_bce",
+        "sum_interval_comm_bce",
+        "sum_interval_split_bce",
+        "sum_interval_early_ret_bce",
+        "sum_interval_early_break_bce",
+        "sum_interval_while_bce",
+    ):
+        fn_body = _extract_c_fn_body(c_text, guarded_fn)
+        if "fmx_idx_check" in fn_body:
+            raise RuntimeError(
+                f"Expected 0 runtime bounds checks in `{guarded_fn}`, found fmx_idx_check:\n{fn_body}"
+            )
+
+    for unguarded_fn in (
+        "sum_interval_unguarded_keeps_check",
+        "sum_interval_mutated_base_keeps_check",
+        "sum_interval_mutated_n_keeps_check",
+        "sum_interval_wrong_slice_keeps_check",
+    ):
+        fn_body = _extract_c_fn_body(c_text, unguarded_fn)
+        if "fmx_idx_check" not in fn_body:
+            raise RuntimeError(
+                f"Expected >= 1 runtime bounds check in `{unguarded_fn}`, found none:\n{fn_body}"
+            )
+
+    # 3. Compile with strict C23 warnings + ASan/UBSan and execute positive runtime tests
+    exe = d / f"test_issue93_slice_bulk_bce{exe_suffix}"
+    c_flags = [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror"]
+    if os.name != "nt":
+        c_flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    run_cmd(c_flags + [str(out_c), "-o", str(exe)], cwd=root, env=env)
+    run_cmd([str(exe)], cwd=root, env=env)
+
+    # 4. Freestanding C23/C99/C89 compilation test + zero hosted libc headers
+    fs_modes = [
+        ("fs93_c23", ["--profile=freestanding", "--c-std=c23"], ["-std=c23", "-O2", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("fs93_c99", ["--profile=freestanding", "--c-std=c99"], ["-std=c99", "-pedantic", "-O2", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-c"]),
+        ("fs93_c89", ["--profile=freestanding", "--c-std=c89"], ["-std=c89", "-pedantic", "-O2", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-c"]),
+    ]
+    for prefix, emit_flags, cc_flags in fs_modes:
+        run_cmd([str(stage1), "emit", "--lib", *emit_flags, str(src), str(d / prefix)], cwd=root, env=env)
+        fc_text = (d / f"{prefix}.c").read_text(encoding="utf-8")
+        fh_text = (d / f"{prefix}.h").read_text(encoding="utf-8")
+        for banned in ("<stdio.h>", "<stdlib.h>", "<string.h>", "fprintf", "abort"):
+            if banned in fc_text or banned in fh_text:
+                raise RuntimeError(f"Stage-1 {prefix} unexpectedly contains hosted libc ref `{banned}`")
+        run_cmd([cc, *cc_flags, str(d / f"{prefix}.c"), "-o", str(d / f"{prefix}.o")], cwd=root, env=env)
+
+    # 5. Runtime OOB & integer overflow trap test via FMX_TRAP override + setjmp/longjmp
+    trap_c = d / "trap_test_issue93.c"
+    trap_c.write_text(
+        """#include <limits.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static jmp_buf g_trap_env;
+static int g_last_trap_code = 0;
+
+#define FMX_TRAP(code) do { g_last_trap_code = (int)(code); longjmp(g_trap_env, 1); } while (0)
+#define main fermix_issue93_unused_main
+#include "fs93_c89.c"
+#undef main
+
+int main(void) {
+    uint8_t dst[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t src[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+
+    /* 1. @copy_slice OOB dst_off */
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_copy_u8(dst, 8, 9, src, 8, 0, 1); return 1; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 2;
+
+    /* 2. @copy_slice OOB length */
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_copy_u8(dst, 8, 5, src, 8, 0, 4); return 3; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 4;
+
+    /* 3. @copy_slice negative offset */
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_copy_u8(dst, 8, -1, src, 8, 0, 2); return 5; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 6;
+
+    /* 4. @copy_slice dst_off + len overflow (INT64_MAX) */
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_copy_u8(dst, 8, 4, src, 8, 0, INT64_MAX); return 7; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 8;
+
+    /* 5. @move_slice OOB + overflow */
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_move_u8(dst, 8, 2, 4, 5); return 9; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 10;
+
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_move_u8(dst, 8, INT64_MAX, 0, 1); return 11; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 12;
+
+    /* 6. @fill_slice OOB + negative + overflow */
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_fill_u8(dst, 8, 6, 3, 0xAAu); return 13; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 14;
+
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_fill_u8(dst, 8, 0, -2, 0xAAu); return 15; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 16;
+
+    g_last_trap_code = 0;
+    if (setjmp(g_trap_env) == 0) { bulk_fill_u8(dst, 8, 1, INT64_MAX, 0xAAu); return 17; }
+    if (g_last_trap_code != FMX_TRAP_OOB) return 18;
+
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    trap_bin = d / f"trap_test_issue93{exe_suffix}"
+    run_cmd(
+        [cc, "-std=c89", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{d}", str(trap_c), "-o", str(trap_bin)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(trap_bin)], cwd=root, env=env)
+
+    # 6. Negative checker diagnostics (E1007 arity / missing inout, E1008 read-only / immutable dst)
+    neg_cases = [
+        (
+            "neg_e1007_copy_arity.fmx",
+            "module n1;\nfn f(inout dst: [u8], src: [u8]) {\n    @copy_slice(inout dst, 0, src, 0);\n}\n",
+            "E1007",
+        ),
+        (
+            "neg_e1007_fill_arity.fmx",
+            "module n2;\nfn f(inout dst: [u8]) {\n    @fill_slice(inout dst, 0, 4);\n}\n",
+            "E1007",
+        ),
+        (
+            "neg_e1007_missing_inout.fmx",
+            "module n3;\nfn f(inout dst: [u8], src: [u8]) {\n    @copy_slice(dst, 0, src, 0, 4);\n}\n",
+            "E1007",
+        ),
+        (
+            "neg_e1007_fill_missing_inout.fmx",
+            "module n4;\nfn f(inout dst: [u8]) {\n    @fill_slice(dst, 0, 4, 0);\n}\n",
+            "E1007",
+        ),
+        (
+            "neg_e1008_readonly_copy.fmx",
+            "module n5;\nfn f(dst: [u8], src: [u8]) {\n    @copy_slice(inout dst, 0, src, 0, 4);\n}\n",
+            "E1008",
+        ),
+        (
+            "neg_e1008_readonly_move.fmx",
+            "module n6;\nfn f(dst: [u8]) {\n    @move_slice(inout dst, 0, dst, 2, 4);\n}\n",
+            "E1008",
+        ),
+        (
+            "neg_e1008_readonly_fill.fmx",
+            "module n7;\nfn f(dst: [u8]) {\n    @fill_slice(inout dst, 0, 4, 1);\n}\n",
+            "E1008",
+        ),
+        (
+            "neg_e1008_let_arr_fill.fmx",
+            "module n8;\nfn f() {\n    let arr: [u8; 8] = zeroed();\n    @fill_slice(inout arr, 0, 4, 1);\n}\n",
+            "E1008",
+        ),
+    ]
+    for fname, code, code_id in neg_cases:
+        nf = d / fname
+        nf.write_text(code, encoding="utf-8")
+        proc = subprocess.run([str(stage1), "check", str(nf)], cwd=root, env=env, capture_output=True, text=True)
+        out_all = proc.stdout + proc.stderr
+        if proc.returncode == 0 or code_id not in out_all or "line " not in out_all:
+            raise RuntimeError(
+                f"Expected {code_id} line-numbered failure for {fname}, got rc={proc.returncode}: {out_all}"
+            )
+
+    print(
+        "[PASS] stage1 #93 bulk slice intrinsics (@copy_slice/@move_slice/@fill_slice + OOB/overflow traps + freestanding C23/C99/C89) & dominated interval BCE (0 traps guarded, >=1 unguarded/mutated)"
+    )
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4350,6 +4549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue83_p0_p1_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_issue77_p2b_p3_primitives(stage1, cc, root, work, env, exe_suffix)
             verify_issue89_ergonomics(stage1, cc, root, work, env, exe_suffix)
+            verify_issue93_slice_bulk_bce(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
