@@ -1534,6 +1534,36 @@ fn find_infer_expr_end(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     return p;
 }
 
+fn find_block_tail_expr_start(toks: i64, lb: i64, rb_end: i64) -> i64 using (FFI) {
+    var tail_s: i64 = lb + 1;
+    var q: i64 = lb + 1;
+    let lim: i64 = rb_end - 1;
+    while q < lim && tok_kind(toks, q) != TOK_EOF {
+        let k: i64 = tok_kind(toks, q);
+        if k == TOK_LPAREN {
+            q = skip_balanced(toks, q, TOK_LPAREN, TOK_RPAREN);
+            continue;
+        }
+        if k == TOK_LBRACKET {
+            q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            continue;
+        }
+        if k == TOK_LBRACE {
+            q = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        if k == TOK_SEMI {
+            if q + 1 < lim {
+                tail_s = q + 1;
+            }
+            q += 1;
+            continue;
+        }
+        q += 1;
+    }
+    return tail_s;
+}
+
 fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64, locals_head: i64) -> i64 using (FFI) {
     while true {
     var p: i64 = start;
@@ -1586,7 +1616,56 @@ fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64,
             if be > scan + 1 && tok_kind(toks, be - 1) == TOK_SEMI {
                 be -= 1;
             }
-            return infer_expr_type_range(toks, src, scan + 1, be, ctx, fc, locals_head);
+            let ts: i64 = find_block_tail_expr_start(toks, scan, rb);
+            return infer_expr_type_range(toks, src, ts, be, ctx, fc, locals_head);
+        }
+        return -1;
+    }
+    if tok_is_kw(toks, src, p, "match") {
+        var scan: i64 = p + 1;
+        while scan < end && tok_kind(toks, scan) != TOK_LBRACE && tok_kind(toks, scan) != TOK_EOF {
+            if tok_kind(toks, scan) == TOK_LPAREN {
+                scan = skip_balanced(toks, scan, TOK_LPAREN, TOK_RPAREN);
+            } else if tok_kind(toks, scan) == TOK_LBRACKET {
+                scan = skip_balanced(toks, scan, TOK_LBRACKET, TOK_RBRACKET);
+            } else {
+                scan += 1;
+            }
+        }
+        if scan < end && tok_kind(toks, scan) == TOK_LBRACE {
+            let m_end: i64 = skip_balanced(toks, scan, TOK_LBRACE, TOK_RBRACE);
+            var ap: i64 = scan + 1;
+            while ap < m_end - 1 && tok_kind(toks, ap) != TOK_EOF {
+                if tok_kind(toks, ap) == TOK_EQ && tok_kind(toks, ap + 1) == TOK_GT {
+                    let body_s: i64 = ap + 2;
+                    if body_s < m_end - 1 && tok_kind(toks, body_s) == TOK_LBRACE {
+                        let arm_rb: i64 = skip_balanced(toks, body_s, TOK_LBRACE, TOK_RBRACE);
+                        var be: i64 = arm_rb - 1;
+                        if be > body_s + 1 && tok_kind(toks, be - 1) == TOK_SEMI {
+                            be -= 1;
+                        }
+                        let ts: i64 = find_block_tail_expr_start(toks, body_s, arm_rb);
+                        let t: i64 = infer_expr_type_range(toks, src, ts, be, ctx, fc, locals_head);
+                        if t != -1 { return t; }
+                        ap = arm_rb;
+                        continue;
+                    } else {
+                        var ae: i64 = body_s;
+                        while ae < m_end - 1 && tok_kind(toks, ae) != TOK_COMMA && tok_kind(toks, ae) != TOK_RBRACE && tok_kind(toks, ae) != TOK_EOF {
+                            let ak: i64 = tok_kind(toks, ae);
+                            if ak == TOK_LPAREN { ae = skip_balanced(toks, ae, TOK_LPAREN, TOK_RPAREN); }
+                            else if ak == TOK_LBRACKET { ae = skip_balanced(toks, ae, TOK_LBRACKET, TOK_RBRACKET); }
+                            else if ak == TOK_LBRACE { ae = skip_balanced(toks, ae, TOK_LBRACE, TOK_RBRACE); }
+                            else { ae += 1; }
+                        }
+                        let t: i64 = infer_expr_type_range(toks, src, body_s, ae, ctx, fc, locals_head);
+                        if t != -1 { return t; }
+                        ap = ae;
+                        continue;
+                    }
+                }
+                ap += 1;
+            }
         }
         return -1;
     }
@@ -1720,7 +1799,7 @@ fn infer_expr_type_range(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc
     if start >= end {
         return -1;
     }
-    if tok_is_kw(toks, src, start, "if") {
+    if tok_is_kw(toks, src, start, "if") || tok_is_kw(toks, src, start, "match") {
         return infer_term_type(toks, src, start, end, ctx, fc, locals_head);
     }
     // Check top-level comparison/logical ops (`bool`) and top-level `as T` cast.

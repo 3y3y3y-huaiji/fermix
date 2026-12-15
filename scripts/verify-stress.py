@@ -250,6 +250,16 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "slice_window_sum",
         ),
     ),
+    StressCase(
+        name="22_cursor_flatten_and_expr_if_match",
+        file="22_cursor_flatten_and_expr_if_match.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+        bce_zero_checks=(
+            "flatten_dual_cursor_copy",
+            "flatten_pkt_score",
+        ),
+    ),
 )
 
 

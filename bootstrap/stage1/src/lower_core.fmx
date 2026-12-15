@@ -334,6 +334,23 @@ fn core_lower_block(
                 p += 1;
             }
             let rhs_start: i64 = p;
+            if tok_is_kw(toks, src, rhs_start, "if") || tok_is_kw(toks, src, rhs_start, "match") {
+                if tok_is_kw(toks, src, rhs_start, "if") {
+                    p = core_lower_if(inout cmod, toks, src, rhs_start, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
+                } else {
+                    p = core_lower_match(inout cmod, toks, src, rhs_start, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
+                }
+                let val_n: i64 = core_mk_value_expr(inout cmod, rhs_start, p);
+                let ln: i64 = core_mk_let(inout cmod, name_pos, val_n, mut_flag);
+                rev_head = core_push_link(inout cmod, ln, rev_head);
+                if tok_kind(toks, p) == TOK_SEMI {
+                    p += 1;
+                }
+                if type_pos >= 0 && !core_is_primitive_type(toks, src, type_pos) {
+                    cur_top = core_cleanup_push(cleanups, cur_top, scope_depth, CORE_DROP_AUTO, name_pos, type_pos);
+                }
+                continue;
+            }
             var rhs_end: i64 = core_find_expr_end(toks, rhs_start, false);
             // Check if RHS contains `catch e => { ... }` (may include `{ ... }` before `;`)
             let catch_pos: i64 = core_find_catch_in_span(toks, src, rhs_start, rhs_end);
@@ -545,6 +562,28 @@ fn core_lower_block(
             let is_throw: bool = tok_is_kw(toks, src, p, "fail") || tok_is_kw(toks, src, p, "throw");
             p += 1;
             let expr_start: i64 = p;
+            if tok_is_kw(toks, src, expr_start, "if") || tok_is_kw(toks, src, expr_start, "match") {
+                if tok_is_kw(toks, src, expr_start, "if") {
+                    p = core_lower_if(inout cmod, toks, src, expr_start, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
+                } else {
+                    p = core_lower_match(inout cmod, toks, src, expr_start, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
+                }
+                rev_head = core_emit_cleanups_lifo(inout cmod, cleanups, cur_top, 0, rev_head);
+                var ret_tag_im: i64 = CORE_RET_PLAIN;
+                if is_throw {
+                    ret_tag_im = CORE_RET_ERR;
+                } else if is_fallible != 0 {
+                    ret_tag_im = CORE_RET_OK;
+                }
+                let payload_im: i64 = core_mk_value_expr(inout cmod, expr_start, p);
+                let rn_im: i64 = core_mk_tagged_ret(inout cmod, ret_tag_im, payload_im, err_type_pos);
+                rev_head = core_push_link(inout cmod, rn_im, rev_head);
+                has_explicit_return = true;
+                if tok_kind(toks, p) == TOK_SEMI {
+                    p += 1;
+                }
+                continue;
+            }
             let expr_end: i64 = core_find_expr_end(toks, expr_start, false);
             rev_head = core_emit_expr_guards(inout cmod, toks, src, expr_start, expr_end, rev_head);
 
@@ -594,6 +633,20 @@ fn core_lower_block(
                     mode = CORE_INOUT_COMPOUND;
                 }
                 let rhs_start: i64 = p + 2;
+                if next_k == TOK_EQ && (tok_is_kw(toks, src, rhs_start, "if") || tok_is_kw(toks, src, rhs_start, "match")) {
+                    if tok_is_kw(toks, src, rhs_start, "if") {
+                        p = core_lower_if(inout cmod, toks, src, rhs_start, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
+                    } else {
+                        p = core_lower_match(inout cmod, toks, src, rhs_start, cleanups, cur_top, scope_depth, is_fallible, err_type_pos, inout rev_head);
+                    }
+                    let rhs_n_im: i64 = core_mk_value_expr(inout cmod, rhs_start, p);
+                    let io_n_im: i64 = core_mk_inout(inout cmod, target_pos, rhs_n_im, mode);
+                    rev_head = core_push_link(inout cmod, io_n_im, rev_head);
+                    if tok_kind(toks, p) == TOK_SEMI {
+                        p += 1;
+                    }
+                    continue;
+                }
                 let rhs_end: i64 = core_find_expr_end(toks, rhs_start, false);
                 rev_head = core_emit_expr_guards(inout cmod, toks, src, rhs_start, rhs_end, rev_head);
                 let rhs_n: i64 = core_mk_value_expr(inout cmod, rhs_start, rhs_end);
@@ -719,7 +772,11 @@ fn core_lower_match_arms(
             let b_start: i64 = p;
             var b_end: i64 = p;
             while b_end < end_brace && tok_kind(toks, b_end) != TOK_COMMA && tok_kind(toks, b_end) != TOK_RBRACE && tok_kind(toks, b_end) != TOK_EOF {
-                b_end += 1;
+                let bk: i64 = tok_kind(toks, b_end);
+                if bk == TOK_LPAREN { b_end = core_skip_balanced(toks, b_end, TOK_LPAREN, TOK_RPAREN); }
+                else if bk == TOK_LBRACKET { b_end = core_skip_balanced(toks, b_end, TOK_LBRACKET, TOK_RBRACKET); }
+                else if bk == TOK_LBRACE { b_end = core_skip_balanced(toks, b_end, TOK_LBRACE, TOK_RBRACE); }
+                else { b_end += 1; }
             }
             let vn: i64 = core_mk_value_expr(inout cmod, b_start, b_end);
             arm_body = core_push_link(inout cmod, vn, -1);
