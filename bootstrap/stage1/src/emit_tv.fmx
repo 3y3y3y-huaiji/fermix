@@ -43,6 +43,7 @@ const TV_MODE_CURSOR_BCE: i64 = 3;
 const TV_MODE_CFG: i64 = 4;
 const TV_MODE_CORE_IR: i64 = 5;
 const TV_MODE_C23_REFINEMENT: i64 = 6;
+const TV_MODE_FLATTEN_AUDIT: i64 = 7;
 
 // fmx-tv-v2 Drop IR node tags
 const TVD_NOP: i64 = 0;
@@ -2746,6 +2747,11 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                 i += 1;
                 continue;
             }
+            if cstr_eq(arg, "--mode=flatten-audit") {
+                mode = TV_MODE_FLATTEN_AUDIT;
+                i += 1;
+                continue;
+            }
             if cstr_eq(arg, "--mode") {
                 if i + 1 >= argc {
                     eprint_cli_err("missing value for '--mode' in 'emit-tv'", "", "", "emit-tv");
@@ -2766,8 +2772,10 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                     mode = TV_MODE_CORE_IR;
                 } else if cstr_eq(mv, "c23-refinement") {
                     mode = TV_MODE_C23_REFINEMENT;
+                } else if cstr_eq(mv, "flatten-audit") {
+                    mode = TV_MODE_FLATTEN_AUDIT;
                 } else {
-                    eprint_cli_err("unknown emit-tv mode '", mv, "' (expected defer, drop, bce, cursor-bce, cfg, core-ir, or c23-refinement)", "emit-tv");
+                    eprint_cli_err("unknown emit-tv mode '", mv, "' (expected defer, drop, bce, cursor-bce, cfg, core-ir, c23-refinement, or flatten-audit)", "emit-tv");
                     return 2;
                 }
                 i += 2;
@@ -2813,6 +2821,10 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                 tv_emit_core_ir_v3_module(toks, src, in_path, out);
             } else if mode == TV_MODE_C23_REFINEMENT {
                 tv_emit_c23_refinement_v3_module(toks, src, in_path, out);
+            } else if mode == TV_MODE_FLATTEN_AUDIT {
+                let ctx: i64 = prescan_module(toks, src, false);
+                emit_flatten_audit_tv_v3_module(toks, src, ctx, in_path, out);
+                ctx_free(ctx);
             } else {
                 tv_emit_module_witness(toks, src, out, mode);
             }

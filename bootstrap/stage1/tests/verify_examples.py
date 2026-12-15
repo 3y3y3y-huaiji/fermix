@@ -5473,6 +5473,137 @@ def verify_hir_cfg_g6(stage1: Path, root: Path, work: Path, env: dict[str, str])
         f"({len(pos_cases)} positive + {len(neg_cases)} negative cases verified)"
     )
 
+
+def verify_flatten_audit_120(stage1: Path, root: Path, work: Path, env: dict[str, str]) -> None:
+    """Verify #120 Z2 `@flatten` 5-blocker compile-time audit (`E6001`) and `emit-tv --mode=flatten-audit`."""
+    fdir = work / "flatten_audit_120"
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    pos_cases = (
+        (
+            "flatten_pos_pure_struct_and_bce",
+            (
+                "module t;\n"
+                "frozen struct Acc { pub v: i64 }\n"
+                "@flatten fn step(inout a: Acc, x: i64) -> i64 { a.v = a.v + x; return a.v; }\n"
+                "@flatten export \"C\" fn sum_guarded(buf: [u8], base: usize, n: usize) -> u64 {\n"
+                "    var acc: u64 = 0;\n"
+                "    if base <= buf.len && n <= buf.len - base {\n"
+                "        for i in 0..n { acc += buf[base + i] as u64; }\n"
+                "    }\n"
+                "    return acc;\n"
+                "}\n"
+                "@flatten fn fixed_mask(arr: [i64; 4], idx: i64) -> i64 {\n"
+                "    ghost assert idx >= 0;\n"
+                "    return arr[idx & 3];\n"
+                "}\n"
+            ),
+        ),
+    )
+
+    for name, code in pos_cases:
+        fmx = fdir / f"{name}.fmx"
+        diag = fdir / f"{name}.diag"
+        wit = fdir / f"{name}.json"
+        fmx.write_text(code, encoding="utf-8")
+        run_cmd([str(stage1), "check", str(fmx), str(diag)], cwd=root, env=env)
+        run_cmd([str(stage1), "emit-tv", "--mode=flatten-audit", str(fmx), str(wit)], cwd=root, env=env)
+        data = json.loads(wit.read_text(encoding="utf-8"))
+        if data.get("schema") != "fmx-tv-v3" or data.get("kind") != "flatten-audit":
+            raise RuntimeError(f"flatten-audit positive `{name}` unexpected schema/kind: {data}")
+        for fn in data.get("functions", []):
+            if not fn.get("flattenAnnotated"):
+                raise RuntimeError(f"flatten-audit positive `{name}` expected flattenAnnotated=true: {fn}")
+            if (
+                fn.get("escapeMax") != "NoEscape"
+                or fn.get("aliasingDisjoint") is not True
+                or fn.get("indirectCallCount") != 0
+                or fn.get("topIntervalCount") != 0
+                or fn.get("residualAssertCount") != 0
+                or fn.get("effectMask") != 0
+            ):
+                raise RuntimeError(f"flatten-audit positive `{name}` unexpected blocker in witness: {fn}")
+
+    neg_cases = (
+        (
+            "flatten_neg_blocker1_escape",
+            "E6001",
+            "module t; @flatten fn bad_esc(x: i64) -> *i64 using (Mem) { return raw(Mem) { @ptr_of(x) }; }\n",
+            lambda fn: fn["escapeMax"] in ("ArgEscape", "GlobalEscape"),
+        ),
+        (
+            "flatten_neg_blocker2_aliasing",
+            "E6001",
+            "module t; @flatten fn bad_alias(p: *i64) -> i64 { return *p; }\n",
+            lambda fn: fn["aliasingDisjoint"] is False,
+        ),
+        (
+            "flatten_neg_blocker3_indirect_call",
+            "E6001",
+            "module t; @flatten fn bad_indir(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n",
+            lambda fn: fn["indirectCallCount"] >= 1,
+        ),
+        (
+            "flatten_neg_blocker4_unguarded_slice",
+            "E6001",
+            "module t; @flatten fn bad_slice(buf: [u8], k: usize) -> u8 { return buf[k]; }\n",
+            lambda fn: fn["topIntervalCount"] >= 1,
+        ),
+        (
+            "flatten_neg_blocker4_wrap_index",
+            "E6001",
+            "module t; @flatten fn bad_wrap(buf: [u8], a: usize, b: usize) -> u8 { let idx: usize = @wrap_add.[usize](a, b); if idx < buf.len { return buf[idx]; } return 0; }\n",
+            lambda fn: fn["topIntervalCount"] >= 1,
+        ),
+        (
+            "flatten_neg_blocker5_effect_ffi",
+            "E6001",
+            "module t; extern \"C\" fn ext_ping() -> i64; @flatten fn bad_ffi() -> i64 using (FFI) { return ext_ping(); }\n",
+            lambda fn: fn["effectMask"] != 0,
+        ),
+        (
+            "flatten_neg_blocker5_residual_assert",
+            "E6001",
+            "module t; @flatten fn bad_assert(x: i64) -> i64 { @assert(x > 0); return x; }\n",
+            lambda fn: fn["residualAssertCount"] >= 1,
+        ),
+        (
+            "flatten_neg_attr_on_struct",
+            "E1006",
+            "module t; @flatten struct NotAFn { x: i64 }\n",
+            None,
+        ),
+        (
+            "flatten_neg_attr_with_arg",
+            "E1006",
+            "module t; @flatten(1) fn bad_arg() -> i64 { return 0; }\n",
+            None,
+        ),
+    )
+
+    for name, expected_code, code, witness_pred in neg_cases:
+        fmx = fdir / f"{name}.fmx"
+        diag = fdir / f"{name}.diag"
+        fmx.write_text(code, encoding="utf-8")
+        proc = run_cmd([str(stage1), "check", str(fmx), str(diag)], cwd=root, env=env, expect_success=False)
+        diag_txt = diag.read_text(encoding="utf-8") if diag.is_file() else ""
+        if proc.returncode == 0 or expected_code not in diag_txt:
+            raise RuntimeError(
+                f"flatten-audit negative `{name}` expected `{expected_code}`, got exit={proc.returncode}:\n{diag_txt}"
+            )
+        if witness_pred is not None:
+            wit = fdir / f"{name}.json"
+            run_cmd([str(stage1), "emit-tv", "--mode=flatten-audit", str(fmx), str(wit)], cwd=root, env=env)
+            data = json.loads(wit.read_text(encoding="utf-8"))
+            fns = data.get("functions", [])
+            if not fns or not witness_pred(fns[0]):
+                raise RuntimeError(f"flatten-audit witness predicate failed for `{name}`: {data}")
+
+    print(
+        f"[PASS] stage1 #120 Z2 @flatten 5-blocker audit + emit-tv --mode=flatten-audit "
+        f"({len(pos_cases)} positive + {len(neg_cases)} negative cases verified)"
+    )
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -5526,6 +5657,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_hir_cfg_g6(stage1, root, work, env)
             verify_defer_stmt_builtins(stage1, cc, root, work, env, exe_suffix)
             verify_emit_tv_witness(stage1, root, work, env)
+            verify_flatten_audit_120(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
