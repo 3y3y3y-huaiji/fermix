@@ -135,7 +135,7 @@ PULL_REQUEST_TARGET_RE = re.compile(
 )
 CHECKOUT_ACTION_RE = re.compile(r"(?:^|/)checkout@")
 PERSIST_CRED_FALSE_RE = re.compile(r"persist-credentials:[ \t]*false")
-EMITTED_FMX_CALL_RE = re.compile(r'"[^"]*?(fmx_[a-z0-9_]+)\(')
+C_STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 DEFINED_FMX_SYM_RE = re.compile(r"\b(fmx_[a-z0-9_]+)\s*\(")
 
 TagMap = tuple[dict[str, str], dict[str, str]]
@@ -323,7 +323,13 @@ def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
     if not emit_path.is_file() or not runtime_hdr.is_file():
         return ["Missing emit_c23.fmx or fermix_std.h for Stage-1 runtime ABI contract check."]
 
-    emitted = sorted(set(EMITTED_FMX_CALL_RE.findall(emit_path.read_text(encoding="utf-8"))))
+    emitted = sorted(
+        {
+            sym
+            for lit in C_STRING_LITERAL_RE.findall(emit_path.read_text(encoding="utf-8"))
+            for sym in DEFINED_FMX_SYM_RE.findall(lit)
+        }
+    )
     if not emitted:
         return ["Stage-1 emit_c23.fmx emitted zero `fmx_*` runtime calls (unexpected parser drift)."]
 
