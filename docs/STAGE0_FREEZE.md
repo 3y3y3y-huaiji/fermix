@@ -11,6 +11,7 @@
 In accordance with [ADR-10](DECISIONS.en.md#adr-10), the Rust Stage-0 compiler workspace under `crates/` is formally and **mechanically frozen in CI** in maintenance-only mode.
 
 - **Frozen Scope (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding `crates/fermix-std/runtime/`)**: All 11 Rust crates in `crates/` now serve strictly as a read-only reference implementation and historical baseline. Only **security fixes**, **CI/toolchain compatibility fixes**, and **critical bug fixes** in the shared C23 runtime (`crates/fermix-std/runtime/fermix_std.c`) are permitted.
+- **Default CI Retirement (`.github/workflows/ci.yml`)**: Frozen Stage-0 Rust commands (`cargo fmt`, `cargo clippy`, `cargo test --workspace`, `cargo build --release --bin fermix`) are retired from default CI. Default CI validates the repository exclusively through zero-Rust Stage-1 (`bootstrap/seed/fermix1.c` + `bootstrap/stage1/`), governance/harness tests, ABI v1.0 RC snapshots, Lean 4.36 triple-check, quantitative quality gates, and FFI/motor-control showcases.
 - **CI Mechanical Freeze Gate (`.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py`)**:
   - Any PR that does **not** touch `Cargo.toml`, `Cargo.lock`, or `crates/` (outside `crates/fermix-std/runtime/`) passes immediately on the fast path.
   - Any PR that modifies a frozen Rust Stage-0 path **without** the `stage0-break-glass` label fails red automatically with a bilingual diagnostic.

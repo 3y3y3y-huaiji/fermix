@@ -11,6 +11,7 @@
 依据 [ADR-10](DECISIONS.md#adr-10)，仓库内 `crates/` 下的 Rust Stage-0 编译器工作区现正式进入**仅维护（maintenance-only）且由 CI 机械强制执行**的冻结状态。
 
 - **冻结范围（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）**：`crates/` 中的 11 个 Rust crate 仅作为只读参考实现与历史基线保留。仅允许合入**安全补丁**、**CI/工具链兼容性修复**，以及共享 C23 运行时（`crates/fermix-std/runtime/fermix_std.c`）的关键缺陷修复。
+- **默认 CI 退役（`.github/workflows/ci.yml`）**：已冻结的 Stage-0 Rust 命令（`cargo fmt`、`cargo clippy`、`cargo test --workspace`、`cargo build --release --bin fermix`）已从默认 CI 中退役。默认 CI 全面采用零 Rust 的 Stage-1（`bootstrap/seed/fermix1.c` + `bootstrap/stage1/`）、治理与脚本单测、ABI v1.0 RC 黄金快照、Lean 4.36 三重校验、定量质量门禁以及 FFI/电机控制示例验证。
 - **CI 机械冻结门禁（`.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py`）**：
   - 未触碰 `Cargo.toml`、`Cargo.lock` 或 `crates/`（`crates/fermix-std/runtime/` 除外）的 PR 走快速通道立即通过。
   - 任何修改冻结 Rust Stage-0 路径且未附加 `stage0-break-glass` 标签的 PR 将自动标红拦截，并输出中英双语诊断提示。

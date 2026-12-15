@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   governance-and-lint:
-    name: Governance, Format & Clippy
+    name: Governance & Harness Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,22 +24,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify Rust toolchain
-        run: |
-          rustup component add rustfmt clippy
-          rustc --version
-          cargo --version
-
       - name: Repository governance & SPEC sync gate
         run: |
           python3 scripts/verify-governance.py
           python3 -m unittest discover -s tests -v
-
-      - name: Rust formatting check
-        run: cargo fmt --all -- --check
-
-      - name: Clippy zero-warnings check
-        run: cargo clippy --workspace --all-targets -- -D warnings
 
   abi-v1-rc-snapshot:
     name: ABI v1.0 RC Golden Snapshot Gate
@@ -96,70 +84,41 @@ jobs:
             cc: gcc
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    env:
-      RUSTFLAGS: "-D warnings"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Verify C23 & Rust toolchains (Linux)
+      - name: Verify C23 & FFI host toolchains (Linux)
         if: runner.os == 'Linux'
         run: |
           gcc --version
           rustc --version
-          cargo --version
 
-      - name: Verify C23 & Rust toolchains (Windows)
+      - name: Verify C23 toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           gcc --version
-          rustc --version
-          cargo --version
 
-      - name: Run full workspace tests (Linux)
-        if: runner.os == 'Linux'
-        run: cargo test --workspace
-
-      - name: Run cross-platform workspace tests (Windows)
+      - name: Build zero-Rust Stage-1 C23 seed & check Fermix examples (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo test -p fermix-abi -p fermix-syntax -p fermix-check -p fermix-comptime -p fermix-pkg
-          cargo test -p fermix-codegen --lib
-          cargo test -p fermix-codegen-x86 --lib
-          cargo test -p fermix-ffi-c --lib
-          cargo test -p fermix-ffi-rust --lib
-          cargo test -p fermix-std -- embedded_assets_and_prelude_cover_all_runtime_symbols abi_layouts_match_lp64_c23_expectations
-          cargo test -p fermix-cli --test cli_e2e -- --skip enum_match --skip error_handling --skip interface_dispatch --skip bootstrap_stage1_self_hosting
-          cargo build --release --bin fermix
-          .\target\release\fermix.exe check examples\enum_match.fmx
-          .\target\release\fermix.exe check examples\error_handling.fmx
-          .\target\release\fermix.exe check examples\interface_dispatch.fmx
-          .\target\release\fermix.exe check examples\drop_raii.fmx
-          .\target\release\fermix.exe check examples\subscript_yield.fmx
-          .\target\release\fermix.exe check examples\static_contracts.fmx
-          .\target\release\fermix.exe check examples\generic_bounds.fmx
+          gcc -std=c23 -O2 -Wall -Wextra -Werror -Icrates/fermix-std/runtime bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix1.exe
+          .\fermix1.exe version
+          .\fermix1.exe check examples\enum_match.fmx
+          .\fermix1.exe check examples\error_handling.fmx
+          .\fermix1.exe check examples\interface_dispatch.fmx
+          .\fermix1.exe check examples\drop_raii.fmx
+          .\fermix1.exe check examples\subscript_yield.fmx
+          .\fermix1.exe check examples\static_contracts.fmx
+          .\fermix1.exe check examples\generic_bounds.fmx
 
-      - name: Build release CLI & run Fermix examples (Linux)
+      - name: Run zero-Rust Stage-1 bootstrap, quality & showcase gates (Linux)
         if: runner.os == 'Linux'
         run: |
-          cargo build --release --bin fermix
-          ./target/release/fermix check examples/enum_match.fmx
-          ./target/release/fermix check examples/error_handling.fmx
-          ./target/release/fermix check examples/interface_dispatch.fmx
-          ./target/release/fermix check examples/drop_raii.fmx
-          ./target/release/fermix check examples/subscript_yield.fmx
-          ./target/release/fermix check examples/static_contracts.fmx
-          ./target/release/fermix check examples/generic_bounds.fmx
-          ./target/release/fermix test examples/enum_match.fmx
-          ./target/release/fermix test examples/error_handling.fmx
-          ./target/release/fermix test examples/interface_dispatch.fmx
-          ./target/release/fermix test examples/drop_raii.fmx
-          ./target/release/fermix test examples/subscript_yield.fmx
-          ./target/release/fermix test bootstrap
           python3 scripts/verify-bootstrap.py
           python3 scripts/verify-abi-v1-rc.py
           python3 scripts/verify-quality.py
