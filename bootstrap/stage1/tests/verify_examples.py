@@ -6181,6 +6181,150 @@ def verify_slice_views_and_flat_branch_124(
     print("[PASS] stage1 #124 A2+A3: non-escaping slice views, sub-slicing BCE, E1008/E1004, and flattened CORE_BRANCH + CORE_BIND")
 
 
+
+def verify_wave12_early_exit_const_idx_and_fcore_funnel(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify Wave 12: early-exit post-dominating constant-index BCE in `@flatten` Pass 2 + `#124` A3 F-Core funnel guard."""
+    fdir = work / "wave12_early_exit_fcore"
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Positive: early-exit guards (`pkt.len < 12`, `12 > pkt.len`, `pkt.len <= 11`) discharge `pkt[0]`..`pkt[11]`
+    pos_fmx = fdir / "pos_early_exit_const_idx.fmx"
+    pos_tv = fdir / "pos_early_exit_const_idx.tv.json"
+    pos_c = fdir / "pos_early_exit_const_idx.c"
+    pos_exe = fdir / f"pos_early_exit_const_idx{exe_suffix}"
+    pos_fmx.write_text(
+        "module pos_early_exit_const_idx;\n"
+        "enum Tag { Empty, Val(u64) }\n"
+        "@flatten\n"
+        "export \"C\" fn dns_lt_guard(in pkt: [u8]) -> u64 {\n"
+        "    if pkt.len < 12 { return 0; }\n"
+        "    return ((pkt[0] as u64) << 8) | (pkt[11] as u64);\n"
+        "}\n"
+        "@flatten\n"
+        "export \"C\" fn dns_gt_swapped_guard(in pkt: [u8]) -> u64 {\n"
+        "    if 12 > pkt.len { return 0; }\n"
+        "    return ((pkt[0] as u64) << 8) | (pkt[11] as u64);\n"
+        "}\n"
+        "@flatten\n"
+        "export \"C\" fn dns_le_guard(in pkt: [u8]) -> u64 {\n"
+        "    if pkt.len <= 11 { return 0; }\n"
+        "    return ((pkt[0] as u64) << 8) | (pkt[11] as u64);\n"
+        "}\n"
+        "fn fcore_match_probe(t: Tag, flag: bool) -> u64 {\n"
+        "    let base: u64 = match t {\n"
+        "        Tag.Empty => 10,\n"
+        "        Tag.Val(v) => v,\n"
+        "    };\n"
+        "    let bonus: u64 = match flag {\n"
+        "        true => 5,\n"
+        "        false => 0,\n"
+        "    };\n"
+        "    return base + bonus;\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    var hdr: [u8; 16] = [0; 16];\n"
+        "    hdr[0] = 0xAB;\n"
+        "    hdr[11] = 0xCD;\n"
+        "    @assert(dns_lt_guard(in hdr[0..16]) == 0xABCD);\n"
+        "    @assert(dns_lt_guard(in hdr[0..11]) == 0);\n"
+        "    @assert(dns_gt_swapped_guard(in hdr[0..16]) == 0xABCD);\n"
+        "    @assert(dns_gt_swapped_guard(in hdr[0..11]) == 0);\n"
+        "    @assert(dns_le_guard(in hdr[0..16]) == 0xABCD);\n"
+        "    @assert(dns_le_guard(in hdr[0..11]) == 0);\n"
+        "    @assert(fcore_match_probe(Tag.Val(37), true) == 42);\n"
+        "    @assert(fcore_match_probe(Tag.Empty, false) == 10);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_fmx)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-tv", "--mode=flatten-audit", str(pos_fmx), str(pos_tv)], cwd=root, env=env)
+    tv_data = json.loads(pos_tv.read_text(encoding="utf-8"))
+    for fname in ("dns_lt_guard", "dns_gt_swapped_guard", "dns_le_guard"):
+        ff = next(f for f in tv_data["functions"] if f["name"] == fname)
+        if not ff["flattenAnnotated"] or ff["topIntervalCount"] != 0 or ff["residualAssertCount"] != 0:
+            raise RuntimeError(f"Expected clean flatten-audit for {fname}, got: {ff}")
+    run_cmd([str(stage1), "emit", str(pos_fmx), str(pos_c)], cwd=root, env=env)
+    c_text = pos_c.read_text(encoding="utf-8")
+    for fname in ("dns_lt_guard", "dns_gt_swapped_guard", "dns_le_guard"):
+        idx = c_text.find(f" {fname}(")
+        if idx < 0:
+            raise RuntimeError(f"Function {fname} not found in emitted C23")
+        fn_end = c_text.find("\n}\n", idx)
+        body_c = c_text[idx:fn_end]
+        for forbidden in ("fmx_idx_check(", "fermix_trap("):
+            if forbidden in body_c:
+                raise RuntimeError(f"Forbidden trap/check {forbidden} emitted in @flatten {fname}")
+    run_cmd(
+        [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
+         str(pos_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
+         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_exe)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(pos_exe)], cwd=root, env=env)
+
+    # 2. Negative cases: out-of-range constant index (`pkt[12]` after `pkt.len < 12`) & unguarded `pkt[0]` MUST fail with E6001
+    neg_cases = [
+        (
+            "neg_early_exit_oob_12.fmx",
+            "module neg_early_exit_oob_12;\n"
+            "@flatten\n"
+            "fn bad_oob(in pkt: [u8]) -> u64 {\n"
+            "    if pkt.len < 12 { return 0; }\n"
+            "    return pkt[12] as u64;\n"
+            "}\n",
+        ),
+        (
+            "neg_unguarded_const_0.fmx",
+            "module neg_unguarded_const_0;\n"
+            "@flatten\n"
+            "fn bad_unguarded(in pkt: [u8]) -> u64 {\n"
+            "    return pkt[0] as u64;\n"
+            "}\n",
+        ),
+    ]
+    for fname, code in neg_cases:
+        nf = fdir / fname
+        nf.write_text(code, encoding="utf-8")
+        res = subprocess.run(
+            [str(stage1), "check", str(nf)],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        combined = (res.stdout or "") + (res.stderr or "")
+        if res.returncode == 0 or "E6001" not in combined:
+            raise RuntimeError(
+                f"Expected E6001 rejection for {fname}, got rc={res.returncode}: {combined}"
+            )
+
+    # 3. #124 A3 F-Core single-funnel regression guard: retired scanners stay gone
+    emit_c23_src = (root / "bootstrap/stage1/src/emit_c23.fmx").read_text(encoding="utf-8")
+    emit_expr_src = (root / "bootstrap/stage1/src/emit_expr.fmx").read_text(encoding="utf-8")
+    for retired in (
+        "fn match_uses_payload_enum(",
+        "fn match_uses_bool_pat(",
+        "fn collect_where_slice_bounds(",
+        "fn collect_cond_slice_bounds(",
+        "fn collect_negated_early_exit_bounds(",
+        "fn emit_one_lifted_closure(",
+    ):
+        if retired in emit_c23_src:
+            raise RuntimeError(f"Retired #124 A3 scanner reappeared in emit_c23.fmx: {retired}")
+    for retired in (
+        "fn is_pure_bitmask_idx_expr(",
+        "fn skip_closure_expr_end(",
+    ):
+        if retired in emit_expr_src:
+            raise RuntimeError(f"Retired #124 A3 scanner reappeared in emit_expr.fmx: {retired}")
+    print("[OK] verify_wave12_early_exit_const_idx_and_fcore_funnel passed")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -6239,6 +6383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_slice_views_and_flat_branch_124(stage1, cc, root, work, env, exe_suffix)
             verify_cursor_flatten_sync_and_expr_if_match(stage1, cc, root, work, env, exe_suffix)
             verify_dynamic_subslice_flatten_audit(stage1, cc, root, work, env, exe_suffix)
+            verify_wave12_early_exit_const_idx_and_fcore_funnel(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

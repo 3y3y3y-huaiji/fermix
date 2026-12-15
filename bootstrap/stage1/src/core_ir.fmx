@@ -122,6 +122,12 @@ const CORE_BCE_BITMASK: i64 = 4;
 const CORE_BCE_SLICE_LE: i64 = 5;
 const CORE_BCE_NONNEG: i64 = 6;
 const CORE_BCE_WINDOW: i64 = 7;
+const CORE_BCE_VAR_LE_SLICE: i64 = 8;
+
+// ---- Unified F-Core Match Classification Kinds (#124 A3) ----
+const CORE_MATCH_PLAIN: i64 = 0;
+const CORE_MATCH_PAYLOAD: i64 = 1;
+const CORE_MATCH_BOOL: i64 = 2;
 
 // ---- Unified F-Core Contract Obligation Kinds ----
 const CORE_CONTRACT_REQUIRES: i64 = 1;
@@ -153,6 +159,8 @@ pub struct CoreModule {
     pub n_contracts: i64,
     pub ghosts: i64,
     pub n_ghosts: i64,
+    pub matches: i64,
+    pub n_matches: i64,
     pub eliminated_asserts: i64,
     pub folded_consts: i64,
     pub abi_mode: i64,
@@ -217,13 +225,15 @@ fn core_module_new() -> CoreModule using (FFI) {
             n_contracts: 0,
             ghosts: fmx_ast_new(),
             n_ghosts: 0,
+            matches: fmx_ast_new(),
+            n_matches: 0,
             eliminated_asserts: 0,
             folded_consts: 0,
             abi_mode: CORE_ABI_STATIC,
         };
         return cmod;
     }
-    var empty: CoreModule = CoreModule.{ nodes: 0, n_nodes: 0, extras: 0, n_extras: 0, links: 0, n_links: 0, fns: 0, n_fns: 0, intervals: 0, n_intervals: 0, contracts: 0, n_contracts: 0, ghosts: 0, n_ghosts: 0, eliminated_asserts: 0, folded_consts: 0, abi_mode: 0 };
+    var empty: CoreModule = CoreModule.{ nodes: 0, n_nodes: 0, extras: 0, n_extras: 0, links: 0, n_links: 0, fns: 0, n_fns: 0, intervals: 0, n_intervals: 0, contracts: 0, n_contracts: 0, ghosts: 0, n_ghosts: 0, matches: 0, n_matches: 0, eliminated_asserts: 0, folded_consts: 0, abi_mode: 0 };
     return empty;
 }
 
@@ -236,6 +246,7 @@ fn core_module_free(cmod: CoreModule) using (FFI) {
         fmx_ast_free(cmod.intervals);
         fmx_ast_free(cmod.contracts);
         fmx_ast_free(cmod.ghosts);
+        fmx_ast_free(cmod.matches);
         break;
     }
 }
@@ -274,6 +285,31 @@ fn core_push_ghost(inout cmod: CoreModule, gkind: i64, func_idx: i64, start_tok:
         return idx;
     }
     return 0;
+}
+
+// Match classification record: tag=lbrace_pos, a=match_kind (CORE_MATCH_*)
+fn core_push_match(inout cmod: CoreModule, lbrace_pos: i64, match_kind: i64) -> i64 using (FFI) {
+    while true {
+        let idx: i64 = cmod.n_matches;
+        fmx_ast_push(cmod.matches, lbrace_pos, match_kind, 0, 0);
+        cmod.n_matches += 1;
+        return idx;
+    }
+    return 0;
+}
+
+fn core_lookup_match_kind(matches: i64, n_matches: i64, lbrace_pos: i64) -> i64 using (FFI) {
+    if matches < 0 || n_matches <= 0 {
+        return CORE_MATCH_PLAIN;
+    }
+    var i: i64 = 0;
+    while i < n_matches {
+        if fmx_ast_tag(matches, i) == lbrace_pos {
+            return fmx_ast_a(matches, i);
+        }
+        i += 1;
+    }
+    return CORE_MATCH_PLAIN;
 }
 
 // ---- Low-level Arena Push Helpers ----

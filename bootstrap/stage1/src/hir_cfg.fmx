@@ -4187,10 +4187,13 @@ fn flatten_guards_prove_slice_min_len(toks: i64, src: i64, q: i64, sl_tok: i64, 
         let ge: i64 = fmx_ast_a(guards, gi);
         let scope_lb: i64 = fmx_ast_b(guards, gi);
         let scope_end: i64 = fmx_ast_c(guards, gi);
-        if q > scope_lb && q < scope_end {
-            let is_neg: bool = scope_lb > ge;
+        let is_neg: bool = scope_lb > ge;
+        if (q > scope_lb || (is_neg && q == scope_lb)) && q < scope_end {
             var ok_dom: bool = true;
             if is_neg && !flatten_same_or_inner_block(toks, scope_lb, q) {
+                ok_dom = false;
+            }
+            if ok_dom && flatten_var_mutated_in_range(toks, src, scope_lb, q, sl_tok) {
                 ok_dom = false;
             }
             if ok_dom {
@@ -4781,10 +4784,14 @@ fn flatten_analyze_fn(
                         if sub_dd >= 0 {
                             proven = flatten_subslice_proven(g, body_lb, q, fixed_n, idx_s, sub_dd, idx_e, guards, n_guards, cwins, n_cwins);
                         } else {
-                        if fixed_n > 0 && idx_s + 1 == idx_e && tok_kind(toks, idx_s) == TOK_INT {
+                        if idx_s + 1 == idx_e && tok_kind(toks, idx_s) == TOK_INT {
                             let kv: i64 = fmx_ast_c(toks, idx_s);
-                            if kv >= 0 && kv < fixed_n {
-                                proven = true;
+                            if kv >= 0 {
+                                if fixed_n > 0 && kv < fixed_n {
+                                    proven = true;
+                                } else if flatten_guards_prove_slice_min_len(toks, src, q, q, kv + 1, guards, n_guards) {
+                                    proven = true;
+                                }
                             }
                         }
                         if !proven && fixed_n > 0 && idx_s + 2 < idx_e {

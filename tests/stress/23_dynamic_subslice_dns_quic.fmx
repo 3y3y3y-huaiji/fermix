@@ -82,6 +82,17 @@ export "C" fn dynamic_window_subslice_sum(in buf: [u8], lo: usize, hi: usize) ->
     return 0;
 }
 
+@flatten
+export "C" fn dns_header_early_exit_id(in pkt: [u8]) -> u64 {
+    if pkt.len < 12 {
+        return 0;
+    }
+    let txid: u64 = ((pkt[0] as u64) << 8) | (pkt[1] as u64);
+    let flags: u64 = ((pkt[2] as u64) << 8) | (pkt[3] as u64);
+    let arcount: u64 = ((pkt[10] as u64) << 8) | (pkt[11] as u64);
+    return @wrap_add.[u64](@wrap_add.[u64](txid, flags), arcount);
+}
+
 fn main() -> i32 {
     var wire: [u8; 32] = [0; 32];
     for i in 0..32 {
@@ -120,6 +131,12 @@ fn main() -> i32 {
     @assert(dynamic_window_subslice_sum(in wire[0..32], 12, 10) == 0);
     @assert(dynamic_window_subslice_sum(in wire[0..32], 5, 33) == 0);
 
-    @print("stress_23_ok", q_chk + q_pos + d_chk + w_sum);
+    // Early-exit DNS header constant-index propagation (pkt[0..=11], 0 BCE traps):
+    // wire[0..12] = [1,2,3,4,...,11,12] => txid=(1<<8)|2=258, flags=(3<<8)|4=772, arcount=(11<<8)|12=2828 => 3858
+    let h_id: u64 = dns_header_early_exit_id(in wire[0..32]);
+    @assert(h_id == 3858);
+    @assert(dns_header_early_exit_id(in wire[0..11]) == 0);
+
+    @print("stress_23_ok", q_chk + q_pos + d_chk + w_sum + h_id);
     return 0;
 }

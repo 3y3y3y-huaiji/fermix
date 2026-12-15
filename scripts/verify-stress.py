@@ -270,6 +270,7 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "quic_positive_if_record_sum",
             "dns_tail_rr_checksum",
             "dynamic_window_subslice_sum",
+            "dns_header_early_exit_id",
         ),
     ),
 )
