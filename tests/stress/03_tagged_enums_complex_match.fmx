@@ -1,0 +1,168 @@
+module stress_03_tagged_enums_complex_match;
+
+// Adversarial Stress Case 03: Tagged Enums & Complex Nested `match`
+// Exercises multi-variant tagged enums with struct payloads, multi-field tuple
+// payloads, and unit variants, nested `match` expressions/statements, exhaustive
+// returns without fallback (verifying `-Werror=return-type`), and state transitions.
+
+frozen struct Vec2 {
+    pub x: i64,
+    pub y: i64,
+}
+
+enum OpCode {
+    Add,
+    Sub,
+    Mul,
+    Clamp,
+}
+
+enum Command {
+    Nop,
+    Move { delta: Vec2, scale: i64 },
+    Compute(OpCode, i64, i64),
+    Batch { count: i64, base: i64, stride: i64 },
+    Reset(i64),
+}
+
+enum State {
+    Idle,
+    Running { acc: i64, pos: Vec2 },
+    Halted(i64),
+}
+
+fn eval_op(op: OpCode, a: i64, b: i64) -> i64 {
+    match op {
+        OpCode::Add => {
+            return a + b;
+        },
+        OpCode::Sub => {
+            return a - b;
+        },
+        OpCode::Mul => {
+            return a * b;
+        },
+        OpCode::Clamp => {
+            if a < 0 {
+                return 0;
+            }
+            if a > b {
+                return b;
+            }
+            return a;
+        },
+    }
+}
+
+fn step_state(st: State, cmd: Command) -> State {
+    match st {
+        State::Halted(code) => {
+            return match cmd {
+                Command::Reset(seed) => State::Running { acc: seed, pos: Vec2.{ x: 0, y: 0 } },
+                _ => State::Halted(code),
+            };
+        },
+        State::Idle => {
+            return match cmd {
+                Command::Reset(seed) => State::Running { acc: seed, pos: Vec2.{ x: 0, y: 0 } },
+                Command::Compute(op, a, b) => State::Running { acc: eval_op(op, a, b), pos: Vec2.{ x: 1, y: 1 } },
+                Command::Nop => State::Idle,
+                Command::Move { delta, scale } => State::Running {
+                    acc: scale,
+                    pos: Vec2.{ x: delta.x * scale, y: delta.y * scale },
+                },
+                Command::Batch { count, base, stride } => State::Running {
+                    acc: count * base + stride,
+                    pos: Vec2.{ x: count, y: stride },
+                },
+            };
+        },
+        State::Running { acc, pos } => {
+            match cmd {
+                Command::Nop => {
+                    return State::Running { acc: acc, pos: pos };
+                },
+                Command::Move { delta, scale } => {
+                    let nx: i64 = pos.x + delta.x * scale;
+                    let ny: i64 = pos.y + delta.y * scale;
+                    return State::Running { acc: acc + nx - ny, pos: Vec2.{ x: nx, y: ny } };
+                },
+                Command::Compute(op, a, b) => {
+                    let v: i64 = eval_op(op, a, b);
+                    if v < -1000 {
+                        return State::Halted(v);
+                    }
+                    return State::Running { acc: acc + v, pos: pos };
+                },
+                Command::Batch { count, base, stride } => {
+                    var sum: i64 = acc;
+                    for i in 0..count {
+                        sum += base + i * stride;
+                    }
+                    return State::Running { acc: sum, pos: pos };
+                },
+                Command::Reset(seed) => {
+                    return State::Running { acc: seed, pos: Vec2.{ x: 0, y: 0 } };
+                },
+            }
+        },
+    }
+}
+
+fn state_score(st: State) -> i64 {
+    return match st {
+        State::Idle => 0,
+        State::Running { acc, pos } => acc + pos.x * 10 + pos.y,
+        State::Halted(code) => code,
+    };
+}
+
+fn main() -> i32 {
+    var st: State = State::Idle;
+    @assert(state_score(st) == 0);
+
+    st = step_state(st, Command::Compute(OpCode::Add, 10, 32));
+    // Running { acc: 42, pos: (1, 1) } => score = 42 + 10 + 1 = 53
+    @assert(state_score(st) == 53);
+
+    st = step_state(st, Command::Move { delta: Vec2.{ x: 2, y: 3 }, scale: 4 });
+    // pos = (9, 13), acc = 42 + 9 - 13 = 38 => score = 38 + 90 + 13 = 141
+    @assert(state_score(st) == 141);
+
+    st = step_state(st, Command::Batch { count: 5, base: 10, stride: 2 });
+    // added = 10+12+14+16+18 = 70 => acc = 108, score = 108 + 90 + 13 = 211
+    @assert(state_score(st) == 211);
+
+    st = step_state(st, Command::Compute(OpCode::Clamp, 500, 100));
+    // acc = 208, score = 311
+    @assert(state_score(st) == 311);
+
+    // Halt transition and sticky halt until Reset
+    st = step_state(st, Command::Compute(OpCode::Sub, 0, 2000));
+    @assert(state_score(st) == -2000);
+    st = step_state(st, Command::Compute(OpCode::Mul, 9, 9));
+    @assert(state_score(st) == -2000);
+
+    // Reset out of Halted
+    st = step_state(st, Command::Reset(77));
+    @assert(state_score(st) == 77);
+
+    // 64-step transition stress loop
+    for i in 0..64 {
+        let m: i64 = i & 3;
+        if m == 0 {
+            st = step_state(st, Command::Compute(OpCode::Add, i, 1));
+        } else if m == 1 {
+            st = step_state(st, Command::Compute(OpCode::Sub, i, 1));
+        } else if m == 2 {
+            st = step_state(st, Command::Move { delta: Vec2.{ x: 1, y: 1 }, scale: 1 });
+        } else {
+            st = step_state(st, Command::Nop);
+        }
+    }
+    let final_score: i64 = state_score(st);
+    @assert(final_score > 77);
+
+    @print("stress_03_ok", final_score);
+    return 0;
+}

@@ -1,0 +1,111 @@
+module stress_10_kernel_packed_bitfields_arith;
+
+// Adversarial Stress Case 10: Kernel Patterns (`@packed frozen struct`, `@bitfield`,
+// `@sat_add`/`@sat_mul`/`@wrap_add`, `loop(max = N)`, `@no_recursion`) under ASan + UBSan.
+
+@packed
+pub frozen struct WireFrameHeader {
+    pub magic: u8,
+    pub flags: u8,
+    pub seq: u32,
+    pub payload_len: u16,
+}
+
+@bitfield(u8)
+pub frozen struct CtrlFlags {
+    @bits(0, 1) pub armed: u8,
+    @bits(1, 3) pub mode: u8,
+    @bits(4, 4) pub fault_code: u8,
+}
+
+const HDR_FLAGS_OFF: usize = @offset_of(WireFrameHeader, flags);
+const HDR_SEQ_OFF: usize = @offset_of(WireFrameHeader, seq);
+const HDR_LEN_OFF: usize = @offset_of(WireFrameHeader, payload_len);
+const HDR_ALIGN: usize = @alignof(WireFrameHeader);
+
+@no_recursion
+fn pack_flags(armed: u8, mode: u8, fault_code: u8) -> u8 {
+    var r: u8 = 0;
+    r = @bf_set.[u8](r, 0, 1, armed);
+    r = @bf_set.[u8](r, 1, 3, mode);
+    r = @bf_set.[u8](r, 4, 4, fault_code);
+    return r;
+}
+
+@no_recursion
+fn bounded_saturating_ramp(steps: i64, init_duty: u8, step_delta: u8) -> u8 {
+    var duty: u8 = init_duty;
+    var i: i64 = 0;
+    loop(max = 32) {
+        if i >= steps {
+            break;
+        }
+        i += 1;
+        if (i & 1) == 0 {
+            continue;
+        }
+        duty = @sat_add.[u8](duty, step_delta);
+    }
+    return duty;
+}
+
+@no_recursion
+fn bounded_wrapping_crc(seed: u32, rounds: i64) -> u32 {
+    var acc: u32 = seed;
+    var i: i64 = 0;
+    loop(max = 16) {
+        if i >= rounds {
+            break;
+        }
+        acc = @wrap_add.[u32](@wrap_mul.[u32](acc, 1664525), 1013904223);
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    // 1. Packed struct exact byte offsets & alignment
+    @assert(HDR_FLAGS_OFF == 1);
+    @assert(HDR_SEQ_OFF == 2);
+    @assert(HDR_LEN_OFF == 6);
+    @assert(HDR_ALIGN == 1);
+
+    var hdr: WireFrameHeader = @zeroed();
+    hdr.magic = 0xA5;
+    hdr.flags = pack_flags(1, 6, 9);
+    hdr.seq = 0x1234_5678;
+    hdr.payload_len = 512;
+
+    @assert(@bf_get.[u8](hdr.flags, 0, 1) == 1);
+    @assert(@bf_get.[u8](hdr.flags, 1, 3) == 6);
+    @assert(@bf_get.[u8](hdr.flags, 4, 4) == 9);
+
+    // 2. 32-bit bitfield packing & overwrite
+    var reg32: u32 = 0;
+    reg32 = @bf_set.[u32](reg32, 0, 8, 0xAB);
+    reg32 = @bf_set.[u32](reg32, 8, 12, 0xCDE);
+    reg32 = @bf_set.[u32](reg32, 20, 12, 0x321);
+    @assert(@bf_get.[u32](reg32, 0, 8) == 0xAB);
+    @assert(@bf_get.[u32](reg32, 8, 12) == 0xCDE);
+    @assert(@bf_get.[u32](reg32, 20, 12) == 0x321);
+
+    // 3. Saturating & wrapping arithmetic edge cases (zero signed-overflow UB)
+    @assert(@sat_add.[u8](250, 20) == 255);
+    @assert(@sat_mul.[u16](65535, 65535) == 65535);
+    @assert(@wrap_add.[u8](250, 20) == 14);
+    let i8_min: i8 = -128;
+    @assert(@sat_mul.[i8](i8_min, -1) == 127);
+    @assert(@sat_add.[i8](-100, -50) == -128);
+    @assert(@wrap_add.[i8](127, 1) == -128);
+
+    // 4. Bounded loops (`loop(max = N)`) with early break, continue, and cap
+    // steps=10 -> odd i in 1..10: 5 increments of 30 from 100 => 250
+    @assert(bounded_saturating_ramp(10, 100, 30) == 250);
+    // steps=100 capped by max=32 -> 16 odd increments => saturates at 255
+    @assert(bounded_saturating_ramp(100, 100, 30) == 255);
+    // rounds=50 capped by max=16 -> equals rounds=16
+    @assert(bounded_wrapping_crc(42, 50) == bounded_wrapping_crc(42, 16));
+
+    @print("stress_10_ok", hdr.payload_len);
+    return 0;
+}

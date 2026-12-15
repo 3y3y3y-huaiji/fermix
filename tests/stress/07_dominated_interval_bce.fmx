@@ -1,0 +1,94 @@
+module stress_07_dominated_interval_bce;
+
+// Adversarial Stress Case 07: Dominated Interval Bounds-Check Elimination (BCE)
+// Verifies that guarded interval loops emit 0 `fmx_idx_check` traps while
+// unguarded / mutated control functions retain >= 1 `fmx_idx_check`.
+
+export "C" fn bce_sum_signed_guard(buf: [u8], base: i64, n: i64) -> i64 {
+    var acc: i64 = 0;
+    if base >= 0 && n >= 0 && base + n <= (buf.len as i64) {
+        for i in 0..n {
+            acc += buf[base + i] as i64;
+        }
+    }
+    return acc;
+}
+
+export "C" fn bce_sum_unsigned_split(buf: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if base <= buf.len && n <= buf.len - base {
+        for i in 0..n {
+            acc += buf[base + i] as u64;
+        }
+    }
+    return acc;
+}
+
+export "C" fn bce_sum_early_return(buf: [u8], base: i64, n: i64) -> i64 {
+    if base < 0 || n < 0 || base + n > (buf.len as i64) {
+        return -1;
+    }
+    var acc: i64 = 0;
+    for i in 0..n {
+        acc += buf[base + i] as i64;
+    }
+    return acc;
+}
+
+export "C" fn bce_sum_while_guard(buf: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if base <= buf.len && n <= buf.len - base {
+        var i: usize = 0;
+        while i < n {
+            acc += buf[base + i] as u64;
+            i += 1;
+        }
+    }
+    return acc;
+}
+
+export "C" fn bce_control_unguarded(buf: [u8], base: i64, n: i64) -> i64 {
+    var acc: i64 = 0;
+    for i in 0..n {
+        acc += buf[base + i] as i64;
+    }
+    return acc;
+}
+
+export "C" fn bce_control_mutated_base(buf: [u8], init_base: usize, n: usize) -> u64 {
+    var acc: u64 = 0;
+    var base: usize = init_base;
+    if base <= buf.len && n <= buf.len - base {
+        for i in 0..n {
+            acc += buf[base + i] as u64;
+            base += 0;
+        }
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    var data: [u8; 32] = [0; 32];
+    for i in 0..32 {
+        data[i] = (i + 1) as u8;
+    }
+
+    // Sum of 5..14 (values 6..15) = 105
+    @assert(bce_sum_signed_guard(data, 5, 10) == 105);
+    @assert(bce_sum_signed_guard(data, -1, 5) == 0);
+    @assert(bce_sum_signed_guard(data, 28, 10) == 0);
+
+    @assert(bce_sum_unsigned_split(data, 5, 10) == 105);
+    @assert(bce_sum_unsigned_split(data, 32, 0) == 0);
+    @assert(bce_sum_unsigned_split(data, 30, 5) == 0);
+
+    @assert(bce_sum_early_return(data, 5, 10) == 105);
+    @assert(bce_sum_early_return(data, 30, 5) == -1);
+
+    @assert(bce_sum_while_guard(data, 5, 10) == 105);
+    @assert(bce_control_unguarded(data, 5, 10) == 105);
+    @assert(bce_control_mutated_base(data, 5, 10) == 105);
+
+    @print("stress_07_ok", bce_sum_signed_guard(data, 5, 10));
+    return 0;
+}

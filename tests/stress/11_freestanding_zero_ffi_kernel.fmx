@@ -1,0 +1,57 @@
+module stress_11_freestanding_zero_ffi_kernel;
+
+// Adversarial Stress Case 11: Zero-`raw(FFI)` Freestanding Kernel Module
+// Compiled with `--profile=freestanding` under C23 & C99 (`-ffreestanding -fno-builtin`).
+// Combines `@packed frozen struct`, bitfields, `@sat_add`/`@sat_mul`/`@wrap_add`,
+// `loop(max = N)`, `@zeroed()`, and dominated-window slice processing.
+
+@packed
+pub frozen struct TelemetryFrame {
+    pub sync: u8,
+    pub ctrl: u8,
+    pub seq: u16,
+    pub energy: u32,
+}
+
+@bitfield(u8)
+pub frozen struct TelemetryCtrl {
+    @bits(0, 1) pub valid: u8,
+    @bits(1, 3) pub channel: u8,
+    @bits(4, 4) pub priority: u8,
+}
+
+@no_recursion
+export "C" fn kernel_build_frame(channel: u8, priority: u8, seq: u16, delta: u32) -> TelemetryFrame {
+    var frame: TelemetryFrame = @zeroed();
+    var ctrl: u8 = 0;
+    ctrl = @bf_set.[u8](ctrl, 0, 1, 1);
+    ctrl = @bf_set.[u8](ctrl, 1, 3, channel);
+    ctrl = @bf_set.[u8](ctrl, 4, 4, priority);
+    frame.sync = 0x5A;
+    frame.ctrl = ctrl;
+    frame.seq = @wrap_add.[u16](seq, 1);
+    frame.energy = @sat_mul.[u32](@sat_add.[u32](delta, 16), 4);
+    return frame;
+}
+
+@no_recursion
+export "C" fn kernel_bounded_accumulate(buf: [u8], base: usize, n: usize) -> u32 {
+    var acc: u32 = 0;
+    if base <= buf.len && n <= buf.len - base {
+        var i: usize = 0;
+        loop(max = 64) {
+            if i >= n {
+                break;
+            }
+            let b: u32 = buf[base + i] as u32;
+            acc = @sat_add.[u32](acc, b);
+            i += 1;
+        }
+    }
+    return acc;
+}
+
+@no_recursion
+export "C" fn kernel_extract_priority(ctrl: u8) -> u8 {
+    return @bf_get.[u8](ctrl, 4, 4);
+}

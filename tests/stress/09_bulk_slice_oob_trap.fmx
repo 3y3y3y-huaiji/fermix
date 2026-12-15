@@ -1,0 +1,18 @@
+module stress_09_bulk_slice_oob_trap;
+
+// Adversarial Stress Case 09 (Expected Trap): Out-of-Bounds `@copy_slice` Trap
+// Confirms valid `@copy_slice` succeeds before deliberately overflowing destination.
+
+fn copy_checked(inout dst: [u8], dst_off: i64, src: [u8], src_off: i64, n: i64) {
+    @copy_slice(inout dst, dst_off, src, src_off, n);
+}
+
+fn main() -> i32 {
+    var src: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    var dst: [u8; 8] = [0; 8];
+    copy_checked(inout dst, 0, src, 0, 8);
+    @assert(dst[7] == 8);
+    // Deliberate OOB `@copy_slice` (dst_off=5, n=4 > len=8) must trap cleanly!
+    copy_checked(inout dst, 5, src, 0, 4);
+    return 0;
+}

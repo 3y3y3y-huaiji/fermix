@@ -1,0 +1,140 @@
+module stress_01_nested_generics_structs;
+
+import "../../bootstrap/stage1/stdlib_generic.fmx";
+
+// Adversarial Stress Case 01: Nested Generics & Structs + inout Writeback + RAII Drop
+// Exercises multi-level generic containers (`Vec[T]`, `HashMap[K, V]`, `RingBuf[T]`)
+// inside nested structs, `inout` field writeback across call chains, local variable
+// reassignment drop-before-overwrite, and early-return LIFO cleanup under ASan + UBSan + LSan.
+
+frozen struct TagInfo {
+    pub code: u8,
+    pub weight: i64,
+}
+
+frozen struct Metric {
+    pub id: i64,
+    pub value: i64,
+    pub info: TagInfo,
+}
+
+struct Shard {
+    pub id: i64,
+    pub metrics: Vec[Metric],
+    pub index: HashMap[i64, i64],
+    pub wire: RingBuf[u8],
+}
+
+struct Cluster {
+    pub epoch: i64,
+    pub audit_keys: Vec[i64],
+    pub primary: Shard,
+    pub backup: Shard,
+}
+
+fn make_shard(id: i64) -> Shard using (Mem) {
+    return Shard.{
+        id: id,
+        metrics: vec_with_cap.[Metric](4),
+        index: hashmap_new.[i64, i64](),
+        wire: ringbuf_new.[u8](16),
+    };
+}
+
+fn shard_record(inout s: Shard, key: i64, val: i64, tag: u8) -> i64 using (Mem) {
+    let idx: i64 = vec_len.[Metric](inout s.metrics);
+    let m: Metric = Metric.{
+        id: key,
+        value: val,
+        info: TagInfo.{ code: tag, weight: val * 2 },
+    };
+    vec_push.[Metric](inout s.metrics, m);
+    hashmap_put.[i64, i64](inout s.index, key, idx);
+    let pushed: i64 = ringbuf_push.[u8](inout s.wire, tag) catch _e => -1;
+    if pushed != 0 {
+        let _evicted: u8 = ringbuf_pop.[u8](inout s.wire) catch _e => 0;
+        let _retry: i64 = ringbuf_push.[u8](inout s.wire, tag) catch _e => -1;
+    }
+    return idx;
+}
+
+fn cluster_ingest(inout c: Cluster, use_backup: bool, key: i64, val: i64, tag: u8) -> i64 using (Mem) {
+    c.epoch += 1;
+    vec_push.[i64](inout c.audit_keys, key);
+    if use_backup {
+        return shard_record(inout c.backup, key, val, tag);
+    }
+    return shard_record(inout c.primary, key, val, tag);
+}
+
+fn cluster_lookup(inout c: Cluster, use_backup: bool, key: i64) -> i64 using (Mem) {
+    if use_backup {
+        let idx: i64 = hashmap_get.[i64, i64](inout c.backup.index, key) catch _e => -1;
+        if idx < 0 {
+            return -1;
+        }
+        let m: Metric = vec_get.[Metric](inout c.backup.metrics, idx) catch _e => Metric.{
+            id: -1,
+            value: -1,
+            info: TagInfo.{ code: 0, weight: 0 },
+        };
+        return m.value + m.info.weight;
+    }
+    let idx: i64 = hashmap_get.[i64, i64](inout c.primary.index, key) catch _e => -1;
+    if idx < 0 {
+        return -1;
+    }
+    let m: Metric = vec_get.[Metric](inout c.primary.metrics, idx) catch _e => Metric.{
+        id: -1,
+        value: -1,
+        info: TagInfo.{ code: 0, weight: 0 },
+    };
+    return m.value + m.info.weight;
+}
+
+fn stress_early_return_raii(trigger_early: bool) -> i64 using (Mem) {
+    var c: Cluster = Cluster.{
+        epoch: 0,
+        audit_keys: vec_new.[i64](),
+        primary: make_shard(1),
+        backup: make_shard(2),
+    };
+    var i: i64 = 0;
+    while i < 40 {
+        let _r1: i64 = cluster_ingest(inout c, false, i * 13 + 1, i * 100 + 7, (i & 255) as u8);
+        let _r2: i64 = cluster_ingest(inout c, true, i * 17 + 3, i * 200 + 9, ((i + 5) & 255) as u8);
+        if trigger_early && i == 19 {
+            // Early return must recursively drop audit_keys + both shards (7 containers total)
+            return c.epoch;
+        }
+        i += 1;
+    }
+
+    // Local variable reassignment drop-before-overwrite on a composite Drop struct
+    var scratch: Shard = make_shard(50);
+    let _s1: i64 = shard_record(inout scratch, 1, 100, 7);
+    scratch = make_shard(99);
+    let _s2: i64 = shard_record(inout scratch, 2, 200, 9);
+    @assert(vec_len.[Metric](inout scratch.metrics) == 1);
+
+    let p_check: i64 = cluster_lookup(inout c, false, 15 * 13 + 1);
+    let b_check: i64 = cluster_lookup(inout c, true, 15 * 17 + 3);
+    @assert(p_check == (15 * 100 + 7) * 3);
+    @assert(b_check == (15 * 200 + 9) * 3);
+    @assert(c.epoch == 80);
+    @assert(vec_len.[i64](inout c.audit_keys) == 80);
+    @assert(vec_len.[Metric](inout c.primary.metrics) == 40);
+    @assert(vec_len.[Metric](inout c.backup.metrics) == 40);
+    return c.epoch;
+}
+
+fn main() -> i32 using (Mem) {
+    let early_epoch: i64 = stress_early_return_raii(true);
+    @assert(early_epoch == 40);
+
+    let full_epoch: i64 = stress_early_return_raii(false);
+    @assert(full_epoch == 80);
+
+    @print("stress_01_ok", full_epoch);
+    return 0;
+}
