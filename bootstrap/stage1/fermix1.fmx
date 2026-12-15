@@ -36,6 +36,7 @@ import src.cache;
 import src.cli;
 import src.core_ir;
 import src.lower_core;
+import src.hir_cfg;
 import src.emit_tv;
 
 fn main() -> i32 {

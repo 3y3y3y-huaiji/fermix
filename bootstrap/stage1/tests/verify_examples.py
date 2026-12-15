@@ -5115,6 +5115,135 @@ fn main() -> i32 {
 
     print("[PASS] emit-tv fmx-tv-v1/v2 (defer/drop/bce) JSON witness emission & retired token bypass guard")
 
+
+def verify_hir_cfg_g6(stage1: Path, root: Path, work: Path, env: dict[str, str]) -> None:
+    """Verify Issue #34 G6: Stage-1 Typed HIR + Explicit CFG Worklist Dataflow (positive + negative)."""
+    g6_dir = work / "hir_cfg_g6"
+    g6_dir.mkdir(parents=True, exist_ok=True)
+
+    pos_cases = (
+        (
+            "g6_pos_early_return_sink",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn ok(cond: bool) -> i64 { let x: G = G.{ id: 7 }; if cond { eat(sink x); return 1; } return x.id; }\n",
+        ),
+        (
+            "g6_pos_loop_reinit",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn ok() -> i64 { var x: G = G.{ id: 1 }; var i: i64 = 0; while i < 3 { eat(sink x); x = G.{ id: i + 2 }; i += 1; } return x.id; }\n",
+        ),
+        (
+            "g6_pos_loop_break_after_sink",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn ok() { var x: G = G.{ id: 1 }; var i: i64 = 0; while i < 3 { eat(sink x); break; } }\n",
+        ),
+        (
+            "g6_pos_uninit_buf_early_return",
+            "module t; fn ok(cond: bool) -> i64 { var b: UninitBuf[i64, 2] = uninit_buf(); "
+            "if cond { return 0; } else { buf_fill(b, 7); } let _s = buf_freeze(b); return buf_read(b, 0); }\n",
+        ),
+        (
+            "g6_pos_uninit_buf_both_elem_write",
+            "module t; fn ok(cond: bool) -> i64 { var b: UninitBuf[i64, 2] = uninit_buf(); "
+            "if cond { buf_write(b, 0, 1); } else { buf_write(b, 0, 2); } return buf_read(b, 0); }\n",
+        ),
+        (
+            "g6_pos_lexical_shadow_sink",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn ok() -> i64 { let x: G = G.{ id: 1 }; { let x: G = G.{ id: 2 }; eat(sink x); } return x.id; }\n",
+        ),
+        (
+            "g6_pos_match_early_return_sink",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn ok(flag: bool) -> i64 { let x: G = G.{ id: 5 }; match flag { true => { eat(sink x); return 0; } false => {} } return x.id; }\n",
+        ),
+    )
+
+    for name, code in pos_cases:
+        fmx = g6_dir / f"{name}.fmx"
+        diag = g6_dir / f"{name}.diag"
+        fmx.write_text(code, encoding="utf-8")
+        proc = run_cmd([str(stage1), "check", str(fmx), str(diag)], cwd=root, env=env, expect_success=False)
+        if proc.returncode != 0:
+            diag_txt = diag.read_text(encoding="utf-8") if diag.is_file() else ""
+            raise RuntimeError(f"G6 positive case `{name}` unexpectedly failed:\n{diag_txt}")
+
+    neg_cases = (
+        (
+            "g6_neg_if_branch_join_sink",
+            "E1002",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn bad(cond: bool) -> i64 { let x: G = G.{ id: 7 }; if cond { eat(sink x); } return x.id; }\n",
+        ),
+        (
+            "g6_neg_match_arm_join_sink",
+            "E1002",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn bad(flag: bool) -> i64 { let x: G = G.{ id: 5 }; match flag { true => { eat(sink x); } false => {} } return x.id; }\n",
+        ),
+        (
+            "g6_neg_loop_continue_sink",
+            "E1002",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn bad(flag: bool) { var x: G = G.{ id: 1 }; var i: i64 = 0; while i < 3 { if flag { eat(sink x); continue; } i += 1; } }\n",
+        ),
+        (
+            "g6_neg_loop_break_use_after",
+            "E1002",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } fn eat(sink g: G) {} "
+            "fn bad() -> i64 { var x: G = G.{ id: 1 }; var i: i64 = 0; while i < 3 { eat(sink x); break; } return x.id; }\n",
+        ),
+        (
+            "g6_neg_uninit_buf_partial_branch",
+            "E3001",
+            "module t; fn bad(cond: bool) -> i64 { var b: UninitBuf[i64, 2] = uninit_buf(); "
+            "if cond { buf_write(b, 0, 1); } else { buf_write(b, 1, 2); } return buf_read(b, 0); }\n",
+        ),
+        (
+            "g6_neg_uninit_buf_loop_0_iters",
+            "E3002",
+            "module t; fn bad(n: i64) { var b: UninitBuf[i64, 2] = uninit_buf(); var i: i64 = 0; "
+            "while i < n { buf_fill(b, 1); i += 1; } let _s = buf_freeze(b); }\n",
+        ),
+        (
+            "g6_neg_inferred_field_non_send",
+            "E5001",
+            "module t; struct BoxPtr { p: *u8 } fn bad(b: BoxPtr) using (Spawn) { let ptr = b.p; spawn(worker, ptr); }\n",
+        ),
+        (
+            "g6_neg_inferred_array_idx_non_send",
+            "E5001",
+            "module t; fn bad(ptrs: [*u8; 4]) using (Spawn) { let p = ptrs[0]; spawn(worker, p); }\n",
+        ),
+        (
+            "g6_neg_inferred_cast_non_send",
+            "E5001",
+            "module t; fn bad(addr: i64) using (Spawn) { let p = addr as *u8; spawn(worker, p); }\n",
+        ),
+        (
+            "g6_neg_inferred_field_drop_copy",
+            "E1002",
+            "module t; struct G { id: i64 } impl Drop for G { fn drop(sink self: G) {} } "
+            "struct Holder { g: G } fn bad(h: Holder) { let x = h.g; let y = x; }\n",
+        ),
+    )
+
+    for name, expected_code, code in neg_cases:
+        fmx = g6_dir / f"{name}.fmx"
+        diag = g6_dir / f"{name}.diag"
+        fmx.write_text(code, encoding="utf-8")
+        proc = run_cmd([str(stage1), "check", str(fmx), str(diag)], cwd=root, env=env, expect_success=False)
+        diag_txt = diag.read_text(encoding="utf-8") if diag.is_file() else ""
+        if proc.returncode == 0 or expected_code not in diag_txt:
+            raise RuntimeError(
+                f"G6 negative case `{name}` expected `{expected_code}`, got exit={proc.returncode}:\n{diag_txt}"
+            )
+
+    print(
+        f"[PASS] stage1 #34 G6 Typed HIR + CFG basic-block dataflow "
+        f"({len(pos_cases)} positive + {len(neg_cases)} negative cases verified)"
+    )
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -5165,6 +5294,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue85_fcore_resilient_ghost(stage1, cc, root, work, env, exe_suffix)
             verify_issue96_polish(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_safety_diagnostics(stage1, root, work, env)
+            verify_hir_cfg_g6(stage1, root, work, env)
             verify_defer_stmt_builtins(stage1, cc, root, work, env, exe_suffix)
             verify_emit_tv_witness(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)

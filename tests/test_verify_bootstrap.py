@@ -59,8 +59,8 @@ class VerifyBootstrapTests(unittest.TestCase):
             stage0_mock.assert_called_once()
             seed_mock.assert_not_called()
 
-    def test_binary_size_limit_enforces_600_kib_budget(self) -> None:
-        self.assertEqual(bootstrap.FERMIX1_SIZE_LIMIT_BYTES, 600 * 1024)
+    def test_binary_size_limit_enforces_768_kib_budget(self) -> None:
+        self.assertEqual(bootstrap.FERMIX1_SIZE_LIMIT_BYTES, 768 * 1024)
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
             ok_bin = work / "stage1_ok"

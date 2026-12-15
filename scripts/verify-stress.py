@@ -210,6 +210,12 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "lz4_control_unguarded",
         ),
     ),
+    StressCase(
+        name="18_hir_cfg_dataflow",
+        file="18_hir_cfg_dataflow.fmx",
+        category="control_flow_defer",
+        mode="asan_ubsan",
+    ),
 )
 
 
