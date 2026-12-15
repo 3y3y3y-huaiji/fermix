@@ -36,6 +36,7 @@ const TV_CLEANUP_ON_ERR: i64 = 1;
 const TV_MODE_DEFER: i64 = 0;
 const TV_MODE_DROP: i64 = 1;
 const TV_MODE_BCE: i64 = 2;
+const TV_MODE_CURSOR_BCE: i64 = 3;
 
 // fmx-tv-v2 Drop IR node tags
 const TVD_NOP: i64 = 0;
@@ -1467,6 +1468,8 @@ fn tv_emit_module_witness(toks: i64, src: i64, out: i64, mode: i64) using (FFI) 
         fmx_str_push_cstr(out, ",\"lowered\":");
         tvb_emit_node_json(arena, lowered_root, out);
         fmx_str_push_cstr(out, "}");
+    } else if mode == TV_MODE_CURSOR_BCE {
+        tv_emit_cursor_bce_witness(toks, src, target_name, target_lb, target_after_rb, aux_arena, out);
     } else {
         // Default: fmx-tv-v1 (100% compatible)
         fmx_ast_push(arena, TV_SKIP, 0, 0, 0);
@@ -1492,7 +1495,273 @@ fn tv_emit_module_witness(toks: i64, src: i64, out: i64, mode: i64) using (FFI) 
     fmx_ast_free(arena);
 }
 
-// ---- CLI Subcommand: `fermix1 emit-tv [--mode=defer|drop|bce] <input.fmx> [output.json]` ----
+// ---- fmx-tv-v2 `cursor-bce` Witness Emitter (#102) ----
+
+fn tvcb_lookup_margin(guards: i64, g_head: i64, toks: i64, src: i64, cur_tok: i64, sl_tok: i64) -> i64 using (FFI) {
+    var cur: i64 = g_head;
+    while cur >= 0 {
+        let g_cur: i64 = fmx_ast_a(guards, cur);
+        let g_sl: i64 = fmx_ast_b(guards, cur);
+        if tok_eq_tok(toks, src, g_cur, cur_tok) {
+            if g_sl < 0 || tok_eq_tok(toks, src, g_sl, sl_tok) {
+                return fmx_ast_tag(guards, cur);
+            }
+        }
+        cur = fmx_ast_c(guards, cur);
+    }
+    return -1;
+}
+
+fn tvcb_parse_off(toks: i64, s: i64, e: i64, inout cur_tok: i64, inout off_val: i64) -> bool using (FFI) {
+    var a: i64 = s;
+    var b: i64 = e;
+    while a < b && tok_kind(toks, a) == TOK_LPAREN && skip_balanced(toks, a, TOK_LPAREN, TOK_RPAREN) == b {
+        a += 1;
+        b -= 1;
+    }
+    if b - a == 1 && tok_kind(toks, a) == TOK_IDENT {
+        cur_tok = a;
+        off_val = 0;
+        return true;
+    }
+    if b - a == 3 && tok_kind(toks, a) == TOK_IDENT && tok_kind(toks, a + 1) == TOK_PLUS && tok_kind(toks, a + 2) == TOK_INT {
+        cur_tok = a;
+        off_val = fmx_ast_c(toks, a + 2);
+        return true;
+    }
+    if b - a == 3 && tok_kind(toks, a) == TOK_INT && tok_kind(toks, a + 1) == TOK_PLUS && tok_kind(toks, a + 2) == TOK_IDENT {
+        cur_tok = a + 2;
+        off_val = fmx_ast_c(toks, a);
+        return true;
+    }
+    if b - a == 1 && tok_kind(toks, a) == TOK_INT {
+        cur_tok = -1;
+        off_val = fmx_ast_c(toks, a);
+        return true;
+    }
+    return false;
+}
+
+fn tvcb_push_access(out: i64, inout n_acc: i64, op_name: str, off_val: i64, width: i64, elided: bool) using (FFI) {
+    if n_acc > 0 {
+        fmx_str_push_cstr(out, ",");
+    }
+    fmx_str_push_cstr(out, "{\"op\":\"");
+    fmx_str_push_cstr(out, op_name);
+    fmx_str_push_cstr(out, "\",\"offset\":");
+    if off_val < 0 { fmx_str_push_i64(out, 0); } else { fmx_str_push_i64(out, off_val); }
+    fmx_str_push_cstr(out, ",\"width\":");
+    fmx_str_push_i64(out, width);
+    if elided {
+        fmx_str_push_cstr(out, ",\"elided\":true}");
+    } else {
+        fmx_str_push_cstr(out, ",\"elided\":false}");
+    }
+    n_acc += 1;
+}
+
+fn tvcb_collect_guards(toks: i64, src: i64, start: i64, end: i64, guards: i64, g_head: i64, inout first_margin: i64, inout first_sl: i64) -> i64 using (FFI) {
+    var head: i64 = g_head;
+    var seg_s: i64 = start;
+    while seg_s < end {
+        var seg_e: i64 = seg_s;
+        while seg_e < end {
+            let ck: i64 = tok_kind(toks, seg_e);
+            if ck == TOK_LPAREN { seg_e = skip_balanced(toks, seg_e, TOK_LPAREN, TOK_RPAREN); }
+            else if ck == TOK_ANDAND { break; }
+            else { seg_e += 1; }
+        }
+        var cs: i64 = seg_s;
+        var ce: i64 = seg_e;
+        while cs < ce && tok_kind(toks, cs) == TOK_LPAREN && skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN) == ce {
+            cs += 1;
+            ce -= 1;
+        }
+        var cur_t: i64 = -1;
+        var sl_t: i64 = -1;
+        var m_val: i64 = -1;
+        if ce - cs >= 7 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_PLUS && tok_kind(toks, cs + 2) == TOK_INT && (tok_kind(toks, cs + 3) == TOK_LE || tok_kind(toks, cs + 3) == TOK_LT) {
+            let st: i64 = match_slice_len_tok(toks, src, cs + 4, ce);
+            if st >= 0 {
+                cur_t = cs; sl_t = st; m_val = fmx_ast_c(toks, cs + 2);
+                if tok_kind(toks, cs + 3) == TOK_LT { m_val += 1; }
+            }
+        } else if ce - cs >= 7 && tok_kind(toks, ce - 3) == TOK_IDENT && tok_kind(toks, ce - 2) == TOK_PLUS && tok_kind(toks, ce - 1) == TOK_INT && (tok_kind(toks, ce - 4) == TOK_GE || tok_kind(toks, ce - 4) == TOK_GT) {
+            let st: i64 = match_slice_len_tok(toks, src, cs, ce - 4);
+            if st >= 0 {
+                cur_t = ce - 3; sl_t = st; m_val = fmx_ast_c(toks, ce - 1);
+                if tok_kind(toks, ce - 4) == TOK_GT { m_val += 1; }
+            }
+        }
+        if cur_t >= 0 && sl_t >= 0 && m_val > 0 {
+            head = fmx_ast_push(guards, m_val, cur_t, sl_t, head);
+            if first_margin < 0 {
+                first_margin = m_val;
+                first_sl = sl_t;
+            }
+        }
+        seg_s = seg_e;
+        if seg_s < end && tok_kind(toks, seg_s) == TOK_ANDAND {
+            seg_s += 1;
+        }
+    }
+    return head;
+}
+
+fn tvcb_scan_block(
+    toks: i64,
+    src: i64,
+    start: i64,
+    end: i64,
+    guards: i64,
+    init_g_head: i64,
+    acc_out: i64,
+    inout n_acc: i64,
+    inout first_pos: i64,
+    inout first_margin: i64,
+    inout first_len: i64,
+    inout first_sl: i64
+) using (FFI) {
+    var g_head: i64 = init_g_head;
+    var p: i64 = start;
+    while p < end && tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "while") || tok_is_kw(toks, src, p, "if") {
+            let cs: i64 = p + 1;
+            var lb: i64 = cs;
+            while lb < end && tok_kind(toks, lb) != TOK_LBRACE && tok_kind(toks, lb) != TOK_EOF {
+                if tok_kind(toks, lb) == TOK_LPAREN { lb = skip_balanced(toks, lb, TOK_LPAREN, TOK_RPAREN); }
+                else if tok_kind(toks, lb) == TOK_LBRACKET { lb = skip_balanced(toks, lb, TOK_LBRACKET, TOK_RBRACKET); }
+                else { lb += 1; }
+            }
+            if lb < end && tok_kind(toks, lb) == TOK_LBRACE {
+                let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
+                let sub_g: i64 = tvcb_collect_guards(toks, src, cs, lb, guards, g_head, inout first_margin, inout first_sl);
+                tvcb_scan_block(toks, src, lb + 1, rb - 1, guards, sub_g, acc_out, inout n_acc, inout first_pos, inout first_margin, inout first_len, inout first_sl);
+                p = rb;
+                continue;
+            }
+        }
+        // Track fixed array length `[u8; N]` for witness `len`
+        if tok_kind(toks, p) == TOK_LBRACKET && p + 4 < end && tok_kind(toks, p + 2) == TOK_SEMI && tok_kind(toks, p + 3) == TOK_INT && tok_kind(toks, p + 4) == TOK_RBRACKET {
+            let lv: i64 = fmx_ast_c(toks, p + 3);
+            if lv > first_len { first_len = lv; }
+        }
+        // Track cursor advancement `ip += K;` or reassignment
+        if tok_kind(toks, p) == TOK_IDENT && (tok_kind(toks, p + 1) == TOK_PLUS_EQ || tok_kind(toks, p + 1) == TOK_EQ || tok_kind(toks, p + 1) == TOK_MINUS_EQ) {
+            if tok_kind(toks, p + 1) == TOK_PLUS_EQ && tok_kind(toks, p + 2) == TOK_INT && tok_kind(toks, p + 3) == TOK_SEMI {
+                let delta: i64 = fmx_ast_c(toks, p + 2);
+                let old_m: i64 = tvcb_lookup_margin(guards, g_head, toks, src, p, first_sl);
+                if old_m > delta && delta > 0 {
+                    g_head = fmx_ast_push(guards, old_m - delta, p, -1, g_head);
+                } else {
+                    g_head = fmx_ast_push(guards, 0, p, -1, g_head);
+                }
+            } else {
+                g_head = fmx_ast_push(guards, 0, p, -1, g_head);
+            }
+            p += 2;
+            continue;
+        }
+        // `@load_u16_le` / `@load_u32_le` / `@load_u64_le` / `@copy_8` / `@copy_16`
+        if tok_kind(toks, p) == TOK_AT && p + 2 < end && tok_kind(toks, p + 2) == TOK_LPAREN {
+            var op_k: i64 = 0;
+            var w: i64 = 0;
+            if tok_is_kw(toks, src, p + 1, "load_u16_le") { op_k = 1; w = 2; }
+            else if tok_is_kw(toks, src, p + 1, "load_u32_le") { op_k = 2; w = 4; }
+            else if tok_is_kw(toks, src, p + 1, "load_u64_le") { op_k = 3; w = 8; }
+            else if tok_is_kw(toks, src, p + 1, "copy_8") { op_k = 4; w = 8; }
+            else if tok_is_kw(toks, src, p + 1, "copy_16") { op_k = 5; w = 16; }
+            if op_k > 0 {
+                let rp: i64 = skip_balanced(toks, p + 2, TOK_LPAREN, TOK_RPAREN);
+                let lim: i64 = rp - 1;
+                var a0s: i64 = p + 3;
+                let a0e: i64 = find_expr_arg_end(toks, a0s, lim);
+                let a1s: i64 = a0e + 1;
+                let a1e: i64 = find_expr_arg_end(toks, a1s, lim);
+                if op_k <= 3 {
+                    var ct: i64 = -1;
+                    var ov: i64 = 0;
+                    var elided: bool = false;
+                    if a0e == a0s + 1 && tvcb_parse_off(toks, a1s, a1e, inout ct, inout ov) && ct >= 0 && ov >= 0 {
+                        let m: i64 = tvcb_lookup_margin(guards, g_head, toks, src, ct, a0s);
+                        if ov + w <= m { elided = true; }
+                    }
+                    if op_k == 1 { tvcb_push_access(acc_out, inout n_acc, "load_u16_le", ov, 2, elided); }
+                    else if op_k == 2 { tvcb_push_access(acc_out, inout n_acc, "load_u32_le", ov, 4, elided); }
+                    else { tvcb_push_access(acc_out, inout n_acc, "load_u64_le", ov, 8, elided); }
+                } else {
+                    if tok_is_kw(toks, src, a0s, "inout") { a0s += 1; }
+                    let a2s: i64 = a1e + 1;
+                    let a2e: i64 = find_expr_arg_end(toks, a2s, lim);
+                    let a3s: i64 = a2e + 1;
+                    let a3e: i64 = find_expr_arg_end(toks, a3s, lim);
+                    var dct: i64 = -1; var dov: i64 = 0;
+                    var sct: i64 = -1; var sov: i64 = 0;
+                    var ok_d: bool = false; var ok_s: bool = false;
+                    if a0e == a0s + 1 && tvcb_parse_off(toks, a1s, a1e, inout dct, inout dov) && dct >= 0 && dov >= 0 {
+                        if dov + w <= tvcb_lookup_margin(guards, g_head, toks, src, dct, a0s) { ok_d = true; }
+                    }
+                    if a2e == a2s + 1 && tvcb_parse_off(toks, a3s, a3e, inout sct, inout sov) && sct >= 0 && sov >= 0 {
+                        if sov + w <= tvcb_lookup_margin(guards, g_head, toks, src, sct, a2s) { ok_s = true; }
+                    }
+                    var rep_ov: i64 = sov;
+                    if first_sl >= 0 && tok_eq_tok(toks, src, a0s, first_sl) { rep_ov = dov; }
+                    if op_k == 4 { tvcb_push_access(acc_out, inout n_acc, "copy_8", rep_ov, 8, ok_d && ok_s); }
+                    else { tvcb_push_access(acc_out, inout n_acc, "copy_16", rep_ov, 16, ok_d && ok_s); }
+                }
+                p = rp;
+                continue;
+            }
+        }
+        // Slice indexing `slice[idx]`
+        if tok_kind(toks, p) == TOK_IDENT && p + 2 < end && tok_kind(toks, p + 1) == TOK_LBRACKET {
+            if p == 0 || (tok_kind(toks, p - 1) != TOK_COLON && tok_kind(toks, p - 1) != TOK_DOT) {
+                let rb: i64 = skip_balanced(toks, p + 1, TOK_LBRACKET, TOK_RBRACKET);
+                var ct: i64 = -1;
+                var ov: i64 = 0;
+                if tvcb_parse_off(toks, p + 2, rb - 1, inout ct, inout ov) && ct >= 0 && ov >= 0 {
+                    let m: i64 = tvcb_lookup_margin(guards, g_head, toks, src, ct, p);
+                    tvcb_push_access(acc_out, inout n_acc, "idx", ov, 1, ov + 1 <= m);
+                }
+                p = rb;
+                continue;
+            }
+        }
+        p += 1;
+    }
+}
+
+fn tv_emit_cursor_bce_witness(toks: i64, src: i64, target_name: i64, target_lb: i64, target_after_rb: i64, guards: i64, out: i64) using (FFI) {
+    let acc_out: i64 = fmx_str_new();
+    var n_acc: i64 = 0;
+    var first_pos: i64 = 0;
+    var first_margin: i64 = -1;
+    var first_len: i64 = 0;
+    var first_sl: i64 = -1;
+    if target_lb >= 0 && target_after_rb > target_lb + 1 {
+        tvcb_scan_block(toks, src, target_lb + 1, target_after_rb - 1, guards, -1, acc_out, inout n_acc, inout first_pos, inout first_margin, inout first_len, inout first_sl);
+    }
+    if first_margin < 0 { first_margin = 0; }
+    if first_len < first_pos + first_margin { first_len = first_pos + first_margin; }
+    fmx_str_push_cstr(out, "{\"schema\":\"fmx-tv-v2\",\"kind\":\"cursor-bce\",\"name\":\"");
+    if target_name >= 0 {
+        emit_tok_text(toks, src, out, target_name);
+    } else {
+        fmx_str_push_cstr(out, "<unnamed>");
+    }
+    fmx_str_push_cstr(out, "\",\"guard\":{\"pos\":");
+    fmx_str_push_i64(out, first_pos);
+    fmx_str_push_cstr(out, ",\"margin\":");
+    fmx_str_push_i64(out, first_margin);
+    fmx_str_push_cstr(out, ",\"len\":");
+    fmx_str_push_i64(out, first_len);
+    fmx_str_push_cstr(out, "},\"accesses\":[");
+    fmx_str_push_handle(out, acc_out);
+    fmx_str_push_cstr(out, "]}");
+    fmx_str_free(acc_out);
+}
+
+// ---- CLI Subcommand: `fermix1 emit-tv [--mode=defer|drop|bce|cursor-bce] <input.fmx> [output.json]` ----
 
 fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
     while true {
@@ -1528,6 +1797,11 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                 i += 1;
                 continue;
             }
+            if cstr_eq(arg, "--mode=cursor-bce") {
+                mode = TV_MODE_CURSOR_BCE;
+                i += 1;
+                continue;
+            }
             if cstr_eq(arg, "--mode") {
                 if i + 1 >= argc {
                     eprint_cli_err("missing value for '--mode' in 'emit-tv'", "", "", "emit-tv");
@@ -1540,8 +1814,10 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                     mode = TV_MODE_DROP;
                 } else if cstr_eq(mv, "bce") {
                     mode = TV_MODE_BCE;
+                } else if cstr_eq(mv, "cursor-bce") {
+                    mode = TV_MODE_CURSOR_BCE;
                 } else {
-                    eprint_cli_err("unknown emit-tv mode '", mv, "' (expected defer, drop, or bce)", "emit-tv");
+                    eprint_cli_err("unknown emit-tv mode '", mv, "' (expected defer, drop, bce, or cursor-bce)", "emit-tv");
                     return 2;
                 }
                 i += 2;

@@ -144,6 +144,29 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.mod.validate_v2_witness_structure(bad_bce, "bce", "main")
 
+    def test_v2_cursor_bce_structural_validation(self) -> None:
+        good = {
+            "schema": "fmx-tv-v2",
+            "kind": "cursor-bce",
+            "name": "lz4_loop",
+            "guard": {"pos": 0, "margin": 16, "len": 64},
+            "accesses": [
+                {"op": "idx", "offset": 0, "width": 1, "elided": True},
+                {"op": "load_u16_le", "offset": 2, "width": 2, "elided": True},
+                {"op": "load_u32_le", "offset": 4, "width": 4, "elided": True},
+                {"op": "load_u64_le", "offset": 8, "width": 8, "elided": True},
+                {"op": "copy_8", "offset": 0, "width": 8, "elided": True},
+                {"op": "copy_16", "offset": 0, "width": 16, "elided": True},
+                {"op": "load_u16_le", "offset": 15, "width": 2, "elided": False},
+            ],
+        }
+        self.mod.validate_v2_witness_structure(good, "cursor-bce", "lz4_loop")
+
+        bad = copy.deepcopy(good)
+        bad["accesses"][-1]["elided"] = True
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v2_witness_structure(bad, "cursor-bce", "lz4_loop")
+
     def test_parse_args_supports_check_v2(self) -> None:
         default_args = self.mod.parse_args([])
         self.assertTrue(default_args.check_v2)

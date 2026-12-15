@@ -135,7 +135,7 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "emit-tv") {
-        puts("Usage: fermix1 emit-tv [--mode=defer|drop|bce] <in.fmx> [out.json]\n\nEmit fmx-tv-v1 (default/defer) or fmx-tv-v2 (drop, bce) JSON translation validation witness.\n\nOptions:\n  --mode=<kind>              Witness mode: defer (default, fmx-tv-v1), drop (fmx-tv-v2), bce (fmx-tv-v2)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix1 emit-tv [--mode=defer|drop|bce|cursor-bce] <in.fmx> [out.json]\n\nEmit fmx-tv-v1 (default/defer) or fmx-tv-v2 (drop, bce, cursor-bce) JSON translation validation witness.\n\nOptions:\n  --mode=<kind>              Witness mode: defer (default, fmx-tv-v1), drop (fmx-tv-v2), bce (fmx-tv-v2), cursor-bce (fmx-tv-v2)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "build") {
