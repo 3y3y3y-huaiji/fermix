@@ -31,7 +31,7 @@ RUNTIME_DIR = REPO_ROOT / "crates" / "fermix-std" / "runtime"
 RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
 
 FERMIX_FORMAL_REPO = "https://github.com/fermix-lang/fermix-formal.git"
-FERMIX_FORMAL_SHA = "52497484f169262b0e06321dc6a069aac7be6095"
+FERMIX_FORMAL_SHA = "f71d6a7dca2b53ddd4f387d9f01a480e1f0a5cf8"
 
 DISALLOWED_CORE_OPS = frozenset({"block", "defer", "errdefer"})
 
@@ -60,6 +60,7 @@ V3_C23_UB_COUNTERS = (
     "uninitReadCount",
     "danglingEscapeCount",
 )
+V3_FLATTEN_VALID_ESCAPES = frozenset({"NoEscape", "ArgEscape", "GlobalEscape"})
 
 
 
@@ -833,6 +834,100 @@ def mutate_v3_c23_dangling_escape(witness: dict[str, Any]) -> bool:
     return False
 
 
+
+
+def validate_v3_flatten_audit_witness(witness: dict[str, Any]) -> None:
+    """Validate `fmx-tv-v3` (`kind == 'flatten-audit'`) schema and `@flatten` invariants."""
+    if witness.get("schema") != "fmx-tv-v3" or witness.get("kind") != "flatten-audit":
+        raise RuntimeError(
+            f"v3 flatten-audit header mismatch: {witness.get('schema')!r}/{witness.get('kind')!r}"
+        )
+    if not isinstance(witness.get("source"), str) or not witness["source"]:
+        raise RuntimeError("v3 flatten-audit witness missing non-empty source")
+    fns = witness.get("functions")
+    if not isinstance(fns, list) or not fns:
+        raise RuntimeError("v3 flatten-audit witness missing non-empty functions list")
+
+    flatten_count = 0
+    for fn in fns:
+        if not isinstance(fn, dict):
+            raise RuntimeError(f"v3 flatten-audit function must be object: {fn!r}")
+        fname = fn.get("name")
+        if not isinstance(fname, str) or not fname:
+            raise RuntimeError(f"v3 flatten-audit function missing name: {fn!r}")
+        is_flat = fn.get("flattenAnnotated")
+        if not isinstance(is_flat, bool):
+            raise RuntimeError(f"v3 flatten-audit {fname}: flattenAnnotated must be bool")
+        esc_max = fn.get("escapeMax")
+        if esc_max not in V3_FLATTEN_VALID_ESCAPES:
+            raise RuntimeError(f"v3 flatten-audit {fname}: invalid escapeMax {esc_max!r}")
+        disjoint = fn.get("aliasingDisjoint")
+        if not isinstance(disjoint, bool):
+            raise RuntimeError(f"v3 flatten-audit {fname}: aliasingDisjoint must be bool")
+        for counter in ("indirectCallCount", "topIntervalCount", "residualAssertCount", "effectMask"):
+            val = fn.get(counter)
+            if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+                raise RuntimeError(f"v3 flatten-audit {fname}: {counter} must be non-negative int, got {val!r}")
+        syms = fn.get("symbols")
+        if not isinstance(syms, list):
+            raise RuntimeError(f"v3 flatten-audit {fname}: symbols must be list")
+        for sym in syms:
+            if not isinstance(sym, dict) or not isinstance(sym.get("name"), str) or not sym["name"]:
+                raise RuntimeError(f"v3 flatten-audit {fname}: malformed symbol {sym!r}")
+            if sym.get("escape") not in V3_FLATTEN_VALID_ESCAPES:
+                raise RuntimeError(f"v3 flatten-audit {fname}: invalid symbol escape {sym!r}")
+        if is_flat:
+            flatten_count += 1
+            if esc_max != "NoEscape":
+                raise RuntimeError(f"v3 flatten-audit {fname}: @flatten escapeMax must be NoEscape, got {esc_max!r}")
+            if not disjoint:
+                raise RuntimeError(f"v3 flatten-audit {fname}: @flatten aliasingDisjoint must be true")
+            for counter in ("indirectCallCount", "topIntervalCount", "residualAssertCount", "effectMask"):
+                if fn[counter] != 0:
+                    raise RuntimeError(f"v3 flatten-audit {fname}: @flatten {counter} must be 0, got {fn[counter]!r}")
+
+    if flatten_count == 0:
+        raise RuntimeError("v3 flatten-audit witness has zero @flatten-annotated functions")
+
+
+def _mutate_first_flatten_fn(witness: dict[str, Any], field: str, value: Any) -> bool:
+    for fn in witness.get("functions", []):
+        if fn.get("flattenAnnotated") is True:
+            fn[field] = value
+            return True
+    return False
+
+
+def mutate_v3_flatten_escape_arg(witness: dict[str, Any]) -> bool:
+    """Negative mutation: set first @flatten function escapeMax to ArgEscape."""
+    return _mutate_first_flatten_fn(witness, "escapeMax", "ArgEscape")
+
+
+def mutate_v3_flatten_aliasing_false(witness: dict[str, Any]) -> bool:
+    """Negative mutation: set first @flatten function aliasingDisjoint to False."""
+    return _mutate_first_flatten_fn(witness, "aliasingDisjoint", False)
+
+
+def mutate_v3_flatten_indirect_call(witness: dict[str, Any]) -> bool:
+    """Negative mutation: set first @flatten function indirectCallCount to 1."""
+    return _mutate_first_flatten_fn(witness, "indirectCallCount", 1)
+
+
+def mutate_v3_flatten_top_interval(witness: dict[str, Any]) -> bool:
+    """Negative mutation: set first @flatten function topIntervalCount to 1."""
+    return _mutate_first_flatten_fn(witness, "topIntervalCount", 1)
+
+
+def mutate_v3_flatten_effect_mask(witness: dict[str, Any]) -> bool:
+    """Negative mutation: set first @flatten function effectMask to 1."""
+    return _mutate_first_flatten_fn(witness, "effectMask", 1)
+
+
+def mutate_v3_flatten_residual_assert(witness: dict[str, Any]) -> bool:
+    """Negative mutation: set first @flatten function residualAssertCount to 1."""
+    return _mutate_first_flatten_fn(witness, "residualAssertCount", 1)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify Fermix Stage-1 `emit-tv` JSON witnesses with Lean 4 `lake exe fmx-tv --check`."
@@ -1160,16 +1255,62 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(f"[PASS] {neg_name} -> fmx-tv rejected (rc={rc_neg}, FAIL)")
 
+        # 9. Live fmx-tv-v3 `--mode=flatten-audit` check on stress case 19 + 6 negative mutations
+        v3_flat_src = REPO_ROOT / "tests" / "stress" / "19_flatten_zero_overhead.fmx"
+        v3_flat_json = work / "19_flatten_zero_overhead.flatten_audit.json"
+        subprocess.run(
+            [str(stage1_bin), "emit-tv", "--mode=flatten-audit", str(v3_flat_src), str(v3_flat_json)],
+            cwd=REPO_ROOT,
+            check=True,
+        )
+        v3_flat_witness = json.loads(v3_flat_json.read_text(encoding="utf-8"))
+        validate_v3_flatten_audit_witness(v3_flat_witness)
+        if args.check_v2:
+            rc_fl, verdict_fl, raw_fl = run_fmx_tv_check(lake_bin, formal_dir, v3_flat_json)
+            if rc_fl != 0 or verdict_fl.get("status") != "PASS":
+                raise RuntimeError(
+                    f"POSITIVE v3 FLATTEN-AUDIT TV CHECK FAILED (rc={rc_fl}): {raw_fl}"
+                )
+            print("[PASS] 19_flatten_zero_overhead (fmx-tv-v3/flatten-audit) -> fmx-tv PASS")
+
+            v3_flat_neg_cases = (
+                ("negative_v3_flatten_escape_arg", mutate_v3_flatten_escape_arg),
+                ("negative_v3_flatten_aliasing_false", mutate_v3_flatten_aliasing_false),
+                ("negative_v3_flatten_indirect_call", mutate_v3_flatten_indirect_call),
+                ("negative_v3_flatten_top_interval", mutate_v3_flatten_top_interval),
+                ("negative_v3_flatten_effect_mask", mutate_v3_flatten_effect_mask),
+                ("negative_v3_flatten_residual_assert", mutate_v3_flatten_residual_assert),
+            )
+            for neg_name, mutator in v3_flat_neg_cases:
+                neg_w = copy.deepcopy(v3_flat_witness)
+                if not mutator(neg_w):
+                    raise RuntimeError(f"Failed to apply {neg_name} mutation on 19_flatten_zero_overhead")
+                neg_path = work / f"{neg_name}.json"
+                neg_path.write_text(json.dumps(neg_w) + "\n", encoding="utf-8")
+                rc_neg, verdict_neg, raw_neg = run_fmx_tv_check(lake_bin, formal_dir, neg_path)
+                if rc_neg == 0 or verdict_neg.get("status") != "FAIL":
+                    raise RuntimeError(
+                        f"NEGATIVE v3 FLATTEN-AUDIT CHECK ({neg_name}) UNEXPECTEDLY PASSED (rc={rc_neg}): {raw_neg}"
+                    )
+                print(f"[PASS] {neg_name} -> fmx-tv rejected (rc={rc_neg}, FAIL)")
+        else:
+            print("[PASS] 19_flatten_zero_overhead (fmx-tv-v3/flatten-audit) -> structural validation PASS")
+
     v2_count = len(V2_DROP_CORPUS) + len(V2_BCE_CORPUS) + 1
     v2_note = (
         f" + {v2_count}/{v2_count} v2 witnesses verified & 2/2 v2 negative mutations rejected"
         if args.check_v2
         else f" + {v2_count}/{v2_count} v2 witnesses structurally validated"
     )
+    v3_note = (
+        "6/6 live v3 (cfg, core-ir, c23-refinement & flatten-audit) witnesses verified & 13/13 v3 negative mutations rejected."
+        if args.check_v2
+        else "5/5 live v3 (cfg, core-ir & c23-refinement) + 1/1 flatten-audit structural witnesses verified & 7/7 v3 negative mutations rejected."
+    )
     print(
         f"TRANSLATION VALIDATION GATE PASSED: {len(CORPUS)}/{len(CORPUS)} positive v1 witnesses verified + "
         f"2/2 negative v1 mutations rejected{v2_note} + "
-        f"5/5 live v3 (cfg, core-ir & c23-refinement) witnesses verified & 7/7 v3 negative mutations rejected."
+        f"{v3_note}"
     )
     return 0
 
