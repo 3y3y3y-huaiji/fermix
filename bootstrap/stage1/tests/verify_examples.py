@@ -2446,7 +2446,7 @@ def verify_json_diagnostics_and_hints(
     neg_items = json.loads(neg_proc.stdout)
     if not isinstance(neg_items, list) or not neg_items:
         raise RuntimeError(f"Expected non-empty JSON diagnostic list, got: {neg_items!r}")
-    required_keys = {"file", "line", "col", "code", "function", "message", "hint"}
+    required_keys = {"file", "severity", "line", "col", "end_col", "code", "function", "message", "hint"}
     for item in neg_items:
         if not isinstance(item, dict) or not required_keys.issubset(item.keys()):
             raise RuntimeError(f"JSON diagnostic missing required keys: {item!r}")
@@ -4646,6 +4646,141 @@ def verify_issue85_fcore_resilient_ghost(
 
     print("[PASS] stage1 #85 unified F-Core BCE/Lean IR, resilient module ABI header, ghost/observe 0-byte erasure & JSON contract witnesses")
 
+
+def verify_issue96_polish(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify #96: all 8 Stage-1 ergonomics, BCE, C23 codegen, and diagnostics polish items."""
+    src = root / "bootstrap/stage1/tests/test_issue96_polish.fmx"
+    # 1. Semantic check passes cleanly
+    run_cmd([str(stage1), "check", str(src)], cwd=root, env=env, expect_success=True)
+
+    # 2. Emit C23 and audit emitted code (Items 1, 2, 3, 4, 5)
+    c_out = work / "test_issue96_polish.c"
+    run_cmd([str(stage1), "emit", str(src), str(c_out)], cwd=root, env=env, expect_success=True)
+    c_code = c_out.read_text(encoding="utf-8")
+
+    # Item 1: 0-trap BCE audit for `for i in 0..MAX_ENTITIES` and `for i in 0..USIZE_SLOTS`
+    for fn_name in ("init_world_const_bce", "fill_tags_usize_const"):
+        idx = c_code.find(f" {fn_name}(")
+        if idx < 0:
+            raise RuntimeError(f"Expected `{fn_name}` in emitted C for #96")
+        fn_end = c_code.find("\n}\n", idx)
+        fn_body = c_code[idx:fn_end] if fn_end > idx else c_code[idx:]
+        if "fmx_idx_check(" in fn_body:
+            raise RuntimeError(
+                f"Expected 0 fmx_idx_check calls in `{fn_name}` (const-bound BCE), got:\n{fn_body}"
+            )
+
+    # Item 2: `for (size_t i = 0; i < USIZE_SLOTS; i++)` and `for (size_t i = 0; i < n; i++)`
+    if "for (size_t i = 0; i < USIZE_SLOTS; i++)" not in c_code:
+        raise RuntimeError("Expected `for (size_t i = 0; i < USIZE_SLOTS; i++)` for #96 Item 2")
+    if "for (size_t i = 0; i < n; i++)" not in c_code:
+        raise RuntimeError("Expected `for (size_t i = 0; i < n; i++)` for #96 Item 2")
+
+    # Item 4: `FMX_MAYBE_UNUSED` on `_`-prefixed closure parameters
+    if "FMX_MAYBE_UNUSED int32_t _y" not in c_code or "FMX_MAYBE_UNUSED int32_t _ignored" not in c_code:
+        raise RuntimeError("Expected `FMX_MAYBE_UNUSED` on `_`-prefixed closure parameters for #96 Item 4")
+
+    # Item 5: Expression-position `if ... else ...` lowered to C ternary
+    if " ? (" not in c_code or ") : (" not in c_code:
+        raise RuntimeError("Expected C23 ternary expression for #96 Item 5")
+
+    # Compile with strict GCC `-std=c23 -Wall -Wextra -Werror` (catches sign-compare & unused-parameter)
+    exe_out = work / f"test_issue96_polish{exe_suffix}"
+    run_cmd(
+        [cc, "-std=c23", "-Wall", "-Wextra", "-Werror", "-O2", str(c_out), "-o", str(exe_out)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    run_cmd([str(exe_out)], cwd=root, env=env, expect_success=True)
+
+    # Item 5 negative check: incomplete expression-position `if` without `else` rejected with E1006
+    bad_if = work / "neg_issue96_bad_if_expr.fmx"
+    bad_if.write_text(
+        "module neg_issue96_bad_if_expr;\n"
+        "fn f(x: i32) -> i32 {\n"
+        "    let a: i32 = if x > 0 { 1 };\n"
+        "    return a;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    bad_if_proc = run_cmd(
+        [str(stage1), "check", "--format=json", str(bad_if)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if bad_if_proc.returncode == 0:
+        raise RuntimeError("Expected non-zero exit for incomplete expression-position `if`")
+    bad_if_items = json.loads(bad_if_proc.stdout)
+    if not any(it.get("code") == "E1006" for it in bad_if_items):
+        raise RuntimeError(f"Expected E1006 for incomplete if-expr, got: {bad_if_items!r}")
+
+    # Items 6, 7, 8: JSON `severity` + `end_col`, E3005 missing variant names in `hint`, and text `^^^` caret
+    bad_match = work / "neg_issue96_e3005.fmx"
+    bad_match.write_text(
+        "module neg_issue96_e3005;\n"
+        "enum Mode { A, B, C }\n"
+        "fn classify(m: Mode) -> i32 {\n"
+        "    match m {\n"
+        "        Mode::A => return 1,\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    jproc = run_cmd(
+        [str(stage1), "check", "--format=json", str(bad_match)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if jproc.returncode == 0:
+        raise RuntimeError("Expected non-zero exit for non-exhaustive match E3005 fixture")
+    jitems = json.loads(jproc.stdout)
+    e3005_items = [it for it in jitems if it.get("code") == "E3005"]
+    if not e3005_items:
+        raise RuntimeError(f"Expected E3005 in JSON diagnostics, got: {jitems!r}")
+    e0 = e3005_items[0]
+    if e0.get("severity") != "error":
+        raise RuntimeError(f"Expected severity='error' in JSON diag, got: {e0!r}")
+    if not isinstance(e0.get("end_col"), int) or e0["end_col"] <= e0["col"]:
+        raise RuntimeError(f"Expected integer end_col > col in JSON diag, got: {e0!r}")
+    # `match` starts at col 5, length 5 -> end_col == 10
+    if e0["col"] != 5 or e0["end_col"] != 10:
+        raise RuntimeError(f"Expected col=5, end_col=10 for `match`, got: {e0!r}")
+    hint = e0.get("hint") or ""
+    if "Mode::B" not in hint or "Mode::C" not in hint:
+        raise RuntimeError(f"Expected missing variants Mode::B and Mode::C in E3005 hint, got: {hint!r}")
+    if "^^^" in jproc.stdout:
+        raise RuntimeError("JSON diagnostic output must remain compact without text caret snippet")
+
+    # Item 8: Default text mode renders source line + `^^^^^` caret aligned to col..end_col
+    txt_diag = work / "neg_issue96_e3005.diag"
+    tproc = run_cmd(
+        [str(stage1), "check", str(bad_match), str(txt_diag)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if tproc.returncode == 0:
+        raise RuntimeError("Expected non-zero exit in text mode for E3005 fixture")
+    ttext = txt_diag.read_text(encoding="utf-8") if txt_diag.is_file() else (tproc.stdout + tproc.stderr)
+    if "4 |     match m {" not in ttext or "  |     ^^^^^" not in ttext:
+        raise RuntimeError(f"Expected source snippet and `^^^^^` caret in text diag, got:\n{ttext}")
+    if "hint: add missing arm(s): Mode::B, Mode::C (or wildcard _)" not in ttext:
+        raise RuntimeError(f"Expected concrete E3005 hint in text diag, got:\n{ttext}")
+
+    print("[PASS] stage1 #96 polish (const-bound BCE=0 traps, usize for-var, tri-state field/index infer, closure _param, if-expr, JSON severity/end_col, E3005 hint, text ^^^ caret)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4694,6 +4829,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue89_ergonomics(stage1, cc, root, work, env, exe_suffix)
             verify_issue93_slice_bulk_bce(stage1, cc, root, work, env, exe_suffix)
             verify_issue85_fcore_resilient_ghost(stage1, cc, root, work, env, exe_suffix)
+            verify_issue96_polish(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

@@ -1,0 +1,140 @@
+module test_issue96_polish;
+
+const MAX_ENTITIES: i64 = 16;
+const USIZE_SLOTS: usize = 8;
+
+struct World {
+    vx: [i32; 16],
+    hp: [i32; 16],
+    tags: [u8; 8],
+    scalar_hp: i32,
+}
+
+// Item 1: Named `const` upper bound in `for i in 0..CONST` eliminates `fmx_idx_check`
+fn init_world_const_bce(inout w: World) -> i32 {
+    var local_arr: [i32; 16] = [0; 16];
+    for i in 0..MAX_ENTITIES {
+        local_arr[i] = (i as i32) * 2;
+        w.vx[i] = local_arr[i];
+        w.hp[i] = 100;
+    }
+    var sum: i32 = 0;
+    for i in 0..MAX_ENTITIES {
+        sum += w.vx[i];
+    }
+    return sum;
+}
+
+// Item 2: `for i in 0..USIZE_EXPR` aligns induction variable to `size_t`
+fn fill_tags_usize_const(inout w: World) -> usize {
+    var acc: usize = 0;
+    for i in 0..USIZE_SLOTS {
+        w.tags[i] = (i as u8) + 1;
+        acc += i;
+    }
+    return acc;
+}
+
+fn sum_usize_param(n: usize) -> usize {
+    var total: usize = 0;
+    for i in 0..n {
+        total += i;
+    }
+    return total;
+}
+
+// Item 3: Tri-state arithmetic type inference through array/slice index & struct fields
+fn step_world_arith(inout w: World, s: [i32], id: i64, dvx: i32, dmg: i32) -> i32 {
+    var local_buf: [i32; 4] = [10, 20, 30, 40];
+    let nvx: i32 = @sat_add(w.vx[id], dvx);
+    let nhp: i32 = @sat_sub(w.hp[id], dmg);
+    let nsc: i32 = @sat_add(w.scalar_hp, 25);
+    let nloc: i32 = @wrap_add(local_buf[0], 5);
+    var nsl: i32 = 0;
+    if s.len > 0 {
+        nsl = @sat_add(s[0], 7);
+    }
+    var checked_out: i32 = 0;
+    let ok: bool = @checked_add(w.hp[id], 50, inout checked_out);
+    w.vx[id] = nvx;
+    w.hp[id] = nhp;
+    w.scalar_hp = nsc;
+    if ok {
+        return nvx + nhp + nsc + nloc + nsl + checked_out;
+    }
+    return -1;
+}
+
+// Item 4: `FMX_MAYBE_UNUSED` on `_`-prefixed parameters of E2 stack closures
+fn apply_pred(pred: fn(i32, i32) -> bool, a: i32, b: i32) -> bool {
+    return pred(a, b);
+}
+
+fn test_closure_unused_param() -> i32 {
+    let thresh: i32 = 3;
+    let r1: bool = apply_pred(fn(x: i32, _y: i32) -> bool => x > 0, 5, 99);
+    let r2: bool = apply_pred(fn(x: i32, _ignored: i32) -> bool => x > thresh, 10, 42);
+    if r1 && r2 {
+        return 1;
+    }
+    return 0;
+}
+
+// Item 5: Expression-position `if cond { a } else { b }` (including nested `else if`)
+fn clamp_with_if_expr(x: i32, lo: i32, hi: i32) -> i32 {
+    let res: i32 = if x < lo { lo } else if x > hi { hi } else { x };
+    return res;
+}
+
+fn pick_max_if_expr(a: i32, b: i32) -> i32 {
+    let chosen = if a >= b { a } else { b };
+    return if chosen > 0 { chosen } else { 0 };
+}
+
+fn main() -> i32 {
+    var w: World = World.{
+        vx: [0; 16],
+        hp: [0; 16],
+        tags: [0; 8],
+        scalar_hp: 2147483640,
+    };
+    let s1: i32 = init_world_const_bce(inout w);
+    if s1 != 240 {
+        return 1;
+    }
+
+    let u1: usize = fill_tags_usize_const(inout w);
+    let u2: usize = sum_usize_param(USIZE_SLOTS);
+    if u1 != 28 || u2 != 28 {
+        return 2;
+    }
+
+    var sl: [i32; 2] = [100, 200];
+    let a1: i32 = step_world_arith(inout w, sl, 3, 2147483647, 150);
+    // nvx = 2147483647 (sat), nhp = -50 (100 - 150), nsc = 2147483647 (sat), nloc = 15, nsl = 107, checked_out = 150
+    if w.vx[3] != 2147483647 || w.hp[3] != -50 || w.scalar_hp != 2147483647 {
+        return 3;
+    }
+    if a1 == -1 {
+        return 4;
+    }
+
+    if test_closure_unused_param() != 1 {
+        return 5;
+    }
+
+    if clamp_with_if_expr(-5, 0, 10) != 0 {
+        return 6;
+    }
+    if clamp_with_if_expr(25, 0, 10) != 10 {
+        return 7;
+    }
+    if clamp_with_if_expr(6, 0, 10) != 6 {
+        return 8;
+    }
+    if pick_max_if_expr(7, 12) != 12 || pick_max_if_expr(-3, -9) != 0 {
+        return 9;
+    }
+
+    return 0;
+}

@@ -954,13 +954,68 @@ fn emit_for_stmt(
         let loop_var: i64 = idx_var_pos;
         let lo_pos: i64 = iter_pos;
         let lo_is_zero: bool = tok_kind(toks, lo_pos) == TOK_INT && fmx_ast_c(toks, lo_pos) == 0;
+        // Pre-scan `lo..hi` / `lo..=hi` to determine `hi` span and whether `hi` has type `usize`
+        var pre_p: i64 = lo_pos;
+        while tok_kind(toks, pre_p) != TOK_EOF && tok_kind(toks, pre_p) != TOK_LBRACE {
+            let pk: i64 = tok_kind(toks, pre_p);
+            if pk == TOK_LPAREN {
+                pre_p = skip_balanced(toks, pre_p, TOK_LPAREN, TOK_RPAREN);
+            } else if pk == TOK_LBRACKET {
+                pre_p = skip_balanced(toks, pre_p, TOK_LBRACKET, TOK_RBRACKET);
+            } else if pk == TOK_DOT && tok_kind(toks, pre_p + 1) == TOK_DOT {
+                break;
+            } else {
+                pre_p += 1;
+            }
+        }
+        var pre_hi_pos: i64 = pre_p;
+        var pre_is_incl: bool = false;
+        if tok_kind(toks, pre_p) == TOK_DOT && tok_kind(toks, pre_p + 1) == TOK_DOT {
+            pre_hi_pos = pre_p + 2;
+            if tok_kind(toks, pre_hi_pos) == TOK_EQ {
+                pre_is_incl = true;
+                pre_hi_pos += 1;
+            }
+        }
+        var pre_hi_end: i64 = pre_hi_pos;
+        while tok_kind(toks, pre_hi_end) != TOK_EOF && tok_kind(toks, pre_hi_end) != TOK_LBRACE {
+            let hk: i64 = tok_kind(toks, pre_hi_end);
+            if hk == TOK_LPAREN {
+                pre_hi_end = skip_balanced(toks, pre_hi_end, TOK_LPAREN, TOK_RPAREN);
+            } else if hk == TOK_LBRACKET {
+                pre_hi_end = skip_balanced(toks, pre_hi_end, TOK_LBRACKET, TOK_RBRACKET);
+            } else {
+                pre_hi_end += 1;
+            }
+        }
+        let pre_hi_is_slice_len: bool = !pre_is_incl
+            && fc >= 0
+            && tok_kind(toks, pre_hi_pos) == TOK_IDENT
+            && tok_kind(toks, pre_hi_pos + 1) == TOK_DOT
+            && tok_is_kw(toks, src, pre_hi_pos + 2, "len")
+            && local_tag_kind(locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, pre_hi_pos), fmx_ast_b(toks, pre_hi_pos))) == PARAM_SLICE;
+        var hi_is_usize: bool = false;
+        if !pre_hi_is_slice_len && pre_hi_end > pre_hi_pos {
+            let hi_tp: i64 = infer_expr_type_range(toks, src, pre_hi_pos, pre_hi_end, ctx, fc, locals_head);
+            if hi_tp == INFER_TY_USIZE || (hi_tp >= 0 && hi_tp < INFER_TY_BASE && tok_is_kw(toks, src, hi_tp, "usize")) {
+                hi_is_usize = true;
+            }
+        }
         emit_indent(out, depth);
         if is_c89_for {
-            fmx_str_push_cstr(out, "{ int64_t ");
+            if hi_is_usize {
+                fmx_str_push_cstr(out, "{ size_t ");
+            } else {
+                fmx_str_push_cstr(out, "{ int64_t ");
+            }
             emit_tok_text(toks, src, out, loop_var);
             fmx_str_push_cstr(out, "; for (");
         } else {
-            fmx_str_push_cstr(out, "for (int64_t ");
+            if hi_is_usize {
+                fmx_str_push_cstr(out, "for (size_t ");
+            } else {
+                fmx_str_push_cstr(out, "for (int64_t ");
+            }
         }
         emit_tok_text(toks, src, out, loop_var);
         fmx_str_push_cstr(out, " = ");
@@ -982,6 +1037,9 @@ fn emit_for_stmt(
         }
         let hi_pos: i64 = p;
         var for_locals: i64 = locals_head;
+        if fc >= 0 && hi_is_usize && tok_kind(toks, loop_var) == TOK_IDENT {
+            for_locals = fmx_ast_push(fc_locals(fc), encode_local_tag(INFER_TY_USIZE, PARAM_VAL), fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), for_locals);
+        }
         let hi_is_slice_len: bool = !is_inclusive
             && fc >= 0
             && tok_kind(toks, hi_pos) == TOK_IDENT
@@ -996,7 +1054,7 @@ fn emit_for_stmt(
                 for_locals = push_bound_idx_lt(fc_locals(fc), for_locals, loop_var, fmx_ast_a(toks, hi_pos), fmx_ast_b(toks, hi_pos));
             }
         } else {
-            let hi_unsigned: bool = fc >= 0 && tok_kind(toks, hi_pos) == TOK_IDENT && is_local_unsigned_int(toks, src, fc, locals_head, hi_pos);
+            let hi_unsigned: bool = !hi_is_usize && fc >= 0 && tok_kind(toks, hi_pos) == TOK_IDENT && is_local_unsigned_int(toks, src, fc, locals_head, hi_pos);
             if hi_unsigned {
                 fmx_str_push_cstr(out, "(int64_t)(");
             }
@@ -1004,12 +1062,27 @@ fn emit_for_stmt(
             if hi_unsigned {
                 fmx_str_push_cstr(out, ")");
             }
-            if lo_is_zero && fc >= 0 && p == hi_pos + 1 && tok_kind(toks, hi_pos) == TOK_INT {
-                let hi_val: i64 = fmx_ast_c(toks, hi_pos);
-                if is_inclusive && hi_val >= 0 {
-                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), hi_val);
-                } else if !is_inclusive && hi_val > 0 {
-                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), hi_val - 1);
+            var folded_hi_ok: bool = false;
+            var folded_hi_val: i64 = 0;
+            if lo_is_zero && fc >= 0 {
+                if p == hi_pos + 1 && tok_kind(toks, hi_pos) == TOK_INT {
+                    folded_hi_ok = true;
+                    folded_hi_val = fmx_ast_c(toks, hi_pos);
+                } else if p > hi_pos {
+                    let cscr: i64 = fmx_ast_new();
+                    let cev: i64 = core_eval_module_const_int(toks, src, hi_pos, p, -1, cscr);
+                    if fmx_ast_tag(cscr, cev) != 0 {
+                        folded_hi_ok = true;
+                        folded_hi_val = fmx_ast_a(cscr, cev);
+                    }
+                    fmx_ast_free(cscr);
+                }
+            }
+            if folded_hi_ok {
+                if is_inclusive && folded_hi_val >= 0 {
+                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), folded_hi_val);
+                } else if !is_inclusive && folded_hi_val > 0 {
+                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), folded_hi_val - 1);
                 }
             } else if lo_is_zero && !is_inclusive && fc >= 0 && tok_kind(toks, hi_pos) == TOK_IDENT
                 && (p == hi_pos + 1 || (p == hi_pos + 3 && tok_is_kw(toks, src, hi_pos + 1, "as"))) {
@@ -1892,11 +1965,15 @@ fn emit_block_body(
             let name_pos: i64 = p + 1;
             var type_pos: i64 = -1;
             var arr_len: i64 = -1;
+            var arr_elem_tp: i64 = -1;
+            var local_slice_etp: i64 = 0;
             var is_local_slice: bool = false;
             if tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET {
                 is_local_slice = true;
+                local_slice_etp = resolve_type_pos(toks, src, fc, p + 4);
             } else if tok_kind(toks, p + 2) == TOK_EQ && tok_kind(toks, p + 3) == TOK_AT && tok_is_kw(toks, src, p + 4, "embed_bytes") {
                 is_local_slice = true;
+                local_slice_etp = INFER_TY_U8;
             }
             if tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT {
                 if tok_kind(toks, p + 4) == TOK_LBRACKET {
@@ -1905,7 +1982,10 @@ fn emit_block_body(
                     type_pos = resolve_type_pos(toks, src, fc, p + 3);
                 }
             } else if tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET {
-                arr_len = parse_fixed_array_len(toks, p + 3);
+                arr_len = resolve_fixed_array_len(toks, src, p + 3);
+                if arr_len > 0 {
+                    arr_elem_tp = extract_index_elem_type_pos(toks, src, p + 3);
+                }
             } else if tok_kind(toks, p + 2) == TOK_EQ {
                 var rhs_p: i64 = p + 3;
                 if tok_is_kw(toks, src, rhs_p, "sink") && tok_kind(toks, rhs_p + 1) == TOK_IDENT {
@@ -2073,9 +2153,12 @@ fn emit_block_body(
                     cur_top = cleanup_push_drop(cleanups, cur_top, scope_depth, name_pos, type_pos);
                 }
             } else if is_local_slice {
-                locals_head = fmx_ast_push(locals, encode_local_tag(0, PARAM_SLICE), fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
+                locals_head = fmx_ast_push(locals, encode_local_tag(local_slice_etp, PARAM_SLICE), fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
             } else if arr_len > 0 {
                 locals_head = fmx_ast_push(locals, -10 - arr_len, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
+                if arr_elem_tp >= 0 {
+                    locals_head = push_bound_arr_elem(locals, locals_head, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), arr_elem_tp);
+                }
             } else if tok_kind(toks, name_pos) == TOK_IDENT {
                 locals_head = fmx_ast_push(locals, -2, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
             }
@@ -3128,13 +3211,18 @@ fn register_param_locals(toks: i64, src: i64, params_lparen: i64, ctx: i64, fc: 
         var eff_tp: i64 = -1;
         var pkind: i64 = PARAM_VAL;
         var fa_len: i64 = -1;
+        var fa_elem_tp: i64 = -1;
         if is_slice_type(toks, src, p) {
             let elem_tp: i64 = slice_elem_type_pos(toks, src, p);
             eff_tp = resolve_type_pos(toks, src, fc, elem_tp);
             pkind = PARAM_SLICE;
             p = skip_slice_type(toks, src, p);
         } else if core_is_fixed_array_type(toks, src, p) {
-            fa_len = core_fixed_array_len_val(toks, src, p);
+            fa_len = resolve_fixed_array_len(toks, src, p);
+            if fa_len <= 0 {
+                fa_len = core_fixed_array_len_val(toks, src, p);
+            }
+            fa_elem_tp = extract_index_elem_type_pos(toks, src, p);
             p = core_skip_fixed_array_type(toks, src, p);
         } else {
             let raw_tp: i64 = p;
@@ -3153,6 +3241,9 @@ fn register_param_locals(toks: i64, src: i64, params_lparen: i64, ctx: i64, fc: 
         }
         if fa_len > 0 {
             head = fmx_ast_push(locals, -10 - fa_len, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), head);
+            if fa_elem_tp >= 0 {
+                head = push_bound_arr_elem(locals, head, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), fa_elem_tp);
+            }
         } else if eff_tp >= 0 || pkind == PARAM_INOUT || pkind == PARAM_SLICE {
             head = fmx_ast_push(locals, encode_local_tag(eff_tp, pkind), fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), head);
         }
@@ -4203,9 +4294,13 @@ fn emit_one_lifted_closure(
     var pi: i64 = 0;
     while pi < cp_n {
         fmx_str_push_cstr(out, ", ");
+        let cp_name: i64 = fmx_ast_a(cl_params, pi);
+        if tok_starts_with_underscore(toks, src, cp_name) {
+            fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED ");
+        }
         emit_c_type(toks, src, out, fmx_ast_b(cl_params, pi));
         fmx_str_push_cstr(out, " ");
-        emit_tok_text(toks, src, out, fmx_ast_a(cl_params, pi));
+        emit_tok_text(toks, src, out, cp_name);
         pi += 1;
     }
     fmx_str_push_cstr(out, ") {\n");
@@ -4339,9 +4434,13 @@ fn emit_fcore_lifted_closure(
     var pi: i64 = 0;
     while pi < cp_n {
         fmx_str_push_cstr(out, ", ");
+        let cp_name: i64 = fmx_ast_a(cl_params_all, p_start + pi);
+        if tok_starts_with_underscore(toks, src, cp_name) {
+            fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED ");
+        }
         emit_c_type(toks, src, out, fmx_ast_b(cl_params_all, p_start + pi));
         fmx_str_push_cstr(out, " ");
-        emit_tok_text(toks, src, out, fmx_ast_a(cl_params_all, p_start + pi));
+        emit_tok_text(toks, src, out, cp_name);
         pi += 1;
     }
     fmx_str_push_cstr(out, ") {\n");

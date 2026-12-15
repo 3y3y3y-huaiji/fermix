@@ -74,6 +74,7 @@ fn emit_inferred_type_suffix(toks: i64, src: i64, out: i64, tp: i64, fc: i64) us
     if tp == INFER_TY_F64 { fmx_str_push_cstr(out, "f64"); return; }
     if tp == INFER_TY_BOOL { fmx_str_push_cstr(out, "bool"); return; }
     if tp == INFER_TY_STR { fmx_str_push_cstr(out, "str"); return; }
+    if tp == INFER_TY_USIZE { fmx_str_push_cstr(out, "usize"); return; }
     if tp >= 0 {
         let eff: i64 = resolve_type_pos(toks, src, fc, tp);
         emit_tok_text(toks, src, out, eff);
@@ -1247,6 +1248,10 @@ fn emit_inferred_c_type(out: i64, tp: i64) -> bool using (FFI) {
         fmx_str_push_cstr(out, "const char *");
         return true;
     }
+    if tp == INFER_TY_USIZE {
+        fmx_str_push_cstr(out, "size_t");
+        return true;
+    }
     return false;
     break;
     }
@@ -1309,50 +1314,91 @@ fn is_fixed_arith_tok_or_infer(toks: i64, src: i64, tp: i64) -> bool using (FFI)
     return false;
 }
 
-fn ctx_find_struct_field_type_pos(ctx: i64, toks: i64, src: i64, struct_tp: i64, field_pos: i64) -> i64 using (FFI) {
+fn resolve_fixed_array_len(toks: i64, src: i64, lbrack_pos: i64) -> i64 using (FFI) {
     while true {
-    if ctx < 0 || struct_tp < 0 || struct_tp >= INFER_TY_BASE || field_pos < 0 {
-        return -1;
-    }
-    let sd_arr: i64 = fmx_ast_tag(ctx, CTX_STRUCT_DEFS);
-    let sd_n: i64 = fmx_ast_a(ctx, CTX_STRUCT_DEFS);
-    var i: i64 = 0;
-    while i < sd_n {
-        if tok_eq_tok(toks, src, fmx_ast_a(sd_arr, i), struct_tp) {
-            let lb: i64 = fmx_ast_b(sd_arr, i);
-            let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE) - 1;
-            var fp: i64 = lb + 1;
-            while fp < rb && tok_kind(toks, fp) != TOK_EOF {
-                if tok_is_kw(toks, src, fp, "pub") {
-                    fp += 1;
-                }
-                if tok_kind(toks, fp) == TOK_IDENT && tok_kind(toks, fp + 1) == TOK_COLON {
-                    if tok_eq_tok(toks, src, fp, field_pos) {
-                        return fp + 2;
-                    }
-                    fp += 2;
-                    while fp < rb && tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_EOF {
-                        if tok_kind(toks, fp) == TOK_LBRACKET {
-                            fp = skip_balanced(toks, fp, TOK_LBRACKET, TOK_RBRACKET);
-                        } else if tok_kind(toks, fp) == TOK_LPAREN {
-                            fp = skip_balanced(toks, fp, TOK_LPAREN, TOK_RPAREN);
-                        } else {
-                            fp += 1;
-                        }
-                    }
-                    if tok_kind(toks, fp) == TOK_COMMA {
-                        fp += 1;
-                    }
-                    continue;
-                }
-                fp += 1;
-            }
+        let n: i64 = parse_fixed_array_len(toks, lbrack_pos);
+        if n > 0 {
+            return n;
+        }
+        if tok_kind(toks, lbrack_pos) != TOK_LBRACKET {
             return -1;
         }
-        i += 1;
+        let rb: i64 = skip_balanced(toks, lbrack_pos, TOK_LBRACKET, TOK_RBRACKET);
+        var ap: i64 = lbrack_pos + 1;
+        while ap < rb - 1 && tok_kind(toks, ap) != TOK_SEMI && tok_kind(toks, ap) != TOK_EOF {
+            if tok_kind(toks, ap) == TOK_LBRACKET {
+                ap = skip_balanced(toks, ap, TOK_LBRACKET, TOK_RBRACKET);
+            } else {
+                ap += 1;
+            }
+        }
+        if tok_kind(toks, ap) == TOK_SEMI && ap + 1 < rb - 1 {
+            let scratch: i64 = fmx_ast_new();
+            let ev: i64 = core_eval_module_const_int(toks, src, ap + 1, rb - 1, -1, scratch);
+            var val: i64 = -1;
+            if fmx_ast_tag(scratch, ev) != 0 {
+                val = fmx_ast_a(scratch, ev);
+            }
+            fmx_ast_free(scratch);
+            if val > 0 {
+                return val;
+            }
+        }
+        return -1;
+        break;
     }
     return -1;
-    break;
+}
+
+fn infer_postfix_chain_type(
+    toks: i64,
+    src: i64,
+    start_q: i64,
+    end: i64,
+    init_tp: i64,
+    init_is_slice: bool,
+    ctx: i64,
+    fc: i64
+) -> i64 using (FFI) {
+    while true {
+        var cur_tp: i64 = init_tp;
+        var is_sl: bool = init_is_slice;
+        var q: i64 = start_q;
+        while q < end && cur_tp >= 0 {
+            let qk: i64 = tok_kind(toks, q);
+            if qk == TOK_DOT && q + 1 < end && tok_kind(toks, q + 1) == TOK_IDENT {
+                if is_sl && tok_is_kw(toks, src, q + 1, "len") {
+                    cur_tp = INFER_TY_I64;
+                    is_sl = false;
+                } else {
+                    let ftp: i64 = ctx_find_struct_field_type_pos(ctx, toks, src, cur_tp, q + 1);
+                    if ftp >= 0 {
+                        cur_tp = resolve_type_pos(toks, src, fc, ftp);
+                        is_sl = false;
+                    } else {
+                        return -1;
+                    }
+                }
+                q += 2;
+            } else if qk == TOK_LBRACKET {
+                if is_sl {
+                    // For PARAM_SLICE, `cur_tp` is already the resolved element type.
+                    is_sl = false;
+                } else {
+                    let etp: i64 = extract_index_elem_type_pos(toks, src, cur_tp);
+                    if etp >= 0 {
+                        cur_tp = resolve_type_pos(toks, src, fc, etp);
+                    } else {
+                        return -1;
+                    }
+                }
+                q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            } else {
+                break;
+            }
+        }
+        return cur_tp;
+        break;
     }
     return -1;
 }
@@ -1414,6 +1460,27 @@ fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64,
     }
     if tok_is_kw(toks, src, p, "sizeof") || tok_is_kw(toks, src, p, "alignof") {
         return INFER_TY_U64;
+    }
+    if tok_is_kw(toks, src, p, "if") {
+        var scan: i64 = p + 1;
+        while scan < end && tok_kind(toks, scan) != TOK_LBRACE && tok_kind(toks, scan) != TOK_EOF {
+            if tok_kind(toks, scan) == TOK_LPAREN {
+                scan = skip_balanced(toks, scan, TOK_LPAREN, TOK_RPAREN);
+            } else if tok_kind(toks, scan) == TOK_LBRACKET {
+                scan = skip_balanced(toks, scan, TOK_LBRACKET, TOK_RBRACKET);
+            } else {
+                scan += 1;
+            }
+        }
+        if scan < end && tok_kind(toks, scan) == TOK_LBRACE {
+            let rb: i64 = skip_balanced(toks, scan, TOK_LBRACE, TOK_RBRACE);
+            var be: i64 = rb - 1;
+            if be > scan + 1 && tok_kind(toks, be - 1) == TOK_SEMI {
+                be -= 1;
+            }
+            return infer_expr_type_range(toks, src, scan + 1, be, ctx, fc, locals_head);
+        }
+        return -1;
     }
     if tok_is_kw(toks, src, p, "fn") && p + 1 < end && tok_kind(toks, p + 1) == TOK_LPAREN {
         return p;
@@ -1499,26 +1566,36 @@ fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64,
                 return p;
             }
         }
-        // Local variable or parameter (with optional `.field` access)
+        // Local variable or parameter (with optional `.field` / `[idx]` postfix chains)
         if fc >= 0 {
             let ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, p), fmx_ast_b(toks, p));
             if ltag >= 0 {
                 let ltp: i64 = local_tag_type(ltag);
-                if p + 2 < end && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
-                    if local_tag_kind(ltag) == PARAM_SLICE && tok_is_kw(toks, src, p + 2, "len") {
-                        return INFER_TY_I64;
-                    }
-                    let ftp: i64 = ctx_find_struct_field_type_pos(ctx, toks, src, ltp, p + 2);
-                    if ftp >= 0 {
-                        return resolve_type_pos(toks, src, fc, ftp);
-                    }
-                    return -1;
-                }
-                if p + 1 < end && tok_kind(toks, p + 1) == TOK_LBRACKET {
-                    return -1;
+                let is_sl: bool = local_tag_kind(ltag) == PARAM_SLICE;
+                if p + 1 < end && (tok_kind(toks, p + 1) == TOK_DOT || tok_kind(toks, p + 1) == TOK_LBRACKET) {
+                    return infer_postfix_chain_type(toks, src, p + 1, end, ltp, is_sl, ctx, fc);
                 }
                 return ltp;
             }
+            if ltag <= -10 && ltag > BOUND_MIN_LEN_BASE && p + 1 < end && tok_kind(toks, p + 1) == TOK_LBRACKET {
+                let arr_etp: i64 = bounds_lookup_arr_elem(fc_locals(fc), src, locals_head, fmx_ast_a(toks, p), fmx_ast_b(toks, p));
+                if arr_etp >= 0 {
+                    let after_idx: i64 = skip_balanced(toks, p + 1, TOK_LBRACKET, TOK_RBRACKET);
+                    let r_etp: i64 = resolve_type_pos(toks, src, fc, arr_etp);
+                    if after_idx < end && (tok_kind(toks, after_idx) == TOK_DOT || tok_kind(toks, after_idx) == TOK_LBRACKET) {
+                        return infer_postfix_chain_type(toks, src, after_idx, end, r_etp, false, ctx, fc);
+                    }
+                    return r_etp;
+                }
+            }
+        }
+        // Module-level `const` binding
+        let ctp: i64 = lookup_module_const_type_pos(toks, src, p);
+        if ctp >= 0 {
+            if p + 1 < end && (tok_kind(toks, p + 1) == TOK_DOT || tok_kind(toks, p + 1) == TOK_LBRACKET) {
+                return infer_postfix_chain_type(toks, src, p + 1, end, ctp, false, ctx, fc);
+            }
+            return ctp;
         }
     }
     return -1;
@@ -1531,6 +1608,9 @@ fn infer_expr_type_range(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc
     while true {
     if start >= end {
         return -1;
+    }
+    if tok_is_kw(toks, src, start, "if") {
+        return infer_term_type(toks, src, start, end, ctx, fc, locals_head);
     }
     // Check top-level comparison/logical ops (`bool`) and top-level `as T` cast.
     var p: i64 = start;
@@ -1706,7 +1786,7 @@ fn lookup_struct_field_array_len(ctx: i64, toks: i64, src: i64, struct_type_pos:
                     fp += 1;
                 }
                 if tok_eq_tok(toks, src, fname_pos, field_pos) {
-                    return parse_fixed_array_len(toks, fp);
+                    return resolve_fixed_array_len(toks, src, fp);
                 }
                 while tok_kind(toks, fp) != TOK_COMMA && tok_kind(toks, fp) != TOK_SEMI && tok_kind(toks, fp) != TOK_RBRACE && tok_kind(toks, fp) != TOK_EOF {
                     if tok_kind(toks, fp) == TOK_LBRACKET {
@@ -2421,6 +2501,54 @@ fn emit_tuple_literal_with_type(
     return lparen_pos + 1;
 }
 
+fn emit_if_expr_ctx(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64
+) -> i64 using (FFI) {
+    while true {
+        var p: i64 = pos + 1;
+        fmx_str_push_cstr(out, "((");
+        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+        fmx_str_push_cstr(out, ") ? (");
+        if tok_kind(toks, p) == TOK_LBRACE {
+            p += 1;
+            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_RBRACE {
+                p += 1;
+            }
+        }
+        fmx_str_push_cstr(out, ") : (");
+        if tok_is_kw(toks, src, p, "else") {
+            p += 1;
+            if tok_is_kw(toks, src, p, "if") {
+                p = emit_if_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+            } else if tok_kind(toks, p) == TOK_LBRACE {
+                p += 1;
+                p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                if tok_kind(toks, p) == TOK_SEMI {
+                    p += 1;
+                }
+                if tok_kind(toks, p) == TOK_RBRACE {
+                    p += 1;
+                }
+            }
+        }
+        fmx_str_push_cstr(out, "))");
+        return p;
+        break;
+    }
+    return pos + 1;
+}
+
 fn emit_primary_ctx(
     toks: i64,
     src: i64,
@@ -2941,6 +3069,9 @@ fn emit_primary_ctx(
         return p;
     }
     if k == TOK_IDENT {
+        if tok_is_kw(toks, src, p, "if") {
+            return emit_if_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+        }
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {
             let cl_next: i64 = emit_closure_literal_ctx(toks, src, out, p, ctx);
             if cl_next >= 0 {

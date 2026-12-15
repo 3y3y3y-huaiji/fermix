@@ -3948,11 +3948,35 @@ fn core_analyze_single_fn(inout cmod: CoreModule, fi: i64, toks: i64, src: i64, 
                         continue;
                     }
                 }
-                // `for i in 0..s.len { ... }`
+                // `for i in 0..s.len { ... }` or `for i in 0..CONST { ... }`
                 if tok_is_kw(toks, src, bp, "for") && tok_kind(toks, bp + 1) == TOK_IDENT && tok_is_kw(toks, src, bp + 2, "in") {
                     let ivar: i64 = bp + 1;
-                    if tok_kind(toks, bp + 3) == TOK_INT && fmx_ast_c(toks, bp + 3) == 0 && tok_kind(toks, bp + 4) == TOK_DOT && tok_kind(toks, bp + 5) == TOK_DOT && tok_kind(toks, bp + 6) == TOK_IDENT && tok_kind(toks, bp + 7) == TOK_DOT && tok_is_kw(toks, src, bp + 8, "len") {
-                        core_push_interval(inout cmod, CORE_BCE_IDX_LT, fi, bp + 6, ivar, -1, 1, bp);
+                    if tok_kind(toks, bp + 3) == TOK_INT && fmx_ast_c(toks, bp + 3) == 0 && tok_kind(toks, bp + 4) == TOK_DOT && tok_kind(toks, bp + 5) == TOK_DOT {
+                        if tok_kind(toks, bp + 6) == TOK_IDENT && tok_kind(toks, bp + 7) == TOK_DOT && tok_is_kw(toks, src, bp + 8, "len") {
+                            core_push_interval(inout cmod, CORE_BCE_IDX_LT, fi, bp + 6, ivar, -1, 1, bp);
+                        } else {
+                            var hi_s: i64 = bp + 6;
+                            var is_incl: bool = false;
+                            if tok_kind(toks, hi_s) == TOK_EQ {
+                                is_incl = true;
+                                hi_s += 1;
+                            }
+                            let hi_e: i64 = core_find_expr_end(toks, hi_s, true);
+                            let cscr: i64 = fmx_ast_new();
+                            let cev: i64 = core_eval_module_const_int(toks, src, hi_s, hi_e, -1, cscr);
+                            if fmx_ast_tag(cscr, cev) != 0 {
+                                let cval: i64 = fmx_ast_a(cscr, cev);
+                                var hi_max: i64 = cval - 1;
+                                if is_incl {
+                                    hi_max = cval;
+                                }
+                                if hi_max >= 0 {
+                                    n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ivar, true, 0, true, hi_max, 0);
+                                    core_push_interval(inout cmod, CORE_BCE_BITMASK, fi, -1, ivar, hi_max, 1, bp);
+                                }
+                            }
+                            fmx_ast_free(cscr);
+                        }
                     }
                 }
                 // Dominating early-exit guard `if cond { return/fail; }` (no else)
