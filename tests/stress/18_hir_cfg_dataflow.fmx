@@ -1,0 +1,144 @@
+module stress_18_hir_cfg_dataflow;
+
+// Stress Test #18 (Issue #34 G6): Stage-1 Typed HIR + CFG Basic-Block Dataflow
+// Exercises:
+//   1. Early-return branch `sink` move (dead edge pruned from merge block)
+//   2. Branch join with deterministic re-initialization on both arms
+//   3. `match` arm early-return `sink` move vs. live fallthrough arm
+//   4. Loop back-edge deterministic re-assignment (`while` + `for`)
+//   5. Loop `break` after `sink` (edge goes to `exit_bb`, not `hdr_bb`)
+//   6. Lexical scope shadowing (`HirSym` unique `sym_id` isolation)
+//   7. Inferred-type `let` bindings from calls, struct literals, field accesses,
+//      array indexing, and casts flowing through CFG blocks under ASan+UBSan.
+
+struct Token {
+    pub id: i64,
+}
+
+static var g_drops: i64 = 0;
+static var g_drop_sum: i64 = 0;
+
+impl Drop for Token {
+    fn drop(sink self: Token) using (Mem) {
+        raw(Mem) {
+            g_drops += 1;
+            g_drop_sum += self.id;
+        }
+    }
+}
+
+struct PairBox {
+    pub tag: i64,
+    pub weight: i64,
+}
+
+fn make_tok(id: i64) -> Token {
+    return Token.{ id: id };
+}
+
+fn consume_tok(sink t: Token) -> i64 {
+    return t.id * 10;
+}
+
+fn early_return_sink_ok(flag: bool) -> i64 {
+    let t = make_tok(7);
+    if flag {
+        let r: i64 = consume_tok(sink t);
+        return r + 1;
+    }
+    // Dead edge from `if` does NOT merge here -> `t` is still `Owned`!
+    return t.id + 100;
+}
+
+fn branch_reinit_ok(flag: bool) -> i64 {
+    var t: Token = make_tok(3);
+    if flag {
+        let _a: i64 = consume_tok(sink t);
+        t = make_tok(30);
+    } else {
+        let _b: i64 = consume_tok(sink t);
+        t = make_tok(40);
+    }
+    // Both arms deterministically re-initialize `t` -> `Owned` at merge!
+    return t.id;
+}
+
+fn match_early_return_sink_ok(sel: i64) -> i64 {
+    let t = make_tok(5);
+    match sel {
+        0 => {
+            return consume_tok(sink t);
+        }
+        1 => {
+            return t.id + 20;
+        }
+        _ => {}
+    }
+    // Only `_` arm falls through to merge -> `t` is still `Owned`!
+    return t.id + 50;
+}
+
+fn loop_reinit_ok(n: i64) -> i64 {
+    var t: Token = make_tok(1);
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        acc += consume_tok(sink t);
+        // Deterministic re-assignment before back-edge restores `t` to `Owned`!
+        t = make_tok(i + 2);
+        i += 1;
+    }
+    return acc + t.id;
+}
+
+fn loop_break_after_sink_ok() -> i64 {
+    var t: Token = make_tok(9);
+    var out: i64 = 0;
+    var i: i64 = 0;
+    while i < 3 {
+        out = consume_tok(sink t);
+        break;
+    }
+    return out;
+}
+
+fn lexical_shadow_sink_ok() -> i64 {
+    let x = make_tok(11);
+    {
+        let x = make_tok(22);
+        let inner: i64 = consume_tok(sink x);
+        @assert(inner == 220);
+    }
+    // Outer `x` has distinct `HirSym` id and remains `Owned`!
+    return x.id;
+}
+
+fn inferred_types_cfg_ok() -> i64 {
+    let box_val = PairBox.{ tag: 4, weight: 6 };
+    let w = box_val.weight;
+    let arr: [i64; 3] = [10, 20, 30];
+    let elem = arr[1];
+    let casted = (w + elem) as i64;
+    return casted;
+}
+
+fn main() -> i32 using (Mem) {
+    @assert(early_return_sink_ok(true) == 71);
+    @assert(early_return_sink_ok(false) == 107);
+    @assert(branch_reinit_ok(true) == 30);
+    @assert(branch_reinit_ok(false) == 40);
+    @assert(match_early_return_sink_ok(0) == 50);
+    @assert(match_early_return_sink_ok(1) == 25);
+    @assert(match_early_return_sink_ok(2) == 55);
+    // loop_reinit_ok(3): consumes 1 (10), 2 (20), 3 (30) + final t.id=4 => 64
+    @assert(loop_reinit_ok(3) == 64);
+    @assert(loop_break_after_sink_ok() == 90);
+    @assert(lexical_shadow_sink_ok() == 11);
+    @assert(inferred_types_cfg_ok() == 26);
+
+    // Verify deterministic Drop execution count (no double-drops, no missed drops)
+    raw(Mem) {
+        @assert(g_drops == 16);
+    }
+    return 0;
+}
