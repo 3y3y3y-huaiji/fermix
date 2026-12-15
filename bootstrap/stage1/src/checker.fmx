@@ -991,7 +991,30 @@ fn check_mvs_block(
                 is_mut = 1;
             }
             p += 1;
-            if p < block_end && tok_kind(toks, p) == TOK_IDENT {
+            if p < block_end && tok_kind(toks, p) == TOK_LPAREN {
+                let rp: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                var bp: i64 = p + 1;
+                while bp < rp - 1 && tok_kind(toks, bp) != TOK_EOF {
+                    if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                        cur_head = fmx_ast_push(env, is_mut, fmx_ast_a(toks, bp), fmx_ast_b(toks, bp), cur_head);
+                    }
+                    bp += 1;
+                }
+                p = rp;
+                if tok_kind(toks, p) == TOK_COLON {
+                    p += 1;
+                    while p < block_end && tok_kind(toks, p) != TOK_EQ && tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                        if tok_kind(toks, p) == TOK_LPAREN {
+                            p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                        } else {
+                            p += 1;
+                        }
+                    }
+                }
+                if tok_kind(toks, p) == TOK_EQ {
+                    p += 1;
+                }
+            } else if p < block_end && tok_kind(toks, p) == TOK_IDENT {
                 let name_pos: i64 = p;
                 p += 1;
                 if tok_kind(toks, p) == TOK_COLON {
@@ -1017,7 +1040,17 @@ fn check_mvs_block(
         if tok_is_kw(toks, src, p, "for") {
             p += 1;
             var loop_head: i64 = cur_head;
-            if p < block_end && tok_kind(toks, p) == TOK_IDENT {
+            if p < block_end && tok_kind(toks, p) == TOK_LPAREN {
+                let rp: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                var bp: i64 = p + 1;
+                while bp < rp - 1 && tok_kind(toks, bp) != TOK_EOF {
+                    if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                        loop_head = fmx_ast_push(env, 0, fmx_ast_a(toks, bp), fmx_ast_b(toks, bp), loop_head);
+                    }
+                    bp += 1;
+                }
+                p = rp;
+            } else if p < block_end && tok_kind(toks, p) == TOK_IDENT {
                 loop_head = fmx_ast_push(env, 0, fmx_ast_a(toks, p), fmx_ast_b(toks, p), loop_head);
                 p += 1;
             }
@@ -1504,6 +1537,9 @@ fn check_sink_block(
                 }
             }
             var eq_p: i64 = p + 2;
+            if tok_kind(toks, name_pos) == TOK_LPAREN {
+                eq_p = skip_balanced(toks, name_pos, TOK_LPAREN, TOK_RPAREN);
+            }
             while eq_p < stmt_end && tok_kind(toks, eq_p) != TOK_EQ && tok_kind(toks, eq_p) != TOK_SEMI {
                 if tok_kind(toks, eq_p) == TOK_LBRACKET {
                     eq_p = skip_balanced(toks, eq_p, TOK_LBRACKET, TOK_RBRACKET);
@@ -1514,12 +1550,25 @@ fn check_sink_block(
                 }
             }
             if eq_p < stmt_end && tok_kind(toks, eq_p) == TOK_EQ {
-                if is_dr == 0 && tok_kind(toks, name_pos + 1) != TOK_COLON {
+                if is_dr == 0 && tok_kind(toks, name_pos) == TOK_IDENT && tok_kind(toks, name_pos + 1) != TOK_COLON {
                     is_dr = infer_rhs_is_drop(toks, src, eq_p + 1, stmt_end, ctx, drop_env, cur_drop);
                 }
                 cur_moved = check_sink_expr_range(toks, src, diag_out, err_arena, eq_p + 1, stmt_end, fn_pos, moved_env, cur_moved, drop_env, cur_drop, true);
             }
-            if tok_kind(toks, name_pos) == TOK_IDENT {
+            if tok_kind(toks, name_pos) == TOK_LPAREN {
+                let rp_t: i64 = skip_balanced(toks, name_pos, TOK_LPAREN, TOK_RPAREN);
+                var bp: i64 = name_pos + 1;
+                while bp < rp_t - 1 && tok_kind(toks, bp) != TOK_EOF {
+                    if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                        let a: i64 = fmx_ast_a(toks, bp);
+                        let b: i64 = fmx_ast_b(toks, bp);
+                        cur_moved = fmx_ast_push(moved_env, 0, a, b, cur_moved);
+                        cur_drop = fmx_ast_push(drop_env, 0, a, b, cur_drop);
+                        decl_head = fmx_ast_push(local_decls, 1, a, b, decl_head);
+                    }
+                    bp += 1;
+                }
+            } else if tok_kind(toks, name_pos) == TOK_IDENT {
                 let a: i64 = fmx_ast_a(toks, name_pos);
                 let b: i64 = fmx_ast_b(toks, name_pos);
                 cur_moved = fmx_ast_push(moved_env, 0, a, b, cur_moved);
@@ -1639,13 +1688,27 @@ fn check_sink_block(
                     lb += 1;
                 }
             }
-            if lvar + 2 < lb {
-                cur_moved = check_sink_expr_range(toks, src, diag_out, err_arena, lvar + 2, lb, fn_pos, moved_env, cur_moved, drop_env, cur_drop, false);
+            var iter_start: i64 = lvar + 2;
+            if tok_kind(toks, lvar) == TOK_LPAREN {
+                iter_start = skip_balanced(toks, lvar, TOK_LPAREN, TOK_RPAREN) + 1;
+            }
+            if iter_start < lb {
+                cur_moved = check_sink_expr_range(toks, src, diag_out, err_arena, iter_start, lb, fn_pos, moved_env, cur_moved, drop_env, cur_drop, false);
             }
             if lb < block_end - 1 && tok_kind(toks, lb) == TOK_LBRACE {
                 var loop_head: i64 = cur_moved;
                 var loop_drop: i64 = cur_drop;
-                if tok_kind(toks, lvar) == TOK_IDENT {
+                if tok_kind(toks, lvar) == TOK_LPAREN {
+                    let rp_f: i64 = skip_balanced(toks, lvar, TOK_LPAREN, TOK_RPAREN);
+                    var bp: i64 = lvar + 1;
+                    while bp < rp_f - 1 && tok_kind(toks, bp) != TOK_EOF {
+                        if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                            loop_head = fmx_ast_push(moved_env, 0, fmx_ast_a(toks, bp), fmx_ast_b(toks, bp), loop_head);
+                            loop_drop = fmx_ast_push(drop_env, 0, fmx_ast_a(toks, bp), fmx_ast_b(toks, bp), loop_drop);
+                        }
+                        bp += 1;
+                    }
+                } else if tok_kind(toks, lvar) == TOK_IDENT {
                     loop_head = fmx_ast_push(moved_env, 0, fmx_ast_a(toks, lvar), fmx_ast_b(toks, lvar), loop_head);
                     loop_drop = fmx_ast_push(drop_env, 0, fmx_ast_a(toks, lvar), fmx_ast_b(toks, lvar), loop_drop);
                 }
@@ -3065,6 +3128,8 @@ fn check_one_match(
                 ap += 3;
                 if tok_kind(toks, ap) == TOK_LPAREN {
                     ap = skip_balanced(toks, ap, TOK_LPAREN, TOK_RPAREN);
+                } else if tok_kind(toks, ap) == TOK_LBRACE {
+                    ap = skip_balanced(toks, ap, TOK_LBRACE, TOK_RBRACE);
                 }
             } else if tok_kind(toks, ap) == TOK_IDENT && tok_kind(toks, ap + 1) == TOK_COLON && tok_kind(toks, ap + 2) == TOK_COLON && tok_kind(toks, ap + 3) == TOK_IDENT {
                 if pat_enum_pos < 0 {
@@ -3075,6 +3140,8 @@ fn check_one_match(
                 ap += 4;
                 if tok_kind(toks, ap) == TOK_LPAREN {
                     ap = skip_balanced(toks, ap, TOK_LPAREN, TOK_RPAREN);
+                } else if tok_kind(toks, ap) == TOK_LBRACE {
+                    ap = skip_balanced(toks, ap, TOK_LBRACE, TOK_RBRACE);
                 }
             } else if tok_kind(toks, ap) == TOK_PIPE {
                 ap += 1;
@@ -3143,6 +3210,8 @@ fn check_one_match(
                     vp += 1;
                     if tok_kind(toks, vp) == TOK_LPAREN {
                         vp = skip_balanced(toks, vp, TOK_LPAREN, TOK_RPAREN);
+                    } else if tok_kind(toks, vp) == TOK_LBRACE {
+                        vp = skip_balanced(toks, vp, TOK_LBRACE, TOK_RBRACE);
                     }
                     if tok_kind(toks, vp) == TOK_COMMA {
                         vp += 1;

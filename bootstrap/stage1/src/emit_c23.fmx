@@ -16,8 +16,10 @@ fn match_uses_payload_enum(toks: i64, src: i64, ctx: i64, lbrace_pos: i64) -> bo
     let end_p: i64 = skip_balanced(toks, lbrace_pos, TOK_LBRACE, TOK_RBRACE);
     var p: i64 = lbrace_pos + 1;
     while p < end_p - 1 && tok_kind(toks, p) != TOK_EOF {
-        if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
-            if ctx_is_payload_enum(ctx, toks, src, p) {
+        if tok_kind(toks, p) == TOK_IDENT {
+            let is_dot: bool = tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT;
+            let is_col: bool = tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT;
+            if (is_dot || is_col) && ctx_is_payload_enum(ctx, toks, src, p) {
                 return true;
             }
         }
@@ -99,6 +101,9 @@ fn emit_return_value_expr(
             }
             p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
             fmx_str_push_cstr(out, ") };\n");
+        } else if fc >= 0 && fc_ret_tuple_pos(fc) >= 0 && tok_kind(toks, p) == TOK_LPAREN && is_tuple_literal_expr(toks, p) {
+            p = emit_tuple_literal_with_type(toks, src, out, p, fc_ret_tuple_pos(fc), ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, ";\n");
         } else {
             p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
             fmx_str_push_cstr(out, ";\n");
@@ -121,6 +126,9 @@ fn emit_return_value_expr(
             }
             p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
             fmx_str_push_cstr(out, ") };\n");
+        } else if fc >= 0 && fc_ret_tuple_pos(fc) >= 0 && tok_kind(toks, p) == TOK_LPAREN && is_tuple_literal_expr(toks, p) {
+            p = emit_tuple_literal_with_type(toks, src, out, p, fc_ret_tuple_pos(fc), ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, ";\n");
         } else {
             p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
             fmx_str_push_cstr(out, ";\n");
@@ -202,9 +210,14 @@ fn emit_match_stmt(
             fmx_str_push_i64(out, fmx_ast_c(toks, p));
             fmx_str_push_cstr(out, ": {\n");
             p += 1;
-        } else if k == TOK_IDENT && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
+        } else if k == TOK_IDENT
+            && ((tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT)
+                || (tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT)) {
             let enum_pos: i64 = p;
-            let var_pos: i64 = p + 2;
+            var var_pos: i64 = p + 2;
+            if tok_kind(toks, p + 1) == TOK_COLON {
+                var_pos = p + 3;
+            }
             fmx_str_push_cstr(out, "case ");
             emit_tok_text(toks, src, out, enum_pos);
             if is_payload {
@@ -214,7 +227,7 @@ fn emit_match_stmt(
             }
             emit_tok_text(toks, src, out, var_pos);
             fmx_str_push_cstr(out, ": {\n");
-            p += 3;
+            p = var_pos + 1;
             if tok_kind(toks, p) == TOK_LPAREN {
                 let rp: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
                 if is_payload {
@@ -239,6 +252,35 @@ fn emit_match_stmt(
                     }
                 }
                 p = rp;
+            } else if tok_kind(toks, p) == TOK_LBRACE {
+                let rb: i64 = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                if is_payload {
+                    var bp: i64 = p + 1;
+                    while bp < rb - 1 && tok_kind(toks, bp) != TOK_EOF {
+                        let field_pos: i64 = bp;
+                        var bind_pos: i64 = bp;
+                        bp += 1;
+                        if bp < rb - 1 && tok_kind(toks, bp) == TOK_COLON {
+                            bp += 1;
+                            bind_pos = bp;
+                            bp += 1;
+                        }
+                        if tok_kind(toks, bind_pos) == TOK_IDENT && !tok_is_kw(toks, src, bind_pos, "_") {
+                            emit_indent(out, sw_depth + 2);
+                            fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED auto ");
+                            emit_tok_text(toks, src, out, bind_pos);
+                            fmx_str_push_cstr(out, " = __fmx_match.data.");
+                            emit_tok_text(toks, src, out, var_pos);
+                            fmx_str_push_cstr(out, ".");
+                            emit_tok_text(toks, src, out, field_pos);
+                            fmx_str_push_cstr(out, ";\n");
+                        }
+                        if bp < rb - 1 && tok_kind(toks, bp) == TOK_COMMA {
+                            bp += 1;
+                        }
+                    }
+                }
+                p = rb;
             }
         } else {
             fmx_str_push_cstr(out, "case ");
@@ -635,6 +677,350 @@ fn emit_try_prologue(
     }
 }
 
+fn emit_tuple_destructure_stmt(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    depth: i64
+) -> i64 using (FFI) {
+    while true {
+        let lp: i64 = pos + 1;
+        let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+        var p: i64 = rp;
+        if tok_kind(toks, p) == TOK_COLON {
+            p = skip_c_type_tokens(toks, src, p + 1);
+        }
+        if tok_kind(toks, p) == TOK_EQ {
+            p += 1;
+        }
+        let rhs_pos: i64 = p;
+        let is_direct_lit: bool = tok_kind(toks, rhs_pos) == TOK_LPAREN && is_tuple_literal_expr(toks, rhs_pos);
+        if is_direct_lit {
+            let rhs_rp: i64 = skip_balanced(toks, rhs_pos, TOK_LPAREN, TOK_RPAREN);
+            // Evaluate all tuple elements into temporaries first (supports swap `let (a, b) = (b, a);`).
+            var ep: i64 = rhs_pos + 1;
+            var eidx: i64 = 0;
+            while ep < rhs_rp - 1 && tok_kind(toks, ep) != TOK_EOF {
+                emit_indent(out, depth);
+                fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED auto __fmx_tup_");
+                fmx_str_push_i64(out, pos);
+                fmx_str_push_cstr(out, "_");
+                fmx_str_push_i64(out, eidx);
+                fmx_str_push_cstr(out, " = ");
+                ep = emit_expr_ctx(toks, src, out, ep, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, ";\n");
+                eidx += 1;
+                if ep < rhs_rp - 1 && tok_kind(toks, ep) == TOK_COMMA {
+                    ep += 1;
+                }
+            }
+            var bp: i64 = lp + 1;
+            var bidx: i64 = 0;
+            while bp < rp - 1 && tok_kind(toks, bp) != TOK_EOF {
+                if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                    emit_indent(out, depth);
+                    if tok_starts_with_underscore(toks, src, bp) {
+                        fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED ");
+                    }
+                    fmx_str_push_cstr(out, "auto ");
+                    emit_tok_text(toks, src, out, bp);
+                    fmx_str_push_cstr(out, " = __fmx_tup_");
+                    fmx_str_push_i64(out, pos);
+                    fmx_str_push_cstr(out, "_");
+                    fmx_str_push_i64(out, bidx);
+                    fmx_str_push_cstr(out, ";\n");
+                }
+                bp += 1;
+                bidx += 1;
+                if bp < rp - 1 && tok_kind(toks, bp) == TOK_COMMA {
+                    bp += 1;
+                }
+            }
+            p = rhs_rp;
+        } else {
+            emit_indent(out, depth);
+            fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED auto __fmx_tup_");
+            fmx_str_push_i64(out, pos);
+            fmx_str_push_cstr(out, " = ");
+            p = emit_expr_ctx(toks, src, out, rhs_pos, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, ";\n");
+            var bp: i64 = lp + 1;
+            var bidx: i64 = 0;
+            while bp < rp - 1 && tok_kind(toks, bp) != TOK_EOF {
+                if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                    emit_indent(out, depth);
+                    if tok_starts_with_underscore(toks, src, bp) {
+                        fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED ");
+                    }
+                    fmx_str_push_cstr(out, "auto ");
+                    emit_tok_text(toks, src, out, bp);
+                    fmx_str_push_cstr(out, " = __fmx_tup_");
+                    fmx_str_push_i64(out, pos);
+                    fmx_str_push_cstr(out, ".f");
+                    fmx_str_push_i64(out, bidx);
+                    fmx_str_push_cstr(out, ";\n");
+                }
+                bp += 1;
+                bidx += 1;
+                if bp < rp - 1 && tok_kind(toks, bp) == TOK_COMMA {
+                    bp += 1;
+                }
+            }
+        }
+        if tok_kind(toks, p) == TOK_SEMI {
+            p += 1;
+        }
+        return p;
+    }
+    return pos + 1;
+}
+
+fn for_header_has_range(toks: i64, start_p: i64) -> bool using (FFI) {
+    var q: i64 = start_p;
+    var depth: i64 = 0;
+    while tok_kind(toks, q) != TOK_EOF {
+        let k: i64 = tok_kind(toks, q);
+        if depth == 0 && k == TOK_LBRACE {
+            return false;
+        }
+        if k == TOK_LPAREN || k == TOK_LBRACKET {
+            depth += 1;
+        } else if k == TOK_RPAREN || k == TOK_RBRACKET {
+            if depth > 0 { depth -= 1; }
+        } else if depth == 0 && k == TOK_DOT && tok_kind(toks, q + 1) == TOK_DOT {
+            return true;
+        }
+        q += 1;
+    }
+    return false;
+}
+
+fn emit_for_stmt(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    scope_depth: i64,
+    depth: i64
+) -> i64 using (FFI) {
+    while true {
+        var p: i64 = pos + 1;
+        let is_c89_for: bool = ctx_is_c89(ctx);
+        var is_indexed_iter: bool = false;
+        var idx_var_pos: i64 = -1;
+        var item_var_pos: i64 = -1;
+
+        if tok_kind(toks, p) == TOK_LPAREN {
+            is_indexed_iter = true;
+            let rp: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+            idx_var_pos = p + 1;
+            if tok_kind(toks, p + 2) == TOK_COMMA {
+                item_var_pos = p + 3;
+            }
+            p = rp;
+        } else {
+            idx_var_pos = p;
+            p += 1;
+        }
+
+        if tok_is_kw(toks, src, p, "in") {
+            p += 1;
+        }
+
+        let iter_pos: i64 = p;
+        let is_range_loop: bool = !is_indexed_iter && for_header_has_range(toks, iter_pos);
+
+        if !is_range_loop {
+            // Slice or fixed-array iteration: `for item in coll` or `for (i, item) in coll`
+            var bind_idx_pos: i64 = -1;
+            var bind_item_pos: i64 = idx_var_pos;
+            if is_indexed_iter {
+                bind_idx_pos = idx_var_pos;
+                bind_item_pos = item_var_pos;
+            }
+            let use_user_idx: bool = bind_idx_pos >= 0 && tok_kind(toks, bind_idx_pos) == TOK_IDENT && !tok_is_kw(toks, src, bind_idx_pos, "_");
+            let use_item: bool = bind_item_pos >= 0 && tok_kind(toks, bind_item_pos) == TOK_IDENT && !tok_is_kw(toks, src, bind_item_pos, "_");
+
+            var is_slice_iter: bool = false;
+            var fixed_arr_len: i64 = -1;
+            if fc >= 0 && tok_kind(toks, iter_pos) == TOK_IDENT {
+                let itag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, iter_pos), fmx_ast_b(toks, iter_pos));
+                if local_tag_kind(itag) == PARAM_SLICE {
+                    is_slice_iter = true;
+                } else if itag <= -10 && itag > BOUND_MIN_LEN_BASE {
+                    fixed_arr_len = -10 - itag;
+                }
+            }
+
+            // Advance `p` to `{`
+            let iter_buf: i64 = fmx_str_new();
+            p = emit_expr_ctx(toks, src, iter_buf, iter_pos, ctx, fc, locals_head, cur_top);
+
+            emit_indent(out, depth);
+            if is_c89_for {
+                fmx_str_push_cstr(out, "{ int64_t ");
+                if use_user_idx {
+                    emit_tok_text(toks, src, out, bind_idx_pos);
+                } else {
+                    fmx_str_push_cstr(out, "__fmx_fi_");
+                    fmx_str_push_i64(out, pos);
+                }
+                fmx_str_push_cstr(out, "; for (");
+            } else {
+                fmx_str_push_cstr(out, "for (int64_t ");
+            }
+            if use_user_idx {
+                emit_tok_text(toks, src, out, bind_idx_pos);
+            } else {
+                fmx_str_push_cstr(out, "__fmx_fi_");
+                fmx_str_push_i64(out, pos);
+            }
+            fmx_str_push_cstr(out, " = 0; ");
+            if use_user_idx {
+                emit_tok_text(toks, src, out, bind_idx_pos);
+            } else {
+                fmx_str_push_cstr(out, "__fmx_fi_");
+                fmx_str_push_i64(out, pos);
+            }
+            fmx_str_push_cstr(out, " < ");
+            if is_slice_iter {
+                fmx_str_push_cstr(out, "(int64_t)(");
+                emit_tok_text(toks, src, out, iter_pos);
+                fmx_str_push_cstr(out, "_len)");
+            } else if fixed_arr_len > 0 {
+                fmx_str_push_i64(out, fixed_arr_len);
+            } else {
+                fmx_str_push_cstr(out, "(int64_t)(sizeof(");
+                fmx_str_push_handle(out, iter_buf);
+                fmx_str_push_cstr(out, ") / sizeof((");
+                fmx_str_push_handle(out, iter_buf);
+                fmx_str_push_cstr(out, ")[0]))");
+            }
+            fmx_str_push_cstr(out, "; ");
+            if use_user_idx {
+                emit_tok_text(toks, src, out, bind_idx_pos);
+            } else {
+                fmx_str_push_cstr(out, "__fmx_fi_");
+                fmx_str_push_i64(out, pos);
+            }
+            fmx_str_push_cstr(out, "++) {\n");
+
+            if use_item {
+                emit_indent(out, depth + 1);
+                fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED auto ");
+                emit_tok_text(toks, src, out, bind_item_pos);
+                fmx_str_push_cstr(out, " = ");
+                fmx_str_push_handle(out, iter_buf);
+                fmx_str_push_cstr(out, "[");
+                if use_user_idx {
+                    emit_tok_text(toks, src, out, bind_idx_pos);
+                } else {
+                    fmx_str_push_cstr(out, "__fmx_fi_");
+                    fmx_str_push_i64(out, pos);
+                }
+                fmx_str_push_cstr(out, "];\n");
+            }
+            fmx_str_free(iter_buf);
+
+            var for_locals: i64 = locals_head;
+            if fc >= 0 && use_user_idx {
+                if is_slice_iter {
+                    for_locals = push_bound_idx_lt(fc_locals(fc), for_locals, bind_idx_pos, fmx_ast_a(toks, iter_pos), fmx_ast_b(toks, iter_pos));
+                } else if fixed_arr_len > 0 {
+                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, bind_idx_pos), fmx_ast_b(toks, bind_idx_pos), fixed_arr_len - 1);
+                }
+            }
+
+            p = emit_block_body(toks, src, out, p, ctx, fc, for_locals, cur_top, scope_depth + 1, depth + 1);
+            emit_indent(out, depth);
+            if is_c89_for {
+                fmx_str_push_cstr(out, "} }\n");
+            } else {
+                fmx_str_push_cstr(out, "}\n");
+            }
+            return p;
+        }
+
+        // Range loop: `for i in lo..hi` (exclusive) or `for i in lo..=hi` (inclusive)
+        let loop_var: i64 = idx_var_pos;
+        let lo_pos: i64 = iter_pos;
+        let lo_is_zero: bool = tok_kind(toks, lo_pos) == TOK_INT && fmx_ast_c(toks, lo_pos) == 0;
+        emit_indent(out, depth);
+        if is_c89_for {
+            fmx_str_push_cstr(out, "{ int64_t ");
+            emit_tok_text(toks, src, out, loop_var);
+            fmx_str_push_cstr(out, "; for (");
+        } else {
+            fmx_str_push_cstr(out, "for (int64_t ");
+        }
+        emit_tok_text(toks, src, out, loop_var);
+        fmx_str_push_cstr(out, " = ");
+        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+        fmx_str_push_cstr(out, "; ");
+        emit_tok_text(toks, src, out, loop_var);
+        var is_inclusive: bool = false;
+        if tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_DOT {
+            p += 2;
+            if tok_kind(toks, p) == TOK_EQ {
+                is_inclusive = true;
+                p += 1;
+            }
+        }
+        if is_inclusive {
+            fmx_str_push_cstr(out, " <= ");
+        } else {
+            fmx_str_push_cstr(out, " < ");
+        }
+        let hi_pos: i64 = p;
+        var for_locals: i64 = locals_head;
+        let hi_is_slice_len: bool = !is_inclusive
+            && fc >= 0
+            && tok_kind(toks, hi_pos) == TOK_IDENT
+            && tok_kind(toks, hi_pos + 1) == TOK_DOT
+            && tok_is_kw(toks, src, hi_pos + 2, "len")
+            && local_tag_kind(locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, hi_pos), fmx_ast_b(toks, hi_pos))) == PARAM_SLICE;
+        if hi_is_slice_len {
+            fmx_str_push_cstr(out, "(int64_t)(");
+            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, ")");
+            if lo_is_zero {
+                for_locals = push_bound_idx_lt(fc_locals(fc), for_locals, loop_var, fmx_ast_a(toks, hi_pos), fmx_ast_b(toks, hi_pos));
+            }
+        } else {
+            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+            if lo_is_zero && fc >= 0 && p == hi_pos + 1 && tok_kind(toks, hi_pos) == TOK_INT {
+                let hi_val: i64 = fmx_ast_c(toks, hi_pos);
+                if is_inclusive && hi_val >= 0 {
+                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), hi_val);
+                } else if !is_inclusive && hi_val > 0 {
+                    for_locals = push_bound_bitmask_max(fc_locals(fc), for_locals, fmx_ast_a(toks, loop_var), fmx_ast_b(toks, loop_var), hi_val - 1);
+                }
+            }
+        }
+        fmx_str_push_cstr(out, "; ");
+        emit_tok_text(toks, src, out, loop_var);
+        fmx_str_push_cstr(out, "++) {\n");
+        p = emit_block_body(toks, src, out, p, ctx, fc, for_locals, cur_top, scope_depth + 1, depth + 1);
+        emit_indent(out, depth);
+        if is_c89_for {
+            fmx_str_push_cstr(out, "} }\n");
+        } else {
+            fmx_str_push_cstr(out, "}\n");
+        }
+        return p;
+    }
+    return pos + 1;
+}
+
 fn emit_stmt(
     toks: i64,
     src: i64,
@@ -659,8 +1045,11 @@ fn emit_stmt(
         return emit_asm_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
     }
 
-    // `let x: T = expr;` or `var x: T = expr;`
+    // `let x: T = expr;`, `var x: T = expr;`, or tuple destructuring `let (a, b) = expr;`
     if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
+        if tok_kind(toks, p + 1) == TOK_LPAREN {
+            return emit_tuple_destructure_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+        }
         p += 1;
         let name_pos: i64 = p;
         p += 1;
@@ -813,7 +1202,11 @@ fn emit_stmt(
         if tok_starts_with_underscore(toks, src, name_pos) {
             fmx_str_push_cstr(type_buf, "FMX_MAYBE_UNUSED ");
         }
+        var decl_tuple_type_pos: i64 = -1;
         if has_colon {
+            if is_tuple_type_pos(toks, p) {
+                decl_tuple_type_pos = p;
+            }
             p = emit_c_type_subst(toks, src, type_buf, p, fc);
         } else {
             var inf_tp: i64 = -1;
@@ -897,7 +1290,11 @@ fn emit_stmt(
         }
         if tok_kind(toks, p) == TOK_EQ {
             let init_buf: i64 = fmx_str_new();
-            p = emit_expr_ctx(toks, src, init_buf, p + 1, ctx, fc, locals_head, cur_top);
+            if decl_tuple_type_pos >= 0 && tok_kind(toks, p + 1) == TOK_LPAREN && is_tuple_literal_expr(toks, p + 1) {
+                p = emit_tuple_literal_with_type(toks, src, init_buf, p + 1, decl_tuple_type_pos, ctx, fc, locals_head, cur_top);
+            } else {
+                p = emit_expr_ctx(toks, src, init_buf, p + 1, ctx, fc, locals_head, cur_top);
+            }
             if tok_kind(toks, p) == TOK_QUESTION {
                 p += 1;
                 emit_try_prologue(toks, src, out, name_pos, init_buf, ctx, fc, locals_head, cur_top, depth, false);
@@ -1096,62 +1493,9 @@ fn emit_stmt(
         return res_p;
     }
 
-    // `for ident in lo..hi { ... }`
+    // `for i in lo..hi`, `for i in lo..=hi`, `for item in slice`, `for (i, item) in slice`
     if tok_is_kw(toks, src, p, "for") {
-        p += 1;
-        let loop_var: i64 = p;
-        p += 1;
-        if tok_is_kw(toks, src, p, "in") {
-            p += 1;
-        }
-        let lo_pos: i64 = p;
-        let lo_is_zero: bool = tok_kind(toks, lo_pos) == TOK_INT && fmx_ast_c(toks, lo_pos) == 0;
-        let is_c89_for: bool = ctx_is_c89(ctx);
-        emit_indent(out, depth);
-        if is_c89_for {
-            fmx_str_push_cstr(out, "{ int64_t ");
-            emit_tok_text(toks, src, out, loop_var);
-            fmx_str_push_cstr(out, "; for (");
-        } else {
-            fmx_str_push_cstr(out, "for (int64_t ");
-        }
-        emit_tok_text(toks, src, out, loop_var);
-        fmx_str_push_cstr(out, " = ");
-        p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
-        fmx_str_push_cstr(out, "; ");
-        emit_tok_text(toks, src, out, loop_var);
-        fmx_str_push_cstr(out, " < ");
-        if tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_DOT {
-            p += 2;
-        }
-        let hi_pos: i64 = p;
-        var for_locals: i64 = locals_head;
-        let hi_is_slice_len: bool = fc >= 0
-            && tok_kind(toks, hi_pos) == TOK_IDENT
-            && tok_kind(toks, hi_pos + 1) == TOK_DOT
-            && tok_is_kw(toks, src, hi_pos + 2, "len")
-            && local_tag_kind(locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, hi_pos), fmx_ast_b(toks, hi_pos))) == PARAM_SLICE;
-        if hi_is_slice_len {
-            fmx_str_push_cstr(out, "(int64_t)(");
-            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
-            fmx_str_push_cstr(out, ")");
-            if lo_is_zero {
-                for_locals = push_bound_idx_lt(fc_locals(fc), for_locals, loop_var, fmx_ast_a(toks, hi_pos), fmx_ast_b(toks, hi_pos));
-            }
-        } else {
-            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
-        }
-        fmx_str_push_cstr(out, "; ");
-        emit_tok_text(toks, src, out, loop_var);
-        fmx_str_push_cstr(out, "++) {\n");
-        p = emit_block_body(toks, src, out, p, ctx, fc, for_locals, cur_top, scope_depth + 1, depth + 1);
-        emit_indent(out, depth);
-        if is_c89_for {
-            fmx_str_push_cstr(out, "} }\n");
-        } else {
-            fmx_str_push_cstr(out, "}\n");
-        }
-        return p;
+        return emit_for_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
     }
 
     // Bare nested block `{ ... }`
@@ -1277,6 +1621,23 @@ fn emit_block_body(
             continue;
         }
         if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
+            if tok_kind(toks, p + 1) == TOK_LPAREN {
+                let lp_tup: i64 = p + 1;
+                let rp_tup: i64 = skip_balanced(toks, lp_tup, TOK_LPAREN, TOK_RPAREN);
+                if c89_hoist {
+                    p = emit_stmt(toks, src, body_buf, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
+                } else {
+                    p = emit_stmt(toks, src, stmt_out, p, ctx, fc, locals_head, cur_top, scope_depth, depth);
+                }
+                var bp: i64 = lp_tup + 1;
+                while bp < rp_tup - 1 && tok_kind(toks, bp) != TOK_EOF {
+                    if tok_kind(toks, bp) == TOK_IDENT && !tok_is_kw(toks, src, bp, "_") {
+                        locals_head = fmx_ast_push(locals, -2, fmx_ast_a(toks, bp), fmx_ast_b(toks, bp), locals_head);
+                    }
+                    bp += 1;
+                }
+                continue;
+            }
             let is_immut_let: bool = tok_is_kw(toks, src, p, "let");
             let let_start_p: i64 = p;
             let name_pos: i64 = p + 1;
@@ -2653,6 +3014,45 @@ fn emit_types_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_ctors: bool) us
         fmx_str_push_cstr(out, ";\n");
         ri += 1;
     }
+
+    // Emit deduplicated tuple structs `typedef struct FmxTuple_T0_T1 { ... }`
+    let tup_arr: i64 = fmx_ast_tag(ctx, CTX_TUPLE_TYPES);
+    let tup_n: i64 = fmx_ast_a(ctx, CTX_TUPLE_TYPES);
+    var ti: i64 = 0;
+    while ti < tup_n {
+        let arity: i64 = fmx_ast_tag(tup_arr, ti);
+        let t0: i64 = fmx_ast_a(tup_arr, ti);
+        let t1: i64 = fmx_ast_b(tup_arr, ti);
+        let t2: i64 = fmx_ast_c(tup_arr, ti);
+        fmx_str_push_cstr(out, "typedef struct FmxTuple_");
+        emit_tok_text(toks, src, out, t0);
+        fmx_str_push_cstr(out, "_");
+        emit_tok_text(toks, src, out, t1);
+        if arity == 3 {
+            fmx_str_push_cstr(out, "_");
+            emit_tok_text(toks, src, out, t2);
+        }
+        fmx_str_push_cstr(out, " {\n    ");
+        emit_c_type(toks, src, out, t0);
+        fmx_str_push_cstr(out, " f0;\n    ");
+        emit_c_type(toks, src, out, t1);
+        fmx_str_push_cstr(out, " f1;\n");
+        if arity == 3 {
+            fmx_str_push_cstr(out, "    ");
+            emit_c_type(toks, src, out, t2);
+            fmx_str_push_cstr(out, " f2;\n");
+        }
+        fmx_str_push_cstr(out, "} FmxTuple_");
+        emit_tok_text(toks, src, out, t0);
+        fmx_str_push_cstr(out, "_");
+        emit_tok_text(toks, src, out, t1);
+        if arity == 3 {
+            fmx_str_push_cstr(out, "_");
+            emit_tok_text(toks, src, out, t2);
+        }
+        fmx_str_push_cstr(out, ";\n");
+        ti += 1;
+    }
 }
 
 fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, impl_pos: i64) -> i64 using (FFI) {
@@ -3563,17 +3963,22 @@ fn emit_single_fn_body_2(
     let after_params: i64 = skip_balanced(toks, lparen_pos, TOK_LPAREN, TOK_RPAREN);
     var res_ok: i64 = -1;
     var res_err: i64 = -1;
+    var ret_tuple_pos: i64 = -1;
     if tok_kind(toks, after_params) == TOK_ARROW {
-        let after_ok: i64 = skip_type_simple(toks, after_params + 1);
-        if tok_kind(toks, after_ok) == TOK_BANG {
-            res_ok = after_params + 1;
-            res_err = after_ok + 1;
+        if is_tuple_type_pos(toks, after_params + 1) {
+            ret_tuple_pos = after_params + 1;
+        } else {
+            let after_ok: i64 = skip_type_simple(toks, after_params + 1);
+            if tok_kind(toks, after_ok) == TOK_BANG {
+                res_ok = after_params + 1;
+                res_err = after_ok + 1;
+            }
         }
     }
 
     let locals: i64 = fmx_ast_new();
     let cleanups: i64 = fmx_ast_new();
-    let fc: i64 = make_fn_ctx_2(subst_from, subst_to, subst_from2, subst_to2, res_ok, res_err, locals, cleanups);
+    let fc: i64 = make_fn_ctx_ret(subst_from, subst_to, subst_from2, subst_to2, res_ok, res_err, locals, cleanups, ret_tuple_pos);
 
     let is_naked: bool = linkage != LINK_EXTERN && name_pos > 0 && decl_has_attr(toks, src, name_pos - 1, "naked");
     let allow_const_ptr: bool = linkage == LINK_STATIC && prefix_pos < 0 && suffix_pos < 0 && ctx >= 0;

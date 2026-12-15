@@ -1,0 +1,193 @@
+module test_issue89_ergonomics;
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Wrap {
+    val: i64,
+}
+
+enum Event {
+    Key(u32),
+    Pair(i64, i64),
+    None,
+}
+
+enum Input {
+    Mouse { x: i32, y: i32 },
+    Scroll { dx: i32, dy: i32 },
+    Quit,
+}
+
+// ---- 1. Tagged enum with tuple & struct variants + exhaustive match ----
+fn eval_event(ev: Event) -> i64 {
+    return match ev {
+        Event::Key(code) => code as i64,
+        Event::Pair(a, b) => a * 10 + b,
+        Event::None => 0,
+    };
+}
+
+fn eval_event_ignore(ev: Event) -> i64 {
+    var out: i64 = 0;
+    match ev {
+        Event::Pair(first, _) => { out = first; }
+        _ => { out = -1; }
+    }
+    return out;
+}
+
+fn eval_input(inp: Input) -> i64 {
+    return match inp {
+        Input::Mouse { x, y } => (x as i64) * 100 + (y as i64),
+        Input::Scroll { dx: sx, dy: _ } => (sx as i64) * 7,
+        Input::Quit => -99,
+    };
+}
+
+// ---- 2. Range & slice/array for-loops with BCE proof propagation ----
+fn sum_slice_range_bce(buf: [i64]) -> i64 {
+    var acc: i64 = 0;
+    for i in 0..buf.len {
+        acc += buf[i];
+    }
+    return acc;
+}
+
+fn sum_slice_indexed_bce(buf: [i64]) -> i64 {
+    var acc: i64 = 0;
+    for (i, item) in buf {
+        acc += i * item + buf[i];
+    }
+    return acc;
+}
+
+fn sum_slice_item_bce(buf: [i64]) -> i64 {
+    var acc: i64 = 0;
+    for item in buf {
+        acc += item;
+    }
+    return acc;
+}
+
+fn sum_slice_underscore(buf: [i64]) -> i64 {
+    var count: i64 = 0;
+    for (_, item) in buf {
+        count += item;
+    }
+    var idx_sum: i64 = 0;
+    for (i, _) in buf {
+        idx_sum += i;
+    }
+    return count + idx_sum;
+}
+
+fn sum_inclusive_range(n: i64) -> i64 {
+    var acc: i64 = 0;
+    for i in 0..=n {
+        acc += i;
+    }
+    return acc;
+}
+
+fn sum_array_inclusive_bce() -> i64 {
+    let arr: [i64; 4] = [10, 20, 30, 40];
+    var acc: i64 = 0;
+    for i in 0..=3 {
+        acc += arr[i];
+    }
+    return acc;
+}
+
+fn sum_array_indexed_bce() -> i64 {
+    let arr: [i64; 4] = [2, 4, 6, 8];
+    var acc: i64 = 0;
+    for (i, item) in arr {
+        acc += i * 10 + item + arr[i];
+    }
+    var item_only: i64 = 0;
+    for v in arr {
+        item_only += v;
+    }
+    return acc + item_only;
+}
+
+// ---- 3. Struct field shorthand & tuple / multi-return destructuring ----
+fn make_point_shorthand(x: i64, y: i64) -> Point {
+    let p1: Point = Point { x, y };
+    let p2: Point = Point { x, y: 20 };
+    let p3: Point = Point.{ x: 5, y };
+    let val: i64 = p1.x + p2.y + p3.x;
+    let w: Wrap = Wrap { val };
+    return Point { x: w.val, y: p1.y + p2.x + p3.y };
+}
+
+fn divmod(a: i64, b: i64) -> (i64, i64) {
+    return (a / b, a % b);
+}
+
+fn stats3(a: i32, b: i32) -> (i32, i32, bool) {
+    return (a + b, a - b, a >= b);
+}
+
+fn main() -> i32 {
+    // 1. Tagged enums (tuple, struct, unit + shorthand construction)
+    let e_key: Event = Event::Key(65);
+    let e_pair = Event::Pair(4, 2);
+    let e_none: Event = Event::None;
+    if eval_event(e_key) != 65 { return 1; }
+    if eval_event(e_pair) != 42 { return 2; }
+    if eval_event(e_none) != 0 { return 3; }
+    if eval_event_ignore(Event::Pair(9, 99)) != 9 { return 4; }
+    if eval_event_ignore(Event::None) != -1 { return 5; }
+
+    let x: i32 = 12;
+    let y: i32 = 34;
+    let i_mouse = Input::Mouse { x, y };
+    let i_scroll: Input = Input::Scroll { dx: 5, dy: -2 };
+    let i_quit: Input = Input::Quit;
+    if eval_input(i_mouse) != 1234 { return 6; }
+    if eval_input(i_scroll) != 35 { return 7; }
+    if eval_input(i_quit) != -99 { return 8; }
+
+    // 2. Range & slice/array for-loops
+    let data: [i64; 4] = [3, 5, 7, 9];
+    if sum_slice_range_bce(data) != 24 { return 9; }
+    // (0*3+3) + (1*5+5) + (2*7+7) + (3*9+9) = 3 + 10 + 21 + 36 = 70
+    if sum_slice_indexed_bce(data) != 70 { return 10; }
+    if sum_slice_item_bce(data) != 24 { return 11; }
+    // sum=24, idx_sum=0+1+2+3=6 => 30
+    if sum_slice_underscore(data) != 30 { return 12; }
+    // 0+1+2+3+4+5 = 15
+    if sum_inclusive_range(5) != 15 { return 13; }
+    if sum_array_inclusive_bce() != 100 { return 14; }
+    // indexed: (0+2+2)+(10+4+4)+(20+6+6)+(30+8+8) = 4+18+32+46 = 100; item_only=20 => 120
+    if sum_array_indexed_bce() != 120 { return 15; }
+
+    // 3. Struct field shorthand & tuples
+    let pt: Point = make_point_shorthand(3, 7);
+    // p1=(3,7), p2=(3,20), p3=(5,7) => w.val=3+20+5=28, pt.y=7+3+7=17
+    if pt.x != 28 || pt.y != 17 { return 16; }
+
+    let (q, r) = divmod(17, 5);
+    if q != 3 || r != 2 { return 17; }
+
+    let (sum3, diff3, ok3) = stats3(10, 4);
+    if sum3 != 14 || diff3 != 6 || !ok3 { return 18; }
+
+    let (only_q, _) = divmod(23, 6);
+    let (_, _) = divmod(9, 2);
+    if only_q != 3 { return 19; }
+
+    let t: (i64, i64) = (11, 22);
+    if t.0 + t.1 != 33 { return 20; }
+
+    let a0: i64 = 100;
+    let b0: i64 = 200;
+    let (sa, sb) = (b0, a0);
+    if sa != 200 || sb != 100 { return 21; }
+
+    return 0;
+}
