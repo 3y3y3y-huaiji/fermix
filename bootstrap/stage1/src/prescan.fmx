@@ -21,6 +21,7 @@ const CTX_GENERIC_DROPS: i64 = 13;
 const CTX_CLOSURES: i64 = 14;
 const CTX_EMBED_SLICES: i64 = 15;
 const CTX_BASE_PATH: i64 = 16;
+const CTX_TUPLE_TYPES: i64 = 17;
 
 const PROFILE_HOSTED: i64 = 0;
 const PROFILE_FREESTANDING: i64 = 1;
@@ -623,6 +624,7 @@ fn free_ctx(ctx: i64) using (FFI) {
     fmx_str_free(cl_cnt);
     fmx_ast_free(fmx_ast_tag(ctx, CTX_EMBED_SLICES));
     fmx_str_free(fmx_ast_tag(ctx, CTX_BASE_PATH));
+    fmx_ast_free(fmx_ast_tag(ctx, CTX_TUPLE_TYPES));
     fmx_ast_free(ctx);
 }
 
@@ -864,6 +866,73 @@ fn scan_range_for_monos(
     return fmx_ast_push(out_counts, 1, mi_count, ms_count, 0);
 }
 
+// ---- Tuple type helpers `(T1, T2)` / `(T1, T2, T3)` ----
+fn is_tuple_type_pos(toks: i64, pos: i64) -> bool using (FFI) {
+    if tok_kind(toks, pos) != TOK_LPAREN {
+        return false;
+    }
+    if tok_kind(toks, pos + 1) != TOK_IDENT || tok_kind(toks, pos + 2) != TOK_COMMA || tok_kind(toks, pos + 3) != TOK_IDENT {
+        return false;
+    }
+    if tok_kind(toks, pos + 4) == TOK_RPAREN {
+        return true;
+    }
+    if tok_kind(toks, pos + 4) == TOK_COMMA && tok_kind(toks, pos + 5) == TOK_IDENT && tok_kind(toks, pos + 6) == TOK_RPAREN {
+        return true;
+    }
+    return false;
+}
+
+fn tuple_type_arity(toks: i64, pos: i64) -> i64 using (FFI) {
+    if !is_tuple_type_pos(toks, pos) {
+        return 0;
+    }
+    if tok_kind(toks, pos + 4) == TOK_RPAREN {
+        return 2;
+    }
+    return 3;
+}
+
+fn prescan_collect_tuple_types(toks: i64, src: i64, out_arr: i64) -> i64 using (FFI) {
+    while true {
+        var count: i64 = 0;
+        var p: i64 = 0;
+        while tok_kind(toks, p) != TOK_EOF {
+            let k: i64 = tok_kind(toks, p);
+            if (k == TOK_ARROW || k == TOK_COLON) && is_tuple_type_pos(toks, p + 1) {
+                let tp: i64 = p + 1;
+                let arity: i64 = tuple_type_arity(toks, tp);
+                let t0: i64 = tp + 1;
+                let t1: i64 = tp + 3;
+                var t2: i64 = -1;
+                if arity == 3 {
+                    t2 = tp + 5;
+                }
+                var dup: bool = false;
+                var i: i64 = 0;
+                while i < count {
+                    if fmx_ast_tag(out_arr, i) == arity
+                        && tok_eq_tok(toks, src, fmx_ast_a(out_arr, i), t0)
+                        && tok_eq_tok(toks, src, fmx_ast_b(out_arr, i), t1) {
+                        if arity == 2 || tok_eq_tok(toks, src, fmx_ast_c(out_arr, i), t2) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                if !dup {
+                    fmx_ast_push(out_arr, arity, t0, t1, t2);
+                    count += 1;
+                }
+            }
+            p += 1;
+        }
+        return count;
+    }
+    return 0;
+}
+
 fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c_std: i64, base_path: str) -> i64 using (FFI) {
     let payload_enums: i64 = fmx_ast_new();
     var pe_count: i64 = 0;
@@ -1036,6 +1105,9 @@ fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c
                     if tok_kind(toks, scan) == TOK_LPAREN {
                         has_p = true;
                         scan = skip_balanced(toks, scan, TOK_LPAREN, TOK_RPAREN);
+                    } else if tok_kind(toks, scan) == TOK_LBRACE {
+                        has_p = true;
+                        scan = skip_balanced(toks, scan, TOK_LBRACE, TOK_RBRACE);
                     }
                     if tok_kind(toks, scan) == TOK_COMMA {
                         scan += 1;
@@ -1423,6 +1495,9 @@ fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c
     fmx_ast_push(ctx, closures_arr, closures_cnt, 0, 0);
     fmx_ast_push(ctx, embed_slices, es_count, 0, 0);
     fmx_ast_push(ctx, fmx_str_from_cstr(base_path), 0, 0, 0);
+    let tuple_types: i64 = fmx_ast_new();
+    let tt_count: i64 = prescan_collect_tuple_types(toks, src, tuple_types);
+    fmx_ast_push(ctx, tuple_types, tt_count, 0, 0);
     return ctx;
 }
 
@@ -1486,6 +1561,24 @@ fn ctx_find_closure_idx(ctx: i64, fn_pos: i64) -> i64 using (FFI) {
 }
 
 // ---- Per-function context (`fc`) helpers ----
+fn make_fn_ctx_ret(
+    subst_from: i64,
+    subst_to: i64,
+    subst_from2: i64,
+    subst_to2: i64,
+    res_ok: i64,
+    res_err: i64,
+    locals: i64,
+    cleanups: i64,
+    ret_tuple_pos: i64
+) -> i64 using (FFI) {
+    let fc: i64 = fmx_ast_new();
+    fmx_ast_push(fc, subst_from, subst_to, res_ok, res_err);
+    fmx_ast_push(fc, locals, cleanups, ret_tuple_pos, 0);
+    fmx_ast_push(fc, subst_from2, subst_to2, 0, 0);
+    return fc;
+}
+
 fn make_fn_ctx_2(
     subst_from: i64,
     subst_to: i64,
@@ -1496,11 +1589,7 @@ fn make_fn_ctx_2(
     locals: i64,
     cleanups: i64
 ) -> i64 using (FFI) {
-    let fc: i64 = fmx_ast_new();
-    fmx_ast_push(fc, subst_from, subst_to, res_ok, res_err);
-    fmx_ast_push(fc, locals, cleanups, 0, 0);
-    fmx_ast_push(fc, subst_from2, subst_to2, 0, 0);
-    return fc;
+    return make_fn_ctx_ret(subst_from, subst_to, subst_from2, subst_to2, res_ok, res_err, locals, cleanups, -1);
 }
 
 fn make_fn_ctx(subst_from: i64, subst_to: i64, res_ok: i64, res_err: i64, locals: i64, cleanups: i64) -> i64 using (FFI) {
@@ -1537,6 +1626,10 @@ fn fc_locals(fc: i64) -> i64 using (FFI) {
 
 fn fc_cleanups(fc: i64) -> i64 using (FFI) {
     return fmx_ast_a(fc, 1);
+}
+
+fn fc_ret_tuple_pos(fc: i64) -> i64 using (FFI) {
+    return fmx_ast_b(fc, 1);
 }
 
 fn resolve_type_pos(toks: i64, src: i64, fc: i64, type_pos: i64) -> i64 using (FFI) {

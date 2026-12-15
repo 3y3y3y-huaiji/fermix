@@ -4196,6 +4196,114 @@ int64_t c_real_mul(int64_t a, int64_t b) { return a * b; }
     print("[PASS] stage1 #77 P2b/P3 primitives (errdefer, ms_abi/efiapi, @embed_bytes, @used/@weak/@link_name, 8 negative checks)")
 
 
+
+def verify_issue89_ergonomics(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify #89 Stage-1 ergonomics: tagged enums (tuple/struct variants + E3005),
+    range/slice/array for-loops with BCE proof propagation, struct shorthand, and tuples."""
+    d = work / "issue89_ergonomics"
+    d.mkdir(parents=True, exist_ok=True)
+    src = root / "bootstrap/stage1/tests/test_issue89_ergonomics.fmx"
+
+    # 1. Static check must pass cleanly
+    run_cmd([str(stage1), "check", str(src)], cwd=root, env=env)
+
+    # 2. Emit C23 and inspect tagged union, tuple typedefs, and BCE elimination
+    out_c = d / "test_issue89_ergonomics.c"
+    run_cmd([str(stage1), "emit", str(src), str(out_c)], cwd=root, env=env)
+    c_text = out_c.read_text(encoding="utf-8")
+
+    for snippet in (
+        "enum Event_Tag",
+        "enum Input_Tag",
+        "struct { int32_t x; int32_t y; } Mouse;",
+        "typedef struct FmxTuple_i64_i64",
+        "typedef struct FmxTuple_i32_i32_bool",
+    ):
+        if snippet not in c_text:
+            raise RuntimeError(f"Missing expected C23 construct `{snippet}` in {out_c}")
+
+    # BCE trap-count audit: every proven for-loop function must emit 0 `fmx_idx_check` traps
+    for fn_name in (
+        "sum_slice_range_bce",
+        "sum_slice_indexed_bce",
+        "sum_slice_item_bce",
+        "sum_array_inclusive_bce",
+        "sum_array_indexed_bce",
+    ):
+        marker = f"{fn_name}("
+        idx = c_text.find(marker)
+        if idx < 0:
+            raise RuntimeError(f"Could not locate `{fn_name}` in emitted C")
+        # Find the function body `{ ... }` (skip prototype ending with `;`)
+        semi = c_text.find(";", idx)
+        brace = c_text.find("{", idx)
+        while semi >= 0 and (brace < 0 or semi < brace):
+            idx = c_text.find(marker, semi + 1)
+            if idx < 0:
+                raise RuntimeError(f"Could not locate definition of `{fn_name}` in emitted C")
+            semi = c_text.find(";", idx)
+            brace = c_text.find("{", idx)
+        depth = 0
+        end_pos = brace
+        while end_pos < len(c_text):
+            ch = c_text[end_pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            end_pos += 1
+        fn_body = c_text[brace : end_pos + 1]
+        if "fmx_idx_check" in fn_body:
+            raise RuntimeError(f"Expected 0 runtime bounds checks in `{fn_name}`, found fmx_idx_check:\n{fn_body}")
+
+    # 3. Compile with strict C23 warnings + ASan/UBSan and execute
+    exe = d / f"test_issue89_ergonomics{exe_suffix}"
+    c_flags = [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror"]
+    if os.name != "nt":
+        c_flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    run_cmd(c_flags + [str(out_c), "-o", str(exe)], cwd=root, env=env)
+    run_cmd([str(exe)], cwd=root, env=env)
+
+    # 4. Negative diagnostics: E3005 non-exhaustive match on tagged enums + E1008 immutable tuple destructure
+    neg_cases = [
+        (
+            "neg_e3005_missing_struct_variant.fmx",
+            "module n1;\nenum Input { Mouse { x: i32, y: i32 }, Quit }\n"
+            "fn f(inp: Input) -> i64 {\n    return match inp {\n        Input::Quit => 0,\n    };\n}\n",
+            "E3005",
+        ),
+        (
+            "neg_e3005_missing_unit_variant.fmx",
+            "module n2;\nenum Input { Mouse { x: i32, y: i32 }, Quit }\n"
+            "fn f(inp: Input) -> i64 {\n    return match inp {\n        Input::Mouse { x, y } => (x + y) as i64,\n    };\n}\n",
+            "E3005",
+        ),
+        (
+            "neg_e3005_missing_tuple_variant.fmx",
+            "module n3;\nenum Event { Key(u32), Pair(i64, i64), None }\n"
+            "fn f(ev: Event) -> i64 {\n    return match ev {\n        Event::Key(k) => k as i64,\n        Event::None => 0,\n    };\n}\n",
+            "E3005",
+        ),
+        (
+            "neg_e1008_tuple_let_mut.fmx",
+            "module n4;\nfn f() -> i64 {\n    let (a, b) = (1, 2);\n    a = 3;\n    return a + b;\n}\n",
+            "E1008",
+        ),
+    ]
+    for fname, code, code_id in neg_cases:
+        nf = d / fname
+        nf.write_text(code, encoding="utf-8")
+        proc = subprocess.run([str(stage1), "check", str(nf)], cwd=root, env=env, capture_output=True, text=True)
+        out_all = proc.stdout + proc.stderr
+        if proc.returncode == 0 or code_id not in out_all or "line " not in out_all:
+            raise RuntimeError(f"Expected {code_id} line-numbered failure for {fname}, got rc={proc.returncode}: {out_all}")
+
+    print("[PASS] stage1 #89 ergonomics (tagged enum struct/tuple match + E3005, for-loop BCE=0 traps, shorthand, tuples, ASan+UBSan)")
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4241,6 +4349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_cli_ux_bitmask_bce_and_comptime_fuel(stage1, cc, root, work, env, exe_suffix)
             verify_issue83_p0_p1_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_issue77_p2b_p3_primitives(stage1, cc, root, work, env, exe_suffix)
+            verify_issue89_ergonomics(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
