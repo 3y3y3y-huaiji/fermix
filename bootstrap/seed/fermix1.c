@@ -1085,6 +1085,37 @@ FMX_MAYBE_UNUSED static int32_t run_run_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_export_h_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_bindgen_rust_cmd(int64_t argc);
+FMX_MAYBE_UNUSED static const int64_t TV_SKIP = 0;
+FMX_MAYBE_UNUSED static const int64_t TV_PRINT = 1;
+FMX_MAYBE_UNUSED static const int64_t TV_ASSERT = 2;
+FMX_MAYBE_UNUSED static const int64_t TV_PANIC = 3;
+FMX_MAYBE_UNUSED static const int64_t TV_CALL = 4;
+FMX_MAYBE_UNUSED static const int64_t TV_ASSIGN = 5;
+FMX_MAYBE_UNUSED static const int64_t TV_SINK_REINIT = 6;
+FMX_MAYBE_UNUSED static const int64_t TV_SEQ = 7;
+FMX_MAYBE_UNUSED static const int64_t TV_BLOCK = 8;
+FMX_MAYBE_UNUSED static const int64_t TV_IF = 9;
+FMX_MAYBE_UNUSED static const int64_t TV_RET_OK = 10;
+FMX_MAYBE_UNUSED static const int64_t TV_RET_ERR = 11;
+FMX_MAYBE_UNUSED static const int64_t TV_DEFER = 12;
+FMX_MAYBE_UNUSED static const int64_t TV_ERRDEFER = 13;
+FMX_MAYBE_UNUSED static const int64_t TV_CLEANUP_ALWAYS = 0;
+FMX_MAYBE_UNUSED static const int64_t TV_CLEANUP_ON_ERR = 1;
+FMX_MAYBE_UNUSED static int64_t tv_ident_id(int64_t toks, int64_t src, int64_t pos);
+FMX_MAYBE_UNUSED static int64_t tv_find_semi(int64_t toks, int64_t start, int64_t end_pos);
+FMX_MAYBE_UNUSED static int64_t tv_eval_int(int64_t toks, int64_t src, int64_t start, int64_t end_pos);
+FMX_MAYBE_UNUSED static int64_t tv_eval_bool(int64_t toks, int64_t src, int64_t start, int64_t end_pos);
+FMX_MAYBE_UNUSED static int64_t tv_mk_seq(int64_t arena, int64_t s1, int64_t s2);
+FMX_MAYBE_UNUSED static int64_t tv_parse_stmt_list(int64_t arena, int64_t toks, int64_t src, int64_t start_pos, int64_t end_pos);
+FMX_MAYBE_UNUSED static int64_t tv_parse_one_stmt(int64_t arena, int64_t toks, int64_t src, int64_t * FMX_RESTRICT __fmx_inout_pos, int64_t end_pos);
+FMX_MAYBE_UNUSED static int64_t tv_concat_cleanups(int64_t c_arena, int64_t local_head, int64_t outer_head);
+FMX_MAYBE_UNUSED static int64_t tv_unwind_cleanups(int64_t arena, int64_t c_arena, int64_t head, bool include_err);
+FMX_MAYBE_UNUSED static int64_t tv_lower_stmt(int64_t arena, int64_t c_arena, int64_t outer, int64_t * FMX_RESTRICT __fmx_inout_local, int64_t surf_id);
+FMX_MAYBE_UNUSED static int64_t tv_lower_program(int64_t arena, int64_t c_arena, int64_t surf_id);
+FMX_MAYBE_UNUSED static void tv_emit_bool_json(int64_t out, int64_t bval);
+FMX_MAYBE_UNUSED static void tv_emit_node_json(int64_t arena, int64_t node_id, int64_t out);
+FMX_MAYBE_UNUSED static void tv_emit_module_witness(int64_t toks, int64_t src, int64_t out);
+FMX_MAYBE_UNUSED static int32_t run_emit_tv_cmd(int64_t argc);
 
 FMX_MAYBE_UNUSED static bool is_ws(int64_t c) {
     return c == 32 || c == 9 || c == 10 || c == 13;
@@ -29663,7 +29694,7 @@ FMX_MAYBE_UNUSED static int64_t parse_c_std_flag_val(const char * val) {
 }
 
 FMX_MAYBE_UNUSED static void print_global_help(void) {
-    puts("Fermix Stage-1 Self-Hosting Compiler (fermix1 0.2.0, ABI 1.0.1-rc1)\n\nUsage:\n  fermix1 <command> [options] [args]\n  fermix1 <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix1 <command> --help' for more information on a command.");
+    puts("Fermix Stage-1 Self-Hosting Compiler (fermix1 0.2.0, ABI 1.0.1-rc1)\n\nUsage:\n  fermix1 <command> [options] [args]\n  fermix1 <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix1 <command> --help' for more information on a command.");
 }
 
 FMX_MAYBE_UNUSED static bool print_subcmd_help(const char * sub) {
@@ -29678,6 +29709,10 @@ FMX_MAYBE_UNUSED static bool print_subcmd_help(const char * sub) {
         }
         if (cstr_eq(sub, "emit-lean")) {
             puts("Usage: fermix1 emit-lean <in.fmx> <out.lean>\n\nExport standalone Lean 4 fmx-lean-v1 proof obligations.\n\nOptions:\n  -h, --help                 Show this help message");
+            return true;
+        }
+        if (cstr_eq(sub, "emit-tv")) {
+            puts("Usage: fermix1 emit-tv <in.fmx> [out.json]\n\nEmit fmx-tv-v1 JSON translation validation witness (surface + defer-free lowered Core IR).\n\nOptions:\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "build")) {
@@ -31147,6 +31182,823 @@ FMX_MAYBE_UNUSED static int32_t run_bindgen_rust_cmd(int64_t argc) {
     return 0;
 }
 
+FMX_MAYBE_UNUSED static int64_t tv_ident_id(int64_t toks, int64_t src, int64_t pos) {
+    int64_t st = fmx_ast_a(toks, pos);
+    int64_t en = fmx_ast_b(toks, pos);
+    int64_t h = 0;
+    int64_t i = st;
+    while (i < en) {
+        int64_t ch = fmx_str_byte_at(src, i);
+        h = (h * 31 + ch) % 1000003;
+        i += 1;
+    }
+    if (h == 0) {
+        return 1;
+    }
+    return h;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_find_semi(int64_t toks, int64_t start, int64_t end_pos) {
+    int64_t p = start;
+    int64_t depth = 0;
+    while (p < end_pos && tok_kind(toks, p) != TOK_EOF) {
+        int64_t k = tok_kind(toks, p);
+        if (k == TOK_LPAREN || k == TOK_LBRACE || k == TOK_LBRACKET) {
+            depth += 1;
+        } else if (k == TOK_RPAREN || k == TOK_RBRACE || k == TOK_RBRACKET) {
+            if (depth > 0) {
+                depth -= 1;
+            }
+        } else if (k == TOK_SEMI && depth == 0) {
+            return p;
+        }
+        p += 1;
+    }
+    return p;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_eval_int(int64_t toks, int64_t src, int64_t start, int64_t end_pos) {
+    int64_t s = start;
+    int64_t e = end_pos;
+    while (s + 1 < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e) {
+        s += 1;
+        e -= 1;
+    }
+    if (s >= e) {
+        return 0;
+    }
+    if (tok_kind(toks, s) == TOK_MINUS && s + 1 < e && tok_kind(toks, s + 1) == TOK_INT) {
+        return 0 - fmx_ast_c(toks, s + 1);
+    }
+    if (tok_kind(toks, s) == TOK_INT) {
+        int64_t lhs = fmx_ast_c(toks, s);
+        if (s + 2 < e && tok_kind(toks, s + 2) == TOK_INT) {
+            int64_t op = tok_kind(toks, s + 1);
+            int64_t rhs = fmx_ast_c(toks, s + 2);
+            if (op == TOK_PLUS) {
+                return lhs + rhs;
+            }
+            if (op == TOK_MINUS) {
+                return lhs - rhs;
+            }
+            if (op == TOK_STAR) {
+                return lhs * rhs;
+            }
+        }
+        return lhs;
+    }
+    if (tok_is_kw(toks, src, s, "true")) {
+        return 1;
+    }
+    if (tok_is_kw(toks, src, s, "false")) {
+        return 0;
+    }
+    int64_t p = s;
+    while (p < e) {
+        if (tok_kind(toks, p) == TOK_MINUS && p + 1 < e && tok_kind(toks, p + 1) == TOK_INT) {
+            return 0 - fmx_ast_c(toks, p + 1);
+        }
+        if (tok_kind(toks, p) == TOK_INT) {
+            return fmx_ast_c(toks, p);
+        }
+        p += 1;
+    }
+    int64_t last_id = (-1);
+    p = s;
+    while (p < e) {
+        if (tok_kind(toks, p) == TOK_IDENT) {
+            last_id = p;
+        }
+        p += 1;
+    }
+    if (last_id >= 0) {
+        return tv_ident_id(toks, src, last_id);
+    }
+    return 0;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_eval_bool(int64_t toks, int64_t src, int64_t start, int64_t end_pos) {
+    int64_t s = start;
+    int64_t e = end_pos;
+    while (s + 1 < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e) {
+        s += 1;
+        e -= 1;
+    }
+    if (s >= e) {
+        return 1;
+    }
+    if (tok_kind(toks, s) == TOK_BANG) {
+        if (tv_eval_bool(toks, src, s + 1, e) != 0) {
+            return 0;
+        }
+        return 1;
+    }
+    if (s + 1 == e) {
+        if (tok_is_kw(toks, src, s, "false")) {
+            return 0;
+        }
+        if (tok_is_kw(toks, src, s, "true")) {
+            return 1;
+        }
+        if (tok_kind(toks, s) == TOK_INT) {
+            if (fmx_ast_c(toks, s) != 0) {
+                return 1;
+            }
+            return 0;
+        }
+        return 1;
+    }
+    int64_t p = s;
+    int64_t depth = 0;
+    while (p < e) {
+        int64_t k = tok_kind(toks, p);
+        if (k == TOK_LPAREN || k == TOK_LBRACKET || k == TOK_LBRACE) {
+            depth += 1;
+        } else if (k == TOK_RPAREN || k == TOK_RBRACKET || k == TOK_RBRACE) {
+            if (depth > 0) {
+                depth -= 1;
+            }
+        } else if (depth == 0 && (k == TOK_EQEQ || k == TOK_NE || k == TOK_LT || k == TOK_LE || k == TOK_GT || k == TOK_GE)) {
+            int64_t lv = tv_eval_int(toks, src, s, p);
+            int64_t rv = tv_eval_int(toks, src, p + 1, e);
+            if (k == TOK_EQEQ) {
+                if (lv == rv) {
+                    return 1;
+                }
+                return 0;
+            }
+            if (k == TOK_NE) {
+                if (lv != rv) {
+                    return 1;
+                }
+                return 0;
+            }
+            if (k == TOK_LT) {
+                if (lv < rv) {
+                    return 1;
+                }
+                return 0;
+            }
+            if (k == TOK_LE) {
+                if (lv <= rv) {
+                    return 1;
+                }
+                return 0;
+            }
+            if (k == TOK_GT) {
+                if (lv > rv) {
+                    return 1;
+                }
+                return 0;
+            }
+            if (lv >= rv) {
+                return 1;
+            }
+            return 0;
+        }
+        p += 1;
+    }
+    return 1;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_mk_seq(int64_t arena, int64_t s1, int64_t s2) {
+    if (fmx_ast_tag(arena, s1) == TV_SKIP) {
+        return s2;
+    }
+    if (fmx_ast_tag(arena, s2) == TV_SKIP) {
+        return s1;
+    }
+    return fmx_ast_push(arena, TV_SEQ, s1, s2, 0);
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_parse_stmt_list(int64_t arena, int64_t toks, int64_t src, int64_t start_pos, int64_t end_pos) {
+    int64_t p = start_pos;
+    int64_t acc = 0;
+    while (p < end_pos && tok_kind(toks, p) != TOK_EOF) {
+        if (tok_kind(toks, p) == TOK_SEMI) {
+            p += 1;
+            continue;
+        }
+        int64_t prev_p = p;
+        int64_t st = tv_parse_one_stmt(arena, toks, src, &p, end_pos);
+        acc = tv_mk_seq(arena, acc, st);
+        if (p <= prev_p) {
+            p = prev_p + 1;
+        }
+    }
+    return acc;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_parse_one_stmt(int64_t arena, int64_t toks, int64_t src, int64_t * FMX_RESTRICT __fmx_inout_pos, int64_t end_pos) {
+    int64_t p = (*__fmx_inout_pos);
+    if (p >= end_pos || tok_kind(toks, p) == TOK_EOF) {
+        return 0;
+    }
+    if (tok_is_kw(toks, src, p, "defer") || tok_is_kw(toks, src, p, "errdefer")) {
+        bool is_err = tok_is_kw(toks, src, p, "errdefer");
+        int64_t q = p + 1;
+        int64_t body_node = 0;
+        if (q < end_pos && tok_kind(toks, q) == TOK_LBRACE) {
+            int64_t after_rb = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+            int64_t inner = tv_parse_stmt_list(arena, toks, src, q + 1, after_rb - 1);
+            body_node = fmx_ast_push(arena, TV_BLOCK, inner, 0, 0);
+            q = after_rb;
+            if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+                q += 1;
+            }
+        } else {
+            body_node = tv_parse_one_stmt(arena, toks, src, &q, end_pos);
+        }
+        (*__fmx_inout_pos) = q;
+        if (is_err) {
+            return fmx_ast_push(arena, TV_ERRDEFER, body_node, 0, 0);
+        }
+        return fmx_ast_push(arena, TV_DEFER, body_node, 0, 0);
+    }
+    if (tok_kind(toks, p) == TOK_LBRACE) {
+        int64_t after_rb = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+        int64_t inner = tv_parse_stmt_list(arena, toks, src, p + 1, after_rb - 1);
+        (*__fmx_inout_pos) = after_rb;
+        return fmx_ast_push(arena, TV_BLOCK, inner, 0, 0);
+    }
+    if (tok_is_kw(toks, src, p, "if")) {
+        int64_t q = p + 1;
+        int64_t pdepth = 0;
+        while (q < end_pos && tok_kind(toks, q) != TOK_EOF) {
+            int64_t tk = tok_kind(toks, q);
+            if (tk == TOK_LPAREN) {
+                pdepth += 1;
+            } else if (tk == TOK_RPAREN) {
+                if (pdepth > 0) {
+                    pdepth -= 1;
+                }
+            } else if (tk == TOK_LBRACE && pdepth == 0) {
+                break;
+            }
+            q += 1;
+        }
+        int64_t cond_val = tv_eval_bool(toks, src, p + 1, q);
+        int64_t then_node = 0;
+        if (q < end_pos && tok_kind(toks, q) == TOK_LBRACE) {
+            int64_t after_t = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+            then_node = tv_parse_stmt_list(arena, toks, src, q + 1, after_t - 1);
+            q = after_t;
+        }
+        int64_t else_node = 0;
+        if (q < end_pos && tok_is_kw(toks, src, q, "else")) {
+            q += 1;
+            if (q < end_pos && tok_kind(toks, q) == TOK_LBRACE) {
+                int64_t after_f = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                else_node = tv_parse_stmt_list(arena, toks, src, q + 1, after_f - 1);
+                q = after_f;
+            } else if (q < end_pos && tok_is_kw(toks, src, q, "if")) {
+                else_node = tv_parse_one_stmt(arena, toks, src, &q, end_pos);
+            }
+        }
+        (*__fmx_inout_pos) = q;
+        return fmx_ast_push(arena, TV_IF, cond_val, then_node, else_node);
+    }
+    if (tok_is_kw(toks, src, p, "return")) {
+        int64_t semi = tv_find_semi(toks, p + 1, end_pos);
+        int64_t q = semi;
+        if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+            q += 1;
+        }
+        (*__fmx_inout_pos) = q;
+        if (p + 1 >= semi) {
+            return fmx_ast_push(arena, TV_RET_OK, 0, 0, 0);
+        }
+        if (tok_is_kw(toks, src, p + 1, "err")) {
+            int64_t ec = tv_eval_int(toks, src, p + 2, semi);
+            return fmx_ast_push(arena, TV_RET_ERR, ec, 0, 0);
+        }
+        if (tok_is_kw(toks, src, p + 1, "ok")) {
+            int64_t ov = tv_eval_int(toks, src, p + 2, semi);
+            return fmx_ast_push(arena, TV_RET_OK, ov, 0, 0);
+        }
+        int64_t rv = tv_eval_int(toks, src, p + 1, semi);
+        return fmx_ast_push(arena, TV_RET_OK, rv, 0, 0);
+    }
+    if (tok_is_kw(toks, src, p, "fail")) {
+        int64_t semi = tv_find_semi(toks, p + 1, end_pos);
+        int64_t ec = tv_eval_int(toks, src, p + 1, semi);
+        int64_t q = semi;
+        if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+            q += 1;
+        }
+        (*__fmx_inout_pos) = q;
+        return fmx_ast_push(arena, TV_RET_ERR, ec, 0, 0);
+    }
+    if (tok_kind(toks, p) == TOK_AT && p + 2 < end_pos && tok_kind(toks, p + 1) == TOK_IDENT && tok_kind(toks, p + 2) == TOK_LPAREN) {
+        int64_t after_rp = skip_balanced(toks, p + 2, TOK_LPAREN, TOK_RPAREN);
+        int64_t q = after_rp;
+        if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+            q += 1;
+        }
+        (*__fmx_inout_pos) = q;
+        if (tok_is_kw(toks, src, p + 1, "print")) {
+            int64_t pv = tv_eval_int(toks, src, p + 3, after_rp - 1);
+            return fmx_ast_push(arena, TV_PRINT, pv, 0, 0);
+        }
+        if (tok_is_kw(toks, src, p + 1, "assert")) {
+            int64_t cv = tv_eval_bool(toks, src, p + 3, after_rp - 1);
+            return fmx_ast_push(arena, TV_ASSERT, cv, 0, 0);
+        }
+        if (tok_is_kw(toks, src, p + 1, "panic")) {
+            int64_t pc = 1;
+            if (p + 3 < after_rp - 1) {
+                pc = tv_eval_int(toks, src, p + 3, after_rp - 1);
+            }
+            return fmx_ast_push(arena, TV_PANIC, pc, 0, 0);
+        }
+        return fmx_ast_push(arena, TV_CALL, tv_ident_id(toks, src, p + 1), 0, 0);
+    }
+    if (tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var")) {
+        int64_t semi = tv_find_semi(toks, p + 1, end_pos);
+        int64_t q = semi;
+        if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+            q += 1;
+        }
+        int64_t eq_pos = (-1);
+        int64_t k = p + 1;
+        int64_t depth = 0;
+        while (k < semi) {
+            int64_t tk = tok_kind(toks, k);
+            if (tk == TOK_LPAREN || tk == TOK_LBRACKET || tk == TOK_LBRACE) {
+                depth += 1;
+            } else if (tk == TOK_RPAREN || tk == TOK_RBRACKET || tk == TOK_RBRACE) {
+                if (depth > 0) {
+                    depth -= 1;
+                }
+            } else if (tk == TOK_EQ && depth == 0) {
+                eq_pos = k;
+                break;
+            }
+            k += 1;
+        }
+        if (eq_pos >= 0 && eq_pos + 2 < semi && tok_is_kw(toks, src, eq_pos + 1, "sink") && tok_kind(toks, eq_pos + 2) == TOK_IDENT) {
+            int64_t target_pos = eq_pos + 2;
+            int64_t vid = tv_ident_id(toks, src, target_pos);
+            if (q + 2 < end_pos && tok_kind(toks, q) == TOK_IDENT && tok_eq_tok(toks, src, q, target_pos) && tok_kind(toks, q + 1) == TOK_EQ) {
+                int64_t reinit_semi = tv_find_semi(toks, q + 2, end_pos);
+                int64_t rval = tv_eval_int(toks, src, q + 2, reinit_semi);
+                int64_t q2 = reinit_semi;
+                if (q2 < end_pos && tok_kind(toks, q2) == TOK_SEMI) {
+                    q2 += 1;
+                }
+                (*__fmx_inout_pos) = q2;
+                return fmx_ast_push(arena, TV_SINK_REINIT, vid, rval, 0);
+            }
+            (*__fmx_inout_pos) = q;
+            return fmx_ast_push(arena, TV_SINK_REINIT, vid, 0, 0);
+        }
+        (*__fmx_inout_pos) = q;
+        if (p + 1 < semi && tok_kind(toks, p + 1) == TOK_IDENT && eq_pos >= 0) {
+            int64_t vid = tv_ident_id(toks, src, p + 1);
+            int64_t val = tv_eval_int(toks, src, eq_pos + 1, semi);
+            return fmx_ast_push(arena, TV_ASSIGN, vid, val, 0);
+        }
+        return 0;
+    }
+    if (tok_is_kw(toks, src, p, "sink") && p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_IDENT) {
+        int64_t target_pos = p + 1;
+        int64_t vid = tv_ident_id(toks, src, target_pos);
+        int64_t semi = tv_find_semi(toks, p + 2, end_pos);
+        int64_t q = semi;
+        if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+            q += 1;
+        }
+        if (q + 2 < end_pos && tok_kind(toks, q) == TOK_IDENT && tok_eq_tok(toks, src, q, target_pos) && tok_kind(toks, q + 1) == TOK_EQ) {
+            int64_t reinit_semi = tv_find_semi(toks, q + 2, end_pos);
+            int64_t rval = tv_eval_int(toks, src, q + 2, reinit_semi);
+            int64_t q2 = reinit_semi;
+            if (q2 < end_pos && tok_kind(toks, q2) == TOK_SEMI) {
+                q2 += 1;
+            }
+            (*__fmx_inout_pos) = q2;
+            return fmx_ast_push(arena, TV_SINK_REINIT, vid, rval, 0);
+        }
+        (*__fmx_inout_pos) = q;
+        return fmx_ast_push(arena, TV_SINK_REINIT, vid, 0, 0);
+    }
+    if (tok_kind(toks, p) == TOK_IDENT && p + 1 < end_pos) {
+        int64_t nk = tok_kind(toks, p + 1);
+        if (nk == TOK_EQ || nk == TOK_PLUS_EQ || nk == TOK_MINUS_EQ) {
+            int64_t semi = tv_find_semi(toks, p + 2, end_pos);
+            int64_t vid = tv_ident_id(toks, src, p);
+            int64_t val = tv_eval_int(toks, src, p + 2, semi);
+            int64_t q = semi;
+            if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+                q += 1;
+            }
+            (*__fmx_inout_pos) = q;
+            return fmx_ast_push(arena, TV_ASSIGN, vid, val, 0);
+        }
+        if (nk == TOK_LPAREN) {
+            int64_t semi = tv_find_semi(toks, p + 1, end_pos);
+            int64_t fid = tv_ident_id(toks, src, p);
+            int64_t q = semi;
+            if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+                q += 1;
+            }
+            (*__fmx_inout_pos) = q;
+            return fmx_ast_push(arena, TV_CALL, fid, 0, 0);
+        }
+    }
+    int64_t semi = tv_find_semi(toks, p, end_pos);
+    int64_t q = semi;
+    if (q < end_pos && tok_kind(toks, q) == TOK_SEMI) {
+        q += 1;
+    }
+    (*__fmx_inout_pos) = q;
+    return 0;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_concat_cleanups(int64_t c_arena, int64_t local_head, int64_t outer_head) {
+    if (local_head < 0) {
+        return outer_head;
+    }
+    int64_t tmp = fmx_ast_new();
+    int64_t rev = (-1);
+    int64_t cur = local_head;
+    while (cur >= 0) {
+        rev = fmx_ast_push(tmp, fmx_ast_tag(c_arena, cur), fmx_ast_a(c_arena, cur), rev, 0);
+        cur = fmx_ast_b(c_arena, cur);
+    }
+    int64_t out_head = outer_head;
+    cur = rev;
+    while (cur >= 0) {
+        out_head = fmx_ast_push(c_arena, fmx_ast_tag(tmp, cur), fmx_ast_a(tmp, cur), out_head, 0);
+        cur = fmx_ast_b(tmp, cur);
+    }
+    fmx_ast_free(tmp);
+    return out_head;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_unwind_cleanups(int64_t arena, int64_t c_arena, int64_t head, bool include_err) {
+    if (head < 0) {
+        return 0;
+    }
+    int64_t kind = fmx_ast_tag(c_arena, head);
+    int64_t body = fmx_ast_a(c_arena, head);
+    int64_t rest_head = fmx_ast_b(c_arena, head);
+    int64_t rest_core = tv_unwind_cleanups(arena, c_arena, rest_head, include_err);
+    if (kind == TV_CLEANUP_ALWAYS || include_err) {
+        return tv_mk_seq(arena, body, rest_core);
+    }
+    return rest_core;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_lower_stmt(int64_t arena, int64_t c_arena, int64_t outer, int64_t * FMX_RESTRICT __fmx_inout_local, int64_t surf_id) {
+    int64_t tag = fmx_ast_tag(arena, surf_id);
+    if (tag == TV_SKIP || tag == TV_PRINT || tag == TV_ASSERT || tag == TV_PANIC || tag == TV_CALL || tag == TV_ASSIGN || tag == TV_SINK_REINIT) {
+        return surf_id;
+    }
+    if (tag == TV_SEQ) {
+        int64_t c1 = tv_lower_stmt(arena, c_arena, outer, __fmx_inout_local, fmx_ast_a(arena, surf_id));
+        int64_t c2 = tv_lower_stmt(arena, c_arena, outer, __fmx_inout_local, fmx_ast_b(arena, surf_id));
+        return tv_mk_seq(arena, c1, c2);
+    }
+    if (tag == TV_BLOCK) {
+        int64_t inner_outer = tv_concat_cleanups(c_arena, (*__fmx_inout_local), outer);
+        int64_t body_local = (-1);
+        int64_t c_body = tv_lower_stmt(arena, c_arena, inner_outer, &body_local, fmx_ast_a(arena, surf_id));
+        int64_t unw = tv_unwind_cleanups(arena, c_arena, body_local, false);
+        return tv_mk_seq(arena, c_body, unw);
+    }
+    if (tag == TV_IF) {
+        int64_t cond_val = fmx_ast_a(arena, surf_id);
+        int64_t inner_outer = tv_concat_cleanups(c_arena, (*__fmx_inout_local), outer);
+        int64_t t_local = (-1);
+        int64_t c_then = tv_lower_stmt(arena, c_arena, inner_outer, &t_local, fmx_ast_b(arena, surf_id));
+        int64_t t_unw = tv_unwind_cleanups(arena, c_arena, t_local, false);
+        int64_t c_then_full = tv_mk_seq(arena, c_then, t_unw);
+        int64_t f_local = (-1);
+        int64_t c_else = tv_lower_stmt(arena, c_arena, inner_outer, &f_local, fmx_ast_c(arena, surf_id));
+        int64_t f_unw = tv_unwind_cleanups(arena, c_arena, f_local, false);
+        int64_t c_else_full = tv_mk_seq(arena, c_else, f_unw);
+        return fmx_ast_push(arena, TV_IF, cond_val, c_then_full, c_else_full);
+    }
+    if (tag == TV_RET_OK) {
+        int64_t all_scope = tv_concat_cleanups(c_arena, (*__fmx_inout_local), outer);
+        int64_t unw = tv_unwind_cleanups(arena, c_arena, all_scope, false);
+        return tv_mk_seq(arena, unw, surf_id);
+    }
+    if (tag == TV_RET_ERR) {
+        int64_t all_scope = tv_concat_cleanups(c_arena, (*__fmx_inout_local), outer);
+        int64_t unw = tv_unwind_cleanups(arena, c_arena, all_scope, true);
+        return tv_mk_seq(arena, unw, surf_id);
+    }
+    if (tag == TV_DEFER) {
+        int64_t d_local = (-1);
+        int64_t c_body = tv_lower_stmt(arena, c_arena, (-1), &d_local, fmx_ast_a(arena, surf_id));
+        int64_t d_unw = tv_unwind_cleanups(arena, c_arena, d_local, false);
+        int64_t lowered_body = tv_mk_seq(arena, c_body, d_unw);
+        (*__fmx_inout_local) = fmx_ast_push(c_arena, TV_CLEANUP_ALWAYS, lowered_body, (*__fmx_inout_local), 0);
+        return 0;
+    }
+    if (tag == TV_ERRDEFER) {
+        int64_t d_local = (-1);
+        int64_t c_body = tv_lower_stmt(arena, c_arena, (-1), &d_local, fmx_ast_a(arena, surf_id));
+        int64_t d_unw = tv_unwind_cleanups(arena, c_arena, d_local, false);
+        int64_t lowered_body = tv_mk_seq(arena, c_body, d_unw);
+        (*__fmx_inout_local) = fmx_ast_push(c_arena, TV_CLEANUP_ON_ERR, lowered_body, (*__fmx_inout_local), 0);
+        return 0;
+    }
+    return 0;
+}
+
+FMX_MAYBE_UNUSED static int64_t tv_lower_program(int64_t arena, int64_t c_arena, int64_t surf_id) {
+    int64_t top_local = (-1);
+    int64_t c_body = tv_lower_stmt(arena, c_arena, (-1), &top_local, surf_id);
+    int64_t top_unw = tv_unwind_cleanups(arena, c_arena, top_local, false);
+    return tv_mk_seq(arena, c_body, top_unw);
+}
+
+FMX_MAYBE_UNUSED static void tv_emit_bool_json(int64_t out, int64_t bval) {
+    if (bval != 0) {
+        fmx_str_push_cstr(out, "true");
+    } else {
+        fmx_str_push_cstr(out, "false");
+    }
+}
+
+FMX_MAYBE_UNUSED static void tv_emit_node_json(int64_t arena, int64_t node_id, int64_t out) {
+    int64_t tag = fmx_ast_tag(arena, node_id);
+    int64_t a = fmx_ast_a(arena, node_id);
+    int64_t b = fmx_ast_b(arena, node_id);
+    int64_t c = fmx_ast_c(arena, node_id);
+    if (tag == TV_SKIP) {
+        fmx_str_push_cstr(out, "{\"op\":\"skip\"}");
+        return;
+    }
+    if (tag == TV_PRINT) {
+        fmx_str_push_cstr(out, "{\"op\":\"builtinPrint\",\"val\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_ASSERT) {
+        fmx_str_push_cstr(out, "{\"op\":\"builtinAssert\",\"cond\":");
+        tv_emit_bool_json(out, a);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_PANIC) {
+        fmx_str_push_cstr(out, "{\"op\":\"builtinPanic\",\"code\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_CALL) {
+        fmx_str_push_cstr(out, "{\"op\":\"call\",\"fnId\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_ASSIGN) {
+        fmx_str_push_cstr(out, "{\"op\":\"assign\",\"varId\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, ",\"val\":");
+        fmx_str_push_i64(out, b);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_SINK_REINIT) {
+        fmx_str_push_cstr(out, "{\"op\":\"sinkReinit\",\"varId\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, ",\"val\":");
+        fmx_str_push_i64(out, b);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_SEQ) {
+        fmx_str_push_cstr(out, "{\"op\":\"seq\",\"s1\":");
+        tv_emit_node_json(arena, a, out);
+        fmx_str_push_cstr(out, ",\"s2\":");
+        tv_emit_node_json(arena, b, out);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_BLOCK) {
+        fmx_str_push_cstr(out, "{\"op\":\"block\",\"body\":");
+        tv_emit_node_json(arena, a, out);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_IF) {
+        fmx_str_push_cstr(out, "{\"op\":\"ifThenElse\",\"cond\":");
+        tv_emit_bool_json(out, a);
+        fmx_str_push_cstr(out, ",\"tBranch\":");
+        tv_emit_node_json(arena, b, out);
+        fmx_str_push_cstr(out, ",\"fBranch\":");
+        tv_emit_node_json(arena, c, out);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_RET_OK) {
+        fmx_str_push_cstr(out, "{\"op\":\"retOk\",\"val\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_RET_ERR) {
+        fmx_str_push_cstr(out, "{\"op\":\"retErr\",\"errCode\":");
+        fmx_str_push_i64(out, a);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_DEFER) {
+        fmx_str_push_cstr(out, "{\"op\":\"defer\",\"body\":");
+        tv_emit_node_json(arena, a, out);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    if (tag == TV_ERRDEFER) {
+        fmx_str_push_cstr(out, "{\"op\":\"errdefer\",\"body\":");
+        tv_emit_node_json(arena, a, out);
+        fmx_str_push_cstr(out, "}");
+        return;
+    }
+    fmx_str_push_cstr(out, "{\"op\":\"skip\"}");
+}
+
+FMX_MAYBE_UNUSED static void tv_emit_module_witness(int64_t toks, int64_t src, int64_t out) {
+    int64_t first_name = (-1);
+    int64_t first_lb = (-1);
+    int64_t first_after_rb = (-1);
+    int64_t target_name = (-1);
+    int64_t target_lb = (-1);
+    int64_t target_after_rb = (-1);
+    int64_t p = 0;
+    while (tok_kind(toks, p) != TOK_EOF) {
+        if (tok_kind(toks, p) == TOK_AT) {
+            p = skip_decorator(toks, p);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "pub")) {
+            p += 1;
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "export")) {
+            if (tok_is_kw(toks, src, p + 1, "module")) {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
+            p += 1;
+            if (tok_kind(toks, p) == TOK_STR) {
+                p += 1;
+            }
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "ghost")) {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static")) {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "struct") || tok_is_kw(toks, src, p, "frozen") || tok_is_kw(toks, src, p, "resilient") || tok_is_kw(toks, src, p, "enum") || tok_is_kw(toks, src, p, "interface") || tok_is_kw(toks, src, p, "impl")) {
+            while (tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF) {
+                p += 1;
+            }
+            p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT) {
+            int64_t name_pos = p + 1;
+            int64_t q = name_pos + 1;
+            int64_t pdepth = 0;
+            while (tok_kind(toks, q) != TOK_EOF) {
+                int64_t tk = tok_kind(toks, q);
+                if (tk == TOK_LPAREN) {
+                    pdepth += 1;
+                } else if (tk == TOK_RPAREN) {
+                    if (pdepth > 0) {
+                        pdepth -= 1;
+                    }
+                } else if (tk == TOK_LBRACE && pdepth == 0) {
+                    break;
+                } else if (tk == TOK_SEMI && pdepth == 0) {
+                    break;
+                }
+                q += 1;
+            }
+            if (tok_kind(toks, q) == TOK_LBRACE) {
+                int64_t after_rb = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                if (first_name < 0) {
+                    first_name = name_pos;
+                    first_lb = q;
+                    first_after_rb = after_rb;
+                }
+                if (tok_is_kw(toks, src, name_pos, "main")) {
+                    target_name = name_pos;
+                    target_lb = q;
+                    target_after_rb = after_rb;
+                    break;
+                }
+                p = after_rb;
+                continue;
+            }
+            p = q + 1;
+            continue;
+        }
+        p += 1;
+    }
+    if (target_name < 0) {
+        target_name = first_name;
+        target_lb = first_lb;
+        target_after_rb = first_after_rb;
+    }
+    int64_t arena = fmx_ast_new();
+    int64_t c_arena = fmx_ast_new();
+    fmx_ast_push(arena, TV_SKIP, 0, 0, 0);
+    int64_t surf_root = 0;
+    if (target_lb >= 0 && target_after_rb > target_lb + 1) {
+        surf_root = tv_parse_stmt_list(arena, toks, src, target_lb + 1, target_after_rb - 1);
+    }
+    int64_t lowered_root = tv_lower_program(arena, c_arena, surf_root);
+    fmx_str_push_cstr(out, "{\"schema\":\"fmx-tv-v1\",\"name\":\"");
+    if (target_name >= 0) {
+        emit_tok_text(toks, src, out, target_name);
+    } else {
+        fmx_str_push_cstr(out, "<unnamed>");
+    }
+    fmx_str_push_cstr(out, "\",\"surface\":");
+    tv_emit_node_json(arena, surf_root, out);
+    fmx_str_push_cstr(out, ",\"lowered\":");
+    tv_emit_node_json(arena, lowered_root, out);
+    fmx_str_push_cstr(out, "}");
+    fmx_ast_free(c_arena);
+    fmx_ast_free(arena);
+}
+
+FMX_MAYBE_UNUSED static int32_t run_emit_tv_cmd(int64_t argc) {
+    while (true) {
+        if (argc < 3) {
+            eprint_cli_err("missing required input file for 'emit-tv'", "", "", "emit-tv");
+            return 2;
+        }
+        const char * in_path = "";
+        bool has_in = false;
+        const char * out_path = "";
+        bool has_out = false;
+        int64_t i = 2;
+        while (i < argc) {
+            const char * arg = fermix_os_argv(i);
+            if (cstr_eq(arg, "--help") || cstr_eq(arg, "-h")) {
+                print_subcmd_help("emit-tv");
+                return 0;
+            }
+            if (cstr_starts_with_dash(arg)) {
+                eprint_cli_err("unknown option '", arg, "' for 'emit-tv'", "emit-tv");
+                return 2;
+            }
+            if ((!has_in)) {
+                in_path = arg;
+                has_in = true;
+            } else if ((!has_out)) {
+                out_path = arg;
+                has_out = true;
+            } else {
+                eprint_cli_err("unexpected argument '", arg, "' for 'emit-tv'", "emit-tv");
+                return 2;
+            }
+            i += 1;
+        }
+        if ((!has_in)) {
+            eprint_cli_err("missing required input file for 'emit-tv'", "", "", "emit-tv");
+            return 2;
+        }
+        int64_t src = load_source_with_imports(in_path);
+        if (src < 0) {
+            return 3;
+        }
+        int64_t toks = fmx_ast_new();
+        int64_t tok_count = lex_source(src, toks);
+        int64_t out = fmx_str_new();
+        if (tok_count >= 0) {
+            tv_emit_module_witness(toks, src, out);
+        }
+        int32_t rc = 0;
+        if (has_out) {
+            fmx_str_push_byte(out, 10);
+            int64_t wr = fmx_file_write(out_path, out);
+            if (wr != 0) {
+                rc = 4;
+            }
+        } else {
+            puts(fmx_str_as_cstr(out));
+        }
+        fmx_str_free(out);
+        fmx_ast_free(toks);
+        fmx_str_free(src);
+        return rc;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -31207,6 +32059,9 @@ int main(int argc, char **argv) {
         }
         if (cstr_eq(cmd, "emit-core")) {
             return run_emit_core_cmd(arg_count);
+        }
+        if (cstr_eq(cmd, "emit-tv")) {
+            return run_emit_tv_cmd(arg_count);
         }
         if (cstr_starts_with_dash(cmd)) {
             eprint_cli_err("unknown option '", cmd, "'", "");

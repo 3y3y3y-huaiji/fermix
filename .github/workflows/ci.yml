@@ -71,6 +71,9 @@ jobs:
       - name: Run Lean 4.36.0 Triple-Check Gate (zero-Rust Stage-1)
         run: python3 scripts/verify-lean-triple-check.py --require-lean
 
+      - name: Run Lean 4.36.0 Translation Validation Gate (`fmx-tv-v1`, Issue #106)
+        run: python3 scripts/verify-translation-validation.py
+
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
     needs: [governance-and-lint, abi-v1-rc-snapshot]

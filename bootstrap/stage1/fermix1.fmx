@@ -8,6 +8,7 @@ module fermix1;
 //   fermix1 emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] [--comptime-fuel=<N>] <in.fmx> <out>
 //                                                          (explicit C23/C99/C89 emit, <prefix>.h + <prefix>.c, or Lean 4 `fmx-lean-v1`)
 //   fermix1 emit-lean <in.fmx> <out.lean>                  (export standalone Lean 4 `fmx-lean-v1` proof obligations)
+//   fermix1 emit-tv <in.fmx> [out.json]                    (emit `fmx-tv-v1` JSON translation validation witness)
 //   fermix1 check [--format=text|json] [--comptime-fuel=<N>] <in.fmx> [diag_out.txt]
 //                                                          (semantic checker)
 //   fermix1 build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache] [--comptime-fuel=<N>]
@@ -35,6 +36,7 @@ import src.cache;
 import src.cli;
 import src.core_ir;
 import src.lower_core;
+import src.emit_tv;
 
 fn main() -> i32 {
     while true {
@@ -93,6 +95,9 @@ fn main() -> i32 {
     }
     if cstr_eq(cmd, "emit-core") {
         return run_emit_core_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "emit-tv") {
+        return run_emit_tv_cmd(arg_count);
     }
     if cstr_starts_with_dash(cmd) {
         eprint_cli_err("unknown option '", cmd, "'", "");
