@@ -31,7 +31,7 @@ RUNTIME_DIR = REPO_ROOT / "crates" / "fermix-std" / "runtime"
 RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
 
 FERMIX_FORMAL_REPO = "https://github.com/fermix-lang/fermix-formal.git"
-FERMIX_FORMAL_SHA = "9f3a294715c0be498f65b64a594d1da42b0ffac2"
+FERMIX_FORMAL_SHA = "e553496793ac30498074fb4a928b6a23b76b8bd7"
 
 DISALLOWED_CORE_OPS = frozenset({"block", "defer", "errdefer"})
 
@@ -52,6 +52,14 @@ V3_CFG_TERMINATORS = frozenset(
 )
 V3_CFG_OPS = frozenset({"decl", "move", "assign", "use", "buf_fill", "buf_read"})
 V3_CORE_IR_PASSES = frozenset({"match_enum", "try_catch", "closure_env", "monomorph"})
+V3_C23_VALID_ALIGNS = frozenset({1, 2, 4, 8, 16})
+V3_C23_OP_KINDS = frozenset({"arith_wrapv", "memcpy_fixed", "bounds_access", "stack_read"})
+V3_C23_UB_COUNTERS = (
+    "rawUnalignedDerefCount",
+    "signedOverflowUbCount",
+    "uninitReadCount",
+    "danglingEscapeCount",
+)
 
 
 
@@ -696,6 +704,135 @@ def mutate_v3_core_ir_escaping_closure(witness: dict[str, Any]) -> bool:
     return False
 
 
+def mutate_v3_core_ir_errdefer_skipped(witness: dict[str, Any]) -> bool:
+    """Negative mutation: mark first try_catch lowering step as skipping errdefer before return."""
+    for fn in witness.get("functions", []):
+        for step in fn.get("loweringSteps", []):
+            if step.get("pass") == "try_catch":
+                step["errDefersRunBeforeReturn"] = False
+                return True
+    return False
+
+
+def validate_v3_c23_refinement_witness(witness: dict[str, Any]) -> None:
+    """Validate `fmx-tv-v3` (`kind == 'c23-refinement'`) schema and C23 UB-freedom invariants."""
+    if witness.get("schema") != "fmx-tv-v3" or witness.get("kind") != "c23-refinement":
+        raise RuntimeError(
+            f"v3 c23-refinement header mismatch: {witness.get('schema')!r}/{witness.get('kind')!r}"
+        )
+    if not isinstance(witness.get("source"), str) or not witness["source"]:
+        raise RuntimeError("v3 c23-refinement witness missing non-empty source")
+    flags = witness.get("compilerFlags")
+    if not isinstance(flags, list) or "-std=c23" not in flags or "-fwrapv" not in flags:
+        raise RuntimeError(f"v3 c23-refinement compilerFlags must contain -std=c23 and -fwrapv: {flags!r}")
+    fns = witness.get("functions")
+    if not isinstance(fns, list) or not fns:
+        raise RuntimeError("v3 c23-refinement witness missing non-empty functions list")
+
+    for fn in fns:
+        fname = fn.get("name")
+        if not isinstance(fname, str) or not fname:
+            raise RuntimeError(f"v3 c23-refinement function missing name: {fn!r}")
+        if fn.get("wrapvEnabled") is not True:
+            raise RuntimeError(f"v3 c23-refinement {fname}: wrapvEnabled must be true")
+        for counter in V3_C23_UB_COUNTERS:
+            val = fn.get(counter)
+            if not isinstance(val, int) or isinstance(val, bool) or val != 0:
+                raise RuntimeError(f"v3 c23-refinement {fname}: {counter} must be 0, got {val!r}")
+
+        frames = fn.get("stackFrames")
+        if not isinstance(frames, list):
+            raise RuntimeError(f"v3 c23-refinement {fname}: stackFrames must be list")
+        frame_slots: dict[str, dict[str, Any]] = {}
+        for sf in frames:
+            if not isinstance(sf, dict):
+                raise RuntimeError(f"v3 c23-refinement {fname}: stackFrame must be object")
+            slot = sf.get("slot")
+            sz = sf.get("sizeBytes")
+            al = sf.get("alignBytes")
+            if not isinstance(slot, str) or not slot:
+                raise RuntimeError(f"v3 c23-refinement {fname}: stackFrame missing slot: {sf!r}")
+            if not isinstance(sz, int) or isinstance(sz, bool) or sz <= 0:
+                raise RuntimeError(f"v3 c23-refinement {fname}: stackFrame {slot} invalid sizeBytes: {sz!r}")
+            if not isinstance(al, int) or isinstance(al, bool) or al not in V3_C23_VALID_ALIGNS:
+                raise RuntimeError(f"v3 c23-refinement {fname}: stackFrame {slot} invalid alignBytes: {al!r}")
+            if sf.get("initBeforeRead") is not True:
+                raise RuntimeError(f"v3 c23-refinement {fname}: stackFrame {slot} initBeforeRead must be true")
+            if sf.get("escapesFrame") is not False:
+                raise RuntimeError(f"v3 c23-refinement {fname}: stackFrame {slot} escapesFrame must be false")
+            frame_slots[slot] = sf
+
+        ops = fn.get("ops")
+        if not isinstance(ops, list):
+            raise RuntimeError(f"v3 c23-refinement {fname}: ops must be list")
+        for op in ops:
+            if not isinstance(op, dict):
+                raise RuntimeError(f"v3 c23-refinement {fname}: op must be object")
+            okind = op.get("kind")
+            if okind not in V3_C23_OP_KINDS:
+                raise RuntimeError(f"v3 c23-refinement {fname}: unknown op kind {okind!r}")
+            if okind == "arith_wrapv":
+                if not isinstance(op.get("coreOp"), str) or not op["coreOp"]:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: arith_wrapv missing coreOp")
+                if not isinstance(op.get("c23Expr"), str) or not op["c23Expr"]:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: arith_wrapv missing c23Expr")
+                if op.get("signedWrapDefined") is not True:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: arith_wrapv signedWrapDefined must be true")
+            elif okind == "memcpy_fixed":
+                wb = op.get("widthBytes")
+                if not isinstance(wb, int) or isinstance(wb, bool) or wb not in (2, 4, 8, 16):
+                    raise RuntimeError(f"v3 c23-refinement {fname}: memcpy_fixed invalid widthBytes: {wb!r}")
+                if op.get("alignedRequired") is not False:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: memcpy_fixed alignedRequired must be false")
+                if op.get("boundsGuarded") is not True or op.get("nonOverlapping") is not True:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: memcpy_fixed must be boundsGuarded & nonOverlapping")
+            elif okind == "bounds_access":
+                if op.get("checkedOrElided") is not True or op.get("oobTraps") is not True:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: bounds_access must be checkedOrElided & oobTraps")
+            elif okind == "stack_read":
+                rslot = op.get("slot")
+                if not isinstance(rslot, str) or rslot not in frame_slots:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: stack_read slot {rslot!r} not in stackFrames")
+                if op.get("initialized") is not True:
+                    raise RuntimeError(f"v3 c23-refinement {fname}: stack_read slot {rslot!r} not initialized")
+
+
+def mutate_v3_c23_missing_wrapv(witness: dict[str, Any]) -> bool:
+    """Negative mutation: disable -fwrapv on the witness."""
+    flags = witness.get("compilerFlags")
+    if isinstance(flags, list) and "-fwrapv" in flags:
+        flags.remove("-fwrapv")
+        return True
+    return False
+
+
+def mutate_v3_c23_unaligned_deref(witness: dict[str, Any]) -> bool:
+    """Negative mutation: inject a non-zero rawUnalignedDerefCount."""
+    for fn in witness.get("functions", []):
+        fn["rawUnalignedDerefCount"] = 1
+        return True
+    return False
+
+
+def mutate_v3_c23_uninit_stack_read(witness: dict[str, Any]) -> bool:
+    """Negative mutation: mark first stack_read as uninitialized."""
+    for fn in witness.get("functions", []):
+        for op in fn.get("ops", []):
+            if op.get("kind") == "stack_read":
+                op["initialized"] = False
+                return True
+    return False
+
+
+def mutate_v3_c23_dangling_escape(witness: dict[str, Any]) -> bool:
+    """Negative mutation: mark first stackFrame as escaping its frame."""
+    for fn in witness.get("functions", []):
+        for sf in fn.get("stackFrames", []):
+            sf["escapesFrame"] = True
+            return True
+    return False
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify Fermix Stage-1 `emit-tv` JSON witnesses with Lean 4 `lake exe fmx-tv --check`."
@@ -895,6 +1032,93 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print("[PASS] negative_v2_bce_unsound_oob -> fmx-tv rejected (rc=1, FAIL)")
 
+        # 6. Live fmx-tv-v3 `--mode=cfg` check on stress case 18 + 2 negative mutations
+        v3_cfg_src = REPO_ROOT / "tests" / "stress" / "18_hir_cfg_dataflow.fmx"
+        v3_cfg_json = work / "18_hir_cfg_dataflow.cfg.json"
+        subprocess.run(
+            [str(stage1_bin), "emit-tv", "--mode=cfg", str(v3_cfg_src), str(v3_cfg_json)],
+            cwd=REPO_ROOT,
+            check=True,
+        )
+        v3_cfg_witness = json.loads(v3_cfg_json.read_text(encoding="utf-8"))
+        validate_v3_cfg_witness(v3_cfg_witness)
+        rc_cfg, verdict_cfg, raw_cfg = run_fmx_tv_check(lake_bin, formal_dir, v3_cfg_json)
+        if rc_cfg != 0 or verdict_cfg.get("status") != "PASS":
+            raise RuntimeError(f"POSITIVE v3 CFG TV CHECK FAILED (rc={rc_cfg}): {raw_cfg}")
+        print("[PASS] 18_hir_cfg_dataflow (fmx-tv-v3/cfg) -> fmx-tv PASS")
+
+        neg_v3_cfg_edge = copy.deepcopy(v3_cfg_witness)
+        if not mutate_v3_cfg_edge_violation(neg_v3_cfg_edge):
+            raise RuntimeError("Failed to mutate v3 cfg witness (no live edge found)")
+        neg_v3_cfg_edge_path = work / "neg_v3_cfg_edge_violation.json"
+        neg_v3_cfg_edge_path.write_text(json.dumps(neg_v3_cfg_edge) + "\n", encoding="utf-8")
+        rc_ce, verdict_ce, raw_ce = run_fmx_tv_check(lake_bin, formal_dir, neg_v3_cfg_edge_path)
+        if rc_ce != 1 or verdict_ce.get("status") != "FAIL":
+            raise RuntimeError(
+                f"NEGATIVE v3 CFG EDGE CHECK UNEXPECTEDLY PASSED (rc={rc_ce}): {raw_ce}"
+            )
+        print("[PASS] negative_v3_cfg_edge_violation -> fmx-tv rejected (rc=1, FAIL)")
+
+        neg_v3_cfg_step = copy.deepcopy(v3_cfg_witness)
+        if not mutate_v3_cfg_step_mismatch(neg_v3_cfg_step):
+            raise RuntimeError("Failed to mutate v3 cfg witness (no reachable block with moveOut)")
+        neg_v3_cfg_step_path = work / "neg_v3_cfg_step_mismatch.json"
+        neg_v3_cfg_step_path.write_text(json.dumps(neg_v3_cfg_step) + "\n", encoding="utf-8")
+        rc_cs, verdict_cs, raw_cs = run_fmx_tv_check(lake_bin, formal_dir, neg_v3_cfg_step_path)
+        if rc_cs != 1 or verdict_cs.get("status") != "FAIL":
+            raise RuntimeError(
+                f"NEGATIVE v3 CFG STEP CHECK UNEXPECTEDLY PASSED (rc={rc_cs}): {raw_cs}"
+            )
+        print("[PASS] negative_v3_cfg_step_mismatch -> fmx-tv rejected (rc=1, FAIL)")
+
+        # 7. Live fmx-tv-v3 `--mode=core-ir` checks on enum_match + test_exhaustive_match_and_catch + 2 negative mutations
+        v3_core_targets = (
+            ("enum_match", REPO_ROOT / "examples" / "enum_match.fmx"),
+            (
+                "test_exhaustive_match_and_catch",
+                REPO_ROOT / "bootstrap" / "stage1" / "tests" / "test_exhaustive_match_and_catch.fmx",
+            ),
+        )
+        v3_core_witnesses: dict[str, dict[str, Any]] = {}
+        for cname, csrc in v3_core_targets:
+            cjson = work / f"{cname}.core_ir.json"
+            subprocess.run(
+                [str(stage1_bin), "emit-tv", "--mode=core-ir", str(csrc), str(cjson)],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            cw = json.loads(cjson.read_text(encoding="utf-8"))
+            validate_v3_core_ir_witness(cw)
+            rc_ci, verdict_ci, raw_ci = run_fmx_tv_check(lake_bin, formal_dir, cjson)
+            if rc_ci != 0 or verdict_ci.get("status") != "PASS":
+                raise RuntimeError(f"POSITIVE v3 CORE-IR TV CHECK FAILED for {cname} (rc={rc_ci}): {raw_ci}")
+            print(f"[PASS] {cname} (fmx-tv-v3/core-ir) -> fmx-tv PASS")
+            v3_core_witnesses[cname] = cw
+
+        neg_v3_core_exh = copy.deepcopy(v3_core_witnesses["enum_match"])
+        if not mutate_v3_core_ir_nonexhaustive(neg_v3_core_exh):
+            raise RuntimeError("Failed to mutate v3 core-ir witness (match_enum not found)")
+        neg_v3_core_exh_path = work / "neg_v3_core_ir_nonexhaustive.json"
+        neg_v3_core_exh_path.write_text(json.dumps(neg_v3_core_exh) + "\n", encoding="utf-8")
+        rc_ne, verdict_ne, raw_ne = run_fmx_tv_check(lake_bin, formal_dir, neg_v3_core_exh_path)
+        if rc_ne != 1 or verdict_ne.get("status") != "FAIL":
+            raise RuntimeError(
+                f"NEGATIVE v3 CORE-IR NONEXHAUSTIVE CHECK UNEXPECTEDLY PASSED (rc={rc_ne}): {raw_ne}"
+            )
+        print("[PASS] negative_v3_core_ir_nonexhaustive -> fmx-tv rejected (rc=1, FAIL)")
+
+        neg_v3_core_err = copy.deepcopy(v3_core_witnesses["test_exhaustive_match_and_catch"])
+        if not mutate_v3_core_ir_errdefer_skipped(neg_v3_core_err):
+            raise RuntimeError("Failed to mutate v3 core-ir witness (try_catch not found)")
+        neg_v3_core_err_path = work / "neg_v3_core_ir_errdefer_skipped.json"
+        neg_v3_core_err_path.write_text(json.dumps(neg_v3_core_err) + "\n", encoding="utf-8")
+        rc_ner, verdict_ner, raw_ner = run_fmx_tv_check(lake_bin, formal_dir, neg_v3_core_err_path)
+        if rc_ner != 1 or verdict_ner.get("status") != "FAIL":
+            raise RuntimeError(
+                f"NEGATIVE v3 CORE-IR ERRDEFER CHECK UNEXPECTEDLY PASSED (rc={rc_ner}): {raw_ner}"
+            )
+        print("[PASS] negative_v3_core_ir_errdefer_skipped -> fmx-tv rejected (rc=1, FAIL)")
+
     v2_count = len(V2_DROP_CORPUS) + len(V2_BCE_CORPUS) + 1
     v2_note = (
         f" + {v2_count}/{v2_count} v2 witnesses verified & 2/2 v2 negative mutations rejected"
@@ -903,7 +1127,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"TRANSLATION VALIDATION GATE PASSED: {len(CORPUS)}/{len(CORPUS)} positive v1 witnesses verified + "
-        f"2/2 negative v1 mutations rejected{v2_note}."
+        f"2/2 negative v1 mutations rejected{v2_note} + "
+        f"3/3 live v3 (cfg & core-ir) witnesses verified & 4/4 v3 negative mutations rejected."
     )
     return 0
 

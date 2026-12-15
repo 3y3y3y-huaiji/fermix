@@ -34,7 +34,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "9f3a294715c0be498f65b64a594d1da42b0ffac2")
+        self.assertEqual(sha, "e553496793ac30498074fb4a928b6a23b76b8bd7")
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]
@@ -198,6 +198,11 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         tv_text = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertIn("17_lz4_cursor_bce_wildcopy.fmx", tv_text)
         self.assertIn("--mode=cursor-bce", tv_text)
+        self.assertIn("18_hir_cfg_dataflow.fmx", tv_text)
+        self.assertIn("--mode=cfg", tv_text)
+        self.assertIn("enum_match.fmx", tv_text)
+        self.assertIn("test_exhaustive_match_and_catch.fmx", tv_text)
+        self.assertIn("--mode=core-ir", tv_text)
 
 
 
@@ -335,6 +340,78 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         bad_fields["functions"][0]["loweringSteps"][2]["envStructFields"] = 99
         with self.assertRaises(RuntimeError):
             self.mod.validate_v3_core_ir_witness(bad_fields)
+
+
+    def test_v3_core_ir_errdefer_skipped_mutation(self) -> None:
+        w: dict[str, Any] = {
+            "schema": "fmx-tv-v3",
+            "kind": "core-ir",
+            "source": "try_demo.fmx",
+            "functions": [
+                {
+                    "name": "checked_divide",
+                    "isGenericInstance": False,
+                    "mangledName": "checked_divide",
+                    "loweringSteps": [
+                        {
+                            "pass": "try_catch",
+                            "fallibleCalls": 1,
+                            "catchHandlers": 1,
+                            "errPropagations": 0,
+                            "errDefersRunBeforeReturn": True,
+                        }
+                    ],
+                    "surfaceOpCount": 2,
+                    "coreOpCount": 2,
+                }
+            ],
+        }
+        self.mod.validate_v3_core_ir_witness(w)
+        mut = copy.deepcopy(w)
+        self.assertTrue(self.mod.mutate_v3_core_ir_errdefer_skipped(mut))
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v3_core_ir_witness(mut)
+
+    def test_v3_c23_refinement_structural_validation_and_negative_mutations(self) -> None:
+        c23_witness: dict[str, Any] = {
+            "schema": "fmx-tv-v3",
+            "kind": "c23-refinement",
+            "source": "kernel.fmx",
+            "compilerFlags": ["-std=c23", "-fwrapv"],
+            "functions": [
+                {
+                    "name": "sum_and_load",
+                    "wrapvEnabled": True,
+                    "stackFrames": [
+                        {"slot": "a", "sizeBytes": 8, "alignBytes": 8, "initBeforeRead": True, "escapesFrame": False},
+                        {"slot": "b", "sizeBytes": 8, "alignBytes": 8, "initBeforeRead": True, "escapesFrame": False},
+                        {"slot": "x", "sizeBytes": 8, "alignBytes": 8, "initBeforeRead": True, "escapesFrame": False},
+                    ],
+                    "ops": [
+                        {"kind": "arith_wrapv", "coreOp": "add_i64", "c23Expr": "(a + b)", "signedWrapDefined": True},
+                        {"kind": "memcpy_fixed", "widthBytes": 8, "alignedRequired": False, "boundsGuarded": True, "nonOverlapping": True},
+                        {"kind": "bounds_access", "checkedOrElided": True, "oobTraps": True},
+                        {"kind": "stack_read", "slot": "x", "initialized": True},
+                    ],
+                    "rawUnalignedDerefCount": 0,
+                    "signedOverflowUbCount": 0,
+                    "uninitReadCount": 0,
+                    "danglingEscapeCount": 0,
+                }
+            ],
+        }
+        self.mod.validate_v3_c23_refinement_witness(c23_witness)
+
+        for mutator in (
+            self.mod.mutate_v3_c23_missing_wrapv,
+            self.mod.mutate_v3_c23_unaligned_deref,
+            self.mod.mutate_v3_c23_uninit_stack_read,
+            self.mod.mutate_v3_c23_dangling_escape,
+        ):
+            mut = copy.deepcopy(c23_witness)
+            self.assertTrue(mutator(mut))
+            with self.assertRaises(RuntimeError):
+                self.mod.validate_v3_c23_refinement_witness(mut)
 
 
 if __name__ == "__main__":

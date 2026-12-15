@@ -5243,6 +5243,94 @@ fn main() -> i32 {
     if demo_steps["monomorph"]["instanceName"] != "id__i64" or not core_by_mangled["id__i64"]["isGenericInstance"]:
         raise RuntimeError(f"emit-tv --mode=core-ir monomorph mismatch: {demo_steps['monomorph']}")
 
+    # Verify `--mode=c23-refinement` (`fmx-tv-v3`, F2) structurally + negative mutations
+    c23_fmx = tv_dir / "tv_c23_refinement.fmx"
+    c23_json = tv_dir / "tv_c23_refinement.json"
+    c23_fmx.write_text(
+        """module tv_c23_refinement;
+fn sum_and_load(buf: Slice[u8], a: i64, b: i64) -> i64 {
+    let x: i64 = a + b;
+    let y: u16 = @load_u16_le(buf, 0);
+    let z: u8 = buf[0];
+    return x + (y as i64) + (z as i64);
+}
+fn main() -> i32 {
+    var arr: [u8; 16] = [0; 16];
+    var dst: [u8; 16] = [0; 16];
+    @copy_8(inout dst, 0, arr, 0);
+    let r: i64 = sum_and_load(arr, 10, 20);
+    @assert(r == 30);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit-tv", "--mode=c23-refinement", str(c23_fmx), str(c23_json)], cwd=root, env=env, expect_success=True)
+    c23_w = json.loads(c23_json.read_text(encoding="utf-8"))
+
+    def _verify_v3_c23(w: dict) -> None:
+        if w.get("schema") != "fmx-tv-v3" or w.get("kind") != "c23-refinement":
+            raise RuntimeError(f"emit-tv --mode=c23-refinement header mismatch: {w.get('schema')!r}/{w.get('kind')!r}")
+        flags = w.get("compilerFlags", [])
+        if "-std=c23" not in flags or "-fwrapv" not in flags:
+            raise RuntimeError(f"emit-tv --mode=c23-refinement missing required compilerFlags: {flags!r}")
+        fns = w.get("functions", [])
+        if not fns:
+            raise RuntimeError("emit-tv --mode=c23-refinement missing functions")
+        for fn in fns:
+            if fn.get("wrapvEnabled") is not True:
+                raise RuntimeError(f"emit-tv --mode=c23-refinement wrapvEnabled != true in {fn.get('name')}")
+            for k in ("rawUnalignedDerefCount", "signedOverflowUbCount", "uninitReadCount", "danglingEscapeCount"):
+                if fn.get(k) != 0:
+                    raise RuntimeError(f"emit-tv --mode=c23-refinement {k} != 0 in {fn.get('name')}")
+            slots = {}
+            for sf in fn.get("stackFrames", []):
+                if sf.get("sizeBytes", 0) <= 0 or sf.get("alignBytes") not in (1, 2, 4, 8, 16):
+                    raise RuntimeError(f"emit-tv --mode=c23-refinement invalid stackFrame: {sf}")
+                if sf.get("initBeforeRead") is not True or sf.get("escapesFrame") is not False:
+                    raise RuntimeError(f"emit-tv --mode=c23-refinement unsafe stackFrame: {sf}")
+                slots[sf["slot"]] = sf
+            for op in fn.get("ops", []):
+                okind = op.get("kind")
+                if okind == "arith_wrapv":
+                    if op.get("signedWrapDefined") is not True or not op.get("coreOp") or not op.get("c23Expr"):
+                        raise RuntimeError(f"emit-tv --mode=c23-refinement invalid arith_wrapv: {op}")
+                elif okind == "memcpy_fixed":
+                    if op.get("widthBytes") not in (2, 4, 8, 16) or op.get("alignedRequired") is not False or op.get("boundsGuarded") is not True or op.get("nonOverlapping") is not True:
+                        raise RuntimeError(f"emit-tv --mode=c23-refinement invalid memcpy_fixed: {op}")
+                elif okind == "bounds_access":
+                    if op.get("checkedOrElided") is not True or op.get("oobTraps") is not True:
+                        raise RuntimeError(f"emit-tv --mode=c23-refinement invalid bounds_access: {op}")
+                elif okind == "stack_read":
+                    if op.get("slot") not in slots or op.get("initialized") is not True:
+                        raise RuntimeError(f"emit-tv --mode=c23-refinement invalid stack_read: {op}")
+                else:
+                    raise RuntimeError(f"emit-tv --mode=c23-refinement unknown op kind: {op}")
+
+    _verify_v3_c23(c23_w)
+    c23_by_name = {fn["name"]: fn for fn in c23_w["functions"]}
+    if "sum_and_load" not in c23_by_name or "main" not in c23_by_name:
+        raise RuntimeError(f"emit-tv --mode=c23-refinement missing expected functions: {sorted(c23_by_name)}")
+    sal_ops = {op["kind"] for op in c23_by_name["sum_and_load"]["ops"]}
+    if not {"arith_wrapv", "memcpy_fixed", "bounds_access", "stack_read"}.issubset(sal_ops):
+        raise RuntimeError(f"emit-tv --mode=c23-refinement sum_and_load missing ops: {sorted(sal_ops)}")
+
+    # Negative mutations on c23-refinement witness must be rejected
+    import copy as _copy
+    neg_c23_1 = _copy.deepcopy(c23_w)
+    neg_c23_1["compilerFlags"].remove("-fwrapv")
+    neg_c23_2 = _copy.deepcopy(c23_w)
+    neg_c23_2["functions"][0]["rawUnalignedDerefCount"] = 1
+    neg_c23_3 = _copy.deepcopy(c23_w)
+    neg_c23_3["functions"][0]["stackFrames"][0]["escapesFrame"] = True
+    for idx_n, neg_w in enumerate((neg_c23_1, neg_c23_2, neg_c23_3), 1):
+        try:
+            _verify_v3_c23(neg_w)
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(f"emit-tv --mode=c23-refinement negative mutation #{idx_n} unexpectedly passed")
+
     # Verify unknown mode rejected
     bad_mode = run_cmd([str(stage1), "emit-tv", "--mode=bogus", str(fmx_path)], cwd=root, env=env, expect_success=False)
     if bad_mode.returncode != 2:
@@ -5254,7 +5342,7 @@ fn main() -> i32 {
         if "emit_simple_stmt_inline" in fmx_src.read_text(encoding="utf-8"):
             raise RuntimeError(f"retired emit_simple_stmt_inline bypass reappeared in {fmx_src.name}")
 
-    print("[PASS] emit-tv fmx-tv-v1/v2/v3 (defer/drop/bce/cfg/core-ir) JSON witness emission & retired token bypass guard")
+    print("[PASS] emit-tv fmx-tv-v1/v2/v3 (defer/drop/bce/cfg/core-ir/c23-refinement) JSON witness emission & retired token bypass guard")
 
 
 def verify_hir_cfg_g6(stage1: Path, root: Path, work: Path, env: dict[str, str]) -> None:
