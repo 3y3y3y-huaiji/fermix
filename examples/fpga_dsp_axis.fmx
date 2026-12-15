@@ -1,0 +1,114 @@
+module fpga_dsp_axis;
+
+// Reference example for FPGA SoC firmware & deterministic C99/C23 HLS (#97).
+// Demonstrates:
+// 1. Bit-exact @packed frozen AXI-Stream sample layout
+// 2. Zero-UB saturating DSP arithmetic (@sat_mul, @sat_add, @sat_clamp) with where ensures
+// 3. Bounded loop(max = 64) FIR kernel over a slice using @copy_slice
+// 4. Dominated interval-guard Bounds Check Elimination (0 fmx_idx_check) in moving_avg_bce
+// 5. Pre-synthesis formal annotations (ghost / observe) for emit-lean
+
+@packed
+pub frozen struct AxisSample {
+    pub raw_adc: i16,
+    pub gain: i16,
+    pub valid: bool,
+}
+
+@no_recursion
+export "C" fn dsp_clamp_gain(s: AxisSample, bias: i16) -> i16
+    where ensures result >= -2048,
+          ensures result <= 2047
+{
+    if !s.valid {
+        return 0;
+    }
+    let scaled: i16 = @sat_mul.[i16](s.raw_adc, s.gain);
+    let biased: i16 = @sat_add.[i16](scaled, bias);
+    return @sat_clamp.[i16](biased, -2048, 2047);
+}
+
+@no_recursion
+export "C" fn fir_window_mac(
+    inout bram_buf: [i16],
+    samples: [i16],
+    coeffs: [i16],
+    taps: i64,
+) -> i16
+    where requires(taps >= 1 && taps <= 64),
+          ensures result >= -2048,
+          ensures result <= 2047
+{
+    if taps <= 0 || taps > 64 {
+        return 0;
+    }
+    if taps > (bram_buf.len as i64)
+        || taps > (samples.len as i64)
+        || taps > (coeffs.len as i64)
+    {
+        return 0;
+    }
+
+    observe taps >= 1 && taps <= 64;
+
+    // Bulk-copy the incoming sample window into local BRAM scratchpad.
+    @copy_slice(inout bram_buf, 0, samples, 0, taps);
+
+    var acc: i32 = 0;
+    var idx: i64 = 0;
+    loop(max = 64) {
+        if idx >= taps {
+            break;
+        }
+        let x: i32 = bram_buf[idx] as i32;
+        let h: i32 = coeffs[idx] as i32;
+        let prod: i32 = @sat_mul.[i32](x, h);
+        acc = @sat_add.[i32](acc, prod);
+        idx += 1;
+    }
+
+    let avg: i32 = acc / (taps as i32);
+    return @sat_clamp.[i16](avg as i16, -2048, 2047);
+}
+
+@no_recursion
+export "C" fn moving_avg_bce(samples: [i16], base: i64, count: i64) -> i16
+    where requires(count >= 1 && count <= 64),
+          ensures result >= -2048,
+          ensures result <= 2047
+{
+    if base < 0 || count <= 0 || count > 64 || base + count > (samples.len as i64) {
+        return 0;
+    }
+    var acc: i32 = 0;
+    for i in 0..count {
+        acc = @sat_add.[i32](acc, samples[base + i] as i32);
+    }
+    let avg: i32 = acc / (count as i32);
+    return @sat_clamp.[i16](avg as i16, -2048, 2047);
+}
+
+fn main() -> i32 {
+    let s1: AxisSample = AxisSample.{ raw_adc: 120, gain: 10, valid: true };
+    let y1: i16 = dsp_clamp_gain(s1, 50);
+    if y1 != 1250 { return 1; }
+
+    let s2: AxisSample = AxisSample.{ raw_adc: 30000, gain: 4, valid: true };
+    let y2: i16 = dsp_clamp_gain(s2, 100);
+    if y2 != 2047 { return 2; }
+
+    let s3: AxisSample = AxisSample.{ raw_adc: 500, gain: 2, valid: false };
+    if dsp_clamp_gain(s3, 10) != 0 { return 3; }
+
+    var bram: [i16; 8] = @zeroed();
+    var samples: [i16; 8] = [100, 200, 300, 400, 0, 0, 0, 0];
+    var coeffs: [i16; 8] = [1, 2, 2, 1, 0, 0, 0, 0];
+    // (100*1 + 200*2 + 300*2 + 400*1) / 4 = 1500 / 4 = 375
+    let out: i16 = fir_window_mac(inout bram, samples, coeffs, 4);
+    if out != 375 { return 4; }
+
+    let mavg: i16 = moving_avg_bce(samples, 0, 4);
+    if mavg != 250 { return 5; }
+
+    return 0;
+}
