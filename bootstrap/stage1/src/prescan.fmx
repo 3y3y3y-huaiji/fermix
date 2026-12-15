@@ -367,7 +367,20 @@ fn ctx_is_interface(ctx: i64, toks: i64, src: i64, type_pos: i64) -> bool using 
 
 fn is_slice_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_kind(toks, pos) == TOK_LBRACKET {
-        return parse_fixed_array_len(toks, pos) < 0;
+        if parse_fixed_array_len(toks, pos) >= 0 {
+            return false;
+        }
+        let rb: i64 = skip_balanced(toks, pos, TOK_LBRACKET, TOK_RBRACKET);
+        var q: i64 = pos + 1;
+        var depth: i64 = 0;
+        while q < rb - 1 && tok_kind(toks, q) != TOK_EOF {
+            let k: i64 = tok_kind(toks, q);
+            if k == TOK_LBRACKET || k == TOK_LPAREN { depth += 1; }
+            else if k == TOK_RBRACKET || k == TOK_RPAREN { depth -= 1; }
+            else if depth == 0 && k == TOK_SEMI { return false; }
+            q += 1;
+        }
+        return true;
     }
     if tok_is_kw(toks, src, pos, "Slice") && tok_kind(toks, pos + 1) == TOK_LBRACKET {
         return true;

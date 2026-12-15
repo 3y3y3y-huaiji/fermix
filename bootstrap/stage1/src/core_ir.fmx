@@ -6,12 +6,12 @@ import lexer;
 // ============================================================================
 // Fermix Minimal Orthogonal Core IR (F-Core) — ADR-10 Flat Integer-Handle IR
 //
-// Normalizes Fermix's rich surface syntax into 9 orthogonal primitive nodes
+// Normalizes Fermix's rich surface syntax into 10 orthogonal primitive nodes
 // (<= 10) stored in flat `fmx_ast_*` integer-handle arenas:
 //
 //   Control Flow:
 //     1. CORE_LET           — local binding (`let` / `var` / `sink`)
-//     2. CORE_BRANCH        — unified dispatch (`if`/`else`, `match`, `catch =>`)
+//     2. CORE_BRANCH        — flattened binary conditional `(cond, then_head, else_head)`
 //     3. CORE_BOUNDED_LOOP  — loop with explicit upper bound + invariant
 //                             (`while` is the unbounded special case, max = -1)
 //
@@ -28,8 +28,10 @@ import lexer;
 //
 //   Effects & TCB Boundary:
 //     9. CORE_EFFECT_CALL   — explicit TCB boundary (`raw(Mem|Asm|FFI)`,
-//                             `@asm`, capability calls); all other 8 nodes
+//                             `@asm`, capability calls); all other 9 nodes
 //                             are 100% pure and side-effect free.
+//    10. CORE_BIND          — explicit payload / error binder lowered from
+//                             `match` arms and `catch =>` handlers.
 // ============================================================================
 
 pub enum CoreNodeKind {
@@ -42,9 +44,10 @@ pub enum CoreNodeKind {
     Assert,
     TaggedRet,
     EffectCall,
+    Bind,
 }
 
-// ---- 9 Orthogonal Core IR Node Tags ----
+// ---- 10 Orthogonal Core IR Node Tags ----
 const CORE_LET: i64 = 1;
 const CORE_BRANCH: i64 = 2;
 const CORE_BOUNDED_LOOP: i64 = 3;
@@ -54,22 +57,24 @@ const CORE_DROP: i64 = 6;
 const CORE_ASSERT: i64 = 7;
 const CORE_TAGGED_RET: i64 = 8;
 const CORE_EFFECT_CALL: i64 = 9;
+const CORE_BIND: i64 = 10;
 
 // ---- Binding flags (CORE_LET) ----
 const CORE_LET_IMMUT: i64 = 0;
 const CORE_LET_MUT: i64 = 1;
 const CORE_LET_SINK: i64 = 2;
 
-// ---- Branch kinds (CORE_BRANCH) ----
-const CORE_BRANCH_IF: i64 = 1;
-const CORE_BRANCH_MATCH: i64 = 2;
-const CORE_BRANCH_CATCH: i64 = 3;
+// ---- Bind kinds (CORE_BIND) ----
+const CORE_BIND_PAYLOAD: i64 = 1;
+const CORE_BIND_ERR: i64 = 2;
 
 // ---- Value kinds (CORE_VALUE) ----
 const CORE_VAL_EXPR: i64 = 0;
 const CORE_VAL_CONST_INT: i64 = 1;
 const CORE_VAL_CONST_BOOL: i64 = 2;
 const CORE_VAL_IDENT: i64 = 3;
+const CORE_VAL_IS_ERR: i64 = 4;
+const CORE_VAL_TAG_EQ: i64 = 5;
 
 // ---- Inout modes (CORE_INOUT) ----
 const CORE_INOUT_BORROW: i64 = 0;
@@ -167,6 +172,7 @@ fn core_node_kind_to_id(kind: CoreNodeKind) -> i64 {
             CoreNodeKind.Assert => { id = CORE_ASSERT; }
             CoreNodeKind.TaggedRet => { id = CORE_TAGGED_RET; }
             CoreNodeKind.EffectCall => { id = CORE_EFFECT_CALL; }
+            CoreNodeKind.Bind => { id = CORE_BIND; }
         }
         return id;
     }
@@ -183,13 +189,14 @@ fn core_node_kind_from_id(id: i64) -> CoreNodeKind {
         if id == CORE_ASSERT { return CoreNodeKind.Assert; }
         if id == CORE_TAGGED_RET { return CoreNodeKind.TaggedRet; }
         if id == CORE_EFFECT_CALL { return CoreNodeKind.EffectCall; }
+        if id == CORE_BIND { return CoreNodeKind.Bind; }
         return CoreNodeKind.Let;
     }
     return CoreNodeKind.Let;
 }
 
 fn core_node_is_pure(tag: i64) -> bool {
-    return tag >= CORE_LET && tag <= CORE_TAGGED_RET;
+    return tag >= CORE_LET && tag <= CORE_BIND && tag != CORE_EFFECT_CALL;
 }
 
 // ---- CoreModule Lifecycle ----
@@ -336,21 +343,14 @@ fn core_mk_let(inout cmod: CoreModule, name_pos: i64, val_node: i64, flags: i64)
     return core_push_node(inout cmod, CORE_LET, name_pos, val_node, flags);
 }
 
-// 2. CORE_BRANCH: (a=cond_node, b=then_head, c=extra(branch_kind, else_head, pat_start, pat_end))
+// 2. CORE_BRANCH: flattened binary conditional (a=cond_node, b=then_head, c=else_head)
 fn core_mk_branch(
     inout cmod: CoreModule,
-    branch_kind: i64,
     cond_node: i64,
     then_head: i64,
-    else_head: i64,
-    pat_start: i64,
-    pat_end: i64
+    else_head: i64
 ) -> i64 using (FFI) {
-    while true {
-        let ex: i64 = core_push_extra(inout cmod, branch_kind, else_head, pat_start, pat_end);
-        return core_push_node(inout cmod, CORE_BRANCH, cond_node, then_head, ex);
-    }
-    return 0;
+    return core_push_node(inout cmod, CORE_BRANCH, cond_node, then_head, else_head);
 }
 
 // 3. CORE_BOUNDED_LOOP:
@@ -391,6 +391,18 @@ fn core_mk_value_const_bool(inout cmod: CoreModule, val: i64) -> i64 using (FFI)
 
 fn core_mk_value_ident(inout cmod: CoreModule, tok_pos: i64) -> i64 using (FFI) {
     return core_push_node(inout cmod, CORE_VALUE, CORE_VAL_IDENT, tok_pos, 0);
+}
+
+fn core_mk_value_is_err(inout cmod: CoreModule, tok_pos: i64) -> i64 using (FFI) {
+    return core_push_node(inout cmod, CORE_VALUE, CORE_VAL_IS_ERR, tok_pos, 0);
+}
+
+fn core_mk_value_tag_eq(inout cmod: CoreModule, scrut_start: i64, scrut_end: i64, tag_start: i64, tag_end: i64) -> i64 using (FFI) {
+    while true {
+        let ex: i64 = core_push_extra(inout cmod, scrut_start, scrut_end, tag_start, tag_end);
+        return core_push_node(inout cmod, CORE_VALUE, CORE_VAL_TAG_EQ, ex, 0);
+    }
+    return 0;
 }
 
 // 5. CORE_INOUT: (a=target_pos, b=rhs_node, c=mode)
@@ -450,6 +462,11 @@ fn core_mk_effect_call(
     return 0;
 }
 
+// 10. CORE_BIND: (a=name_pos, b=src_node, c=bind_kind)
+fn core_mk_bind(inout cmod: CoreModule, name_pos: i64, src_node: i64, bind_kind: i64) -> i64 using (FFI) {
+    return core_push_node(inout cmod, CORE_BIND, name_pos, src_node, bind_kind);
+}
+
 // ---- Introspection & Live-Tree Query Helpers ----
 fn core_count_live_in_links(cmod: CoreModule, head_link: i64, want_tag: i64) -> i64 using (FFI) {
     var total: i64 = 0;
@@ -462,8 +479,7 @@ fn core_count_live_in_links(cmod: CoreModule, head_link: i64, want_tag: i64) -> 
         }
         if tag == CORE_BRANCH {
             let then_head: i64 = fmx_ast_b(cmod.nodes, nid);
-            let ex: i64 = fmx_ast_c(cmod.nodes, nid);
-            let else_head: i64 = fmx_ast_a(cmod.extras, ex);
+            let else_head: i64 = fmx_ast_c(cmod.nodes, nid);
             total = total + core_count_live_in_links(cmod, then_head, want_tag);
             total = total + core_count_live_in_links(cmod, else_head, want_tag);
         } else if tag == CORE_BOUNDED_LOOP {
@@ -501,8 +517,7 @@ fn core_count_live_assert_by_trap(cmod: CoreModule, head_link: i64, want_trap: i
         }
         if tag == CORE_BRANCH {
             let then_head: i64 = fmx_ast_b(cmod.nodes, nid);
-            let ex: i64 = fmx_ast_c(cmod.nodes, nid);
-            let else_head: i64 = fmx_ast_a(cmod.extras, ex);
+            let else_head: i64 = fmx_ast_c(cmod.nodes, nid);
             total = total + core_count_live_assert_by_trap(cmod, then_head, want_trap);
             total = total + core_count_live_assert_by_trap(cmod, else_head, want_trap);
         } else if tag == CORE_BOUNDED_LOOP {

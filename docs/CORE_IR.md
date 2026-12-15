@@ -8,15 +8,15 @@
 
 - **Zero Breaking Change**: Coexists cleanly alongside existing Stage-1 passes and ABI v1.0 RC snapshots without modifying the frozen Rust Stage-0 (`crates/`, `Cargo.toml`, `Cargo.lock`).
 - **ADR-10 Flat Integer-Handle Arenas**: Stored entirely in append-only `fmx_ast_*` 4-word integer arenas (`nodes`, `extras`, `links`, `fns`), eliminating heap pointer graphs and lifetime annotations.
-- **<= 10 Orthogonal Primitives**: Normalizes Fermix's rich surface syntax into **9** orthogonal node kinds, where **8 are 100% pure** and **1 explicitly bounds the Trusted Computing Base (TCB)**.
+- **<= 10 Orthogonal Primitives**: Normalizes Fermix's rich surface syntax into **10** orthogonal node kinds, where **9 are 100% pure** and **1 explicitly bounds the Trusted Computing Base (TCB)**.
 - **Optimization IS Proof**: Constant folding and tautological `CORE_ASSERT` elimination run once on `F-Core`, so a statically discharged assertion simultaneously eliminates the runtime trap in C23 and the redundant proof obligation in Lean 4.
 
-## 2. The 9 Orthogonal Primitives
+## 2. The 10 Orthogonal Primitives
 
 | # | Node Kind | Category | Semantics & Surface Sources | Pure? |
 | --- | --- | --- | --- | --- |
 | 1 | `CORE_LET` | Control Flow | Local binding (`let` immutable, `var` mutable, `sink` move) | Yes |
-| 2 | `CORE_BRANCH` | Control Flow | Unified conditional/tag dispatch (`if`/`else`, `match` arms, `catch =>` error dispatch) | Yes |
+| 2 | `CORE_BRANCH` | Control Flow | Flattened binary conditional `(cond, then_head, else_head)` (`if`/`else`, `match` tag tests, `catch =>` error tests) | Yes |
 | 3 | `CORE_BOUNDED_LOOP` | Control Flow | Loop with explicit iteration upper bound + optional invariant (`loop(max = N)`); plain `while` is the `max = unbounded` (`-1`) special case | Yes |
 | 4 | `CORE_VALUE` | Memory & Resources | Pure value, identifier, expression span, or folded constant (`const_i64` / `const_bool`) | Yes |
 | 5 | `CORE_INOUT` | Memory & Resources | Exclusive mutable borrow (`inout x`) or in-place mutation (`x = rhs`, `x += rhs`) | Yes |
@@ -24,12 +24,13 @@
 | 7 | `CORE_ASSERT` | Errors & Contracts | Unified safety/contract assertion carrying `trap_code` (`contract`, `bounds`, `overflow`, `audit`) and proof status (`unknown`, `proven`, `violated`) | Yes |
 | 8 | `CORE_TAGGED_RET` | Errors & Contracts | Tagged return value (`plain`, `ok`, `err`) receiving `! ErrorType` fallible returns and `fail` | Yes |
 | 9 | `CORE_EFFECT_CALL` | Effects & TCB | Explicit TCB/effect boundary (`raw(Mem|Asm|FFI)`, `@asm`, `@print`, `parallel`, capability calls) carrying an effect bitmask | **TCB** |
+| 10 | `CORE_BIND` | Control Flow | Explicit payload / error binder (`CORE_BIND[payload]`, `CORE_BIND[err]`) lowered from `match` arms and `catch =>` handlers | Yes |
 
 ## 3. Surface-to-Core Desugaring Rules
 
 1. **Conditionals & Pattern Matching**:
-   - `if cond { A } else { B }` -> `CORE_BRANCH[if](cond, A, B)`.
-   - `match s { P1 => B1, P2 => B2 }` -> nested `CORE_BRANCH[match](s, pat=P1, B1, CORE_BRANCH[match](s, pat=P2, B2, -1))`.
+   - `if cond { A } else { B }` -> `CORE_BRANCH(cond, A, B)`.
+   - `match s { P1(v) => B1, P2 => B2 }` -> nested `CORE_BRANCH(tag_eq(s, P1), [CORE_BIND[payload] v = s; B1], CORE_BRANCH(tag_eq(s, P2), B2, -1))`.
 2. **Loops**:
    - `loop(max = N) [invariant(I)] { B }` -> `CORE_BOUNDED_LOOP[max=N, inv=I](B)`.
    - `while C [invariant(I)] { B }` -> `CORE_BOUNDED_LOOP[max=unbounded, cond=C, inv=I](B)`.
@@ -43,7 +44,7 @@
 5. **Fallible Errors (`! ErrorType` + `catch =>`)**:
    - `fail e;` / `return err(e);` -> LIFO `CORE_DROP` + `CORE_TAGGED_RET[err](e)`.
    - `return v;` in a fallible function -> LIFO `CORE_DROP` + `CORE_TAGGED_RET[ok](v)`.
-   - `let x = fallible() catch e => H;` -> `CORE_LET x = fallible()` followed by `CORE_BRANCH[catch](x, pat=e, H)`.
+   - `let x = fallible() catch e => H;` -> `CORE_LET x = fallible()` followed by `CORE_BRANCH(is_err(x), [CORE_BIND[err] e = x; H], -1)`.
 6. **Effect & TCB Boundary Isolation**:
    - `raw(Mem|Asm|FFI) { B }`, `@asm(...)`, `@print(...)`, and `parallel { B }` lower strictly into `CORE_EFFECT_CALL[mask]`.
    - All remaining 8 primitives are guaranteed side-effect free (`core_node_is_pure(tag) == true`).
@@ -54,7 +55,7 @@
 
 - **Lexical Constant Propagation & Folding**: Evaluates integer (`+`, `-`, `*`, `/`, `%`, unary `-`, parens) and boolean/comparison (`<`, `<=`, `>`, `>=`, `==`, `!=`, `&&`, `||`, `!`) expressions using immutable `CORE_LET` bindings, rewriting `CORE_VALUE[expr]` into `CORE_VALUE[const_i64]` / `CORE_VALUE[const_bool]` and incrementing `folded_consts`.
 - **Tautological `CORE_ASSERT` Elimination**: Evaluates each `CORE_ASSERT` condition in the current constant environment. If statically proven `true` (`CORE_PROOF_PROVEN`), the `CORE_ASSERT` node is **erased** from the optimized function body and `eliminated_asserts` is incremented.
-- **Constant Branch Simplification**: Constant `CORE_BRANCH[if]` conditions (`true` / `false`) collapse to the taken branch.
+- **Constant Branch Simplification**: Constant `CORE_BRANCH` conditions (`true` / `false`) collapse to the taken branch.
 - **Strict TCB Preservation**: `CORE_EFFECT_CALL` boundaries are never removed, reordered, or hoisted across pure nodes.
 
 ## 5. Reserved Module-Level `abi_mode` Compatibility Slot
