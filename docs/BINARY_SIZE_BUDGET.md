@@ -1,0 +1,35 @@
+# Fermix1 Binary Size Budget Policy / `fermix1` 二进制体积预算政策
+
+## 简体中文
+
+### 设计初衷
+`scripts/verify-bootstrap.py` 中对 strip 后 `fermix1` 可执行文件设置的体积上限（当前为 `600 KiB` / `614,400` 字节），目的是**防回归与防无意膨胀**（例如误引入重型运行时、重复代码表或冗余展开），而不是鼓励用代码压缩技巧硬抠字节。
+
+### 核心原则：可读性与正确性优先
+1. **禁止为了省几百字节牺牲代码可读性**：不要为了贴近上限而合并函数、缩写标识符、删减安全检查、做脆弱的手工压缩或扭曲架构。
+2. **触及上限直接申请提额**：当新特性（如 `#102` 动态游标 BCE、`#34` G6 Typed HIR + CFG、`#84` `import-h`/`.fmxlib`、`#31` `fmt`/`lsp` 等）合理导致 strip 后体积接近或超过当前 `FERMIX1_SIZE_LIMIT_BYTES` 时，**直接向维护者申请上调预算**即可。
+3. **提额申请需附带的信息**：
+   - 变更前与变更后的 strip 后体积（字节与 KiB）及增量来源说明；
+   - 建议的新预算上限（按阶段留出合理余量，例如 `768 KiB`、`1 MiB`）；
+   - 确认无明显异常膨胀（如无意复制大静态表或死代码）。
+4. **更新方式**：获维护者同意后，同步更新 `scripts/verify-bootstrap.py` 中的 `FERMIX1_SIZE_LIMIT_BYTES` 与本文档的「预算变更记录」。
+
+### 预算变更记录
+- **v1（当前）**：`600 KiB`（`614,400` bytes）— 覆盖 Stage-1 零 Rust 自举、G1–G5 安全检查、`emit-lean`、`emit-tv`（v1/v2）与对抗性压测修复（`6be74c32` 实测 `574.45 KiB`）。
+
+## English
+
+### Purpose
+The stripped `fermix1` binary size cap enforced by `scripts/verify-bootstrap.py` (currently `600 KiB` / `614,400` bytes) is a **regression guard against accidental bloat** (such as unintended runtime dependencies, duplicated tables, or dead code), not a code-golfing target.
+
+### Core Principle: Readability & Correctness First
+1. **Never sacrifice readability to save a few bytes**: Do not obfuscate identifiers, collapse clean abstractions, skip safety checks, or distort architecture just to stay beneath an outdated cap.
+2. **Request a budget bump when legitimately needed**: When planned compiler milestones (such as `#102` dynamic cursor BCE, `#34` G6 Typed HIR + CFG, `#84` `import-h`/`.fmxlib`, or `#31` `fmt`/`lsp`) legitimately approach or exceed `FERMIX1_SIZE_LIMIT_BYTES`, **simply request a budget increase from the maintainer**.
+3. **What to include in a bump request**:
+   - Before/after stripped binary sizes (bytes and KiB) and the primary driver of the delta;
+   - Proposed new ceiling with sensible headroom (e.g., `768 KiB` or `1 MiB`);
+   - Confirmation that the growth reflects real features rather than accidental bloat.
+4. **How to update**: Once approved by the maintainer, update `FERMIX1_SIZE_LIMIT_BYTES` in `scripts/verify-bootstrap.py` together with the history log in this document.
+
+### Budget History
+- **v1 (current)**: `600 KiB` (`614,400` bytes) — covers zero-Rust Stage-1 bootstrap, G1–G5 safety diagnostics, `emit-lean`, `emit-tv` (v1/v2), and adversarial stress-bug fixes (`574.45 KiB` measured at `6be74c32`).
