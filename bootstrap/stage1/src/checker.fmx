@@ -908,13 +908,28 @@ fn check_call_inout_args(
         let arg_end: i64 = find_arg_end(toks, arg_start, rparen_end - 1);
         if arg_end > arg_start {
             let has_inout: bool = tok_is_kw(toks, src, arg_start, "inout");
+            let has_in: bool = tok_is_kw(toks, src, arg_start, "in");
             if is_direct_fn_call {
                 let expected_mode: i64 = ctx_find_fn_param_mode(ctx, toks, src, callee_pos, arg_idx);
                 if expected_mode == PARAM_INOUT && !has_inout {
-                    emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "missing `inout` at call site for `inout` parameter of `", callee_pos, "`");
+                    if has_in {
+                        emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "unexpected `in` at call site for `inout` parameter of `", callee_pos, "`");
+                    } else {
+                        emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "missing `inout` at call site for `inout` parameter of `", callee_pos, "`");
+                    }
+                    errs += 1;
+                } else if expected_mode == PARAM_IN && !has_in {
+                    if has_inout {
+                        emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "unexpected `inout` at call site for `in` parameter of `", callee_pos, "`");
+                    } else {
+                        emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "missing `in` at call site for `in` parameter of `", callee_pos, "`");
+                    }
                     errs += 1;
                 } else if expected_mode == PARAM_VAL && has_inout {
                     emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "unexpected `inout` at call site for non-`inout` parameter of `", callee_pos, "`");
+                    errs += 1;
+                } else if expected_mode == PARAM_VAL && has_in {
+                    emit_diag_ident(diag_out, src, toks, arg_start, "E1007", fn_pos, "unexpected `in` at call site for non-`in` parameter of `", callee_pos, "`");
                     errs += 1;
                 }
             }
@@ -982,8 +997,11 @@ fn check_call_inout_args(
                     sq += 1;
                 }
             } else {
-                // Scan non-`inout` argument for nested calls and read places
+                // Scan non-`inout` (including `in`) argument for nested calls and read places
                 var sq: i64 = arg_start;
+                if has_in {
+                    sq = arg_start + 1;
+                }
                 while sq < arg_end && tok_kind(toks, sq) != TOK_EOF {
                     let sk: i64 = tok_kind(toks, sq);
                     if sk == TOK_IDENT && !is_non_call_kw(toks, src, sq) {
@@ -1383,7 +1401,7 @@ fn bind_fn_params(toks: i64, src: i64, lparen_pos: i64, env: i64) -> i64 using (
         if tok_is_kw(toks, src, p, "inout") || tok_is_kw(toks, src, p, "var") {
             is_mut = 1;
             p += 1;
-        } else if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "sink") {
+        } else if tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "sink") || tok_is_kw(toks, src, p, "in") {
             p += 1;
         }
         if p < end_p - 1 && tok_kind(toks, p) == TOK_IDENT {
@@ -1792,7 +1810,7 @@ fn bind_narrow_fn_params(toks: i64, src: i64, lparen_pos: i64, tenv: i64, base_h
     var head: i64 = base_head;
     var p: i64 = lparen_pos + 1;
     while p < rparen_end - 1 && tok_kind(toks, p) != TOK_EOF {
-        if tok_is_kw(toks, src, p, "inout") || tok_is_kw(toks, src, p, "sink") || tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
+        if tok_is_kw(toks, src, p, "inout") || tok_is_kw(toks, src, p, "in") || tok_is_kw(toks, src, p, "sink") || tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var") {
             p += 1;
         }
         let pname: i64 = p;
@@ -4622,7 +4640,7 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
                     if tok_is_kw(toks, src, pp, "inout") {
                         is_inout = true;
                         pp += 1;
-                    } else if tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                    } else if tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") || tok_is_kw(toks, src, pp, "in") {
                         pp += 1;
                     }
                     if pp < rp_end - 1 && tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {

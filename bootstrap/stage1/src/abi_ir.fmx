@@ -489,7 +489,7 @@ fn abi_extract_fn_sig(
         if tok_is_kw(toks, src, cur, "inout") {
             is_inout = 1;
             cur += 1;
-        } else if tok_is_kw(toks, src, cur, "sink") || tok_is_kw(toks, src, cur, "let") {
+        } else if tok_is_kw(toks, src, cur, "sink") || tok_is_kw(toks, src, cur, "let") || tok_is_kw(toks, src, cur, "in") {
             cur += 1;
         }
         let pname_pos: i64 = cur;

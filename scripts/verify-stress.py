@@ -227,6 +227,18 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "flatten_generic_fold",
         ),
     ),
+    StressCase(
+        name="20_in_readonly_borrow",
+        file="20_in_readonly_borrow.fmx",
+        category="generics_structs",
+        mode="asan_ubsan",
+        bce_zero_checks=(
+            "read_u8",
+            "read_u16_le",
+            "pair_xor",
+            "elf64_checksum_window",
+        ),
+    ),
 )
 
 

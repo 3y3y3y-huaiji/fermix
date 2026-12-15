@@ -218,7 +218,7 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Bounded Loops (`loop(max = N)`), `@no_recursion`, & Static Budgets:**
   - `loop(max = N) { ... }` requires a strictly positive compile-time constant integer `N > 0` (`E3003`), allows `break`/`continue` with guaranteed iteration-counter progression, and exports Lean 4 ranking-function termination obligations (`--profile=verify`).
   - `@no_recursion` statically verifies that a function participates in no direct or mutual call-graph recursion cycle (`E3004`).
-  - `@flatten` marks a function for zero-overhead abstraction flattening (`FMX_FLATTEN` / `__attribute__((flatten))`) and enforces the 5-blocker structural flatten audit at compile time (`E6001`: address escape, unproven raw pointer aliasing, unresolved indirect calls, unguarded/wrapping index intervals, and non-pure effects or residual runtime asserts), with machine-verifiable `fmx-tv-v3` `flatten-audit` witnesses (`fermix1 emit-tv --mode=flatten-audit`).
+  - `@flatten` marks a function for zero-overhead abstraction flattening (`FMX_FLATTEN` / `__attribute__((flatten))`) and enforces the 5-blocker structural flatten audit at compile time (`E6001`: address escape, unproven raw pointer aliasing, unresolved indirect calls, unguarded/wrapping index intervals, non-pure effects or residual runtime asserts, and >64-byte struct/array pass-by-value parameters without `in`/`inout`), with machine-verifiable `fmx-tv-v3` `flatten-audit` witnesses (`fermix1 emit-tv --mode=flatten-audit`).
   - Exported C headers (`export-h` / `emit --lib`) emit machine-readable `FMX_STATIC_BUDGET(<fn>)`, `#define FMX_MAX_LOOP_ITERS_<fn>`, and `#define FMX_EST_STACK_BYTES_<fn>` macros for bounded and `@no_recursion` `export "C"` functions.
 - **First-Class Compilation Profiles & C Standards (`--profile` & `--c-std`):**
   - `--profile=hosted` (default) emits standard hosted C with diagnostic trap messages.
@@ -551,4 +551,4 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E4002` | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |
-| `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, or non-pure effect / residual runtime assert) |
+| `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, non-pure effect / residual runtime assert, or >64B pass-by-value parameter) |

@@ -957,7 +957,7 @@ fn hir_bind_fn_params(inout g: HirCfg, lparen_pos: i64) -> i64 using (FFI) {
         if tok_is_kw(g.toks, g.src, p, "inout") || tok_is_kw(g.toks, g.src, p, "var") {
             extra_fl = extra_fl | HIR_SYM_MUT;
             p += 1;
-        } else if tok_is_kw(g.toks, g.src, p, "let") || tok_is_kw(g.toks, g.src, p, "sink") {
+        } else if tok_is_kw(g.toks, g.src, p, "let") || tok_is_kw(g.toks, g.src, p, "sink") || tok_is_kw(g.toks, g.src, p, "in") {
             p += 1;
         }
         let pname: i64 = p;
@@ -4112,6 +4112,62 @@ fn flatten_push_escape_json(out: i64, lvl: i64) using (FFI) {
     }
 }
 
+fn check_flatten_large_byval_params(toks: i64, src: i64, diag_out: i64, ctx: i64, fn_pos: i64, lparen_pos: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    if tok_kind(toks, lparen_pos) != TOK_LPAREN {
+        return 0;
+    }
+    let rparen_end: i64 = skip_balanced(toks, lparen_pos, TOK_LPAREN, TOK_RPAREN);
+    var p: i64 = lparen_pos + 1;
+    while p < rparen_end - 1 && tok_kind(toks, p) != TOK_EOF {
+        var is_borrowed: bool = false;
+        if tok_is_kw(toks, src, p, "inout") || tok_is_kw(toks, src, p, "in") {
+            is_borrowed = true;
+            p += 1;
+        } else if tok_is_kw(toks, src, p, "sink") || tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "let") {
+            p += 1;
+        }
+        let pname_pos: i64 = p;
+        if p < rparen_end - 1 && tok_kind(toks, p) == TOK_IDENT {
+            p += 1;
+        }
+        if p < rparen_end - 1 && tok_kind(toks, p) == TOK_COLON {
+            p += 1;
+        }
+        let tp_pos: i64 = p;
+        if !is_borrowed && tp_pos < rparen_end - 1 {
+            let is_slice: bool = is_slice_type(toks, src, tp_pos);
+            let is_ptr: bool = tok_kind(toks, tp_pos) == TOK_STAR;
+            let is_fn: bool = tok_is_kw(toks, src, tp_pos, "fn") && tok_kind(toks, tp_pos + 1) == TOK_LPAREN;
+            if !is_slice && !is_ptr && !is_fn {
+                let is_arr: bool = core_is_fixed_array_type(toks, src, tp_pos);
+                let is_struct: bool = ctx >= 0 && tok_kind(toks, tp_pos) == TOK_IDENT && ctx_find_struct_lbrace(ctx, toks, src, tp_pos) >= 0;
+                if is_arr || is_struct {
+                    let sz: i64 = estimate_type_size(ctx, toks, src, tp_pos, 0);
+                    if sz > 64 {
+                        emit_diag_ident(diag_out, src, toks, pname_pos, "E6001", fn_pos, "`@flatten` function `", fn_pos, "` passes large struct/array parameter (>64B) by value; use `in` or `inout`");
+                        errs += 1;
+                    }
+                }
+            }
+        }
+        while p < rparen_end - 1 && tok_kind(toks, p) != TOK_COMMA && tok_kind(toks, p) != TOK_EOF {
+            let k: i64 = tok_kind(toks, p);
+            if k == TOK_LPAREN {
+                p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+            } else if k == TOK_LBRACKET {
+                p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
+            } else {
+                p += 1;
+            }
+        }
+        if p < rparen_end - 1 && tok_kind(toks, p) == TOK_COMMA {
+            p += 1;
+        }
+    }
+    return errs;
+}
+
 fn check_flatten_audit_module(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 using (FFI) {
     let ext_arr: i64 = fmx_ast_new();
     let ext_count: i64 = flatten_collect_extern_fns(toks, src, ext_arr);
@@ -4176,6 +4232,7 @@ fn check_flatten_audit_module(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i
                     let param_scope: i64 = hir_bind_fn_params(inout g, lparen_pos);
                     hir_lower_block(inout g, q + 1, body_end - 1, param_scope, 1, -1, -1);
 
+                    total_errs += check_flatten_large_byval_params(toks, src, diag_out, ctx, name_pos, lparen_pos);
                     var fa: FlattenAudit = flatten_audit_init(true);
                     flatten_analyze_fn(g, fn_kw_pos, using_pos, where_pos, q, body_end, ext_arr, ext_count, inout fa);
 

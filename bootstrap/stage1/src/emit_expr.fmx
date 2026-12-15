@@ -2047,6 +2047,62 @@ fn emit_call_args(
                 fmx_str_push_cstr(out, "&");
                 p = emit_expr_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
             }
+        } else if tok_is_kw(toks, src, p, "in") {
+            let arg_p: i64 = p + 1;
+            var emitted_direct_in: bool = false;
+            if expects_fixed_arr {
+                p = emit_expr_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
+                emitted_direct_in = true;
+            }
+            if !emitted_direct_in && fc >= 0 && tok_kind(toks, arg_p) == TOK_IDENT && (tok_kind(toks, arg_p + 1) == TOK_COMMA || tok_kind(toks, arg_p + 1) == TOK_RPAREN) {
+                let ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, arg_p), fmx_ast_b(toks, arg_p));
+                if expects_slice && local_tag_kind(ltag) == PARAM_SLICE {
+                    emit_tok_text(toks, src, out, arg_p);
+                    fmx_str_push_cstr(out, ", ");
+                    emit_tok_text(toks, src, out, arg_p);
+                    fmx_str_push_cstr(out, "_len");
+                    p = arg_p + 1;
+                    emitted_direct_in = true;
+                } else if expects_slice && ltag <= -10 && ltag > BOUND_MIN_LEN_BASE {
+                    emit_tok_text(toks, src, out, arg_p);
+                    fmx_str_push_cstr(out, ", (size_t)");
+                    fmx_str_push_i64(out, -(ltag + 10));
+                    p = arg_p + 1;
+                    emitted_direct_in = true;
+                } else if local_tag_kind(ltag) == PARAM_INOUT {
+                    fmx_str_push_cstr(out, "__fmx_inout_");
+                    emit_tok_text(toks, src, out, arg_p);
+                    p = arg_p + 1;
+                    emitted_direct_in = true;
+                } else if local_tag_kind(ltag) == PARAM_CONST_PTR {
+                    emit_tok_text(toks, src, out, arg_p);
+                    p = arg_p + 1;
+                    emitted_direct_in = true;
+                }
+            }
+            if !emitted_direct_in {
+                if is_lvalue_call_arg(toks, arg_p) {
+                    fmx_str_push_cstr(out, "&(");
+                    p = emit_expr_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
+                    fmx_str_push_cstr(out, ")");
+                } else {
+                    var in_tp: i64 = -1;
+                    if ctx >= 0 && fn_name_pos >= 0 {
+                        in_tp = ctx_find_fn_param_type(ctx, toks, src, fn_name_pos, arg_idx);
+                    }
+                    if in_tp >= 0 {
+                        fmx_str_push_cstr(out, "(const ");
+                        emit_c_type_subst(toks, src, out, in_tp, fc);
+                        fmx_str_push_cstr(out, "[1]){ ");
+                        p = emit_expr_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, " }");
+                    } else {
+                        fmx_str_push_cstr(out, "&(");
+                        p = emit_expr_ctx(toks, src, out, arg_p, ctx, fc, locals_head, cur_top);
+                        fmx_str_push_cstr(out, ")");
+                    }
+                }
+            }
         } else if expects_slice && tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "embed_bytes") && tok_kind(toks, p + 2) == TOK_LPAREN && tok_kind(toks, p + 3) == TOK_STR {
             fmx_str_push_cstr(out, "(const uint8_t[])");
             let eb_len: i64 = emit_embed_bytes_literal(toks, src, out, ctx, p + 3);
@@ -2318,7 +2374,7 @@ fn emit_closure_fn_ptr_cast(toks: i64, src: i64, out: i64, fn_tp: i64, fc: i64) 
     fmx_str_push_cstr(out, " (*)(void *");
     var q: i64 = lp + 1;
     while q < rp_end - 1 && tok_kind(toks, q) != TOK_EOF {
-        if tok_is_kw(toks, src, q, "inout") || tok_is_kw(toks, src, q, "sink") || tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var") {
+        if tok_is_kw(toks, src, q, "inout") || tok_is_kw(toks, src, q, "in") || tok_is_kw(toks, src, q, "sink") || tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var") {
             q += 1;
         }
         // Support both `fn(i64)` and `fn(x: i64)` param forms

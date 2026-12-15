@@ -2484,7 +2484,7 @@ fn core_find_fn_param_type(toks: i64, src: i64, callee_pos: i64, target_idx: i64
                     var pp: i64 = lp + 1;
                     var pidx: i64 = 0;
                     while pp < rp_end - 1 && tok_kind(toks, pp) != TOK_EOF {
-                        if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                        if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                             pp += 1;
                         }
                         if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
@@ -2663,7 +2663,7 @@ fn core_fn_type_param_at(toks: i64, src: i64, fn_ty: i64, target_idx: i64) -> i6
     var pp: i64 = fn_ty + 2;
     var idx: i64 = 0;
     while pp < rp_end - 1 && tok_kind(toks, pp) != TOK_EOF {
-        if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+        if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
             pp += 1;
         }
         var tpos: i64 = pp;
@@ -2767,7 +2767,7 @@ fn core_collect_closures_in_range(
                     var lp_n: i64 = 0;
                     var pp: i64 = lp + 1;
                     while pp < rp_end - 1 && tok_kind(toks, pp) != TOK_EOF {
-                        if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                        if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                             pp += 1;
                         }
                         if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
@@ -2947,7 +2947,7 @@ fn core_collect_module_closures(
                 if tok_is_kw(toks, src, pp, "inout") {
                     is_inout_p = true;
                     pp += 1;
-                } else if tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                } else if tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                     pp += 1;
                 }
                 if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
@@ -3064,7 +3064,7 @@ fn core_validate_module_exprs(toks: i64, src: i64, errs_out: i64) -> i64 using (
             // Validate fixed-size array parameter lengths `[T; N]` (must be positive constant)
             var pp: i64 = plp + 1;
             while pp < prp - 1 && tok_kind(toks, pp) != TOK_EOF {
-                if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                     pp += 1;
                 }
                 if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
@@ -3129,7 +3129,7 @@ fn core_validate_module_exprs(toks: i64, src: i64, errs_out: i64) -> i64 using (
                         var cp: i64 = cl_lp + 1;
                         var cp_idx: i64 = 0;
                         while cp < cl_rp - 1 && tok_kind(toks, cp) != TOK_EOF {
-                            if tok_is_kw(toks, src, cp, "inout") || tok_is_kw(toks, src, cp, "sink") || tok_is_kw(toks, src, cp, "let") || tok_is_kw(toks, src, cp, "var") {
+                            if tok_is_kw(toks, src, cp, "inout") || tok_is_kw(toks, src, cp, "in") || tok_is_kw(toks, src, cp, "sink") || tok_is_kw(toks, src, cp, "let") || tok_is_kw(toks, src, cp, "var") {
                                 cp += 1;
                             }
                             if tok_kind(toks, cp) == TOK_IDENT && tok_kind(toks, cp + 1) == TOK_COLON {
@@ -3762,7 +3762,7 @@ fn core_analyze_single_fn(inout cmod: CoreModule, fi: i64, toks: i64, src: i64, 
         // 1. Initialize intervals from parameter types
         var pp: i64 = lp + 1;
         while pp < after_p - 1 && tok_kind(toks, pp) != TOK_EOF {
-            if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+            if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                 pp += 1;
             }
             if pp < after_p - 1 && tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
