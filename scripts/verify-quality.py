@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Sequence
 
 HELLO_SIZE_LIMIT_BYTES: int = 24_576  # 24 KiB
-FERMIX1_SIZE_LIMIT_BYTES: int = 430_080  # 420 KiB (cumulative Stage-1 growth: #73 closures + #74 CLI/fuel + #75 Lean extraction + #76 F-Core IR)
+FERMIX1_SIZE_LIMIT_BYTES: int = 450_560  # 440 KiB (cumulative Stage-1 growth: #73-#76 + #80/#81 + #77 P1b/P2a @naked/@global_asm/multiline-asm/imm)
 
 STRICT_C23_FLAGS: tuple[str, ...] = (
     "-std=c23",

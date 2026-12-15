@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -3680,6 +3681,203 @@ int main(void) {
     print("[PASS] stage1 P1 bare-metal OS primitives (static var, extern static, @packed, @offset_of, @alignof) & --lib header fixes")
 
 
+def verify_naked_global_asm_and_imm(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify #77 P1b + P2a: @naked, @global_asm, multiline \\\\ asm literals, and @asm 'i'/'N' immediates."""
+    d = work / "naked_global_asm_imm"
+    d.mkdir(parents=True, exist_ok=True)
+
+    # 1. Positive check + freestanding C emit
+    src_fmx = root / "bootstrap/stage1/tests/test_naked_global_asm_imm.fmx"
+    run_cmd([str(stage1), "check", str(src_fmx)], cwd=root, env=env, expect_success=True)
+    out_c = d / "test_naked_global_asm_imm.c"
+    run_cmd(
+        [str(stage1), "emit", "--profile=freestanding", str(src_fmx), str(out_c)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    emitted = out_c.read_text(encoding="utf-8")
+    for expected in (
+        "#define FMX_NAKED __attribute__((naked))",
+        "FMX_NAKED void fmx_context_switch(",
+        "FMX_MAYBE_UNUSED uint64_t* old_rsp",
+        '__asm__ __volatile__("mov %rsp, (%rdi)\\nmov %rsi, %rsp\\nret");',
+        '__asm__(".text\\n.globl fmx_gasm_nop_stub\\nfmx_gasm_nop_stub:\\nnop\\nret");',
+        '__asm__(".text\\n.globl fmx_gasm_raw_stub\\nfmx_gasm_raw_stub:\\nret\\n");',
+        '__asm__(".text\\n.globl fmx_gasm_comptime_stub\\nfmx_gasm_comptime_stub:\\nnop\\nret");',
+        '"N"(128)',
+        '"N"(33)',
+        '"i"(19), "i"(4)',
+        '"i"(3221225600)',
+    ):
+        if expected not in emitted:
+            raise RuntimeError(f"Expected P1b/P2a lowering missing: {expected!r}")
+
+    # 2. On x86_64 hosts, verify GCC -c compilation across C23 (-O2) and C99 (-O0)
+    #    plus an end-to-end runtime execution test on POSIX x86_64.
+    arch = platform.machine().lower()
+    if arch in ("x86_64", "amd64"):
+        obj_c23 = d / "test_p1b_c23.o"
+        obj_c99 = d / "test_p1b_c99.o"
+        run_cmd(
+            [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-c", str(out_c), "-o", str(obj_c23)],
+            cwd=root,
+            env=env,
+        )
+        run_cmd(
+            [cc, "-std=c99", "-O0", "-Wall", "-Wextra", "-Werror", "-c", str(out_c), "-o", str(obj_c99)],
+            cwd=root,
+            env=env,
+        )
+        if os.name != "nt":
+            exec_fmx = d / "exec_p1b.fmx"
+            exec_fmx.write_text(
+                r"""module exec_p1b;
+
+const BASE_IMM: i64 = 30;
+const EXTRA_IMM: i64 = 12;
+
+@global_asm(
+    \\.text
+    \\.globl fmx_gasm_ret_7
+    \\fmx_gasm_ret_7:
+    \\mov $7, %eax
+    \\ret
+);
+
+extern "C" fn fmx_gasm_ret_7() -> i32;
+
+@naked
+export "C" fn fmx_naked_ret_35() -> i32 using (Asm) {
+    raw(Asm) {
+        @asm(
+            \\mov $35, %eax
+            \\ret
+        );
+    }
+}
+
+fn add_imm(x: i64) -> i64 using (Asm) {
+    var acc: i64 = x;
+    raw(Asm) {
+        @asm(
+            \\add %1, %0
+            \\add %2, %0
+            ,
+            inout("+r", acc),
+            in("i", BASE_IMM),
+            in("i", EXTRA_IMM)
+        );
+    }
+    return acc;
+}
+
+fn main() -> i32 using (FFI, Asm) {
+    let a: i32 = fmx_gasm_ret_7();
+    let b: i32 = fmx_naked_ret_35();
+    if a + b != 42 {
+        return 1;
+    }
+    if add_imm(100) != 142 {
+        return 2;
+    }
+    @print("p1b_p2a_exec_passed");
+    return 0;
+}
+""",
+                encoding="utf-8",
+            )
+            exec_c = d / "exec_p1b.c"
+            exec_bin = d / f"exec_p1b{exe_suffix}"
+            run_cmd([str(stage1), "check", str(exec_fmx)], cwd=root, env=env, expect_success=True)
+            run_cmd([str(stage1), "emit", str(exec_fmx), str(exec_c)], cwd=root, env=env, expect_success=True)
+            run_cmd(
+                [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(exec_c), "-o", str(exec_bin)],
+                cwd=root,
+                env=env,
+            )
+            exec_res = run_cmd([str(exec_bin)], cwd=root, env=env)
+            if "p1b_p2a_exec_passed" not in exec_res.stdout:
+                raise RuntimeError(f"exec_p1b unexpected stdout: {exec_res.stdout!r}")
+
+    # 3. Negative `fermix1 check` diagnostics (including line-numbered checks)
+    neg_cases: list[tuple[str, str, str]] = [
+        (
+            "bad_naked_no_using.fmx",
+            "module bad1;\n@naked\nfn f() {\n    raw(Asm) { @asm(\"ret\"); }\n}\n",
+            "E2007",
+        ),
+        (
+            "bad_naked_local_var.fmx",
+            "module bad2;\n@naked\nfn f() using (Asm) {\n    var x: i64 = 1;\n    raw(Asm) { @asm(\"ret\"); }\n}\n",
+            "E1006",
+        ),
+        (
+            "bad_naked_return.fmx",
+            "module bad3;\n@naked\nfn f() -> i64 using (Asm) {\n    raw(Asm) { @asm(\"ret\"); }\n    return 0;\n}\n",
+            "E1006",
+        ),
+        (
+            "bad_naked_empty.fmx",
+            "module bad4;\n@naked\nfn f() using (Asm) {\n}\n",
+            "E1006",
+        ),
+        (
+            "bad_naked_arg.fmx",
+            "module bad5;\n@naked(1)\nfn f() using (Asm) {\n    raw(Asm) { @asm(\"ret\"); }\n}\n",
+            "E1006",
+        ),
+        (
+            "bad_naked_struct.fmx",
+            "module bad6;\n@naked\nstruct S { x: u8 }\n",
+            "E1006",
+        ),
+        (
+            "bad_global_asm_in_fn.fmx",
+            "module bad7;\nfn f() using (Asm) {\n    raw(Asm) { @global_asm(\"nop\"); }\n}\n",
+            "E1006",
+        ),
+        (
+            "bad_global_asm_operands.fmx",
+            "module bad8;\n@global_asm(\"nop\", clobber(\"memory\"));\n",
+            "E1006",
+        ),
+        (
+            "bad_imm_runtime.fmx",
+            "module bad9;\nfn f(x: u8) using (Asm) {\n    raw(Asm) { @asm(\"nop\", in(\"i\", x)); }\n}\n",
+            "E1006",
+        ),
+        (
+            "bad_imm_n_range.fmx",
+            "module bad10;\nconst COM1: u16 = 0x3F8;\nfn f(v: u8) using (Asm) {\n    raw(Asm) { @asm(\"outb %0, %1\", in(\"a\", v), in(\"N\", COM1)); }\n}\n",
+            "E3003",
+        ),
+        (
+            "bad_imm_out.fmx",
+            "module bad11;\nfn f() using (Asm) {\n    var x: i64 = 0;\n    raw(Asm) { @asm(\"nop\", out(\"i\", x)); }\n}\n",
+            "E1006",
+        ),
+    ]
+    for fname, body, expected_code in neg_cases:
+        nf = d / fname
+        nf.write_text(body, encoding="utf-8")
+        res = subprocess.run([str(stage1), "check", str(nf)], cwd=str(root), env=env, capture_output=True, text=True)
+        combined = res.stdout + res.stderr
+        if res.returncode == 0 or expected_code not in combined:
+            raise RuntimeError(f"{fname}: expected {expected_code}, got rc={res.returncode}: {combined!r}")
+        if fname in ("bad_naked_local_var.fmx", "bad_naked_return.fmx") and "line " not in combined:
+            raise RuntimeError(f"{fname}: expected line-numbered diagnostic, got: {combined!r}")
+
+    print("[PASS] stage1 #77 P1b+P2a (@naked, @global_asm, multiline \\\\ asm literals, @asm 'i'/'N' immediates)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -3718,6 +3916,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_generic_containers(stage1, cc, root, work, env, exe_suffix)
             verify_native_asm_and_bare_metal(stage1, cc, root, work, env, exe_suffix)
             verify_os_primitives_p1_and_lib_headers(stage1, cc, root, work, env, exe_suffix)
+            verify_naked_global_asm_and_imm(stage1, cc, root, work, env, exe_suffix)
             verify_syntax_expressiveness_e2_e4(stage1, cc, root, work, env, exe_suffix)
             verify_core_ir_lowering(stage1, root, work, env)
             verify_json_diagnostics_and_hints(stage1, root, work, env)

@@ -8,6 +8,7 @@ const TOK_IDENT: i64 = 1;
 const TOK_INT: i64 = 2;
 const TOK_STR: i64 = 3;
 const TOK_FLOAT: i64 = 4;
+const TOK_ML_STR: i64 = 5;
 
 const TOK_LPAREN: i64 = 10;
 const TOK_RPAREN: i64 = 11;
@@ -177,6 +178,28 @@ fn lex_source(src: i64, toks: i64) -> i64 using (FFI) {
                 }
             }
             fmx_ast_push(toks, TOK_STR, start, i, 0);
+            count += 1;
+            continue;
+        }
+        // Multiline assembly/raw string literal line `\\...` (stores slice after `\\` up to newline)
+        if c == 92 && i + 1 < n && fmx_str_byte_at(src, i + 1) == 92 {
+            i += 2;
+            let start: i64 = i;
+            while i < n {
+                let mc: i64 = fmx_str_byte_at(src, i);
+                if mc == 10 || mc == 13 {
+                    break;
+                }
+                i += 1;
+            }
+            let end: i64 = i;
+            if i < n && fmx_str_byte_at(src, i) == 13 {
+                i += 1;
+            }
+            if i < n && fmx_str_byte_at(src, i) == 10 {
+                i += 1;
+            }
+            fmx_ast_push(toks, TOK_ML_STR, start, end, 0);
             count += 1;
             continue;
         }
@@ -396,6 +419,78 @@ fn emit_tok_text(toks: i64, src: i64, out: i64, pos: i64) using (FFI) {
     let s: i64 = fmx_str_slice(src, fmx_ast_a(toks, pos), fmx_ast_b(toks, pos));
     fmx_str_push_handle(out, s);
     fmx_str_free(s);
+}
+
+fn tok_str_content_eq(toks: i64, src: i64, pos: i64, expected: str) -> bool using (FFI) {
+    if tok_kind(toks, pos) != TOK_STR {
+        return false;
+    }
+    let a: i64 = fmx_ast_a(toks, pos);
+    let b: i64 = fmx_ast_b(toks, pos);
+    if b - a < 2 {
+        return false;
+    }
+    let s: i64 = fmx_str_slice(src, a + 1, b - 1);
+    let eq: i64 = fmx_str_eq_cstr(s, expected);
+    fmx_str_free(s);
+    return eq != 0;
+}
+
+fn is_asm_template_span(toks: i64, start: i64, end_pos: i64) -> bool using (FFI) {
+    if end_pos <= start {
+        return false;
+    }
+    if end_pos == start + 1 && tok_kind(toks, start) == TOK_STR {
+        return true;
+    }
+    var k: i64 = start;
+    while k < end_pos {
+        if tok_kind(toks, k) != TOK_ML_STR {
+            return false;
+        }
+        k += 1;
+    }
+    return true;
+}
+
+fn emit_asm_template(toks: i64, src: i64, out: i64, start: i64, end_pos: i64) using (FFI) {
+    var _once: bool = true;
+    while _once {
+        _once = false;
+        if end_pos == start + 1 && tok_kind(toks, start) == TOK_STR {
+            emit_tok_text(toks, src, out, start);
+            return;
+        }
+        fmx_str_push_byte(out, 34);
+        var k: i64 = start;
+        while k < end_pos {
+            if k > start {
+                fmx_str_push_byte(out, 92);
+                fmx_str_push_byte(out, 110);
+            }
+            let a: i64 = fmx_ast_a(toks, k);
+            let b: i64 = fmx_ast_b(toks, k);
+            var idx: i64 = a;
+            while idx < b {
+                let ch: i64 = fmx_str_byte_at(src, idx);
+                if ch == 34 {
+                    fmx_str_push_byte(out, 92);
+                    fmx_str_push_byte(out, 34);
+                } else if ch == 92 {
+                    fmx_str_push_byte(out, 92);
+                    fmx_str_push_byte(out, 92);
+                } else if ch == 9 {
+                    fmx_str_push_byte(out, 92);
+                    fmx_str_push_byte(out, 116);
+                } else {
+                    fmx_str_push_byte(out, ch);
+                }
+                idx += 1;
+            }
+            k += 1;
+        }
+        fmx_str_push_byte(out, 34);
+    }
 }
 
 fn uses_os_args(toks: i64, src: i64) -> bool using (FFI) {

@@ -871,6 +871,17 @@ fn prescan_module_with_config(toks: i64, src: i64, lib_mode: bool, profile: i64,
             p = skip_decorator(toks, p);
             continue;
         }
+        if tok_is_kw(toks, src, p, "raw") && tok_kind(toks, p + 1) == TOK_LPAREN {
+            p = skip_balanced(toks, p + 1, TOK_LPAREN, TOK_RPAREN);
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "comptime") && tok_kind(toks, p + 1) == TOK_LBRACE {
+            p = skip_balanced(toks, p + 1, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
         var is_pub: bool = false;
         var is_export: bool = false;
         if tok_is_kw(toks, src, p, "pub") {
