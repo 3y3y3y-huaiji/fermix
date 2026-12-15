@@ -1,0 +1,24 @@
+module test_ghost_observe_contracts;
+
+ghost fn double_bound(x: i64) -> i64 {
+    return x + x;
+}
+
+fn bounded_add(x: i64, y: u8) -> i64
+    where requires(x >= 10 && x <= 50 && y <= 100), static requires(x >= 0 && y <= 200)
+{
+    ghost let ghost_sentinel_var: i64 = 42;
+    observe x >= 10;
+    ghost assert x <= 50;
+    ghost {
+        let gtmp: i64 = double_bound(x);
+        observe gtmp >= 0;
+    }
+    return x + (y as i64);
+}
+
+fn main() -> i32 {
+    let r: i64 = bounded_add(20, 5);
+    if r != 25 { return 1; }
+    return 0;
+}

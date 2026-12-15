@@ -216,7 +216,7 @@ fn load_file_recursive(path_h: i64, visited_buf: i64, out_src: i64) -> i64 using
             p += 1;
             continue;
         }
-        if brace_depth == 0 && tok_is_kw(toks, file_src, p, "module") && tok_kind(toks, p + 1) == TOK_IDENT {
+        if brace_depth == 0 && tok_is_kw(toks, file_src, p, "module") && tok_kind(toks, p + 1) == TOK_IDENT && !(p > 0 && tok_is_kw(toks, file_src, p - 1, "export")) {
             has_strip = true;
             p += 1;
             while tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
@@ -295,7 +295,7 @@ fn load_file_recursive(path_h: i64, visited_buf: i64, out_src: i64) -> i64 using
                 p += 1;
                 continue;
             }
-            if brace_depth == 0 && tok_is_kw(toks, file_src, p, "module") && tok_kind(toks, p + 1) == TOK_IDENT {
+            if brace_depth == 0 && tok_is_kw(toks, file_src, p, "module") && tok_kind(toks, p + 1) == TOK_IDENT && !(p > 0 && tok_is_kw(toks, file_src, p - 1, "export")) {
                 let mod_start: i64 = fmx_ast_a(toks, p);
                 if mod_start > copy_pos {
                     let chunk: i64 = fmx_str_slice(file_src, copy_pos, mod_start);

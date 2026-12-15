@@ -334,6 +334,12 @@ def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
         return ["Stage-1 emit_c23.fmx emitted zero `fmx_*` runtime calls (unexpected parser drift)."]
 
     defined = set(DEFINED_FMX_SYM_RE.findall(runtime_hdr.read_text(encoding="utf-8")))
+    # Also recognize self-contained `static FMX_INLINE` helpers emitted inline by Stage-1 preamble.
+    inline_def_re = re.compile(r'FMX_MAYBE_UNUSED\s+static\s+(?:FMX_INLINE|inline)[^\n"]*\b(fmx_[a-z0-9_]+)\s*\(')
+    for src_name in ("emit_expr.fmx", "emit_c23.fmx"):
+        src_path = root / "bootstrap" / "stage1" / "src" / src_name
+        if src_path.is_file():
+            defined.update(inline_def_re.findall(src_path.read_text(encoding="utf-8")))
     for sym in emitted:
         if sym not in defined:
             errors.append(

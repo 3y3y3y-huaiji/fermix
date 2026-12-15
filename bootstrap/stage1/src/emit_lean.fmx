@@ -2368,6 +2368,7 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
     //    - Bind `where` contracts (`requires`/`ensures`) & return bounds directly to `def`
     //    - Emit explicit TCB `opaque`/`axiom` boundaries for FFI/raw/MMIO/asm items
     //    - Emit loop invariant & bounded-loop termination obligations
+    let cmod: CoreModule = core_lower_module(toks, src);
     let efns: i64 = fmx_ast_new();
     var n_efns: i64 = 0;
     var ob_id: i64 = 0;
@@ -2377,10 +2378,18 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
             p = skip_decorator(toks, p);
             continue;
         }
+        if tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+            p = skip_extern_decl(toks, p + 2);
+            continue;
+        }
         var is_extern_fn: bool = false;
+        var is_ghost_fn: bool = false;
         if tok_is_kw(toks, src, p, "extern") && tok_kind(toks, p + 1) == TOK_STR && tok_is_kw(toks, src, p + 2, "fn") && tok_kind(toks, p + 3) == TOK_IDENT {
             is_extern_fn = true;
             p += 2;
+        } else if tok_is_kw(toks, src, p, "ghost") && tok_is_kw(toks, src, p + 1, "fn") && tok_kind(toks, p + 2) == TOK_IDENT {
+            is_ghost_fn = true;
+            p += 1;
         }
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
             let fn_name_pos: i64 = p + 1;
@@ -2605,7 +2614,11 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
                         if lean_extract_block(amod, lctx, def_body2, cur + 1, body_end - 1, false, 0) {
                             def_emitted = true;
                             def_bv_mode = false;
-                            fmx_str_push_cstr(body_out, "-- extracted pure function: ");
+                            if is_ghost_fn {
+                                fmx_str_push_cstr(body_out, "-- ghost fn (erased in C23): ");
+                            } else {
+                                fmx_str_push_cstr(body_out, "-- extracted pure function: ");
+                            }
                             emit_tok_text(toks, src, body_out, fn_name_pos);
                             fmx_str_push_cstr(body_out, "\ndef ");
                             lean_emit_ident(toks, src, body_out, fn_name_pos);
@@ -2734,6 +2747,70 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
 
                 // (e) Loop invariant & bounded-loop termination obligations
                 ob_id = lean_emit_body_loop_obligations(amod, toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, cur, body_end);
+
+                // (f) Unified F-Core Phase 2/3 BCE proof records & `ghost`/`observe` obligations (#85)
+                let core_fi: i64 = core_find_fn_idx(cmod, toks, src, fn_name_pos);
+                if core_fi >= 0 {
+                    var cii: i64 = 0;
+                    while cii < cmod.n_intervals {
+                        if fmx_ast_a(cmod.intervals, cii) == core_fi {
+                            let gk: i64 = fmx_ast_tag(cmod.intervals, cii);
+                            let iex: i64 = fmx_ast_b(cmod.intervals, cii);
+                            let sl_t: i64 = fmx_ast_tag(cmod.extras, iex);
+                            let bs_t: i64 = fmx_ast_a(cmod.extras, iex);
+                            let ln_t: i64 = fmx_ast_b(cmod.extras, iex);
+                            fmx_str_push_cstr(body_out, "-- fcore_bce_proof: fn=");
+                            emit_tok_text(toks, src, body_out, fn_name_pos);
+                            fmx_str_push_cstr(body_out, " kind=");
+                            core_dump_bce_kind(body_out, gk);
+                            if sl_t >= 0 {
+                                fmx_str_push_cstr(body_out, " slice=");
+                                emit_tok_text(toks, src, body_out, sl_t);
+                            }
+                            if bs_t >= 0 {
+                                fmx_str_push_cstr(body_out, " base=");
+                                emit_tok_text(toks, src, body_out, bs_t);
+                            }
+                            if ln_t >= 0 {
+                                fmx_str_push_cstr(body_out, " len=");
+                                if gk == CORE_BCE_MIN_LEN || gk == CORE_BCE_BITMASK || gk == CORE_BCE_WINDOW {
+                                    fmx_str_push_i64(body_out, ln_t);
+                                } else {
+                                    emit_tok_text(toks, src, body_out, ln_t);
+                                }
+                            }
+                            fmx_str_push_cstr(body_out, "\n");
+                        }
+                        cii += 1;
+                    }
+                    // Emit Lean 4 theorem obligations for `observe` and `ghost assert` from unified F-Core contracts
+                    var cci: i64 = 0;
+                    while cci < cmod.n_contracts {
+                        let ck: i64 = fmx_ast_tag(cmod.contracts, cci);
+                        if fmx_ast_a(cmod.contracts, cci) == core_fi && (ck == CORE_CONTRACT_OBSERVE || ck == CORE_CONTRACT_GHOST_ASSERT) {
+                            let cex: i64 = fmx_ast_b(cmod.contracts, cci);
+                            let gcs: i64 = fmx_ast_tag(cmod.extras, cex);
+                            let gce: i64 = fmx_ast_a(cmod.extras, cex);
+                            let gbuf: i64 = fmx_str_new();
+                            if lean_project_tokens_full(amod, toks, src, gbuf, gcs, gce, ptab, pn, efns, n_efns, -1, 0, -1, false, false) {
+                                if ck == CORE_CONTRACT_OBSERVE {
+                                    fmx_str_push_cstr(body_out, "-- ghost observe\n");
+                                } else {
+                                    fmx_str_push_cstr(body_out, "-- ghost assert\n");
+                                }
+                                lean_emit_theorem_header(amod, toks, src, body_out, mod_name_pos, fn_name_pos, ob_id, ptab, pn, req_strs, n_reqs, false);
+                                fmx_str_push_cstr(body_out, "    : ");
+                                fmx_str_push_handle(body_out, gbuf);
+                                fmx_str_push_cstr(body_out, " := by\n  omega\n\n#print axioms obligation_");
+                                fmx_str_push_i64(body_out, ob_id);
+                                fmx_str_push_cstr(body_out, "\n\n");
+                                ob_id += 1;
+                            }
+                            fmx_str_free(gbuf);
+                        }
+                        cci += 1;
+                    }
+                }
                 p = body_end;
             } else {
                 p = cur;
@@ -2829,6 +2906,7 @@ fn abi_emit_lean_verify(amod: AbiModule, toks: i64, src: i64, out: i64, in_path:
     fmx_str_push_cstr(out, "namespace FermixObligation\n\nabbrev I64 := BitVec 64\n\n");
     fmx_str_push_handle(out, body_out);
     fmx_str_free(body_out);
+    core_module_free(cmod);
     fmx_ast_free(efns);
     fmx_ast_free(emitted_structs);
     fmx_str_push_cstr(out, "end FermixObligation\n");
