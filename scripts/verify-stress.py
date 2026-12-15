@@ -216,6 +216,17 @@ STRESS_CASES: tuple[StressCase, ...] = (
         category="control_flow_defer",
         mode="asan_ubsan",
     ),
+    StressCase(
+        name="19_flatten_zero_overhead",
+        file="19_flatten_zero_overhead.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+        bce_zero_checks=(
+            "flatten_sum_guarded",
+            "flatten_fsm_scan",
+            "flatten_generic_fold",
+        ),
+    ),
 )
 
 

@@ -456,6 +456,8 @@ fn emit_decl_attrs(toks: i64, src: i64, out: i64, decl_pos: i64, is_struct: bool
                 fmx_str_push_cstr(out, "FMX_USED ");
             } else if !is_struct && tok_is_kw(toks, src, ap + 1, "weak") {
                 fmx_str_push_cstr(out, "FMX_WEAK ");
+            } else if !is_struct && tok_is_kw(toks, src, ap + 1, "flatten") {
+                fmx_str_push_cstr(out, "FMX_FLATTEN ");
             } else if !is_struct && !emitted_ms_abi && tok_is_kw(toks, src, ap + 1, "calling_conv") && tok_kind(toks, ap + 2) == TOK_LPAREN && tok_kind(toks, ap + 3) == TOK_STR {
                 if tok_str_content_eq(toks, src, ap + 3, "ms_abi") || tok_str_content_eq(toks, src, ap + 3, "efiapi") {
                     fmx_str_push_cstr(out, "FMX_MS_ABI ");
@@ -961,6 +963,7 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     fmx_str_push_cstr(out, "#ifndef FMX_MS_ABI\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_MS_ABI __attribute__((ms_abi))\n#else\n#define FMX_MS_ABI\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_USED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_USED __attribute__((used))\n#else\n#define FMX_USED\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_WEAK\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_WEAK __attribute__((weak))\n#else\n#define FMX_WEAK\n#endif\n#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_FLATTEN\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_FLATTEN __attribute__((flatten))\n#else\n#define FMX_FLATTEN\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_LINK_NAME\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_LINK_NAME(sym) __asm__(sym)\n#else\n#define FMX_LINK_NAME(sym)\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_ALIGNOF\n");
     fmx_str_push_cstr(out, "#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)\n");

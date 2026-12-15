@@ -3044,6 +3044,7 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
         var bf_bits: i64 = 0;
         var mmio_at: i64 = -1;
         var naked_at: i64 = -1;
+        var flatten_at: i64 = -1;
         var saw_global_asm: bool = false;
         while tok_kind(toks, p) == TOK_AT {
             if tok_is_kw(toks, src, p + 1, "global_asm") {
@@ -3075,8 +3076,9 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                     emit_diag(diag_out, src, toks, p, "E1006", -1, "`@section` requires a string literal section name");
                     errs += 1;
                 }
-            } else if tok_is_kw(toks, src, p + 1, "packed") || tok_is_kw(toks, src, p + 1, "naked") || tok_is_kw(toks, src, p + 1, "used") || tok_is_kw(toks, src, p + 1, "weak") {
+            } else if tok_is_kw(toks, src, p + 1, "packed") || tok_is_kw(toks, src, p + 1, "naked") || tok_is_kw(toks, src, p + 1, "used") || tok_is_kw(toks, src, p + 1, "weak") || tok_is_kw(toks, src, p + 1, "flatten") {
                 if tok_is_kw(toks, src, p + 1, "naked") { naked_at = p; }
+                if tok_is_kw(toks, src, p + 1, "flatten") { flatten_at = p; }
                 if tok_kind(toks, p + 2) == TOK_LPAREN {
                     emit_diag(diag_out, src, toks, p, "E1006", -1, "attribute does not take arguments");
                     errs += 1;
@@ -3163,6 +3165,10 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
             }
         } else if naked_at >= 0 {
             emit_diag(diag_out, src, toks, naked_at, "E1006", -1, "`@naked` attribute is only valid on `fn` declarations");
+            errs += 1;
+        }
+        if flatten_at >= 0 && !(tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT) {
+            emit_diag(diag_out, src, toks, flatten_at, "E1006", -1, "`@flatten` attribute is only valid on `fn` declarations");
             errs += 1;
         }
         if tok_is_kw(toks, src, p, "const") && mmio_at >= 0 {
@@ -5500,6 +5506,7 @@ fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out
         errs += check_capability_propagation(toks, src, diag_out);
         errs += check_mvs_immutability_and_aliasing(toks, src, diag_out, ctx);
         errs += check_hir_cfg_module(toks, src, diag_out, ctx);
+        errs += check_flatten_audit_module(toks, src, diag_out, ctx);
         errs += check_narrow_int_types(toks, src, diag_out, ctx);
         errs += check_match_exhaustiveness(toks, src, diag_out, ctx);
         errs += check_arith_intrinsics(toks, src, diag_out, ctx);
