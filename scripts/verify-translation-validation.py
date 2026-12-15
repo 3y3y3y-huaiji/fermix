@@ -31,7 +31,7 @@ RUNTIME_DIR = REPO_ROOT / "crates" / "fermix-std" / "runtime"
 RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
 
 FERMIX_FORMAL_REPO = "https://github.com/fermix-lang/fermix-formal.git"
-FERMIX_FORMAL_SHA = "35d2ca68680dedfe9d8848a3fe3be772241c9fed"
+FERMIX_FORMAL_SHA = "9f3a294715c0be498f65b64a594d1da42b0ffac2"
 
 DISALLOWED_CORE_OPS = frozenset({"block", "defer", "errdefer"})
 
@@ -599,6 +599,26 @@ def main(argv: list[str] | None = None) -> int:
         if "checkedIdx" not in collect_ops(v2_witnesses["v2_bce_oob_stays_checked"]["lowered"]):
             raise RuntimeError("v2_bce_oob_stays_checked: OOB checkedIdx was unsoundly elided")
 
+        # 5. Live fmx-tv-v2 `--mode=cursor-bce` check on stress case 17
+        cursor_bce_src = REPO_ROOT / "tests" / "stress" / "17_lz4_cursor_bce_wildcopy.fmx"
+        cursor_bce_json = work / "17_lz4_cursor_bce_wildcopy.cursor_bce.json"
+        subprocess.run(
+            [str(stage1_bin), "emit-tv", "--mode=cursor-bce", str(cursor_bce_src), str(cursor_bce_json)],
+            cwd=REPO_ROOT,
+            check=True,
+        )
+        cursor_bce_witness = json.loads(cursor_bce_json.read_text(encoding="utf-8"))
+        validate_v2_witness_structure(cursor_bce_witness, "cursor-bce", "main")
+        if args.check_v2:
+            rc_cb, verdict_cb, raw_cb = run_fmx_tv_check(lake_bin, formal_dir, cursor_bce_json)
+            if rc_cb != 0 or verdict_cb.get("status") != "PASS":
+                raise RuntimeError(
+                    f"POSITIVE v2 CURSOR-BCE TV CHECK FAILED (rc={rc_cb}): {raw_cb}"
+                )
+            print("[PASS] 17_lz4_cursor_bce_wildcopy (fmx-tv-v2/cursor-bce) -> fmx-tv PASS")
+        else:
+            print("[PASS] 17_lz4_cursor_bce_wildcopy (fmx-tv-v2/cursor-bce) -> structural validation PASS")
+
         if args.check_v2:
             neg_v2_drop = copy.deepcopy(v2_witnesses["v2_drop_cond_move_and_overwrite"])
             if not mutate_v2_drop_clear_to_nop(neg_v2_drop["lowered"]):
@@ -624,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print("[PASS] negative_v2_bce_unsound_oob -> fmx-tv rejected (rc=1, FAIL)")
 
-    v2_count = len(V2_DROP_CORPUS) + len(V2_BCE_CORPUS)
+    v2_count = len(V2_DROP_CORPUS) + len(V2_BCE_CORPUS) + 1
     v2_note = (
         f" + {v2_count}/{v2_count} v2 witnesses verified & 2/2 v2 negative mutations rejected"
         if args.check_v2
