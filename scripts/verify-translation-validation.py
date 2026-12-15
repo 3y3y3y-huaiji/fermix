@@ -47,6 +47,13 @@ V2_CURSOR_BCE_ACCESS_OPS = frozenset(
     {"idx", "load_u16_le", "load_u32_le", "load_u64_le", "copy_8", "copy_16"}
 )
 
+V3_CFG_TERMINATORS = frozenset(
+    {"jump", "branch", "switch", "return", "break", "continue", "unreachable"}
+)
+V3_CFG_OPS = frozenset({"decl", "move", "assign", "use", "buf_fill", "buf_read"})
+V3_CORE_IR_PASSES = frozenset({"match_enum", "try_catch", "closure_env", "monomorph"})
+
+
 
 @dataclass(frozen=True)
 class TvCorpusCase:
@@ -442,6 +449,250 @@ def mutate_v2_bce_oob_to_unchecked(node: dict[str, Any]) -> bool:
         child = node.get(key)
         if isinstance(child, dict) and mutate_v2_bce_oob_to_unchecked(child):
             return True
+    return False
+
+
+
+def _v3_init_leq(a: int, b: int) -> bool:
+    """Lattice order for UninitBuf init state: 0 (Unreached) < 3 (Init) < 2 (MaybeInit) < 1 (Uninit)."""
+    rank = {0: 0, 3: 1, 2: 2, 1: 3}
+    return a in rank and b in rank and rank[a] <= rank[b]
+
+
+def _v3_step_cfg_block(
+    symbols: list[dict[str, Any]],
+    move_in: list[int],
+    init_in: list[int],
+    ops: list[dict[str, Any]],
+) -> tuple[list[int], list[int]]:
+    mv = list(move_in)
+    ini = list(init_in)
+    for op in ops:
+        if not isinstance(op, dict):
+            raise RuntimeError(f"v3 cfg op is not an object: {op!r}")
+        kind = op.get("op")
+        sym = op.get("sym")
+        if kind not in V3_CFG_OPS:
+            raise RuntimeError(f"v3 cfg unknown op {kind!r}")
+        if not isinstance(sym, int) or sym < 0 or sym >= len(symbols):
+            raise RuntimeError(f"v3 cfg op sym out of range: {sym!r}")
+        if kind == "decl":
+            mv[sym] = 1
+            if symbols[sym]["isUninitBuf"] and symbols[sym]["bufLen"] > 0:
+                ini[sym] = 1
+            else:
+                ini[sym] = 3
+        elif kind == "move":
+            if (mv[sym] & 2) == 0:
+                mv[sym] = 2
+        elif kind == "assign":
+            mv[sym] = 1
+        elif kind == "buf_fill":
+            ini[sym] = 3
+    return mv, ini
+
+
+def validate_v3_cfg_witness(witness: dict[str, Any]) -> None:
+    """Validate `fmx-tv-v3` (`kind == 'cfg'`) schema, block stepping, and edge monotonicity."""
+    if witness.get("schema") != "fmx-tv-v3" or witness.get("kind") != "cfg":
+        raise RuntimeError(f"v3 cfg header mismatch: {witness.get('schema')!r}/{witness.get('kind')!r}")
+    if not isinstance(witness.get("source"), str) or not witness["source"]:
+        raise RuntimeError("v3 cfg witness missing non-empty source")
+    fns = witness.get("functions")
+    if not isinstance(fns, list) or not fns:
+        raise RuntimeError("v3 cfg witness missing non-empty functions list")
+
+    for fn in fns:
+        fname = fn.get("name")
+        if not isinstance(fname, str) or not fname:
+            raise RuntimeError(f"v3 cfg function missing name: {fn!r}")
+        if fn.get("entry") != 0:
+            raise RuntimeError(f"v3 cfg function {fname}: expected entry=0, got {fn.get('entry')!r}")
+        syms = fn.get("symbols")
+        blocks = fn.get("blocks")
+        if not isinstance(syms, list) or not isinstance(blocks, list) or not blocks:
+            raise RuntimeError(f"v3 cfg function {fname}: invalid symbols/blocks")
+        for idx, sym in enumerate(syms):
+            if sym.get("id") != idx:
+                raise RuntimeError(f"v3 cfg {fname}: symbol id mismatch at {idx}: {sym!r}")
+            if not isinstance(sym.get("name"), str) or not isinstance(sym.get("isDrop"), bool):
+                raise RuntimeError(f"v3 cfg {fname}: malformed symbol {sym!r}")
+            if not isinstance(sym.get("isUninitBuf"), bool) or not isinstance(sym.get("bufLen"), int) or sym["bufLen"] < 0:
+                raise RuntimeError(f"v3 cfg {fname}: invalid buf metadata {sym!r}")
+
+        by_id: dict[int, dict[str, Any]] = {}
+        for idx, blk in enumerate(blocks):
+            if blk.get("id") != idx:
+                raise RuntimeError(f"v3 cfg {fname}: block id mismatch at {idx}: {blk.get('id')!r}")
+            by_id[idx] = blk
+            if not isinstance(blk.get("reachable"), bool):
+                raise RuntimeError(f"v3 cfg {fname} bb {idx}: reachable must be bool")
+            if blk.get("terminator") not in V3_CFG_TERMINATORS:
+                raise RuntimeError(f"v3 cfg {fname} bb {idx}: invalid terminator {blk.get('terminator')!r}")
+            for field in ("moveIn", "moveOut", "initIn", "initOut"):
+                vec = blk.get(field)
+                if not isinstance(vec, list) or len(vec) != len(syms):
+                    raise RuntimeError(f"v3 cfg {fname} bb {idx}: {field} length mismatch")
+                if any(not isinstance(v, int) or v < 0 or v > 3 for v in vec):
+                    raise RuntimeError(f"v3 cfg {fname} bb {idx}: {field} values out of 0..3: {vec!r}")
+            ops = blk.get("ops")
+            if not isinstance(ops, list):
+                raise RuntimeError(f"v3 cfg {fname} bb {idx}: ops must be list")
+
+        for blk in blocks:
+            bid = blk["id"]
+            if blk["reachable"]:
+                for si, sym in enumerate(syms):
+                    if not sym["isUninitBuf"] and (blk["initIn"][si] != 3 or blk["initOut"][si] != 3):
+                        raise RuntimeError(
+                            f"v3 cfg {fname} bb {bid} sym {si}: non-UninitBuf must have init=3 when reached"
+                        )
+                step_mv, step_ini = _v3_step_cfg_block(syms, blk["moveIn"], blk["initIn"], blk["ops"])
+                if step_mv != blk["moveOut"]:
+                    raise RuntimeError(
+                        f"v3 cfg {fname} bb {bid}: move step mismatch {step_mv} != {blk['moveOut']}"
+                    )
+                if step_ini != blk["initOut"]:
+                    raise RuntimeError(
+                        f"v3 cfg {fname} bb {bid}: init step mismatch {step_ini} != {blk['initOut']}"
+                    )
+                for succ_id in blk.get("succs", []):
+                    if succ_id not in by_id:
+                        raise RuntimeError(f"v3 cfg {fname} bb {bid}: unknown succ {succ_id}")
+                    sb = by_id[succ_id]
+                    if not sb["reachable"]:
+                        raise RuntimeError(f"v3 cfg {fname} edge {bid}->{succ_id}: succ not reachable")
+                    for si in range(len(syms)):
+                        if (blk["moveOut"][si] | sb["moveIn"][si]) != sb["moveIn"][si]:
+                            raise RuntimeError(
+                                f"v3 cfg {fname} edge {bid}->{succ_id} sym {si}: "
+                                f"moveOut {blk['moveOut'][si]} !<= moveIn {sb['moveIn'][si]}"
+                            )
+                        if not _v3_init_leq(blk["initOut"][si], sb["initIn"][si]):
+                            raise RuntimeError(
+                                f"v3 cfg {fname} edge {bid}->{succ_id} sym {si}: "
+                                f"initOut {blk['initOut'][si]} !<= initIn {sb['initIn'][si]}"
+                            )
+            else:
+                for field in ("moveIn", "moveOut", "initIn", "initOut"):
+                    if any(v != 0 for v in blk[field]):
+                        raise RuntimeError(f"v3 cfg {fname} unreachable bb {bid}: non-zero {field}")
+
+
+def validate_v3_core_ir_witness(witness: dict[str, Any]) -> None:
+    """Validate `fmx-tv-v3` (`kind == 'core-ir'`) schema and lowering step invariants."""
+    if witness.get("schema") != "fmx-tv-v3" or witness.get("kind") != "core-ir":
+        raise RuntimeError(f"v3 core-ir header mismatch: {witness.get('schema')!r}/{witness.get('kind')!r}")
+    if not isinstance(witness.get("source"), str) or not witness["source"]:
+        raise RuntimeError("v3 core-ir witness missing non-empty source")
+    fns = witness.get("functions")
+    if not isinstance(fns, list) or not fns:
+        raise RuntimeError("v3 core-ir witness missing non-empty functions list")
+
+    for fn in fns:
+        fname = fn.get("name")
+        if not isinstance(fname, str) or not fname:
+            raise RuntimeError(f"v3 core-ir function missing name: {fn!r}")
+        if not isinstance(fn.get("isGenericInstance"), bool):
+            raise RuntimeError(f"v3 core-ir {fname}: isGenericInstance must be bool")
+        if not isinstance(fn.get("mangledName"), str) or not fn["mangledName"]:
+            raise RuntimeError(f"v3 core-ir {fname}: mangledName missing")
+        if not isinstance(fn.get("surfaceOpCount"), int) or fn["surfaceOpCount"] < 0:
+            raise RuntimeError(f"v3 core-ir {fname}: invalid surfaceOpCount")
+        if not isinstance(fn.get("coreOpCount"), int) or fn["coreOpCount"] < 0:
+            raise RuntimeError(f"v3 core-ir {fname}: invalid coreOpCount")
+        steps = fn.get("loweringSteps")
+        if not isinstance(steps, list):
+            raise RuntimeError(f"v3 core-ir {fname}: loweringSteps must be list")
+        for step in steps:
+            pkind = step.get("pass")
+            if pkind not in V3_CORE_IR_PASSES:
+                raise RuntimeError(f"v3 core-ir {fname}: unknown lowering pass {pkind!r}")
+            if pkind == "match_enum":
+                vc = step.get("variantCount")
+                cv = step.get("coveredVariants")
+                hw = step.get("hasWildcard")
+                ex = step.get("exhaustive")
+                if not isinstance(step.get("enumName"), str) or not step["enumName"]:
+                    raise RuntimeError(f"v3 core-ir {fname}: match_enum missing enumName")
+                if not isinstance(vc, int) or vc <= 0 or not isinstance(cv, int) or cv < 0:
+                    raise RuntimeError(f"v3 core-ir {fname}: match_enum invalid counts {step!r}")
+                if not isinstance(hw, bool) or not isinstance(ex, bool):
+                    raise RuntimeError(f"v3 core-ir {fname}: match_enum booleans invalid")
+                if not ex or not (hw or cv >= vc):
+                    raise RuntimeError(f"v3 core-ir {fname}: non-exhaustive match_enum {step!r}")
+            elif pkind == "try_catch":
+                for k in ("fallibleCalls", "catchHandlers", "errPropagations"):
+                    if not isinstance(step.get(k), int) or step[k] < 0:
+                        raise RuntimeError(f"v3 core-ir {fname}: try_catch invalid {k}: {step!r}")
+                if step.get("errDefersRunBeforeReturn") is not True:
+                    raise RuntimeError(f"v3 core-ir {fname}: try_catch errDefersRunBeforeReturn must be true")
+            elif pkind == "closure_env":
+                caps = step.get("capturedSyms")
+                fields = step.get("envStructFields")
+                if not isinstance(step.get("closureName"), str) or not step["closureName"]:
+                    raise RuntimeError(f"v3 core-ir {fname}: closure_env missing closureName")
+                if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
+                    raise RuntimeError(f"v3 core-ir {fname}: closure_env invalid capturedSyms")
+                if step.get("escaping") is not False:
+                    raise RuntimeError(f"v3 core-ir {fname}: escaping closure rejected: {step!r}")
+                if not isinstance(fields, int) or fields != len(caps):
+                    raise RuntimeError(f"v3 core-ir {fname}: envStructFields {fields} != len(capturedSyms) {len(caps)}")
+            elif pkind == "monomorph":
+                targs = step.get("typeArgs")
+                if not isinstance(step.get("templateName"), str) or not step["templateName"]:
+                    raise RuntimeError(f"v3 core-ir {fname}: monomorph missing templateName")
+                if not isinstance(targs, list) or not targs or not all(isinstance(t, str) for t in targs):
+                    raise RuntimeError(f"v3 core-ir {fname}: monomorph invalid typeArgs")
+                if not isinstance(step.get("instanceName"), str) or not step["instanceName"]:
+                    raise RuntimeError(f"v3 core-ir {fname}: monomorph missing instanceName")
+                if not isinstance(step.get("topoOrderIndex"), int) or step["topoOrderIndex"] < 0:
+                    raise RuntimeError(f"v3 core-ir {fname}: monomorph invalid topoOrderIndex")
+
+
+def mutate_v3_cfg_edge_violation(witness: dict[str, Any]) -> bool:
+    """Negative mutation: break moveOut[u] <= moveIn[v] on the first live CFG edge."""
+    for fn in witness.get("functions", []):
+        blocks = {b["id"]: b for b in fn.get("blocks", [])}
+        for b in fn.get("blocks", []):
+            if b.get("reachable") and b.get("succs") and b.get("moveOut"):
+                sb = blocks[b["succs"][0]]
+                for i in range(len(b["moveOut"])):
+                    if b["moveOut"][i] != 0:
+                        sb["moveIn"][i] = 0
+                        return True
+    return False
+
+
+def mutate_v3_cfg_step_mismatch(witness: dict[str, Any]) -> bool:
+    """Negative mutation: corrupt moveOut of the first reachable block with symbols."""
+    for fn in witness.get("functions", []):
+        for b in fn.get("blocks", []):
+            if b.get("reachable") and b.get("moveOut"):
+                b["moveOut"][0] = (b["moveOut"][0] + 1) % 4
+                return True
+    return False
+
+
+def mutate_v3_core_ir_nonexhaustive(witness: dict[str, Any]) -> bool:
+    """Negative mutation: mark first match_enum lowering step non-exhaustive."""
+    for fn in witness.get("functions", []):
+        for step in fn.get("loweringSteps", []):
+            if step.get("pass") == "match_enum":
+                step["coveredVariants"] = 0
+                step["hasWildcard"] = False
+                step["exhaustive"] = False
+                return True
+    return False
+
+
+def mutate_v3_core_ir_escaping_closure(witness: dict[str, Any]) -> bool:
+    """Negative mutation: mark first closure_env lowering step as escaping."""
+    for fn in witness.get("functions", []):
+        for step in fn.get("loweringSteps", []):
+            if step.get("pass") == "closure_env":
+                step["escaping"] = True
+                return True
     return False
 
 

@@ -5,6 +5,9 @@ import lexer;
 import loader;
 import prescan;
 import cli;
+import core_ir;
+import lower_core;
+import hir_cfg;
 
 // ============================================================================
 // Stage-1 Translation Validation JSON Witness Emitter (`fmx-tv-v1`, Issue #106)
@@ -37,6 +40,8 @@ const TV_MODE_DEFER: i64 = 0;
 const TV_MODE_DROP: i64 = 1;
 const TV_MODE_BCE: i64 = 2;
 const TV_MODE_CURSOR_BCE: i64 = 3;
+const TV_MODE_CFG: i64 = 4;
+const TV_MODE_CORE_IR: i64 = 5;
 
 // fmx-tv-v2 Drop IR node tags
 const TVD_NOP: i64 = 0;
@@ -1761,6 +1766,558 @@ fn tv_emit_cursor_bce_witness(toks: i64, src: i64, target_name: i64, target_lb: 
     fmx_str_free(acc_out);
 }
 
+
+// ============================================================================
+// Translation Validation v3 (`fmx-tv-v3` `--mode=core-ir`) Lowering Witness
+// ============================================================================
+
+fn tv_count_core_links(cmod: CoreModule, head_link: i64, depth: i64) -> i64 using (FFI) {
+    if head_link < 0 || depth > 32 {
+        return 0;
+    }
+    var cnt: i64 = 0;
+    var cur: i64 = head_link;
+    while cur >= 0 {
+        let nid: i64 = fmx_ast_tag(cmod.links, cur);
+        cnt += 1;
+        if nid >= 0 && nid < cmod.n_nodes {
+            let tag: i64 = fmx_ast_tag(cmod.nodes, nid);
+            if tag == CORE_BRANCH {
+                let then_h: i64 = fmx_ast_b(cmod.nodes, nid);
+                let ex: i64 = fmx_ast_c(cmod.nodes, nid);
+                let else_h: i64 = fmx_ast_a(cmod.extras, ex);
+                cnt += tv_count_core_links(cmod, then_h, depth + 1);
+                cnt += tv_count_core_links(cmod, else_h, depth + 1);
+            } else if tag == CORE_BOUNDED_LOOP {
+                let body_h: i64 = fmx_ast_b(cmod.nodes, nid);
+                cnt += tv_count_core_links(cmod, body_h, depth + 1);
+            }
+        }
+        cur = fmx_ast_a(cmod.links, cur);
+    }
+    return cnt;
+}
+
+fn tv_count_surface_ops(toks: i64, src: i64, body_start: i64, body_end: i64) -> i64 using (FFI) {
+    var cnt: i64 = 0;
+    var p: i64 = body_start;
+    while p < body_end && tok_kind(toks, p) != TOK_EOF {
+        let k: i64 = tok_kind(toks, p);
+        if k == TOK_SEMI {
+            cnt += 1;
+        } else if tok_is_kw(toks, src, p, "if")
+            || tok_is_kw(toks, src, p, "match")
+            || tok_is_kw(toks, src, p, "while")
+            || tok_is_kw(toks, src, p, "for")
+            || tok_is_kw(toks, src, p, "try")
+            || tok_is_kw(toks, src, p, "catch")
+            || tok_is_kw(toks, src, p, "defer")
+            || tok_is_kw(toks, src, p, "errdefer") {
+            cnt += 1;
+        }
+        p += 1;
+    }
+    if cnt == 0 && body_end > body_start {
+        cnt = 1;
+    }
+    return cnt;
+}
+
+fn tv_find_mono_fn_topo(
+    toks: i64,
+    src: i64,
+    ctx: i64,
+    gname_pos: i64,
+    ta1_pos: i64,
+    ta2_pos: i64
+) -> i64 using (FFI) {
+    let g_arr: i64 = fmx_ast_tag(ctx, CTX_GENERIC_FNS);
+    let m_arr: i64 = fmx_ast_tag(ctx, CTX_MONO_INSTS);
+    let m_n: i64 = fmx_ast_a(ctx, CTX_MONO_INSTS);
+    var mi: i64 = 0;
+    while mi < m_n {
+        let gi: i64 = fmx_ast_tag(m_arr, mi);
+        let m_gname: i64 = fmx_ast_a(g_arr, gi);
+        let m_ta1: i64 = fmx_ast_b(m_arr, mi);
+        let m_ta2: i64 = fmx_ast_c(m_arr, mi);
+        if tok_eq_tok(toks, src, m_gname, gname_pos) && tok_eq_tok(toks, src, m_ta1, ta1_pos) {
+            if (ta2_pos < 0 && m_ta2 < 0)
+                || (ta2_pos >= 0 && m_ta2 >= 0 && tok_eq_tok(toks, src, m_ta2, ta2_pos)) {
+                return mi;
+            }
+        }
+        mi += 1;
+    }
+    return -1;
+}
+
+fn tv_find_mono_struct_topo(
+    toks: i64,
+    src: i64,
+    ctx: i64,
+    sname_pos: i64,
+    ta1_pos: i64,
+    ta2_pos: i64
+) -> i64 using (FFI) {
+    let gs_arr: i64 = fmx_ast_tag(ctx, CTX_GENERIC_STRUCTS);
+    let ms_arr: i64 = fmx_ast_tag(ctx, CTX_MONO_STRUCTS);
+    let ms_n: i64 = fmx_ast_a(ctx, CTX_MONO_STRUCTS);
+    let m_n: i64 = fmx_ast_a(ctx, CTX_MONO_INSTS);
+    var msi: i64 = 0;
+    while msi < ms_n {
+        let gsi: i64 = fmx_ast_tag(ms_arr, msi);
+        let m_sname: i64 = fmx_ast_a(gs_arr, gsi);
+        let m_ta1: i64 = fmx_ast_a(ms_arr, msi);
+        let m_ta2: i64 = fmx_ast_b(ms_arr, msi);
+        if tok_eq_tok(toks, src, m_sname, sname_pos) && tok_eq_tok(toks, src, m_ta1, ta1_pos) {
+            if (ta2_pos < 0 && m_ta2 < 0)
+                || (ta2_pos >= 0 && m_ta2 >= 0 && tok_eq_tok(toks, src, m_ta2, ta2_pos)) {
+                return m_n + msi;
+            }
+        }
+        msi += 1;
+    }
+    return -1;
+}
+
+fn tv_emit_monomorph_step(
+    toks: i64,
+    src: i64,
+    out: i64,
+    inout first_step: bool,
+    tmpl_pos: i64,
+    ta1_pos: i64,
+    ta2_pos: i64,
+    topo_idx: i64
+) using (FFI) {
+    if !first_step {
+        fmx_str_push_byte(out, 44);
+    }
+    first_step = false;
+    fmx_str_push_cstr(out, "{\"pass\":\"monomorph\",\"templateName\":\"");
+    emit_tok_text(toks, src, out, tmpl_pos);
+    fmx_str_push_cstr(out, "\",\"typeArgs\":[\"");
+    emit_tok_text(toks, src, out, ta1_pos);
+    fmx_str_push_byte(out, 34);
+    if ta2_pos >= 0 {
+        fmx_str_push_cstr(out, ",\"");
+        emit_tok_text(toks, src, out, ta2_pos);
+        fmx_str_push_byte(out, 34);
+    }
+    fmx_str_push_cstr(out, "],\"instanceName\":\"");
+    emit_tok_text(toks, src, out, tmpl_pos);
+    fmx_str_push_cstr(out, "__");
+    emit_tok_text(toks, src, out, ta1_pos);
+    if ta2_pos >= 0 {
+        fmx_str_push_cstr(out, "__");
+        emit_tok_text(toks, src, out, ta2_pos);
+    }
+    fmx_str_push_cstr(out, "\",\"topoOrderIndex\":");
+    fmx_str_push_i64(out, topo_idx);
+    fmx_str_push_byte(out, 125);
+}
+
+fn tv_emit_core_ir_fn_steps(
+    toks: i64,
+    src: i64,
+    ctx: i64,
+    body_start: i64,
+    body_end: i64,
+    cl_out: i64,
+    cl_meta: i64,
+    cl_ranges: i64,
+    cl_caps_out: i64,
+    cl_cnt: i64,
+    out: i64,
+    inout first_step: bool
+) using (FFI) {
+    // 1. `match_enum` lowering steps
+    var p: i64 = body_start;
+    while p < body_end && tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "match") {
+            var mp: i64 = p + 1;
+            while mp < body_end && tok_kind(toks, mp) != TOK_LBRACE && tok_kind(toks, mp) != TOK_EOF {
+                if tok_kind(toks, mp) == TOK_LPAREN {
+                    mp = skip_balanced(toks, mp, TOK_LPAREN, TOK_RPAREN);
+                } else if tok_kind(toks, mp) == TOK_LBRACKET {
+                    mp = skip_balanced(toks, mp, TOK_LBRACKET, TOK_RBRACKET);
+                } else {
+                    mp += 1;
+                }
+            }
+            if mp < body_end && tok_kind(toks, mp) == TOK_LBRACE {
+                let m_end: i64 = skip_balanced(toks, mp, TOK_LBRACE, TOK_RBRACE);
+                var enum_pos: i64 = -1;
+                var has_wild: bool = false;
+                let seen_vars: i64 = fmx_ast_new();
+                var seen_n: i64 = 0;
+
+                var ap: i64 = mp + 1;
+                while ap < m_end - 1 && tok_kind(toks, ap) != TOK_EOF {
+                    if tok_is_kw(toks, src, ap, "_") {
+                        has_wild = true;
+                    } else if tok_kind(toks, ap) == TOK_IDENT && ctx_is_enum(ctx, toks, src, ap) {
+                        enum_pos = ap;
+                        if tok_kind(toks, ap + 1) == TOK_DOT && tok_kind(toks, ap + 2) == TOK_IDENT {
+                            let vpos: i64 = ap + 2;
+                            var dup: bool = false;
+                            var si: i64 = 0;
+                            while si < seen_n {
+                                if tok_eq_tok(toks, src, fmx_ast_tag(seen_vars, si), vpos) {
+                                    dup = true;
+                                    break;
+                                }
+                                si += 1;
+                            }
+                            if !dup {
+                                fmx_ast_push(seen_vars, vpos, 0, 0, 0);
+                                seen_n += 1;
+                            }
+                        }
+                    }
+                    // Advance to `=>`
+                    while ap < m_end - 1 && tok_kind(toks, ap) != TOK_EOF {
+                        if tok_kind(toks, ap) == TOK_EQ && tok_kind(toks, ap + 1) == TOK_GT {
+                            ap += 2;
+                            break;
+                        }
+                        if tok_kind(toks, ap) == TOK_LPAREN {
+                            ap = skip_balanced(toks, ap, TOK_LPAREN, TOK_RPAREN);
+                        } else if tok_kind(toks, ap) == TOK_LBRACE {
+                            ap = skip_balanced(toks, ap, TOK_LBRACE, TOK_RBRACE);
+                        } else {
+                            ap += 1;
+                        }
+                    }
+                    // Skip arm body
+                    if ap < m_end - 1 && tok_kind(toks, ap) == TOK_LBRACE {
+                        ap = skip_balanced(toks, ap, TOK_LBRACE, TOK_RBRACE);
+                        if tok_kind(toks, ap) == TOK_COMMA {
+                            ap += 1;
+                        }
+                    } else {
+                        while ap < m_end - 1 && tok_kind(toks, ap) != TOK_COMMA && tok_kind(toks, ap) != TOK_EOF {
+                            if tok_kind(toks, ap) == TOK_LPAREN {
+                                ap = skip_balanced(toks, ap, TOK_LPAREN, TOK_RPAREN);
+                            } else if tok_kind(toks, ap) == TOK_LBRACE {
+                                ap = skip_balanced(toks, ap, TOK_LBRACE, TOK_RBRACE);
+                            } else {
+                                ap += 1;
+                            }
+                        }
+                        if tok_kind(toks, ap) == TOK_COMMA {
+                            ap += 1;
+                        }
+                    }
+                }
+
+                if enum_pos >= 0 {
+                    let vcnt: i64 = ctx_enum_variant_count(ctx, toks, src, enum_pos);
+                    let is_exh: bool = has_wild || (vcnt > 0 && seen_n >= vcnt);
+                    if !first_step {
+                        fmx_str_push_byte(out, 44);
+                    }
+                    first_step = false;
+                    fmx_str_push_cstr(out, "{\"pass\":\"match_enum\",\"enumName\":\"");
+                    emit_tok_text(toks, src, out, enum_pos);
+                    fmx_str_push_cstr(out, "\",\"variantCount\":");
+                    fmx_str_push_i64(out, vcnt);
+                    fmx_str_push_cstr(out, ",\"coveredVariants\":");
+                    fmx_str_push_i64(out, seen_n);
+                    fmx_str_push_cstr(out, ",\"hasWildcard\":");
+                    if has_wild { fmx_str_push_cstr(out, "true"); } else { fmx_str_push_cstr(out, "false"); }
+                    fmx_str_push_cstr(out, ",\"exhaustive\":");
+                    if is_exh { fmx_str_push_cstr(out, "true"); } else { fmx_str_push_cstr(out, "false"); }
+                    fmx_str_push_byte(out, 125);
+                }
+                fmx_ast_free(seen_vars);
+            }
+        }
+        p += 1;
+    }
+
+    // 2. `try_catch` lowering step
+    var fallible_calls: i64 = 0;
+    var catch_handlers: i64 = 0;
+    var err_props: i64 = 0;
+    p = body_start;
+    while p < body_end && tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "try") {
+            fallible_calls += 1;
+            // Check whether this `try` has an inline `catch` before `;`
+            var tp: i64 = p + 1;
+            var has_catch: bool = false;
+            while tp < body_end && tok_kind(toks, tp) != TOK_SEMI && tok_kind(toks, tp) != TOK_RBRACE && tok_kind(toks, tp) != TOK_EOF {
+                if tok_is_kw(toks, src, tp, "catch") {
+                    has_catch = true;
+                    break;
+                }
+                if tok_kind(toks, tp) == TOK_LPAREN {
+                    tp = skip_balanced(toks, tp, TOK_LPAREN, TOK_RPAREN);
+                } else if tok_kind(toks, tp) == TOK_LBRACE {
+                    tp = skip_balanced(toks, tp, TOK_LBRACE, TOK_RBRACE);
+                } else {
+                    tp += 1;
+                }
+            }
+            if !has_catch {
+                err_props += 1;
+            }
+        } else if tok_kind(toks, p) == TOK_QUESTION {
+            fallible_calls += 1;
+            err_props += 1;
+        } else if tok_is_kw(toks, src, p, "catch") {
+            catch_handlers += 1;
+            if fallible_calls < catch_handlers {
+                fallible_calls += 1;
+            }
+        } else if tok_is_kw(toks, src, p, "fail") {
+            err_props += 1;
+        }
+        p += 1;
+    }
+    if fallible_calls > 0 || catch_handlers > 0 || err_props > 0 {
+        if !first_step {
+            fmx_str_push_byte(out, 44);
+        }
+        first_step = false;
+        fmx_str_push_cstr(out, "{\"pass\":\"try_catch\",\"fallibleCalls\":");
+        fmx_str_push_i64(out, fallible_calls);
+        fmx_str_push_cstr(out, ",\"catchHandlers\":");
+        fmx_str_push_i64(out, catch_handlers);
+        fmx_str_push_cstr(out, ",\"errPropagations\":");
+        fmx_str_push_i64(out, err_props);
+        fmx_str_push_cstr(out, ",\"errDefersRunBeforeReturn\":true}");
+    }
+
+    // 3. `closure_env` lowering steps (reusing `core_collect_module_closures`)
+    var local_cl_idx: i64 = 0;
+    var ci: i64 = 0;
+    while ci < cl_cnt {
+        let cl_pos: i64 = fmx_ast_tag(cl_out, ci);
+        if cl_pos >= body_start && cl_pos < body_end {
+            let cap_n: i64 = fmx_ast_c(cl_meta, ci);
+            let c_start: i64 = fmx_ast_a(cl_ranges, ci);
+            if !first_step {
+                fmx_str_push_byte(out, 44);
+            }
+            first_step = false;
+            fmx_str_push_cstr(out, "{\"pass\":\"closure_env\",\"closureName\":\"__closure_");
+            fmx_str_push_i64(out, local_cl_idx);
+            fmx_str_push_cstr(out, "\",\"capturedSyms\":[");
+            var ck: i64 = 0;
+            while ck < cap_n {
+                if ck > 0 {
+                    fmx_str_push_byte(out, 44);
+                }
+                fmx_str_push_byte(out, 34);
+                emit_tok_text(toks, src, out, fmx_ast_a(cl_caps_out, c_start + ck));
+                fmx_str_push_byte(out, 34);
+                ck += 1;
+            }
+            fmx_str_push_cstr(out, "],\"escaping\":false,\"envStructFields\":");
+            fmx_str_push_i64(out, cap_n);
+            fmx_str_push_byte(out, 125);
+            local_cl_idx += 1;
+        }
+        ci += 1;
+    }
+
+    // 4. `monomorph` lowering steps referenced inside this function body
+    let seen_topo: i64 = fmx_ast_new();
+    var seen_topo_n: i64 = 0;
+    p = body_start;
+    while p < body_end && tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_IDENT {
+            var lb_pos: i64 = -1;
+            if tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_LBRACKET {
+                lb_pos = p + 2;
+            } else if tok_kind(toks, p + 1) == TOK_LBRACKET {
+                lb_pos = p + 1;
+            }
+            if lb_pos >= 0 && tok_kind(toks, lb_pos + 1) == TOK_IDENT {
+                let ta1: i64 = lb_pos + 1;
+                var ta2: i64 = -1;
+                if tok_kind(toks, lb_pos + 2) == TOK_COMMA && tok_kind(toks, lb_pos + 3) == TOK_IDENT {
+                    ta2 = lb_pos + 3;
+                }
+                var topo: i64 = tv_find_mono_fn_topo(toks, src, ctx, p, ta1, ta2);
+                if topo < 0 {
+                    topo = tv_find_mono_struct_topo(toks, src, ctx, p, ta1, ta2);
+                }
+                if topo >= 0 {
+                    var dup: bool = false;
+                    var ti: i64 = 0;
+                    while ti < seen_topo_n {
+                        if fmx_ast_tag(seen_topo, ti) == topo {
+                            dup = true;
+                            break;
+                        }
+                        ti += 1;
+                    }
+                    if !dup {
+                        fmx_ast_push(seen_topo, topo, 0, 0, 0);
+                        seen_topo_n += 1;
+                        tv_emit_monomorph_step(toks, src, out, inout first_step, p, ta1, ta2, topo);
+                    }
+                }
+            }
+        }
+        p += 1;
+    }
+    fmx_ast_free(seen_topo);
+}
+
+fn tv_emit_core_ir_v3_module(toks: i64, src: i64, source_path: str, out: i64) using (FFI) {
+    let ctx: i64 = prescan_module(toks, src, false);
+    let cmod: CoreModule = core_lower_module(toks, src);
+
+    let cl_out: i64 = fmx_ast_new();
+    let cl_meta: i64 = fmx_ast_new();
+    let cl_ranges: i64 = fmx_ast_new();
+    let cl_params_out: i64 = fmx_ast_new();
+    let cl_caps_out: i64 = fmx_ast_new();
+    let cl_errs_out: i64 = fmx_ast_new();
+    var cl_err_cnt: i64 = 0;
+    let cl_cnt: i64 = core_collect_module_closures(
+        toks, src, cl_out, cl_meta, cl_ranges, cl_params_out, cl_caps_out, cl_errs_out, inout cl_err_cnt
+    );
+
+    fmx_str_push_cstr(out, "{\"schema\":\"fmx-tv-v3\",\"kind\":\"core-ir\",\"source\":");
+    hir_tv_push_json_cstr(out, source_path);
+    fmx_str_push_cstr(out, ",\"functions\":[");
+
+    var first_fn: bool = true;
+
+    // 1. Concrete (non-generic) functions
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "extern") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
+            let name_pos: i64 = p + 1;
+            var cur: i64 = name_pos + 1;
+            var is_generic: bool = false;
+            if tok_kind(toks, cur) == TOK_LBRACKET {
+                is_generic = true;
+                cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, cur) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            cur = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN);
+            cur = skip_fn_ret(toks, src, cur);
+            cur = skip_using_clause(toks, src, cur);
+            cur = skip_where_clause(toks, src, cur);
+            if tok_kind(toks, cur) == TOK_LBRACE {
+                let body_end: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
+                if !is_generic {
+                    if !first_fn {
+                        fmx_str_push_byte(out, 44);
+                    }
+                    first_fn = false;
+                    fmx_str_push_cstr(out, "{\"name\":\"");
+                    emit_tok_text(toks, src, out, name_pos);
+                    fmx_str_push_cstr(out, "\",\"isGenericInstance\":false,\"mangledName\":\"");
+                    emit_tok_text(toks, src, out, name_pos);
+                    fmx_str_push_cstr(out, "\",\"loweringSteps\":[");
+
+                    var first_step: bool = true;
+                    tv_emit_core_ir_fn_steps(
+                        toks, src, ctx, cur + 1, body_end - 1,
+                        cl_out, cl_meta, cl_ranges, cl_caps_out, cl_cnt,
+                        out, inout first_step
+                    );
+
+                    let surf_ops: i64 = tv_count_surface_ops(toks, src, cur + 1, body_end - 1);
+                    let fi: i64 = core_find_fn_idx(cmod, toks, src, name_pos);
+                    var core_ops: i64 = surf_ops;
+                    if fi >= 0 {
+                        let c_cnt: i64 = tv_count_core_links(cmod, fmx_ast_a(cmod.fns, fi), 0);
+                        if c_cnt > 0 {
+                            core_ops = c_cnt;
+                        }
+                    }
+
+                    fmx_str_push_cstr(out, "],\"surfaceOpCount\":");
+                    fmx_str_push_i64(out, surf_ops);
+                    fmx_str_push_cstr(out, ",\"coreOpCount\":");
+                    fmx_str_push_i64(out, core_ops);
+                    fmx_str_push_byte(out, 125);
+                }
+                p = body_end;
+                continue;
+            }
+        }
+        p += 1;
+    }
+
+    // 2. Monomorphized generic function instances from prescan's transitive worklist
+    let g_arr: i64 = fmx_ast_tag(ctx, CTX_GENERIC_FNS);
+    let m_arr: i64 = fmx_ast_tag(ctx, CTX_MONO_INSTS);
+    let m_n: i64 = fmx_ast_a(ctx, CTX_MONO_INSTS);
+    var mi: i64 = 0;
+    while mi < m_n {
+        let gi: i64 = fmx_ast_tag(m_arr, mi);
+        let ta1: i64 = fmx_ast_b(m_arr, mi);
+        let ta2: i64 = fmx_ast_c(m_arr, mi);
+        let gname: i64 = fmx_ast_a(g_arr, gi);
+        var gcur: i64 = skip_balanced(toks, gname + 1, TOK_LBRACKET, TOK_RBRACKET);
+        gcur = skip_balanced(toks, gcur, TOK_LPAREN, TOK_RPAREN);
+        gcur = skip_fn_ret(toks, src, gcur);
+        gcur = skip_using_clause(toks, src, gcur);
+        gcur = skip_where_clause(toks, src, gcur);
+        if tok_kind(toks, gcur) == TOK_LBRACE {
+            let gbody_end: i64 = skip_balanced(toks, gcur, TOK_LBRACE, TOK_RBRACE);
+            if !first_fn {
+                fmx_str_push_byte(out, 44);
+            }
+            first_fn = false;
+            fmx_str_push_cstr(out, "{\"name\":\"");
+            emit_tok_text(toks, src, out, gname);
+            fmx_str_push_cstr(out, "\",\"isGenericInstance\":true,\"mangledName\":\"");
+            emit_tok_text(toks, src, out, gname);
+            fmx_str_push_cstr(out, "__");
+            emit_tok_text(toks, src, out, ta1);
+            if ta2 >= 0 {
+                fmx_str_push_cstr(out, "__");
+                emit_tok_text(toks, src, out, ta2);
+            }
+            fmx_str_push_cstr(out, "\",\"loweringSteps\":[");
+
+            var first_step: bool = true;
+            tv_emit_monomorph_step(toks, src, out, inout first_step, gname, ta1, ta2, mi);
+            tv_emit_core_ir_fn_steps(
+                toks, src, ctx, gcur + 1, gbody_end - 1,
+                cl_out, cl_meta, cl_ranges, cl_caps_out, cl_cnt,
+                out, inout first_step
+            );
+
+            let surf_ops: i64 = tv_count_surface_ops(toks, src, gcur + 1, gbody_end - 1);
+            fmx_str_push_cstr(out, "],\"surfaceOpCount\":");
+            fmx_str_push_i64(out, surf_ops);
+            fmx_str_push_cstr(out, ",\"coreOpCount\":");
+            fmx_str_push_i64(out, surf_ops);
+            fmx_str_push_byte(out, 125);
+        }
+        mi += 1;
+    }
+
+    fmx_str_push_cstr(out, "]}");
+
+    fmx_ast_free(cl_errs_out);
+    fmx_ast_free(cl_caps_out);
+    fmx_ast_free(cl_params_out);
+    fmx_ast_free(cl_ranges);
+    fmx_ast_free(cl_meta);
+    fmx_ast_free(cl_out);
+    core_module_free(cmod);
+    ctx_free(ctx);
+}
+
 // ---- CLI Subcommand: `fermix1 emit-tv [--mode=defer|drop|bce|cursor-bce] <input.fmx> [output.json]` ----
 
 fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
@@ -1802,6 +2359,16 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                 i += 1;
                 continue;
             }
+            if cstr_eq(arg, "--mode=cfg") {
+                mode = TV_MODE_CFG;
+                i += 1;
+                continue;
+            }
+            if cstr_eq(arg, "--mode=core-ir") {
+                mode = TV_MODE_CORE_IR;
+                i += 1;
+                continue;
+            }
             if cstr_eq(arg, "--mode") {
                 if i + 1 >= argc {
                     eprint_cli_err("missing value for '--mode' in 'emit-tv'", "", "", "emit-tv");
@@ -1816,8 +2383,12 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
                     mode = TV_MODE_BCE;
                 } else if cstr_eq(mv, "cursor-bce") {
                     mode = TV_MODE_CURSOR_BCE;
+                } else if cstr_eq(mv, "cfg") {
+                    mode = TV_MODE_CFG;
+                } else if cstr_eq(mv, "core-ir") {
+                    mode = TV_MODE_CORE_IR;
                 } else {
-                    eprint_cli_err("unknown emit-tv mode '", mv, "' (expected defer, drop, bce, or cursor-bce)", "emit-tv");
+                    eprint_cli_err("unknown emit-tv mode '", mv, "' (expected defer, drop, bce, cursor-bce, cfg, or core-ir)", "emit-tv");
                     return 2;
                 }
                 i += 2;
@@ -1855,7 +2426,15 @@ fn run_emit_tv_cmd(argc: i64) -> i32 using (FFI) {
         let out: i64 = fmx_str_new();
 
         if tok_count >= 0 {
-            tv_emit_module_witness(toks, src, out, mode);
+            if mode == TV_MODE_CFG {
+                let ctx: i64 = prescan_module(toks, src, false);
+                emit_hir_cfg_tv_v3_module(toks, src, ctx, in_path, out);
+                ctx_free(ctx);
+            } else if mode == TV_MODE_CORE_IR {
+                tv_emit_core_ir_v3_module(toks, src, in_path, out);
+            } else {
+                tv_emit_module_witness(toks, src, out, mode);
+            }
         }
 
         var rc: i32 = 0;

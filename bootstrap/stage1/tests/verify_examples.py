@@ -5102,6 +5102,147 @@ fn main() -> i32 {
     if "guardedLoop" in bce_low_ops:
         raise RuntimeError("emit-tv --mode=bce lowered leaked surface-only guardedLoop")
 
+    # Verify `--mode=cfg` (`fmx-tv-v3`, F3) on stress/18_hir_cfg_dataflow.fmx & G6 UninitBuf fixture
+    cfg_18_json = tv_dir / "tv_cfg_18.json"
+    run_cmd(
+        [str(stage1), "emit-tv", "--mode=cfg", str(root / "tests" / "stress" / "18_hir_cfg_dataflow.fmx"), str(cfg_18_json)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    cfg_18 = json.loads(cfg_18_json.read_text(encoding="utf-8"))
+    if cfg_18.get("schema") != "fmx-tv-v3" or cfg_18.get("kind") != "cfg":
+        raise RuntimeError(f"emit-tv --mode=cfg header mismatch: {cfg_18.get('schema')!r}/{cfg_18.get('kind')!r}")
+    cfg_fns = {fn["name"]: fn for fn in cfg_18.get("functions", [])}
+    for req_fn in ("early_return_sink_ok", "branch_reinit_ok", "match_early_return_sink_ok", "loop_reinit_ok", "loop_break_after_sink_ok"):
+        if req_fn not in cfg_fns:
+            raise RuntimeError(f"emit-tv --mode=cfg missing function {req_fn!r}")
+
+    def _verify_v3_cfg(w: dict) -> None:
+        valid_terms = {"jump", "branch", "switch", "return", "break", "continue", "unreachable"}
+        init_rank = {0: 0, 3: 1, 2: 2, 1: 3}
+        for fn in w["functions"]:
+            syms = fn["symbols"]
+            blks = {b["id"]: b for b in fn["blocks"]}
+            for b in fn["blocks"]:
+                if b["terminator"] not in valid_terms:
+                    raise RuntimeError(f"emit-tv --mode=cfg invalid terminator: {b}")
+                if b["reachable"]:
+                    mv = list(b["moveIn"])
+                    ini = list(b["initIn"])
+                    for op in b["ops"]:
+                        ok, sid = op["op"], op["sym"]
+                        if ok == "decl":
+                            mv[sid] = 1
+                            ini[sid] = 1 if (syms[sid]["isUninitBuf"] and syms[sid]["bufLen"] > 0) else 3
+                        elif ok == "move":
+                            if (mv[sid] & 2) == 0:
+                                mv[sid] = 2
+                        elif ok == "assign":
+                            mv[sid] = 1
+                        elif ok == "buf_fill":
+                            ini[sid] = 3
+                    if mv != b["moveOut"] or ini != b["initOut"]:
+                        raise RuntimeError(f"emit-tv --mode=cfg block step mismatch in {fn['name']} bb {b['id']}")
+                    for succ in b["succs"]:
+                        sb = blks[succ]
+                        if not sb["reachable"]:
+                            raise RuntimeError(f"emit-tv --mode=cfg live edge to unreachable bb {succ}")
+                        for i in range(len(syms)):
+                            if (b["moveOut"][i] | sb["moveIn"][i]) != sb["moveIn"][i]:
+                                raise RuntimeError(f"emit-tv --mode=cfg move edge violation {fn['name']} {b['id']}->{succ}")
+                            if init_rank[b["initOut"][i]] > init_rank[sb["initIn"][i]]:
+                                raise RuntimeError(f"emit-tv --mode=cfg init edge violation {fn['name']} {b['id']}->{succ}")
+                else:
+                    if any(b["moveIn"]) or any(b["moveOut"]) or any(b["initIn"]) or any(b["initOut"]):
+                        raise RuntimeError(f"emit-tv --mode=cfg non-zero state in unreachable bb {b['id']}")
+
+    _verify_v3_cfg(cfg_18)
+
+    # Also verify `--mode=cfg` on a G6 UninitBuf early-return fixture
+    cfg_buf_fmx = tv_dir / "tv_cfg_buf.fmx"
+    cfg_buf_json = tv_dir / "tv_cfg_buf.json"
+    cfg_buf_fmx.write_text(
+        """module tv_cfg_buf;
+fn ok(cond: bool) -> i64 {
+    var b: UninitBuf[i64, 2] = uninit_buf();
+    if cond {
+        return 0;
+    } else {
+        buf_fill(b, 7);
+    }
+    let _s = buf_freeze(b);
+    return buf_read(b, 0);
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit-tv", "--mode=cfg", str(cfg_buf_fmx), str(cfg_buf_json)], cwd=root, env=env, expect_success=True)
+    cfg_buf = json.loads(cfg_buf_json.read_text(encoding="utf-8"))
+    _verify_v3_cfg(cfg_buf)
+    buf_syms = [s for s in cfg_buf["functions"][0]["symbols"] if s["isUninitBuf"]]
+    if len(buf_syms) != 1 or buf_syms[0]["bufLen"] != 2:
+        raise RuntimeError(f"emit-tv --mode=cfg UninitBuf symbol metadata mismatch: {buf_syms}")
+
+    # Verify `--mode=core-ir` (`fmx-tv-v3`, F1) covering match_enum, try_catch, closure_env, monomorph
+    core_ir_fmx = tv_dir / "tv_core_ir.fmx"
+    core_ir_json = tv_dir / "tv_core_ir.json"
+    core_ir_fmx.write_text(
+        """module tv_core_ir;
+enum Opt {
+    None,
+    Some(i64),
+}
+fn id[T](x: T) -> T {
+    return x;
+}
+fn may_fail(v: i64) -> i64!i32 {
+    if v < 0 {
+        fail 1;
+    }
+    return v + 1;
+}
+fn apply_fn(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x);
+}
+fn demo(opt: Opt, v: i64) -> i64!i32 {
+    errdefer @print(99);
+    let base: i64 = match opt {
+        Opt.None => 0,
+        Opt.Some(n) => n,
+    };
+    let caught: i64 = may_fail(v) catch 0;
+    let prop: i64 = may_fail(caught)?;
+    let offset: i64 = 10;
+    let bumped: i64 = apply_fn(fn(a: i64) -> i64 { return a + offset; }, prop);
+    let kept: i64 = id.[i64](base + bumped);
+    return kept;
+}
+fn main() -> i32 {
+    let r: i64 = demo(Opt.Some(5), 3) catch 0;
+    @assert(r == 20);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit-tv", "--mode=core-ir", str(core_ir_fmx), str(core_ir_json)], cwd=root, env=env, expect_success=True)
+    core_w = json.loads(core_ir_json.read_text(encoding="utf-8"))
+    if core_w.get("schema") != "fmx-tv-v3" or core_w.get("kind") != "core-ir":
+        raise RuntimeError(f"emit-tv --mode=core-ir header mismatch: {core_w.get('schema')!r}/{core_w.get('kind')!r}")
+    core_by_mangled = {fn["mangledName"]: fn for fn in core_w.get("functions", [])}
+    if "demo" not in core_by_mangled or "id__i64" not in core_by_mangled:
+        raise RuntimeError(f"emit-tv --mode=core-ir missing expected functions: {sorted(core_by_mangled)}")
+    demo_steps = {s["pass"]: s for s in core_by_mangled["demo"]["loweringSteps"]}
+    if not {"match_enum", "try_catch", "closure_env", "monomorph"}.issubset(demo_steps):
+        raise RuntimeError(f"emit-tv --mode=core-ir demo missing lowering passes: {sorted(demo_steps)}")
+    if not demo_steps["match_enum"]["exhaustive"] or demo_steps["match_enum"]["variantCount"] != 2:
+        raise RuntimeError(f"emit-tv --mode=core-ir match_enum mismatch: {demo_steps['match_enum']}")
+    if demo_steps["closure_env"]["escaping"] or demo_steps["closure_env"]["capturedSyms"] != ["offset"]:
+        raise RuntimeError(f"emit-tv --mode=core-ir closure_env mismatch: {demo_steps['closure_env']}")
+    if demo_steps["monomorph"]["instanceName"] != "id__i64" or not core_by_mangled["id__i64"]["isGenericInstance"]:
+        raise RuntimeError(f"emit-tv --mode=core-ir monomorph mismatch: {demo_steps['monomorph']}")
+
     # Verify unknown mode rejected
     bad_mode = run_cmd([str(stage1), "emit-tv", "--mode=bogus", str(fmx_path)], cwd=root, env=env, expect_success=False)
     if bad_mode.returncode != 2:
@@ -5113,7 +5254,7 @@ fn main() -> i32 {
         if "emit_simple_stmt_inline" in fmx_src.read_text(encoding="utf-8"):
             raise RuntimeError(f"retired emit_simple_stmt_inline bypass reappeared in {fmx_src.name}")
 
-    print("[PASS] emit-tv fmx-tv-v1/v2 (defer/drop/bce) JSON witness emission & retired token bypass guard")
+    print("[PASS] emit-tv fmx-tv-v1/v2/v3 (defer/drop/bce/cfg/core-ir) JSON witness emission & retired token bypass guard")
 
 
 def verify_hir_cfg_g6(stage1: Path, root: Path, work: Path, env: dict[str, str]) -> None:
