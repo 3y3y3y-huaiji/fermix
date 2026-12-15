@@ -53,3 +53,8 @@
 - **函数/模块契约级测试组织纪律**：按模块、函数或语言契约能力边界组织测试，禁止按补丁、PR 或 ADR 叙事不断新增独立文件或向文件末尾追加回归用例；未扩展公共 API 或语言表面时，必须就地更新或合并对应能力测试；测试文件名与用例名只描述契约行为（禁止使用 `adr12`、`edge_cases`、`修复…`、Issue/PR 编号等历史叙事）；跨模块端到端场景测试单独精简，避免重复执行同一条测试矩阵。
 - **以造真实基建检验编译器（Wheel-Driven Stress Testing）**：不满足于玩具单测，定期用纯 Fermix 编写高密度真实系统轮子（如加密散列、压缩编解码器、二进制/文本协议状态机、弹性 ABI 网关模块）并经由 C23（ASan+UBSan）与 `#![forbid(unsafe_code)]` Rust 双宿主端到端压测；造轮子过程中暴露出的任何编译器前端、类型/区间证明、代码生成或 FFI 缺陷，**严禁静默绕过或降级语义掩盖**，必须记录最小复现并在同批或追踪 PR 彻底修复。
 - **诚实交付**：若本地宿主缺少 C23 编译器导致端到端原生编译测试被阻塞，须如实列出实跑通过项与环境阻塞项，严禁编造通过结果。
+
+## Binary Size Budget Policy
+
+- The stripped `fermix1` size cap in `scripts/verify-bootstrap.py` is a bloat-regression guard, not a code-golfing target.
+- **Never sacrifice readability or clean architecture to save a few bytes.** If a legitimate feature approaches or exceeds the cap, request a budget bump from the maintainer per [`docs/BINARY_SIZE_BUDGET.md`](docs/BINARY_SIZE_BUDGET.md).
