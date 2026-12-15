@@ -36,7 +36,7 @@
 ## Self-Hosting, ABI v1.0.1 RC Freeze & Zero-Rust Bootstrap
 
 - **ABI v1.0.1 RC (`1.0.1-rc1`) Golden Snapshot Gate**: All ABI v1.0.1 RC C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI by `scripts/verify-abi-v1-rc.py` (`tests/abi_v1_rc_golden/`).
-- **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py`). All subsequent `#52`, `#32` remaining items, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`, where `#30` native generic containers `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` now live in `stdlib_generic.fmx`).
+- **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py --with-stage0`). All subsequent `#52`, `#32` remaining items, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`, where `#30` native generic containers `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` now live in `stdlib_generic.fmx`).
 
 You can install `fermix1` or verify the entire self-hosting fixed-point chain and ABI v1.0.1 RC golden snapshots with **zero Rust installed** (only a C23 compiler):
 
@@ -47,8 +47,8 @@ curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh 
 # Or install directly from a local checkout
 sh install.sh --from-local
 
-# One-command zero-Rust bootstrap & ABI v1.0.1 RC golden snapshot verification (requires Python 3)
-python3 scripts/verify-bootstrap.py --from-seed
+# One-command zero-Rust seed-first bootstrap & ABI v1.0.1 RC golden snapshot verification (requires Python 3)
+python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 ```
 

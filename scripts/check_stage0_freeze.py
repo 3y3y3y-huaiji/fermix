@@ -10,7 +10,7 @@ Enforces ADR-10 / docs/STAGE0_FREEZE.md mechanically in CI:
   - If frozen paths are modified without the `stage0-break-glass` label -> FAIL.
   - If frozen paths are modified WITH the `stage0-break-glass` label -> ALLOW,
     and when `--run-bootstrap` is set, mandatorily execute full Stage-0 ->
-    Stage-1 -> Stage-1 bootstrap parity (`python3 scripts/verify-bootstrap.py`).
+    Stage-1 -> Stage-1 bootstrap parity (`python3 scripts/verify-bootstrap.py --with-stage0`).
 """
 
 from __future__ import annotations
@@ -113,8 +113,8 @@ def format_freeze_violation_message(frozen_files: list[str]) -> str:
         "所有后续 `#52`、`#32`、`#30`、`#31`、`#34`、`#35` 特性与工程工作均须直接在纯 Fermix 自举 "
         "Stage-1（`bootstrap/stage1/`）中推进。\n"
         f"如确需执行紧急安全补丁或工具链兼容修复，请由维护者为本 PR 添加 `{BREAK_GLASS_LABEL}` 标签，"
-        "门禁将自动强制运行完整 `python3 scripts/verify-bootstrap.py`（Stage-0 -> Stage-1 -> Stage-1）"
-        "自举等价性校验。\n"
+        "门禁将自动强制运行完整 `python3 scripts/verify-bootstrap.py --with-stage0`"
+        "（Stage-0 -> Stage-1 -> Stage-1）自举等价性校验。\n"
         "\n"
         "[English]\n"
         "The following mechanically frozen Rust Stage-0 paths were modified without the "
@@ -127,14 +127,14 @@ def format_freeze_violation_message(frozen_files: list[str]) -> str:
         "self-hosted Stage-1 (`bootstrap/stage1/`).\n"
         f"For emergency maintenance, apply the `{BREAK_GLASS_LABEL}` label to this PR; the gate "
         "will then mandatorily run full Stage-0 -> Stage-1 -> Stage-1 bootstrap parity "
-        "(`python3 scripts/verify-bootstrap.py`)."
+        "(`python3 scripts/verify-bootstrap.py --with-stage0`)."
     )
 
 
 def default_bootstrap_runner(repo_root: Path) -> int:
     """Run full Stage-0 -> Stage-1 -> Stage-1 bootstrap parity verification."""
     proc = subprocess.run(
-        [sys.executable, str(repo_root / "scripts" / "verify-bootstrap.py")],
+        [sys.executable, str(repo_root / "scripts" / "verify-bootstrap.py"), "--with-stage0"],
         cwd=repo_root,
         check=False,
     )
@@ -171,11 +171,11 @@ def evaluate_stage0_freeze(
     if rc != 0:
         return (
             rc,
-            f"{notice}\nMandatory bootstrap parity (`python3 scripts/verify-bootstrap.py`) FAILED (exit {rc}).",
+            f"{notice}\nMandatory bootstrap parity (`python3 scripts/verify-bootstrap.py --with-stage0`) FAILED (exit {rc}).",
         )
     return (
         0,
-        f"{notice}\nMandatory bootstrap parity (`python3 scripts/verify-bootstrap.py`) PASSED.",
+        f"{notice}\nMandatory bootstrap parity (`python3 scripts/verify-bootstrap.py --with-stage0`) PASSED.",
     )
 
 
@@ -207,7 +207,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--run-bootstrap",
         action="store_true",
-        help="Mandatorily execute `python3 scripts/verify-bootstrap.py` when break-glass is active.",
+        help="Mandatorily execute `python3 scripts/verify-bootstrap.py --with-stage0` when break-glass is active.",
     )
     return parser.parse_args(argv)
 

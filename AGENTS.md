@@ -4,7 +4,7 @@
 
 ## 1. 八条绝对红线
 
-1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/stage0-freeze.yml` 在 **CI 中机械冻结**；所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py` 自举校验。
+1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/stage0-freeze.yml` 在 **CI 中机械冻结**；所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py --with-stage0` 自举校验。
 2. **规范、ABI 快照与实现单一事实来源**：凡新增或修改语言语法、诊断码、ABI 规则或 CLI 契约，必须**同批**更新 [SPEC.md](SPEC.md) 与对应单测，禁止“代码漂移、文档滞后”或残留 Rust 术语（如 `let mut`）；**ABI v1.0 RC（`1.0-rc1`）** 已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py` / `tests/abi_v1_rc_golden/`）逐字节锁定，禁止无授权破坏性漂移。
 3. **跨平台工具链中性**：严禁在源码、测试或脚本中硬编码宿主机绝对路径（如 `/tmp/tools/gcc15`、`/usr/bin/as`）；C23 后端必须通过环境变量与 `PATH` 跨平台探测 `CC` / `gcc` / `clang` / `zig cc`。
 4. **编译管线语义顺序**：必须坚持**定义点泛型检查在单态化之前**（ADR-02）；禁止退回“先单态化再做类型检查”的 C++ 模板式延迟报错路径。
@@ -27,7 +27,7 @@
 
 ## 3. 子系统按需 SOP
 
-1. **自举 Stage-1 编译器（`bootstrap/stage1/`，活跃主开发目录）**：所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 特性、后端优化与契约演进均在 `bootstrap/stage1/` 下推进；改动发射输出后须按 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 刷新 `bootstrap/seed/fermix1.c` 并通过 `python3 scripts/verify-bootstrap.py --from-seed` 与 `python3 scripts/verify-abi-v1-rc.py`。
+1. **自举 Stage-1 编译器（`bootstrap/stage1/`，活跃主开发目录）**：所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 特性、后端优化与契约演进均在 `bootstrap/stage1/` 下推进；改动发射输出后须按 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 刷新 `bootstrap/seed/fermix1.c` 并通过 `python3 scripts/verify-bootstrap.py`（默认零 Rust 种子自举）与 `python3 scripts/verify-abi-v1-rc.py`。
 2. **Rust Stage-0（`crates/`，CI 机械冻结，除 `crates/fermix-std/runtime/` 外禁止常规修改）**：
    - 仅限紧急安全补丁或工具链兼容修复，且必须由维护者附加 `stage0-break-glass` 标签以触发强制完整自举校验。
    - `resilient struct` 存在 `impl Drop` 时，必须置位 `ValueWitnessFlags::HAS_DESTRUCTOR` 并接入 `destroy_symbol`；VWT 魔数为 `"FMX1"`（`0x464D_5831`）。
@@ -37,7 +37,7 @@
 
 - **本地必跑门禁**：
   ```sh
-  python3 scripts/verify-bootstrap.py --from-seed
+  python3 scripts/verify-bootstrap.py
   python3 scripts/verify-abi-v1-rc.py
   python3 scripts/verify-governance.py
   python3 -m unittest discover -s tests -v
@@ -47,7 +47,7 @@
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   RUSTFLAGS="-D warnings" cargo test --workspace
-  python3 scripts/verify-bootstrap.py
+  python3 scripts/verify-bootstrap.py --with-stage0
   ```
 - **Feature-with-Gate**：新增语言特性或修复缺陷必须在**同批变更**补齐对应单元测试与 `.fmx` 端到端用例。
 - **函数/模块契约级测试组织纪律**：按模块、函数或语言契约能力边界组织测试，禁止按补丁、PR 或 ADR 叙事不断新增独立文件或向文件末尾追加回归用例；未扩展公共 API 或语言表面时，必须就地更新或合并对应能力测试；测试文件名与用例名只描述契约行为（禁止使用 `adr12`、`edge_cases`、`修复…`、Issue/PR 编号等历史叙事）；跨模块端到端场景测试单独精简，避免重复执行同一条测试矩阵。
