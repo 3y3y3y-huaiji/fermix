@@ -12,7 +12,7 @@
    - 变更前与变更后的 strip 后体积（字节与 KiB）及增量来源说明；
    - 建议的新预算上限（按阶段留出合理余量，例如 `768 KiB`、`1 MiB`）；
    - 确认无明显异常膨胀（如无意复制大静态表或死代码）。
-4. **更新方式**：获维护者同意后，同步更新 `scripts/verify-bootstrap.py` 中的 `FERMIX1_SIZE_LIMIT_BYTES` 与本文档的「预算变更记录」。
+4. **更新方式**：获维护者同意后，同步更新 `scripts/verify-bootstrap.py` 与 `scripts/verify-quality.py` 中的 `FERMIX1_SIZE_LIMIT_BYTES` 与本文档的「预算变更记录」。
 
 ### 预算变更记录
 - **v1**：`600 KiB`（`614,400` bytes）— 覆盖 Stage-1 零 Rust 自举、G1–G5 安全检查、`emit-lean`、`emit-tv`（v1/v2）与对抗性压测修复（`6be74c32` 实测 `574.45 KiB`）。
@@ -30,7 +30,7 @@ The stripped `fermix1` binary size cap enforced by `scripts/verify-bootstrap.py`
    - Before/after stripped binary sizes (bytes and KiB) and the primary driver of the delta;
    - Proposed new ceiling with sensible headroom (e.g., `768 KiB` or `1 MiB`);
    - Confirmation that the growth reflects real features rather than accidental bloat.
-4. **How to update**: Once approved by the maintainer, update `FERMIX1_SIZE_LIMIT_BYTES` in `scripts/verify-bootstrap.py` together with the history log in this document.
+4. **How to update**: Once approved by the maintainer, update `FERMIX1_SIZE_LIMIT_BYTES` in `scripts/verify-bootstrap.py` and `scripts/verify-quality.py` together with the history log in this document.
 
 ### Budget History
 - **v1**: `600 KiB` (`614,400` bytes) — covers zero-Rust Stage-1 bootstrap, G1–G5 safety diagnostics, `emit-lean`, `emit-tv` (v1/v2), and adversarial stress-bug fixes (`574.45 KiB` measured at `6be74c32`).
