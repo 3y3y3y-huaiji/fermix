@@ -1134,6 +1134,73 @@ fn emit_bytes_helpers(out: i64) using (FFI) {
     fmx_str_push_cstr(out, "    return true;\n}\n\n");
 }
 
+fn module_uses_slice_bulk_intrinsics(toks: i64, src: i64) -> bool using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT
+            && (tok_is_kw(toks, src, p + 1, "copy_slice")
+                || tok_is_kw(toks, src, p + 1, "move_slice")
+                || tok_is_kw(toks, src, p + 1, "fill_slice")) {
+            return true;
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn emit_slice_bulk_helpers(out: i64, ctx: i64) using (FFI) {
+    while true {
+    let is_fs: bool = ctx_is_freestanding(ctx);
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE int fmx_slice_check_range(size_t dst_len, int64_t dst_off, int64_t len) {\n");
+    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(dst_off < 0 || len < 0 || (uint64_t)dst_off > (uint64_t)dst_len || (uint64_t)len > (uint64_t)dst_len - (uint64_t)dst_off)) {\n");
+    if is_fs {
+        fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
+    } else {
+        fmx_str_push_cstr(out, "        FMX_TRAP_MSG(FMX_TRAP_OOB, \"fermix trap: slice range out of bounds\");\n");
+    }
+    fmx_str_push_cstr(out, "        return 0;\n    }\n    return len > 0;\n}\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE void fmx_copy_slice_bytes(void *dst, size_t dst_len, int64_t dst_off, const void *src, size_t src_len, int64_t src_off, int64_t len, size_t elem_size) {\n");
+    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(dst_off < 0 || src_off < 0 || len < 0 || (uint64_t)dst_off > (uint64_t)dst_len || (uint64_t)len > (uint64_t)dst_len - (uint64_t)dst_off || (uint64_t)src_off > (uint64_t)src_len || (uint64_t)len > (uint64_t)src_len - (uint64_t)src_off)) {\n");
+    if is_fs {
+        fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
+    } else {
+        fmx_str_push_cstr(out, "        FMX_TRAP_MSG(FMX_TRAP_OOB, \"fermix trap: @copy_slice out of bounds\");\n");
+    }
+    fmx_str_push_cstr(out, "        return;\n    }\n");
+    fmx_str_push_cstr(out, "    if (len > 0) {\n");
+    fmx_str_push_cstr(out, "        uint8_t *d = (uint8_t *)dst + (size_t)dst_off * elem_size;\n");
+    fmx_str_push_cstr(out, "        const uint8_t *s = (const uint8_t *)src + (size_t)src_off * elem_size;\n");
+    fmx_str_push_cstr(out, "#if defined(__GNUC__) || defined(__clang__)\n");
+    fmx_str_push_cstr(out, "        __builtin_memcpy(d, s, (size_t)len * elem_size);\n");
+    fmx_str_push_cstr(out, "#else\n");
+    fmx_str_push_cstr(out, "        { size_t nbytes = (size_t)len * elem_size; size_t i; for (i = 0; i < nbytes; ++i) { d[i] = s[i]; } }\n");
+    fmx_str_push_cstr(out, "#endif\n    }\n}\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE void fmx_move_slice_bytes(void *dst, size_t dst_len, int64_t dst_off, const void *src, size_t src_len, int64_t src_off, int64_t len, size_t elem_size) {\n");
+    fmx_str_push_cstr(out, "    if (FMX_UNLIKELY(dst_off < 0 || src_off < 0 || len < 0 || (uint64_t)dst_off > (uint64_t)dst_len || (uint64_t)len > (uint64_t)dst_len - (uint64_t)dst_off || (uint64_t)src_off > (uint64_t)src_len || (uint64_t)len > (uint64_t)src_len - (uint64_t)src_off)) {\n");
+    if is_fs {
+        fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
+    } else {
+        fmx_str_push_cstr(out, "        FMX_TRAP_MSG(FMX_TRAP_OOB, \"fermix trap: @move_slice out of bounds\");\n");
+    }
+    fmx_str_push_cstr(out, "        return;\n    }\n");
+    fmx_str_push_cstr(out, "    if (len > 0) {\n");
+    fmx_str_push_cstr(out, "        uint8_t *d = (uint8_t *)dst + (size_t)dst_off * elem_size;\n");
+    fmx_str_push_cstr(out, "        const uint8_t *s = (const uint8_t *)src + (size_t)src_off * elem_size;\n");
+    fmx_str_push_cstr(out, "#if defined(__GNUC__) || defined(__clang__)\n");
+    fmx_str_push_cstr(out, "        __builtin_memmove(d, s, (size_t)len * elem_size);\n");
+    fmx_str_push_cstr(out, "#else\n");
+    fmx_str_push_cstr(out, "        { size_t nbytes = (size_t)len * elem_size; size_t i; if (d < s) { for (i = 0; i < nbytes; ++i) { d[i] = s[i]; } } else if (d > s) { for (i = nbytes; i > 0; --i) { d[i - 1] = s[i - 1]; } } }\n");
+    fmx_str_push_cstr(out, "#endif\n    }\n}\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE void fmx_memset_u8(void *dst, uint8_t val, size_t n) {\n");
+    fmx_str_push_cstr(out, "#if defined(__GNUC__) || defined(__clang__)\n");
+    fmx_str_push_cstr(out, "    __builtin_memset(dst, (int)val, n);\n");
+    fmx_str_push_cstr(out, "#else\n");
+    fmx_str_push_cstr(out, "    uint8_t *d = (uint8_t *)dst; size_t i; for (i = 0; i < n; ++i) { d[i] = val; }\n");
+    fmx_str_push_cstr(out, "#endif\n}\n\n");
+    break;
+    }
+}
+
 fn emit_inferred_c_type(out: i64, tp: i64) -> bool using (FFI) {
     while true {
     if tp == INFER_TY_I8 {
@@ -3206,6 +3273,11 @@ fn emit_primary_ctx(
                         let off_k: i64 = fmx_ast_c(toks, idx_start);
                         let win_n: i64 = bounds_lookup_window(fc_locals(fc), toks, src, locals_head, idx_start + 2, fmx_ast_a(toks, ident_pos), fmx_ast_b(toks, ident_pos));
                         if off_k >= 0 && off_k < win_n {
+                            skip_slice_check = true;
+                        }
+                    } else if fc >= 0 && tok_kind(toks, idx_start) == TOK_IDENT && tok_kind(toks, idx_start + 1) == TOK_PLUS && tok_kind(toks, idx_start + 2) == TOK_IDENT && tok_kind(toks, idx_start + 3) == TOK_RBRACKET {
+                        if bounds_is_interval_sum_in_slice(fc_locals(fc), toks, src, locals_head, idx_start, idx_start + 2, fmx_ast_a(toks, ident_pos), fmx_ast_b(toks, ident_pos))
+                            || bounds_is_interval_sum_in_slice(fc_locals(fc), toks, src, locals_head, idx_start + 2, idx_start, fmx_ast_a(toks, ident_pos), fmx_ast_b(toks, ident_pos)) {
                             skip_slice_check = true;
                         }
                     }

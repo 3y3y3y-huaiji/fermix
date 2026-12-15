@@ -969,6 +969,94 @@ fn check_asm_mut_targets(
     return 0;
 }
 
+fn check_slice_bulk_intrinsic(
+    toks: i64,
+    src: i64,
+    diag_out: i64,
+    at_pos: i64,
+    fn_pos: i64,
+    env: i64,
+    cur_head: i64
+) -> i64 using (FFI) {
+    while true {
+    var errs: i64 = 0;
+    let name_pos: i64 = at_pos + 1;
+    let is_fill: bool = tok_is_kw(toks, src, name_pos, "fill_slice");
+    var expected: i64 = 5;
+    if is_fill {
+        expected = 4;
+    }
+    let lp: i64 = at_pos + 2;
+    if tok_kind(toks, lp) != TOK_LPAREN {
+        emit_diag_ident(diag_out, src, toks, at_pos, "E1007", fn_pos, "missing argument list in call to `@", name_pos, "`");
+        return 1;
+    }
+    let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+    let lim: i64 = rp_end - 1;
+    var acount: i64 = 0;
+    var a0_s: i64 = -1;
+    var a0_e: i64 = -1;
+    var q: i64 = lp + 1;
+    while q < lim && tok_kind(toks, q) != TOK_EOF {
+        let ae: i64 = find_arg_end(toks, q, lim);
+        if ae > q {
+            if acount == 0 {
+                a0_s = q;
+                a0_e = ae;
+            }
+            acount += 1;
+        }
+        q = ae;
+        if q < lim && tok_kind(toks, q) == TOK_COMMA {
+            q += 1;
+        }
+    }
+    if acount != expected {
+        emit_diag_ident(diag_out, src, toks, at_pos, "E1007", fn_pos, "argument count mismatch in call to `@", name_pos, "`");
+        errs += 1;
+    }
+    if a0_s >= 0 {
+        if !tok_is_kw(toks, src, a0_s, "inout") {
+            emit_diag_ident(diag_out, src, toks, a0_s, "E1007", fn_pos, "missing `inout` on 1st destination slice argument of `@", name_pos, "`");
+            errs += 1;
+        } else {
+            let place_s: i64 = a0_s + 1;
+            var valid_p: bool = false;
+            if place_s < a0_e && tok_kind(toks, place_s) == TOK_IDENT && !is_sink_ignored_kw(toks, src, place_s) {
+                let place_e: i64 = parse_place_end(toks, place_s, a0_e);
+                if place_e == a0_e {
+                    valid_p = true;
+                }
+            }
+            if !valid_p {
+                emit_diag_ident(diag_out, src, toks, a0_s, "E1008", fn_pos, "`inout` destination must be a mutable slice or array in `@", name_pos, "`");
+                errs += 1;
+            } else {
+                let mstate: i64 = env_lookup(env, src, cur_head, fmx_ast_a(toks, place_s), fmx_ast_b(toks, place_s));
+                if mstate == 0 {
+                    emit_diag_ident_with_hint(
+                        diag_out,
+                        src,
+                        toks,
+                        place_s,
+                        "E1008",
+                        fn_pos,
+                        "cannot pass read-only or immutable binding `",
+                        place_s,
+                        "` as `inout` destination",
+                        "pass a mutable `inout [T]` slice parameter or `var` array binding"
+                    );
+                    errs += 1;
+                }
+            }
+        }
+    }
+    return errs;
+    break;
+    }
+    return 0;
+}
+
 fn check_mvs_block(
     toks: i64,
     src: i64,
@@ -1075,6 +1163,19 @@ fn check_mvs_block(
         if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "asm") && tok_kind(toks, p + 2) == TOK_LPAREN {
             errs += check_asm_mut_targets(toks, src, diag_out, p + 2, fn_pos, env, cur_head);
             p = skip_balanced(toks, p + 2, TOK_LPAREN, TOK_RPAREN);
+            continue;
+        }
+
+        if tok_kind(toks, p) == TOK_AT
+            && (tok_is_kw(toks, src, p + 1, "copy_slice")
+                || tok_is_kw(toks, src, p + 1, "move_slice")
+                || tok_is_kw(toks, src, p + 1, "fill_slice")) {
+            errs += check_slice_bulk_intrinsic(toks, src, diag_out, p, fn_pos, env, cur_head);
+            if tok_kind(toks, p + 2) == TOK_LPAREN {
+                p = skip_balanced(toks, p + 2, TOK_LPAREN, TOK_RPAREN);
+            } else {
+                p += 2;
+            }
             continue;
         }
 
