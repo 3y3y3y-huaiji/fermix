@@ -34,7 +34,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "f71d6a7dca2b53ddd4f387d9f01a480e1f0a5cf8")
+        self.assertEqual(sha, "2a04fef6fd0f8dfa28980c622e3d69671196a23c")
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]

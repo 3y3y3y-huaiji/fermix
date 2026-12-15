@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_void};
 
-#[repr(C)]
+#[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AbiStatus {
     Ok = 0,

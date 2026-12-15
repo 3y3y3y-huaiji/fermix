@@ -281,7 +281,11 @@ fn emit_drop_type_name(ctx: i64, toks: i64, src: i64, out: i64, type_pos: i64, f
 
 fn emit_res_type_name(toks: i64, src: i64, out: i64, ok_pos: i64, err_pos: i64) using (FFI) {
     fmx_str_push_cstr(out, "__fmx_res_");
-    emit_tok_text(toks, src, out, ok_pos);
+    if tok_kind(toks, ok_pos) == TOK_LPAREN || tok_is_kw(toks, src, ok_pos, "void") {
+        fmx_str_push_cstr(out, "unit");
+    } else {
+        emit_tok_text(toks, src, out, ok_pos);
+    }
     fmx_str_push_cstr(out, "_");
     emit_tok_text(toks, src, out, err_pos);
 }
@@ -725,9 +729,9 @@ fn emit_enum_decl(toks: i64, src: i64, out: i64, pos: i64, emit_ctors: bool) -> 
         emit_tok_text(toks, src, out, name_pos);
         fmx_str_push_cstr(out, "_Tag {\n");
     } else {
-        fmx_str_push_cstr(out, "typedef enum ");
+        fmx_str_push_cstr(out, "typedef uint32_t ");
         emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, " {\n");
+        fmx_str_push_cstr(out, ";\nenum {\n");
     }
 
     var variant_idx: i64 = 0;
@@ -773,9 +777,7 @@ fn emit_enum_decl(toks: i64, src: i64, out: i64, pos: i64, emit_ctors: bool) -> 
     if has_payload {
         fmx_str_push_cstr(out, "\n};\n\ntypedef struct ");
         emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, " {\n    enum ");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, "_Tag tag;\n    union {\n");
+        fmx_str_push_cstr(out, " {\n    uint32_t tag;\n    union {\n");
 
         var vp: i64 = lbrace_pos + 1;
         while tok_kind(toks, vp) != TOK_RBRACE && tok_kind(toks, vp) != TOK_EOF {
@@ -835,9 +837,7 @@ fn emit_enum_decl(toks: i64, src: i64, out: i64, pos: i64, emit_ctors: bool) -> 
             emit_payload_enum_ctors(toks, src, out, name_pos, lbrace_pos);
         }
     } else {
-        fmx_str_push_cstr(out, "\n} ");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, ";\n");
+        fmx_str_push_cstr(out, "\n};\n");
     }
     return p;
 }
@@ -965,6 +965,9 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     fmx_str_push_cstr(out, "#ifndef FMX_WEAK\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_WEAK __attribute__((weak))\n#else\n#define FMX_WEAK\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_FLATTEN\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_FLATTEN __attribute__((flatten))\n#else\n#define FMX_FLATTEN\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_LINK_NAME\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_LINK_NAME(sym) __asm__(sym)\n#else\n#define FMX_LINK_NAME(sym)\n#endif\n#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_NORETURN\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)\n#define FMX_NORETURN [[noreturn]]\n#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)\n#define FMX_NORETURN _Noreturn\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_NORETURN __attribute__((noreturn))\n#else\n#define FMX_NORETURN\n#endif\n#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_EXPORT\n#if defined(_WIN32) || defined(__CYGWIN__)\n#define FMX_EXPORT __declspec(dllexport)\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_EXPORT __attribute__((visibility(\"default\")))\n#else\n#define FMX_EXPORT\n#endif\n#endif\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_HIDDEN\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_HIDDEN __attribute__((visibility(\"hidden\")))\n#else\n#define FMX_HIDDEN\n#endif\n#endif\n");
     fmx_str_push_cstr(out, "#ifndef FMX_ALIGNOF\n");
     fmx_str_push_cstr(out, "#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)\n");
     fmx_str_push_cstr(out, "#define FMX_ALIGNOF(T) _Alignof(T)\n");
@@ -1004,7 +1007,7 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     if ctx_is_freestanding(ctx) {
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP_DECLARED\n");
         fmx_str_push_cstr(out, "#define FMX_TRAP_DECLARED\n");
-        fmx_str_push_cstr(out, "extern void fermix_trap(uint32_t trap_code);\n");
+        fmx_str_push_cstr(out, "FMX_NORETURN extern void fermix_trap(uint32_t trap_code);\n");
         fmx_str_push_cstr(out, "#endif\n");
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP\n");
         fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n");
