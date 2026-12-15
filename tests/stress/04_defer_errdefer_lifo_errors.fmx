@@ -1,0 +1,126 @@
+module stress_04_defer_errdefer_lifo_errors;
+
+// Adversarial Stress Case 04: Nested Control Flow + `defer`/`errdefer` +
+// Fallible Error Propagation (`-> T ! E`, `fail`, `?`, `catch`) + `@print`/`@assert`.
+// Verifies strict LIFO unwinding across 4 nested scopes on both Ok and Err exits.
+
+pub enum TxErr {
+    InvalidInput,
+    LimitExceeded,
+    Aborted,
+}
+
+static var g_trace: i64 = 0;
+
+fn log_step(digit: i64) using (Mem) {
+    raw(Mem) {
+        g_trace = g_trace * 10 + digit;
+    }
+}
+
+fn reset_trace() using (Mem) {
+    raw(Mem) {
+        g_trace = 0;
+    }
+}
+
+fn read_trace() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_trace;
+    }
+    return v;
+}
+
+fn tx_err_code(e: TxErr) -> i64 {
+    return match e {
+        TxErr.InvalidInput => -1,
+        TxErr.LimitExceeded => -2,
+        TxErr.Aborted => -3,
+    };
+}
+
+fn check_positive(x: i64) -> i64 ! TxErr {
+    if x < 0 {
+        fail TxErr.InvalidInput;
+    }
+    if x > 100 {
+        fail TxErr.LimitExceeded;
+    }
+    return x * 2;
+}
+
+fn nested_transaction(mode: i64) -> i64 ! TxErr using (Mem) {
+    defer log_step(1);
+    errdefer log_step(2);
+    {
+        defer log_step(3);
+        errdefer log_step(4);
+        {
+            defer log_step(5);
+            errdefer {
+                log_step(6);
+                log_step(7);
+            }
+            if mode == 1 {
+                // Direct `fail` at depth 3:
+                // Expected LIFO unwind: (6, 7), 5, 4, 3, 2, 1 => 6754321
+                fail TxErr.Aborted;
+            }
+            if mode == 2 {
+                // Early `return` at depth 3:
+                // `errdefer` MUST NOT run; only `defer` runs in LIFO: 5, 3, 1 => 531
+                return 42;
+            }
+            // Normal exit from depth 3: runs depth-3 `defer` (5), discards depth-3 `errdefer` (6, 7)
+        }
+        // Now at depth 2: propagate error via `?`
+        // Expected trace: 5 (from inner block exit), then on `?` fail: 4, 3, 2, 1 => 54321
+        let v: i64 = check_positive(mode)?;
+        if v == 20 {
+            return v + 100;
+        }
+    }
+    // Normal exit from depth 2 already ran 5, 3. Returning here runs 1 => 531.
+    return 999;
+}
+
+fn main() -> i32 using (Mem) {
+    // Case A: direct `fail` at depth 3
+    reset_trace();
+    let r_fail: i64 = nested_transaction(1) catch e => tx_err_code(e);
+    @assert(r_fail == -3);
+    let t_fail: i64 = read_trace();
+    @assert(t_fail == 6754321);
+
+    // Case B: early `return` at depth 3 (no errdefer runs)
+    reset_trace();
+    let r_early: i64 = nested_transaction(2) catch -99;
+    @assert(r_early == 42);
+    let t_early: i64 = read_trace();
+    @assert(t_early == 531);
+
+    // Case C: `?` propagation at depth 2 after depth-3 block already exited cleanly
+    reset_trace();
+    let r_prop: i64 = nested_transaction(-5) catch e => tx_err_code(e);
+    @assert(r_prop == -1);
+    let t_prop: i64 = read_trace();
+    @assert(t_prop == 54321);
+
+    // Case D: `?` succeeds and triggers early return inside depth 2
+    reset_trace();
+    let r_mid: i64 = nested_transaction(10) catch -88;
+    @assert(r_mid == 120);
+    let t_mid: i64 = read_trace();
+    @assert(t_mid == 531);
+
+    // Case E: full fallthrough Ok exit
+    reset_trace();
+    let r_ok: i64 = nested_transaction(7) catch -88;
+    @assert(r_ok == 999);
+    let t_ok: i64 = read_trace();
+    @assert(t_ok == 531);
+
+    @print("stress_04_ok", t_fail);
+    return 0;
+}

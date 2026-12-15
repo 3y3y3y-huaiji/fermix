@@ -1,0 +1,129 @@
+module stress_05_loop_control_defer_unwind;
+
+// Adversarial Stress Case 05: Loop Control Flow (`while`, `for`, nested early `return`)
+// interleaved with `defer` and `errdefer` across nested loop scopes.
+
+pub enum LoopErr {
+    Tripwire,
+}
+
+static var g_defers: i64 = 0;
+static var g_errdefers: i64 = 0;
+
+fn bump_defer(n: i64) using (Mem) {
+    raw(Mem) {
+        g_defers += n;
+    }
+}
+
+fn bump_errdefer(n: i64) using (Mem) {
+    raw(Mem) {
+        g_errdefers += n;
+    }
+}
+
+fn reset_counters() using (Mem) {
+    raw(Mem) {
+        g_defers = 0;
+        g_errdefers = 0;
+    }
+}
+
+fn read_defers() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_defers;
+    }
+    return v;
+}
+
+fn read_errdefers() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_errdefers;
+    }
+    return v;
+}
+
+fn while_loop_per_iter_defer() -> i64 using (Mem) {
+    defer bump_defer(100);
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while i < 8 {
+        defer bump_defer(1);
+        i += 1;
+        if (i & 1) == 0 {
+            acc += i;
+        }
+    }
+    // 8 iterations (+8) + fn defer (+100) => 108; acc = 2+4+6+8 = 20
+    return acc;
+}
+
+fn nested_loop_early_return(stop_at: i64) -> i64 using (Mem) {
+    defer bump_defer(1000);
+    var hits: i64 = 0;
+    for outer in 0..5 {
+        defer bump_defer(10);
+        for inner in 0..5 {
+            defer bump_defer(1);
+            hits += 1;
+            if hits == stop_at {
+                // Early return from doubly-nested loop: runs inner (+1), outer (+10), fn (+1000)
+                return outer * 10 + inner;
+            }
+        }
+    }
+    return -1;
+}
+
+fn fallible_loop_errdefer(fail_iter: i64) -> i64 ! LoopErr using (Mem) {
+    defer bump_defer(100);
+    errdefer bump_errdefer(50);
+    for i in 0..6 {
+        defer bump_defer(1);
+        errdefer bump_errdefer(7);
+        if i == fail_iter {
+            fail LoopErr.Tripwire;
+        }
+    }
+    return 77;
+}
+
+fn main() -> i32 using (Mem) {
+    // 1. while + per-iteration defer
+    reset_counters();
+    let acc: i64 = while_loop_per_iter_defer();
+    @assert(acc == 20);
+    @assert(read_defers() == 108);
+
+    // 2. nested for + early return on hit 7 (outer=1, inner=1)
+    // outer=0: 5 inner (+5) + 1 outer (+10) = 15
+    // outer=1: inner=0 (+1), inner=1 early return (+1 inner + 10 outer + 1000 fn) = 1012
+    // Total = 1027
+    reset_counters();
+    let coord: i64 = nested_loop_early_return(7);
+    @assert(coord == 11);
+    @assert(read_defers() == 1027);
+
+    // 3. fallible loop failing at i=3
+    // Iterations 0,1,2: 3 defers (+3), errdefers discarded on normal iteration end
+    // Iteration 3: fail -> inner defer (+1) + inner errdefer (+7) + fn errdefer (+50) + fn defer (+100)
+    // Total defers = 104, errdefers = 57
+    reset_counters();
+    let res_fail: i64 = fallible_loop_errdefer(3) catch -1;
+    @assert(res_fail == -1);
+    @assert(read_defers() == 104);
+    @assert(read_errdefers() == 57);
+
+    // 4. fallible loop succeeding (fail_iter = 99)
+    // 6 iterations (+6) + fn defer (+100) = 106; errdefers = 0
+    reset_counters();
+    let res_ok: i64 = fallible_loop_errdefer(99) catch -1;
+    @assert(res_ok == 77);
+    @assert(read_defers() == 106);
+    @assert(read_errdefers() == 0);
+
+    @print("stress_05_ok", read_defers());
+    return 0;
+}

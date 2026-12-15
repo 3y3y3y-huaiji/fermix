@@ -1,0 +1,128 @@
+module stress_02_inout_deep_writeback;
+
+// Adversarial Stress Case 02: Deep Nested Structs, Chained inout Writeback,
+// Field-Shadowing Let Bindings (E1008), var Copy Isolation, and sink-reinit.
+
+pub frozen struct InnerRing {
+    pub slots: [u64; 16],
+    pub head: i64,
+    pub tail: i64,
+    pub count: i64,
+}
+
+pub frozen struct Channel {
+    pub id: i64,
+    pub ring: InnerRing,
+    pub checksum: u64,
+}
+
+pub frozen struct SwitchFabric {
+    pub generation: i64,
+    pub ingress: Channel,
+    pub egress: Channel,
+}
+
+fn make_ring(seed: u64) -> InnerRing {
+    var r: InnerRing = InnerRing.{
+        slots: [0; 16],
+        head: 0,
+        tail: 0,
+        count: 0,
+    };
+    r.slots[0] = seed;
+    r.tail = 1;
+    r.count = 1;
+    return r;
+}
+
+fn ring_sum(r: InnerRing) -> u64 {
+    var acc: u64 = (r.head + r.tail + r.count) as u64;
+    for i in 0..16 {
+        acc += r.slots[i];
+    }
+    return acc;
+}
+
+// Field-shadowing local `let` names (`head`, `tail`, `count`) must not trigger E1008.
+fn ring_push(inout r: InnerRing, val: u64) {
+    let idx: i64 = r.tail & 15;
+    r.slots[idx] = val;
+    let tail: i64 = (r.tail + 1) & 15;
+    let count: i64 = r.count + 1;
+    let head: i64 = r.head;
+    r.tail = tail;
+    r.count = count;
+    r.head = head;
+}
+
+fn channel_push(inout ch: Channel, val: u64) -> u64 {
+    ring_push(inout ch.ring, val);
+    ch.checksum = ring_sum(ch.ring);
+    return ch.checksum;
+}
+
+fn fabric_route(inout fab: SwitchFabric, val: u64) -> u64 {
+    fab.generation += 1;
+    let c_in: u64 = channel_push(inout fab.ingress, val);
+    let c_out: u64 = channel_push(inout fab.egress, val ^ 0x55AA);
+    return c_in + c_out;
+}
+
+// `var` parameter must stay by-value and leave caller untouched.
+fn mutate_copy_only(var fab: SwitchFabric) -> i64 {
+    fab.generation = 999999;
+    fab.ingress.ring.slots[0] = 0xDEADBEEF;
+    return fab.generation;
+}
+
+// `sink` take-and-reinit on an `inout` struct parameter.
+fn swap_with_fresh_channel(inout ch: Channel, new_id: i64, seed: u64) -> u64 {
+    let old: Channel = sink ch;
+    let old_sum: u64 = old.checksum;
+    ch = Channel.{
+        id: new_id,
+        ring: make_ring(seed),
+        checksum: 0,
+    };
+    ch.checksum = ring_sum(ch.ring);
+    return old_sum;
+}
+
+export "C" fn ffi_fabric_generation(fab: SwitchFabric) -> i64 {
+    return fab.generation + fab.ingress.ring.count + fab.egress.ring.count;
+}
+
+fn main() -> i32 {
+    var fab: SwitchFabric = SwitchFabric.{
+        generation: 0,
+        ingress: Channel.{ id: 1, ring: make_ring(10), checksum: 0 },
+        egress: Channel.{ id: 2, ring: make_ring(20), checksum: 0 },
+    };
+
+    var i: u64 = 1;
+    while i <= 12 {
+        let _tot: u64 = fabric_route(inout fab, i * 100);
+        i += 1;
+    }
+
+    @assert(fab.generation == 12);
+    @assert(fab.ingress.ring.count == 13);
+    @assert(fab.egress.ring.count == 13);
+
+    let copy_gen: i64 = mutate_copy_only(fab);
+    @assert(copy_gen == 999999);
+    @assert(fab.generation == 12);
+    @assert(fab.ingress.ring.slots[0] == 10);
+
+    let prev_sum: u64 = swap_with_fresh_channel(inout fab.egress, 42, 777);
+    @assert(prev_sum > 0);
+    @assert(fab.egress.id == 42);
+    @assert(fab.egress.ring.slots[0] == 777);
+    @assert(fab.egress.ring.count == 1);
+
+    let ffi_val: i64 = ffi_fabric_generation(fab);
+    @assert(ffi_val == 12 + 13 + 1);
+
+    @print("stress_02_ok", ffi_val);
+    return 0;
+}

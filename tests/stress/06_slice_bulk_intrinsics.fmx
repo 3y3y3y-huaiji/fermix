@@ -1,0 +1,81 @@
+module stress_06_slice_bulk_intrinsics;
+
+// Adversarial Stress Case 06: Slice Bulk Intrinsics (`@copy_slice`, `@fill_slice`, `@move_slice`)
+// Exercises overlapping forward/backward moves, zero-length boundary operations,
+// and multi-width (`u8`, `u32`, `i64`) bulk slice pipelines under ASan + UBSan.
+
+fn test_u8_bulk_ops(inout dst: [u8], src: [u8]) {
+    // 1. Fill full slice, then overwrite sub-range
+    @fill_slice(inout dst, 0, 16, 0xAA);
+    @fill_slice(inout dst, 4, 8, 0x55);
+    @assert(dst[0] == 0xAA);
+    @assert(dst[3] == 0xAA);
+    @assert(dst[4] == 0x55);
+    @assert(dst[11] == 0x55);
+    @assert(dst[12] == 0xAA);
+
+    // 2. Copy slice from src[2..10] into dst[4..12]
+    @copy_slice(inout dst, 4, src, 2, 8);
+    for i in 0..8 {
+        @assert(dst[4 + i] == src[2 + i]);
+    }
+
+    // 3. Zero-length boundary ops at end of slice (must be safe no-ops)
+    @copy_slice(inout dst, 16, src, 16, 0);
+    @fill_slice(inout dst, 16, 0, 0xFF);
+    @move_slice(inout dst, 16, dst, 16, 0);
+
+    // 4. Overlapping forward move: dst[4..12] -> dst[6..14]
+    @move_slice(inout dst, 6, dst, 4, 8);
+    for i in 0..8 {
+        @assert(dst[6 + i] == src[2 + i]);
+    }
+
+    // 5. Overlapping backward move: dst[6..14] -> dst[2..10]
+    @move_slice(inout dst, 2, dst, 6, 8);
+    for i in 0..8 {
+        @assert(dst[2 + i] == src[2 + i]);
+    }
+
+    // 6. Self-same offset move (no-op)
+    @move_slice(inout dst, 2, dst, 2, 8);
+    for i in 0..8 {
+        @assert(dst[2 + i] == src[2 + i]);
+    }
+}
+
+fn test_u32_and_i64_bulk_ops(inout u32_dst: [u32], inout i64_dst: [i64], i64_src: [i64]) {
+    @fill_slice(inout u32_dst, 0, 8, 0x1234_5678);
+    @fill_slice(inout u32_dst, 2, 4, 0xCAFE_BABE);
+    @assert(u32_dst[0] == 0x1234_5678);
+    @assert(u32_dst[1] == 0x1234_5678);
+    @assert(u32_dst[2] == 0xCAFE_BABE);
+    @assert(u32_dst[5] == 0xCAFE_BABE);
+    @assert(u32_dst[6] == 0x1234_5678);
+
+    @copy_slice(inout i64_dst, 1, i64_src, 2, 5);
+    for i in 0..5 {
+        @assert(i64_dst[1 + i] == i64_src[2 + i]);
+    }
+    @move_slice(inout i64_dst, 3, i64_dst, 1, 5);
+    for i in 0..5 {
+        @assert(i64_dst[3 + i] == i64_src[2 + i]);
+    }
+}
+
+fn main() -> i32 {
+    var src_u8: [u8; 16] = [0; 16];
+    var dst_u8: [u8; 16] = [0; 16];
+    for i in 0..16 {
+        src_u8[i] = (i * 11 + 3) as u8;
+    }
+    test_u8_bulk_ops(inout dst_u8, src_u8);
+
+    var dst_u32: [u32; 8] = [0; 8];
+    var src_i64: [i64; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
+    var dst_i64: [i64; 8] = [0; 8];
+    test_u32_and_i64_bulk_ops(inout dst_u32, inout dst_i64, src_i64);
+
+    @print("stress_06_ok", dst_i64[7]);
+    return 0;
+}

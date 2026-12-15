@@ -1,0 +1,23 @@
+module xfail_02_field_reassign_drop_leak;
+
+import "../../bootstrap/stage1/stdlib_generic.fmx";
+
+// Minimal Repro (Stage-1 Bug #2): Missing Drop-Before-Overwrite on Struct Field Reassignment
+// Reassigning a `Drop`-owning field (`h.v = vec_new.[i64]()`) overwrites the struct
+// field in emitted C without calling `Vec__i64_drop(h.v)` first, causing LeakSanitizer
+// to report a direct memory leak of the previous vector's heap buffer.
+
+struct Holder {
+    pub v: Vec[i64],
+}
+
+fn main() -> i32 using (Mem) {
+    var h: Holder = Holder.{ v: vec_new.[i64]() };
+    vec_push.[i64](inout h.v, 1);
+    vec_push.[i64](inout h.v, 2);
+    // Overwriting a Drop-owning struct field leaks the previous Vec buffer:
+    h.v = vec_new.[i64]();
+    vec_push.[i64](inout h.v, 3);
+    @assert(vec_len.[i64](inout h.v) == 1);
+    return 0;
+}
