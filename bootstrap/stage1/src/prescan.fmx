@@ -55,6 +55,9 @@ const BOUND_BITMASK_MAX_BASE: i64 = -50000000;
 const BOUND_INTERVAL_BASE: i64 = -60000000;
 const BOUND_VAR_LT_BASE: i64 = -70000000;
 const BOUND_ARR_ELEM_BASE: i64 = -80000000;
+const BOUND_VAR_GE_INT_BASE: i64 = -90000000;
+const BOUND_VAR_LE_SLICE_BASE: i64 = -100000000;
+const BOUND_VAR_LE_VAR_BASE: i64 = -110000000;
 
 // Synthetic primitive type IDs for local & operand-driven type inference
 // (strictly above any realistic token index so `encode_local_tag` & `local_tag_type`
@@ -2052,7 +2055,7 @@ fn bounds_is_interval_sum_in_slice(locals: i64, toks: i64, src: i64, head: i64, 
                 || str_eq_range(src, va, vb, slice_start, slice_end) {
                 return false;
             }
-        } else if tag <= BOUND_VAR_LT_BASE {
+        } else if tag <= BOUND_VAR_LT_BASE && tag > BOUND_ARR_ELEM_BASE {
             let bound_idx_tok: i64 = BOUND_VAR_LT_BASE - tag;
             if tok_eq_tok(toks, src, bound_idx_tok, idx_tok) {
                 let len_a: i64 = fmx_ast_a(locals, cur);
@@ -2230,6 +2233,107 @@ fn find_expr_arg_end(toks: i64, start: i64, limit: i64) -> i64 using (FFI) {
 }
 
 // ---- Shared fixed-array element type, struct field, and const type helpers ----
+fn push_bound_var_ge_int(locals: i64, head: i64, var_start: i64, var_end: i64, min_val: i64) -> i64 using (FFI) {
+    if min_val < 0 || min_val >= 9999999 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_VAR_GE_INT_BASE - min_val, var_start, var_end, head);
+}
+
+fn bounds_lookup_var_ge_int(locals: i64, src: i64, head: i64, var_start: i64, var_end: i64) -> i64 using (FFI) {
+    var cur: i64 = head;
+    var best: i64 = -1;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), var_start, var_end) {
+                return best;
+            }
+        } else if tag <= BOUND_VAR_GE_INT_BASE && tag > BOUND_VAR_LE_SLICE_BASE {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), var_start, var_end) {
+                let v: i64 = BOUND_VAR_GE_INT_BASE - tag;
+                if v > best {
+                    best = v;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return best;
+}
+
+fn push_bound_var_le_slice(locals: i64, head: i64, var_pos: i64, slice_start: i64, slice_end: i64) -> i64 using (FFI) {
+    if var_pos < 0 || var_pos >= 9999999 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_VAR_LE_SLICE_BASE - var_pos, slice_start, slice_end, head);
+}
+
+fn bounds_is_var_le_slice(locals: i64, toks: i64, src: i64, head: i64, var_pos: i64, slice_start: i64, slice_end: i64) -> bool using (FFI) {
+    if bounds_is_idx_lt_slice(locals, toks, src, head, var_pos, slice_start, slice_end) {
+        return true;
+    }
+    let var_start: i64 = fmx_ast_a(toks, var_pos);
+    let var_end: i64 = fmx_ast_b(toks, var_pos);
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, var_start, var_end) || str_eq_range(src, va, vb, slice_start, slice_end) {
+                return false;
+            }
+        } else if tag <= BOUND_VAR_LE_SLICE_BASE && tag > BOUND_VAR_LE_VAR_BASE {
+            let bound_var_pos: i64 = BOUND_VAR_LE_SLICE_BASE - tag;
+            if tok_eq_tok(toks, src, bound_var_pos, var_pos) {
+                let ba: i64 = fmx_ast_a(locals, cur);
+                let bb: i64 = fmx_ast_b(locals, cur);
+                if str_eq_range(src, ba, bb, slice_start, slice_end) || bounds_is_slice_le(locals, toks, src, head, ba, bb, slice_start, slice_end) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
+fn push_bound_var_le_var(locals: i64, head: i64, lo_pos: i64, hi_start: i64, hi_end: i64) -> i64 using (FFI) {
+    if lo_pos < 0 || lo_pos >= 9999999 {
+        return head;
+    }
+    return fmx_ast_push(locals, BOUND_VAR_LE_VAR_BASE - lo_pos, hi_start, hi_end, head);
+}
+
+fn bounds_is_var_le_var(locals: i64, toks: i64, src: i64, head: i64, lo_pos: i64, hi_start: i64, hi_end: i64) -> bool using (FFI) {
+    let lo_start: i64 = fmx_ast_a(toks, lo_pos);
+    let lo_end: i64 = fmx_ast_b(toks, lo_pos);
+    if str_eq_range(src, lo_start, lo_end, hi_start, hi_end) {
+        return true;
+    }
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, lo_start, lo_end) || str_eq_range(src, va, vb, hi_start, hi_end) {
+                return false;
+            }
+        } else if tag <= BOUND_VAR_LE_VAR_BASE {
+            let bound_lo_pos: i64 = BOUND_VAR_LE_VAR_BASE - tag;
+            if tok_eq_tok(toks, src, bound_lo_pos, lo_pos) {
+                if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), hi_start, hi_end) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
 fn push_bound_arr_elem(locals: i64, head: i64, name_a: i64, name_b: i64, elem_tp: i64) -> i64 using (FFI) {
     if elem_tp < 0 {
         return head;

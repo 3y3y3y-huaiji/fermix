@@ -381,12 +381,50 @@ def validate_v2_witness_structure(witness: dict[str, Any], expected_kind: str, e
         raise RuntimeError(f"unsupported fmx-tv-v2 kind: {expected_kind!r}")
 
 
-def run_fmx_tv_check(
-    lake_bin: Path, formal_dir: Path, witness_path: Path
-) -> tuple[int, dict[str, Any], str]:
+def fmx_tv_supports_source_crosscheck(lake_bin: Path, formal_dir: Path) -> bool:
+    """Return True when `lake exe fmx-tv --help` advertises `--source` cross-checking."""
     env = lean_env(lake_bin)
     proc = subprocess.run(
-        [str(lake_bin), "exe", "fmx-tv", "--check", str(witness_path)],
+        [str(lake_bin), "exe", "fmx-tv", "--help"],
+        cwd=formal_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    return "--source" in combined
+
+
+def build_fmx_tv_check_cmd(
+    lake_bin: Path,
+    witness_path: Path,
+    *,
+    source_path: Path | None = None,
+    c_out_path: Path | None = None,
+) -> list[str]:
+    cmd = [str(lake_bin), "exe", "fmx-tv", "--check", str(witness_path)]
+    if source_path is not None:
+        cmd.extend(["--source", str(source_path)])
+    if c_out_path is not None:
+        cmd.extend(["--c-out", str(c_out_path)])
+    return cmd
+
+
+def run_fmx_tv_check(
+    lake_bin: Path,
+    formal_dir: Path,
+    witness_path: Path,
+    *,
+    source_path: Path | None = None,
+    c_out_path: Path | None = None,
+) -> tuple[int, dict[str, Any], str]:
+    env = lean_env(lake_bin)
+    cmd = build_fmx_tv_check_cmd(
+        lake_bin, witness_path, source_path=source_path, c_out_path=c_out_path
+    )
+    proc = subprocess.run(
+        cmd,
         cwd=formal_dir,
         env=env,
         capture_output=True,
@@ -401,6 +439,94 @@ def run_fmx_tv_check(
             f"fmx-tv did not return valid JSON (rc={proc.returncode}): {raw}\nstderr: {proc.stderr}"
         ) from exc
     return proc.returncode, parsed, raw
+
+
+def tamper_c_inject_idx_check(c_text: str, fn_name: str) -> str:
+    """Inject a synthetic `fmx_idx_check(0, 1)` call inside `fn_name`'s C body."""
+    needle = f" {fn_name}("
+    idx = c_text.find(needle)
+    if idx < 0:
+        raise ValueError(f"Function {fn_name!r} not found in emitted C output")
+    brace = c_text.find("{", idx)
+    if brace < 0:
+        raise ValueError(f"Opening brace for {fn_name!r} not found in emitted C output")
+    return c_text[: brace + 1] + "\n    (void)fmx_idx_check(0, 1);" + c_text[brace + 1 :]
+
+
+def tamper_c_inject_define_evasion(c_text: str) -> str:
+    """Prepend a preprocessor `#define` alias attempting to disguise `fmx_idx_check`/`fermix_trap`."""
+    return "#define fmx_evade_trap fermix_trap\n#define fmx_evade_idx fmx_idx_check\n" + c_text
+
+
+def tamper_source_add_omitted_flatten(
+    fmx_text: str, extra_fn_name: str = "omitted_flatten_fn"
+) -> str:
+    """Append an extra `@flatten` function to `.fmx` source that is absent from the JSON witness."""
+    return (
+        fmx_text.rstrip()
+        + f"\n\n@flatten\nfn {extra_fn_name}() -> i64 {{\n    return 0;\n}}\n"
+    )
+
+
+def run_source_crosscheck_suite(
+    lake_bin: Path,
+    formal_dir: Path,
+    stage1_bin: Path,
+    work: Path,
+    fmx_src: Path,
+    witness_json: Path,
+    target_fn: str,
+) -> None:
+    """Run positive `--source`/`--c-out` cross-check plus 3 adversarial tamper negative checks."""
+    c_out_path = work / f"{fmx_src.stem}.crosscheck.c"
+    subprocess.run(
+        [str(stage1_bin), "emit", str(fmx_src), str(c_out_path)],
+        cwd=REPO_ROOT,
+        check=True,
+    )
+    rc_pos, verdict_pos, raw_pos = run_fmx_tv_check(
+        lake_bin,
+        formal_dir,
+        witness_json,
+        source_path=fmx_src,
+        c_out_path=c_out_path,
+    )
+    if rc_pos != 0 or verdict_pos.get("status") != "PASS":
+        raise RuntimeError(
+            f"POSITIVE --source/--c-out CROSS-CHECK FAILED for {fmx_src.name} (rc={rc_pos}): {raw_pos}"
+        )
+    print(f"[PASS] {fmx_src.stem} (--source/--c-out cross-check) -> fmx-tv PASS")
+
+    c_text = c_out_path.read_text(encoding="utf-8")
+    fmx_text = fmx_src.read_text(encoding="utf-8")
+
+    tampered_idx_c = work / f"{fmx_src.stem}.tamper_idx_check.c"
+    tampered_idx_c.write_text(tamper_c_inject_idx_check(c_text, target_fn), encoding="utf-8")
+
+    tampered_def_c = work / f"{fmx_src.stem}.tamper_define_evasion.c"
+    tampered_def_c.write_text(tamper_c_inject_define_evasion(c_text), encoding="utf-8")
+
+    tampered_omit_fmx = work / f"{fmx_src.stem}.tamper_omitted_flatten.fmx"
+    tampered_omit_fmx.write_text(tamper_source_add_omitted_flatten(fmx_text), encoding="utf-8")
+
+    adversarial_cases = (
+        ("negative_crosscheck_tampered_idx_check", fmx_src, tampered_idx_c),
+        ("negative_crosscheck_define_evasion", fmx_src, tampered_def_c),
+        ("negative_crosscheck_omitted_flatten", tampered_omit_fmx, c_out_path),
+    )
+    for neg_name, src_arg, c_arg in adversarial_cases:
+        rc_neg, verdict_neg, raw_neg = run_fmx_tv_check(
+            lake_bin,
+            formal_dir,
+            witness_json,
+            source_path=src_arg,
+            c_out_path=c_arg,
+        )
+        if rc_neg == 0 or verdict_neg.get("status") != "FAIL":
+            raise RuntimeError(
+                f"ADVERSARIAL CROSS-CHECK ({neg_name}) UNEXPECTEDLY PASSED (rc={rc_neg}): {raw_neg}"
+            )
+        print(f"[PASS] {neg_name} -> fmx-tv rejected (rc={rc_neg}, FAIL)")
 
 
 def mutate_drop_builtin_print(node: dict[str, Any], target_val: int) -> bool:
@@ -1293,6 +1419,22 @@ def main(argv: list[str] | None = None) -> int:
                         f"NEGATIVE v3 FLATTEN-AUDIT CHECK ({neg_name}) UNEXPECTEDLY PASSED (rc={rc_neg}): {raw_neg}"
                     )
                 print(f"[PASS] {neg_name} -> fmx-tv rejected (rc={rc_neg}, FAIL)")
+
+            if fmx_tv_supports_source_crosscheck(lake_bin, formal_dir):
+                run_source_crosscheck_suite(
+                    lake_bin,
+                    formal_dir,
+                    stage1_bin,
+                    work,
+                    v3_flat_src,
+                    v3_flat_json,
+                    "flatten_sum_guarded",
+                )
+            else:
+                print(
+                    "[INFO] fmx-tv --help does not advertise --source; "
+                    "skipping --source/--c-out cross-check hook for pinned formal SHA"
+                )
         else:
             print("[PASS] 19_flatten_zero_overhead (fmx-tv-v3/flatten-audit) -> structural validation PASS")
 

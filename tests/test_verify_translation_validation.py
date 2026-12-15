@@ -470,5 +470,135 @@ class TestVerifyTranslationValidation(unittest.TestCase):
                 self.mod.validate_v3_flatten_audit_witness(mut)
 
 
+    def test_source_crosscheck_capability_detection(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(
+            self.mod.subprocess,
+            "run",
+            return_value=mock.Mock(
+                returncode=0,
+                stdout="Usage: fmx-tv --check <witness.json> [--source <fmx>] [--c-out <c>]\n",
+                stderr="",
+            ),
+        ):
+            self.assertTrue(
+                self.mod.fmx_tv_supports_source_crosscheck(Path("/usr/bin/lake"), Path("/tmp/formal"))
+            )
+
+        with mock.patch.object(
+            self.mod.subprocess,
+            "run",
+            return_value=mock.Mock(
+                returncode=0,
+                stdout="Usage: fmx-tv --check <witness.json>\n",
+                stderr="",
+            ),
+        ):
+            self.assertFalse(
+                self.mod.fmx_tv_supports_source_crosscheck(Path("/usr/bin/lake"), Path("/tmp/formal"))
+            )
+
+    def test_build_fmx_tv_check_cmd_wires_source_and_c_out(self) -> None:
+        base_cmd = self.mod.build_fmx_tv_check_cmd(Path("/bin/lake"), Path("/tmp/w.json"))
+        self.assertEqual(base_cmd, ["/bin/lake", "exe", "fmx-tv", "--check", "/tmp/w.json"])
+
+        full_cmd = self.mod.build_fmx_tv_check_cmd(
+            Path("/bin/lake"),
+            Path("/tmp/w.json"),
+            source_path=Path("/tmp/prog.fmx"),
+            c_out_path=Path("/tmp/prog.c"),
+        )
+        self.assertEqual(
+            full_cmd,
+            [
+                "/bin/lake",
+                "exe",
+                "fmx-tv",
+                "--check",
+                "/tmp/w.json",
+                "--source",
+                "/tmp/prog.fmx",
+                "--c-out",
+                "/tmp/prog.c",
+            ],
+        )
+
+    def test_tamper_helpers_and_crosscheck_suite_wiring(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        sample_c = "uint64_t flatten_sum_guarded(const uint8_t *buf, size_t buf_len) {\n    return 0;\n}\n"
+        sample_fmx = "module m;\n@flatten\nfn flatten_sum_guarded(in buf: [u8]) -> u64 { return 0; }\n"
+
+        t_idx = self.mod.tamper_c_inject_idx_check(sample_c, "flatten_sum_guarded")
+        self.assertIn("fmx_idx_check(0, 1);", t_idx)
+        with self.assertRaises(ValueError):
+            self.mod.tamper_c_inject_idx_check(sample_c, "missing_fn")
+
+        t_def = self.mod.tamper_c_inject_define_evasion(sample_c)
+        self.assertIn("#define fmx_evade_trap fermix_trap", t_def)
+        self.assertIn("#define fmx_evade_idx fmx_idx_check", t_def)
+
+        t_omit = self.mod.tamper_source_add_omitted_flatten(sample_fmx)
+        self.assertIn("@flatten\nfn omitted_flatten_fn()", t_omit)
+
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            fmx_path = work / "prog.fmx"
+            w_path = work / "prog.json"
+            fmx_path.write_text(sample_fmx, encoding="utf-8")
+            w_path.write_text('{"schema":"fmx-tv-v3","kind":"flatten-audit"}\n', encoding="utf-8")
+
+            recorded_cmds: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **kwargs: object) -> mock.Mock:
+                recorded_cmds.append(list(cmd))
+                if len(cmd) >= 4 and cmd[1] == "emit":
+                    Path(cmd[3]).write_text(sample_c, encoding="utf-8")
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                src_arg = Path(cmd[cmd.index("--source") + 1]).read_text(encoding="utf-8")
+                c_arg = Path(cmd[cmd.index("--c-out") + 1]).read_text(encoding="utf-8")
+                if "fmx_idx_check" in c_arg or "#define fmx_evade_trap" in c_arg or "omitted_flatten_fn" in src_arg:
+                    return mock.Mock(returncode=1, stdout='{"status":"FAIL"}', stderr="")
+                return mock.Mock(returncode=0, stdout='{"status":"PASS"}', stderr="")
+
+            with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+                self.mod.run_source_crosscheck_suite(
+                    Path("/bin/lake"),
+                    work,
+                    Path("/bin/fermix1"),
+                    work,
+                    fmx_path,
+                    w_path,
+                    "flatten_sum_guarded",
+                )
+
+            # 1 emit + 1 positive + 3 adversarial negatives = 5 subprocess calls
+            self.assertEqual(len(recorded_cmds), 5)
+            for check_cmd in recorded_cmds[1:]:
+                self.assertIn("--source", check_cmd)
+                self.assertIn("--c-out", check_cmd)
+
+            # Verify suite raises if an adversarial tamper unexpectedly passes
+            def fake_run_bad_pass(cmd: list[str], **kwargs: object) -> mock.Mock:
+                if len(cmd) >= 4 and cmd[1] == "emit":
+                    Path(cmd[3]).write_text(sample_c, encoding="utf-8")
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                return mock.Mock(returncode=0, stdout='{"status":"PASS"}', stderr="")
+
+            with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run_bad_pass):
+                with self.assertRaises(RuntimeError):
+                    self.mod.run_source_crosscheck_suite(
+                        Path("/bin/lake"),
+                        work,
+                        Path("/bin/fermix1"),
+                        work,
+                        fmx_path,
+                        w_path,
+                        "flatten_sum_guarded",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

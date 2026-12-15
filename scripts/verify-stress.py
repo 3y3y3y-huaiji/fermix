@@ -260,6 +260,18 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "flatten_pkt_score",
         ),
     ),
+    StressCase(
+        name="23_dynamic_subslice_dns_quic",
+        file="23_dynamic_subslice_dns_quic.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+        bce_zero_checks=(
+            "quic_tls_record_checksum",
+            "quic_positive_if_record_sum",
+            "dns_tail_rr_checksum",
+            "dynamic_window_subslice_sum",
+        ),
+    ),
 )
 
 
