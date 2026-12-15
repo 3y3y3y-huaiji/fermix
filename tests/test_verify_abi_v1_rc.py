@@ -106,6 +106,29 @@ class VerifyAbiV1RcTests(unittest.TestCase):
             path = abi_gate.DEFAULT_GOLDEN_DIR / spec.golden_name
             self.assertTrue(path.is_file(), f"missing checked-in golden snapshot: {path}")
 
+    def test_born_frozen_rejects_frozen_to_resilient_flip(self) -> None:
+        baseline = "typedef struct Money {\n    int64_t cents;\n} Money;\n"
+        candidate = "typedef struct Money Money;\n"
+        errors = abi_gate.verify_born_frozen_compat(baseline, candidate)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Born Frozen violation", errors[0])
+        self.assertIn("Money", errors[0])
+
+    def test_born_frozen_rejects_resilient_to_frozen_flip(self) -> None:
+        baseline = "typedef struct Account Account;\n"
+        candidate = "typedef struct Account {\n    int64_t balance;\n} Account;\n"
+        errors = abi_gate.verify_born_frozen_compat(baseline, candidate)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Born Frozen violation", errors[0])
+        self.assertIn("Account", errors[0])
+
+    def test_born_frozen_allows_unchanged_types(self) -> None:
+        header = (
+            "typedef struct Money {\n    int64_t cents;\n} Money;\n"
+            "typedef struct Account Account;\n"
+        )
+        self.assertEqual(abi_gate.verify_born_frozen_compat(header, header), [])
+
 
 if __name__ == "__main__":
     unittest.main()

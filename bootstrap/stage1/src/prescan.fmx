@@ -27,6 +27,7 @@ const PROFILE_HOSTED: i64 = 0;
 const PROFILE_FREESTANDING: i64 = 1;
 const PROFILE_AUDIT: i64 = 2;
 const PROFILE_VERIFY: i64 = 3;
+const PROFILE_KERNEL: i64 = 4;
 const C_STD_C23: i64 = 23;
 const C_STD_C99: i64 = 99;
 const C_STD_C89: i64 = 89;
@@ -267,6 +268,9 @@ fn ctx_enum_variant_count(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 u
 }
 
 fn skip_type_simple(toks: i64, pos: i64) -> i64 using (FFI) {
+    if tok_kind(toks, pos) == TOK_LPAREN && tok_kind(toks, pos + 1) == TOK_RPAREN {
+        return pos + 2;
+    }
     if tok_kind(toks, pos) == TOK_IDENT && tok_kind(toks, pos + 1) == TOK_LBRACKET {
         return skip_balanced(toks, pos + 1, TOK_LBRACKET, TOK_RBRACKET);
     }
@@ -667,7 +671,15 @@ fn ctx_is_freestanding(ctx: i64) -> bool using (FFI) {
     if ctx < 0 {
         return false;
     }
-    return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_FREESTANDING;
+    let prof: i64 = fmx_ast_tag(ctx, CTX_CONFIG);
+    return prof == PROFILE_FREESTANDING || prof == PROFILE_KERNEL;
+}
+
+fn ctx_is_kernel(ctx: i64) -> bool using (FFI) {
+    if ctx < 0 {
+        return false;
+    }
+    return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_KERNEL;
 }
 
 fn ctx_is_audit(ctx: i64) -> bool using (FFI) {

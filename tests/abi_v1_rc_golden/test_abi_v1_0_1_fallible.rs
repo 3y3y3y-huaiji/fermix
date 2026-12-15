@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_void};
 
-#[repr(C)]
+#[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum MathErr {
     DivByZero = 0,
@@ -11,19 +11,31 @@ pub enum MathErr {
 }
 
 #[repr(C)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct __fmx_res_i64_MathErr {
-    pub is_err: bool,
+#[derive(Copy, Clone)]
+pub union __fmx_res_i64_MathErr_u {
     pub ok: i64,
     pub err: MathErr,
 }
 
 #[repr(C)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct __fmx_res_u32_i32 {
-    pub is_err: bool,
+#[derive(Copy, Clone)]
+pub struct __fmx_res_i64_MathErr {
+    pub is_ok: u8,
+    pub u: __fmx_res_i64_MathErr_u,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union __fmx_res_u32_i32_u {
     pub ok: u32,
     pub err: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct __fmx_res_u32_i32 {
+    pub is_ok: u8,
+    pub u: __fmx_res_u32_i32_u,
 }
 
 mod ffi {

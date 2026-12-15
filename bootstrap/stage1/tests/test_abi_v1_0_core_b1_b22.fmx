@@ -1,0 +1,46 @@
+module test_abi_v1_0_core_b1_b22;
+
+// Fermix ABI v1.0 Core (B1-B22) contract fixture:
+// - B1: 16B `T ! E` union dual-register return (including `() ! E` with `_unit`)
+// - B2: `in T` -> `const C_T * FMX_RESTRICT`
+// - B3: `uint32_t` fixed enum tag width
+// - B8: Tagged `frozen enum` `struct { uint32_t tag; union { ... } payload; }`
+// - B9: `fmx_str_t` vs `CStr`
+// - B15: `FmxClosure` 16B `{ fn, env }`
+// - B19: ZST & capability erasure (`FsCap`, `NetCap`, `Alloc`, `()`)
+// - B22: `FMX_EXPORT` visibility on exported symbols
+
+pub enum IoErr {
+    NotFound,
+    Denied,
+}
+
+frozen struct PacketHeader {
+    magic: u32,
+    length: u32,
+    checksum: u64,
+}
+
+frozen enum AbiEvent {
+    Ping(u64),
+    Data(u32, u32),
+}
+
+export "C" fn abi_inspect_header(in hdr: PacketHeader) -> u64 {
+    return hdr.checksum + (hdr.length as u64);
+}
+
+export "C" fn abi_check_unit_fallible(code: u32) -> () ! IoErr {
+    if code == 0 {
+        fail IoErr.NotFound;
+    }
+    return 0;
+}
+
+export "C" fn abi_cap_erased_read(cap: FsCap, net: NetCap, alloc: Alloc, unit_arg: (), buf: [u8]) -> usize {
+    return buf.len;
+}
+
+export "C" fn abi_cstr_and_closure(path: CStr, cb: fn(i64) -> i64) -> i64 {
+    return 0;
+}

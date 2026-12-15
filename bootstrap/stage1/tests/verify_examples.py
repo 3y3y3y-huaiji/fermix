@@ -1266,7 +1266,7 @@ def verify_unit_enum_and_e3005(
     c_src = c_path.read_text(encoding="utf-8")
 
     for tok in (
-        "typedef enum MotorState {",
+        "typedef uint32_t MotorState;",
         "MotorState_Idle = 0,",
         "MotorState_Fault = 3",
         "MotorState state;",

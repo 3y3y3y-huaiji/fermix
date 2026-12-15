@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,12 +47,18 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         source_rel="bootstrap/stage1/tests/test_abi_v1_rc_contracts.fmx",
         extra_args=("--profile=freestanding", "--c-std=c89"),
         required_substrings=(
-            "#ifndef FERMIX_ABI_HEADER_H",
+            "#ifndef FERMIX_ABI_TEST_ABI_V1_RC_CONTRACTS_H",
             "#define FMX_TRAP_OOB 1",
             "#define FMX_TRAP_ARITH 5",
-            "void fermix_trap(uint32_t trap_code);",
+            "FMX_NORETURN void fermix_trap(uint32_t trap_code);",
             "FMX_RESTRICT",
+            "FMX_EXPORT",
+            "FMX_HIDDEN",
+            "typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;",
+            "typedef uint32_t AbiStatus;",
+            "ATOMIC_POINTER_LOCK_FREE == 2",
         ),
+        forbidden_substrings=("_Thread_local", "__thread"),
     ),
     SnapshotSpec(
         golden_name="test_abi_v1_rc_contracts.freestanding.c99.h",
@@ -60,11 +67,15 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         extra_args=("--profile=freestanding", "--c-std=c99"),
         required_substrings=(
             "#pragma once",
+            "#ifndef FERMIX_ABI_TEST_ABI_V1_RC_CONTRACTS_H",
             "#define FMX_TRAP_OOB 1",
             "#define FMX_TRAP_ARITH 5",
-            "void fermix_trap(uint32_t trap_code);",
+            "FMX_NORETURN void fermix_trap(uint32_t trap_code);",
             "FMX_RESTRICT",
+            "FMX_EXPORT",
+            "typedef uint32_t AbiStatus;",
         ),
+        forbidden_substrings=("_Thread_local", "__thread"),
     ),
     SnapshotSpec(
         golden_name="test_abi_v1_rc_contracts.freestanding.c23.h",
@@ -73,17 +84,22 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         extra_args=("--profile=freestanding", "--c-std=c23"),
         required_substrings=(
             "#pragma once",
+            "#ifndef FERMIX_ABI_TEST_ABI_V1_RC_CONTRACTS_H",
             "#define FMX_TRAP_OOB 1",
             "#define FMX_TRAP_ARITH 5",
-            "void fermix_trap(uint32_t trap_code);",
+            "FMX_NORETURN void fermix_trap(uint32_t trap_code);",
             "FMX_RESTRICT",
+            "FMX_EXPORT",
+            "typedef uint32_t AbiStatus;",
         ),
+        forbidden_substrings=("_Thread_local", "__thread"),
     ),
     SnapshotSpec(
         golden_name="test_abi_v1_rc_contracts.rs",
         subcommand="bindgen-rust",
         source_rel="bootstrap/stage1/tests/test_abi_v1_rc_contracts.fmx",
         required_substrings=(
+            "#[repr(u32)]",
             "pub enum AbiStatus",
             "pub struct FixedLayoutFrame",
             "pub struct PtrWidthSpan",
@@ -96,17 +112,28 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         subcommand="export-h",
         source_rel="examples/resilient_export.fmx",
         required_substrings=(
+            "#ifndef FERMIX_ABI_RESILIENT_EXPORT_H",
             "#define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)",
+            "#define FERMIX_VWT_FLAG_TRIVIAL (1u << 0)",
+            "#define FERMIX_VWT_FLAG_BITWISE_TAKABLE (1u << 1)",
+            "#define FERMIX_VWT_FLAG_COMPAT_MASK UINT32_C(0x0000FFFF)",
+            "#define FERMIX_VWT_FLAG_INCOMPAT_MASK UINT32_C(0xFFFF0000)",
             "typedef struct fermix_vwt_t",
+            "uint8_t proof_hash[32];",
+            "uint64_t reserved[2];",
             "typedef struct Money",
             "typedef struct Account Account;",
-            "Money money_add(Money a, Money b);",
-            "int64_t account_deposit(Account * FMX_RESTRICT acc, Money amount);",
+            "FMX_EXPORT extern const fermix_vwt_t Account_vwt;",
+            "FMX_EXPORT Money money_add(Money a, Money b);",
+            "FMX_EXPORT int64_t account_deposit(Account * FMX_RESTRICT acc, Money amount);",
         ),
         forbidden_substrings=(
             "internal_flags",
             "balance_cents",
             "owner_id",
+            "proof_sha256",
+            "_Thread_local",
+            "__thread",
         ),
     ),
     SnapshotSpec(
@@ -130,16 +157,20 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         subcommand="export-h",
         source_rel="examples/resilient_abi_upgrade/widget_v1.fmx",
         required_substrings=(
+            "#ifndef FERMIX_ABI_WIDGET_V1_H",
             "#define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)",
             "typedef struct fermix_vwt_t",
+            "uint8_t proof_hash[32];",
             "typedef struct Widget Widget;",
-            "uint32_t widget_abi_version(void);",
-            "uint64_t widget_size(void);",
-            "uint64_t widget_align(void);",
+            "FMX_EXPORT extern const fermix_vwt_t Widget_vwt;",
+            "FMX_EXPORT uint32_t widget_abi_version(void);",
+            "FMX_EXPORT uint64_t widget_size(void);",
+            "FMX_EXPORT uint64_t widget_align(void);",
         ),
         forbidden_substrings=(
             "int64_t id;",
             "int64_t score;",
+            "proof_sha256",
         ),
     ),
     SnapshotSpec(
@@ -158,12 +189,14 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         subcommand="export-h",
         source_rel="bootstrap/stage1/tests/test_abi_v1_0_1_fallible.fmx",
         required_substrings=(
-            "typedef enum MathErr",
+            "#ifndef FERMIX_ABI_TEST_ABI_V1_0_1_FALLIBLE_H",
+            "typedef uint32_t MathErr;",
             "typedef struct __fmx_res_i64_MathErr",
-            "bool is_err;",
+            "uint8_t is_ok;",
+            "union {",
             "typedef struct __fmx_res_u32_i32",
-            "__fmx_res_i64_MathErr abi_checked_div(int64_t a, int64_t b);",
-            "__fmx_res_u32_i32 abi_checked_u32_narrow(uint64_t v);",
+            "FMX_EXPORT __fmx_res_i64_MathErr abi_checked_div(int64_t a, int64_t b);",
+            "FMX_EXPORT __fmx_res_u32_i32 abi_checked_u32_narrow(uint64_t v);",
         ),
     ),
     SnapshotSpec(
@@ -171,16 +204,54 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         subcommand="bindgen-rust",
         source_rel="bootstrap/stage1/tests/test_abi_v1_0_1_fallible.fmx",
         required_substrings=(
+            "#[repr(u32)]",
             "pub enum MathErr",
+            "pub union __fmx_res_i64_MathErr_u",
             "pub struct __fmx_res_i64_MathErr",
-            "pub is_err: bool,",
+            "pub is_ok: u8,",
+            "pub union __fmx_res_u32_i32_u",
             "pub struct __fmx_res_u32_i32",
             "pub fn abi_checked_div(a: i64, b: i64) -> __fmx_res_i64_MathErr",
             "pub fn abi_checked_u32_narrow(v: u64) -> __fmx_res_u32_i32",
         ),
     ),
+    SnapshotSpec(
+        golden_name="test_abi_v1_0_core_b1_b22.kernel.c89.h",
+        subcommand="export-h",
+        source_rel="bootstrap/stage1/tests/test_abi_v1_0_core_b1_b22.fmx",
+        extra_args=("--profile=kernel", "--c-std=c89"),
+        required_substrings=(
+            "#ifndef FERMIX_ABI_TEST_ABI_V1_0_CORE_B1_B22_H",
+            "fmx-kernel profile: Little-Endian, Two's Complement, -mno-red-zone -mno-sse -mno-avx",
+            "FMX_NORETURN void fermix_trap(uint32_t trap_code);",
+            "typedef uint32_t IoErr;",
+            "typedef struct AbiEvent {",
+            "uint32_t tag;",
+            "} payload;",
+            "typedef struct __fmx_res_unit_IoErr {",
+            "uint8_t is_ok;",
+            "uint8_t _unit;",
+            "FMX_EXPORT uint64_t abi_inspect_header(const PacketHeader * FMX_RESTRICT hdr);",
+            "FMX_EXPORT size_t abi_cap_erased_read(const uint8_t * FMX_RESTRICT buf_ptr, size_t buf_len);",
+            "FMX_EXPORT int64_t abi_cstr_and_closure(const char * path, FmxClosure cb);",
+        ),
+        forbidden_substrings=("FsCap", "NetCap", "Alloc", "_Thread_local", "__thread"),
+    ),
+    SnapshotSpec(
+        golden_name="test_abi_v1_0_core_b1_b22.rs",
+        subcommand="bindgen-rust",
+        source_rel="bootstrap/stage1/tests/test_abi_v1_0_core_b1_b22.fmx",
+        required_substrings=(
+            "#[repr(u32)]",
+            "pub enum IoErr",
+            "pub union __fmx_res_unit_IoErr_u",
+            "pub _unit: u8,",
+            "pub fn abi_inspect_header(hdr: &PacketHeader) -> u64",
+            "pub fn abi_cap_erased_read(buf: &[u8]) -> usize",
+        ),
+        forbidden_substrings=("FsCap", "NetCap", "Alloc"),
+    ),
 )
-
 
 def find_c_compiler() -> str:
     """Locate a C23-capable host compiler via CC / gcc / clang."""
@@ -278,18 +349,78 @@ def verify_vwt_fmx1_signature(root: Path) -> list[str]:
     return errors
 
 
+_FROZEN_STRUCT_RE = re.compile(r"^typedef\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{", re.MULTILINE)
+_RESILIENT_STRUCT_RE = re.compile(r"^typedef\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\s+\1\s*;", re.MULTILINE)
+
+
+def verify_born_frozen_compat(baseline_header: str, candidate_header: str) -> list[str]:
+    """B24 Born Frozen ABI verifier: reject switching public types between frozen and resilient."""
+    base_frozen = set(_FROZEN_STRUCT_RE.findall(baseline_header))
+    base_resilient = set(_RESILIENT_STRUCT_RE.findall(baseline_header))
+    cand_frozen = set(_FROZEN_STRUCT_RE.findall(candidate_header))
+    cand_resilient = set(_RESILIENT_STRUCT_RE.findall(candidate_header))
+    errors: list[str] = []
+    for name in sorted(base_frozen & cand_resilient):
+        errors.append(
+            f"ABI B24 Born Frozen violation: type `{name}` changed from frozen (transparent) to resilient (opaque)"
+        )
+    for name in sorted(base_resilient & cand_frozen):
+        errors.append(
+            f"ABI B24 Born Frozen violation: type `{name}` changed from resilient (opaque) to frozen (transparent)"
+        )
+    return errors
+
+
 def verify_c_header_static_asserts(
     gen_dir: Path,
     work_dir: Path,
     cc: str,
 ) -> tuple[list[str], str]:
-    """Compile generated ABI v1.0.1 RC C headers with `_Static_assert` probes on LP64 and ILP32."""
+    """Compile generated ABI v1.0 C headers with strict C89 -pedantic and LP64/ILP32 _Static_assert probes."""
     errors: list[str] = []
+
+    # B6 + B16: Strict C89 -pedantic compilation check of emitted C89 ABI headers
+    c89_probe_c = work_dir / "abi_v1_0_c89_pedantic_probe.c"
+    c89_probe_c.write_text(
+        """#include "test_abi_v1_rc_contracts.freestanding.c89.h"
+#include "test_abi_v1_0_core_b1_b22.kernel.c89.h"
+
+int fmx_c89_pedantic_anchor(const FixedLayoutFrame *frame, const PacketHeader *hdr) {
+    return (frame != NULL && hdr != NULL && sizeof(AbiStatus) == 4 && sizeof(IoErr) == 4) ? 1 : 0;
+}
+""",
+        encoding="utf-8",
+    )
+    c89_obj = work_dir / "abi_probe_c89_pedantic.o"
+    c89_proc = subprocess.run(
+        [
+            cc,
+            "-std=c89",
+            "-pedantic",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{gen_dir}",
+            "-c",
+            str(c89_probe_c),
+            "-o",
+            str(c89_obj),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if c89_proc.returncode != 0:
+        errors.append(f"C89 -pedantic freestanding ABI header probe FAILED:\n{c89_proc.stderr}")
+
     probe_c = work_dir / "abi_v1_0_1_static_assert_probe.c"
     probe_c.write_text(
         """#include "test_abi_v1_rc_contracts.freestanding.c99.h"
 #include "resilient_export.h"
 #include "test_abi_v1_0_1_fallible.h"
+#include "test_abi_v1_0_core_b1_b22.kernel.c89.h"
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define FMX_SA(cond, msg) _Static_assert((cond), msg)
@@ -306,6 +437,9 @@ FMX_SA(sizeof(int64_t) == 8 && sizeof(uint64_t) == 8, "64-bit scalar width");
 FMX_SA(sizeof(bool) == 1, "bool width");
 FMX_SA(sizeof(size_t) == sizeof(void *), "size_t matches pointer width");
 FMX_SA(sizeof(ptrdiff_t) == sizeof(void *), "ptrdiff_t matches pointer width");
+FMX_SA(sizeof(AbiStatus) == 4 && sizeof(MathErr) == 4 && sizeof(IoErr) == 4, "B3 fixed uint32_t enum width");
+FMX_SA(sizeof(fmx_str_t) == 2 * sizeof(void *), "B9 fmx_str_t fat slice view");
+FMX_SA(sizeof(FmxClosure) == 2 * sizeof(void *), "B15 FmxClosure 16B LP64 / 8B ILP32 pair");
 
 FMX_SA(sizeof(FixedLayoutFrame) == 32, "FixedLayoutFrame cross-target size");
 FMX_SA(offsetof(FixedLayoutFrame, lanes) == 16, "FixedLayoutFrame lanes offset");
@@ -319,12 +453,18 @@ FMX_SA(
 );
 
 FMX_SA(FERMIX_VWT_MAGIC == UINT32_C(0x464D5831), "canonical FMX1 VWT magic");
-FMX_SA(sizeof(fermix_vwt_t) >= 6 * sizeof(void *), "fermix_vwt_t holds 6 lifecycle pointers");
+FMX_SA(FERMIX_VWT_FLAG_TRIVIAL == 1u && FERMIX_VWT_FLAG_BITWISE_TAKABLE == 2u, "B4/B17 VWT flags");
+FMX_SA(FERMIX_VWT_FLAG_INCOMPAT_MASK == UINT32_C(0xFFFF0000), "B4/B14 VWT incompat mask");
+FMX_SA(sizeof(fermix_vwt_t) >= 6 * sizeof(void *) + 32, "fermix_vwt_t holds 6 lifecycle ptrs + proof_hash");
 FMX_SA(offsetof(fermix_vwt_t, magic) == 0, "fermix_vwt_t magic at offset 0");
+FMX_SA(offsetof(fermix_vwt_t, proof_hash) > 0, "fermix_vwt_t algorithm-agnostic proof_hash");
 
-FMX_SA(offsetof(__fmx_res_i64_MathErr, is_err) == 0, "fallible result tag at offset 0");
-FMX_SA(sizeof(__fmx_res_i64_MathErr) >= sizeof(int64_t) + sizeof(MathErr), "fallible result payload size");
-FMX_SA(offsetof(__fmx_res_u32_i32, is_err) == 0, "fallible u32/i32 tag at offset 0");
+FMX_SA(offsetof(__fmx_res_i64_MathErr, is_ok) == 0, "B1 fallible result is_ok at offset 0");
+FMX_SA(sizeof(__fmx_res_i64_MathErr) <= 16, "B1 16B dual-register return for i64 ! MathErr");
+FMX_SA(offsetof(__fmx_res_u32_i32, is_ok) == 0, "B1 fallible u32/i32 tag at offset 0");
+FMX_SA(sizeof(__fmx_res_u32_i32) == 8, "B1 8B union layout for u32 ! i32");
+FMX_SA(offsetof(__fmx_res_unit_IoErr, is_ok) == 0 && sizeof(__fmx_res_unit_IoErr) == 8, "B1 unit fallible layout");
+FMX_SA(offsetof(AbiEvent, tag) == 0 && ((sizeof(void *) == 4 && sizeof(AbiEvent) == 12) || (sizeof(void *) == 8 && sizeof(AbiEvent) == 16)), "B8 tagged frozen enum layout");
 
 int fmx_abi_probe_anchor(const Account *acc, const fermix_vwt_t *vwt) {
     return (acc != NULL && vwt != NULL && vwt->magic == FERMIX_VWT_MAGIC) ? 1 : 0;
@@ -393,7 +533,6 @@ int fmx_abi_probe_anchor(const Account *acc, const fermix_vwt_t *vwt) {
 
     return errors, ilp32_status
 
-
 def diff_snapshots(
     generated: dict[str, bytes],
     golden_dir: Path,
@@ -428,6 +567,10 @@ def diff_snapshots(
             continue
 
         expected_bytes = golden_path.read_bytes()
+        if name.endswith(".h"):
+            expected_text = expected_bytes.decode("utf-8", errors="replace")
+            for bf_err in verify_born_frozen_compat(expected_text, actual_text):
+                errors.append(f"{name}: {bf_err}")
         if actual_bytes != expected_bytes:
             expected_lines = expected_bytes.decode("utf-8", errors="replace").splitlines(
                 keepends=True
