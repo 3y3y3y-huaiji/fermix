@@ -1,0 +1,36 @@
+module stress_12_transitive_generic_struct_order;
+
+import "../../bootstrap/stage1/stdlib_generic.fmx";
+
+// Regression Test (Issue #100, Stage-1 Bug #1): Transitive Generic-Container Struct Emission Order
+// `Inner` holds `Vec[i64]`; `Outer` embeds `Inner`; `Wrapper` embeds `Outer` (declared even before
+// `Inner` to exercise topological emission across multi-hop deferred structs).
+
+struct Wrapper {
+    pub outer: Outer,
+    pub tag: i64,
+}
+
+struct Inner {
+    pub data: Vec[i64],
+}
+
+struct Outer {
+    pub inner: Inner,
+}
+
+fn main() -> i32 using (Mem) {
+    var w: Wrapper = Wrapper.{
+        outer: Outer.{ inner: Inner.{ data: vec_new.[i64]() } },
+        tag: 7,
+    };
+    vec_push.[i64](inout w.outer.inner.data, 42);
+    vec_push.[i64](inout w.outer.inner.data, 99);
+    @assert(vec_len.[i64](inout w.outer.inner.data) == 2);
+    let v0: i64 = vec_get.[i64](inout w.outer.inner.data, 0) catch -1;
+    let v1: i64 = vec_get.[i64](inout w.outer.inner.data, 1) catch -1;
+    @assert(v0 == 42);
+    @assert(v1 == 99);
+    @assert(w.tag == 7);
+    return 0;
+}

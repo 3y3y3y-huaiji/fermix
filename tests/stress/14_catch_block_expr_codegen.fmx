@@ -1,0 +1,54 @@
+module stress_14_catch_block_expr_codegen;
+
+// Regression Test (Issue #100, Stage-1 Bug #3): Block-Bodied `catch e => { ... }` Codegen
+// Verifies block-bodied `catch e => { match e { ... } }` and statement-plus-tail-expr catch
+// blocks across both error variants and the Ok path.
+
+pub enum E {
+    A,
+    B,
+}
+
+fn may_fail(mode: i32) -> i64 ! E {
+    if mode == 0 {
+        fail E.A;
+    }
+    if mode == 1 {
+        fail E.B;
+    }
+    return 77;
+}
+
+fn main() -> i32 {
+    let r1: i64 = may_fail(0) catch e => {
+        match e {
+            E.A => -1,
+            E.B => -2,
+        }
+    };
+    @assert(r1 == -1);
+
+    let r2: i64 = may_fail(1) catch e => {
+        match e {
+            E.A => -1,
+            E.B => -2,
+        }
+    };
+    @assert(r2 == -2);
+
+    let r3: i64 = may_fail(2) catch e => {
+        let base: i64 = 100;
+        match e {
+            E.A => base + 1,
+            E.B => base + 2,
+        }
+    };
+    @assert(r3 == 77);
+
+    let r4: i64 = may_fail(0) catch _ => {
+        let x: i64 = 10;
+        x - 15
+    };
+    @assert(r4 == -5);
+    return 0;
+}
