@@ -34,7 +34,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "d5b01bea425b9bd5cb847267a279fe902f3e1dd6")
+        self.assertEqual(sha, "35d2ca68680dedfe9d8848a3fe3be772241c9fed")
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]
@@ -146,9 +146,11 @@ class TestVerifyTranslationValidation(unittest.TestCase):
 
     def test_parse_args_supports_check_v2(self) -> None:
         default_args = self.mod.parse_args([])
-        self.assertFalse(default_args.check_v2)
+        self.assertTrue(default_args.check_v2)
         v2_args = self.mod.parse_args(["--check-v2"])
         self.assertTrue(v2_args.check_v2)
+        no_v2_args = self.mod.parse_args(["--no-check-v2"])
+        self.assertFalse(no_v2_args.check_v2)
 
     def test_legacy_emit_simple_stmt_inline_retired(self) -> None:
         for fmx_file in sorted(STAGE1_SRC_DIR.glob("*.fmx")):
@@ -165,7 +167,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
 
     def test_ci_wires_tv_gate_and_preserves_ruleset_names(self) -> None:
         ci_text = CI_YML_PATH.read_text(encoding="utf-8")
-        self.assertIn("python3 scripts/verify-translation-validation.py", ci_text)
+        self.assertIn("python3 scripts/verify-translation-validation.py --check-v2", ci_text)
         self.assertIn("name: Governance, Format & Clippy", ci_text)
         self.assertIn("name: Test Matrix (${{ matrix.os }})", ci_text)
         self.assertIn("name: Lean 4.36 Triple-Check Gate", ci_text)
