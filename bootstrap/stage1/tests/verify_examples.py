@@ -3407,8 +3407,7 @@ def verify_cli_ux_bitmask_bce_and_comptime_fuel(
         (
             "neg_malformed_closure.fmx",
             "module neg_malformed_closure;\n"
-            "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x); }\n"
-            "fn main() -> i32 { return apply(4, fn(a) => a * 2) as i32; }\n",
+            "fn main() -> i32 { let f = fn(a) => a * 2; return 0; }\n",
             "E1007",
         ),
         (
@@ -3878,6 +3877,175 @@ fn main() -> i32 using (FFI, Asm) {
     print("[PASS] stage1 #77 P1b+P2a (@naked, @global_asm, multiline \\\\ asm literals, @asm 'i'/'N' immediates)")
 
 
+def verify_issue83_p0_p1_contracts(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify #83 P0/P1 contracts: let _xxx FMX_MAYBE_UNUSED, E2002, export C resilient guard, --static, and type inference."""
+    d = work / "issue83_contracts"
+    d.mkdir(parents=True, exist_ok=True)
+
+    # 1. P0-1: `let _xxx` / `var _xxx` emit `FMX_MAYBE_UNUSED` under `-Werror=unused-variable` (incl. `?` unwrap).
+    p_under = d / "p0_underscore_unused.fmx"
+    p_under.write_text(
+        """module p0_underscore_unused;
+
+fn may_fail(x: i64) -> i64 ! i32 {
+    if x < 0 {
+        fail 1;
+    }
+    return x + 1;
+}
+
+fn check_bindings(x: i64) -> i64 ! i32 {
+    let _first: i64 = may_fail(x)?;
+    var _second: i64 = 10;
+    let _inferred = 99;
+    return 42;
+}
+
+fn main() -> i32 {
+    let r: i64 = check_bindings(5) catch _ => 0;
+    if r == 42 {
+        return 0;
+    }
+    return 1;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(p_under)], cwd=root, env=env)
+    run_cmd([str(stage1), "run", "--no-cache", str(p_under)], cwd=root, env=env)
+
+    # 2. P0-2: Unhandled fallible `T ! E` call must trigger `E2002` in `check`.
+    p_e2002_bad = d / "p0_e2002_bad.fmx"
+    p_e2002_bad.write_text(
+        """module p0_e2002_bad;
+
+fn inner(x: i64) -> i64 ! i32 {
+    if x < 0 {
+        fail 1;
+    }
+    return x;
+}
+
+fn outer(x: i64) -> i64 ! i32 {
+    return inner(x);
+}
+""",
+        encoding="utf-8",
+    )
+    r_e2002 = subprocess.run(
+        [str(stage1), "check", str(p_e2002_bad)],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    out_e2002 = (r_e2002.stdout or "") + (r_e2002.stderr or "")
+    if r_e2002.returncode == 0 or "E2002" not in out_e2002:
+        raise RuntimeError(f"Expected E2002 diagnostic for unhandled fallible call, got rc={r_e2002.returncode}: {out_e2002!r}")
+
+    # 3. P0-3: `export "C"` by-value `resilient struct` rejected with `E4001`; `inout` allowed.
+    p_res_bad = d / "p0_resilient_bad.fmx"
+    p_res_bad.write_text(
+        """module p0_resilient_bad;
+
+resilient struct OpaqueCfg {
+    version: u64,
+}
+
+export "C" fn bad_by_val(cfg: OpaqueCfg) -> u64 {
+    return cfg.version;
+}
+""",
+        encoding="utf-8",
+    )
+    r_res = subprocess.run(
+        [str(stage1), "check", str(p_res_bad)],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    out_res = (r_res.stdout or "") + (r_res.stderr or "")
+    if r_res.returncode == 0 or "E4001" not in out_res or "resilient" not in out_res:
+        raise RuntimeError(f"Expected E4001 resilient ABI diagnostic, got rc={r_res.returncode}: {out_res!r}")
+
+    p_res_ok = d / "p0_resilient_ok.fmx"
+    p_res_ok.write_text(
+        """module p0_resilient_ok;
+
+resilient struct OpaqueCfg {
+    version: u64,
+}
+
+export "C" fn good_by_inout(inout cfg: OpaqueCfg) -> u64 {
+    return cfg.version;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(p_res_ok)], cwd=root, env=env)
+
+    # 4. P1-1: `fermix1 build --static` CLI flag + static ELF link on Linux.
+    r_help = subprocess.run(
+        [str(stage1), "help", "build"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if "--static" not in (r_help.stdout or ""):
+        raise RuntimeError("Expected --static option in `fermix1 help build` output")
+
+    if sys.platform.startswith("linux"):
+        p_stat = d / "p1_static_hello.fmx"
+        p_stat.write_text(
+            """module p1_static_hello;
+
+fn main() -> i32 {
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        out_stat = d / f"p1_static_hello{exe_suffix}"
+        run_cmd([str(stage1), "build", "--static", "--no-cache", str(p_stat), "-o", str(out_stat)], cwd=root, env=env)
+        run_cmd([str(out_stat)], cwd=root, env=env)
+
+    # 5. P1-2: Local `let i = 0`, closure parameter, and `@sat_*`/`@wrap_*`/`@checked_*` type inference.
+    p_infer = d / "p1_type_infer.fmx"
+    p_infer.write_text(
+        """module p1_type_infer;
+
+fn apply_i64(x: i64, f: fn(i64) -> i64) -> i64 {
+    return f(x);
+}
+
+fn main() -> i32 {
+    let i = 0;
+    let a: u64 = 10;
+    let b: u64 = 20;
+    let s: u64 = @sat_add(a, b);
+    let w: u64 = @wrap_add(a, b);
+    var c: u64 = 0;
+    let ok: bool = @checked_add(a, b, inout c);
+    let r: i64 = apply_i64(5, fn(x) => x + 1);
+    if i == 0 && s == 30 && w == 30 && ok && c == 30 && r == 6 {
+        return 0;
+    }
+    return 1;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(p_infer)], cwd=root, env=env)
+    run_cmd([str(stage1), "run", "--no-cache", str(p_infer)], cwd=root, env=env)
+
+    print("[PASS] stage1 #83 P0/P1 contracts (let _xxx, E2002, export C resilient guard, --static, type inference)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -3921,6 +4089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_core_ir_lowering(stage1, root, work, env)
             verify_json_diagnostics_and_hints(stage1, root, work, env)
             verify_cli_ux_bitmask_bce_and_comptime_fuel(stage1, cc, root, work, env, exe_suffix)
+            verify_issue83_p0_p1_contracts(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
