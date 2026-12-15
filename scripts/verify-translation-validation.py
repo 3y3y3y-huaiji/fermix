@@ -31,7 +31,7 @@ RUNTIME_DIR = REPO_ROOT / "crates" / "fermix-std" / "runtime"
 RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
 
 FERMIX_FORMAL_REPO = "https://github.com/fermix-lang/fermix-formal.git"
-FERMIX_FORMAL_SHA = "e553496793ac30498074fb4a928b6a23b76b8bd7"
+FERMIX_FORMAL_SHA = "52497484f169262b0e06321dc6a069aac7be6095"
 
 DISALLOWED_CORE_OPS = frozenset({"block", "defer", "errdefer"})
 
@@ -1119,6 +1119,47 @@ def main(argv: list[str] | None = None) -> int:
             )
         print("[PASS] negative_v3_core_ir_errdefer_skipped -> fmx-tv rejected (rc=1, FAIL)")
 
+        # 8. Live fmx-tv-v3 `--mode=c23-refinement` checks on stress cases 17 & 18 + 3 negative mutations
+        v3_c23_targets = (
+            ("17_lz4_cursor_bce_wildcopy", REPO_ROOT / "tests" / "stress" / "17_lz4_cursor_bce_wildcopy.fmx"),
+            ("18_hir_cfg_dataflow", REPO_ROOT / "tests" / "stress" / "18_hir_cfg_dataflow.fmx"),
+        )
+        v3_c23_witnesses: dict[str, dict[str, Any]] = {}
+        for cname, csrc in v3_c23_targets:
+            cjson = work / f"{cname}.c23_refinement.json"
+            subprocess.run(
+                [str(stage1_bin), "emit-tv", "--mode=c23-refinement", str(csrc), str(cjson)],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            cw = json.loads(cjson.read_text(encoding="utf-8"))
+            validate_v3_c23_refinement_witness(cw)
+            rc_c23, verdict_c23, raw_c23 = run_fmx_tv_check(lake_bin, formal_dir, cjson)
+            if rc_c23 != 0 or verdict_c23.get("status") != "PASS":
+                raise RuntimeError(
+                    f"POSITIVE v3 C23-REFINEMENT TV CHECK FAILED for {cname} (rc={rc_c23}): {raw_c23}"
+                )
+            print(f"[PASS] {cname} (fmx-tv-v3/c23-refinement) -> fmx-tv PASS")
+            v3_c23_witnesses[cname] = cw
+
+        v3_c23_neg_cases = (
+            ("negative_v3_c23_missing_wrapv", "17_lz4_cursor_bce_wildcopy", mutate_v3_c23_missing_wrapv),
+            ("negative_v3_c23_unaligned_deref", "17_lz4_cursor_bce_wildcopy", mutate_v3_c23_unaligned_deref),
+            ("negative_v3_c23_dangling_escape", "18_hir_cfg_dataflow", mutate_v3_c23_dangling_escape),
+        )
+        for neg_name, base_name, mutator in v3_c23_neg_cases:
+            neg_w = copy.deepcopy(v3_c23_witnesses[base_name])
+            if not mutator(neg_w):
+                raise RuntimeError(f"Failed to apply {neg_name} mutation on {base_name}")
+            neg_path = work / f"{neg_name}.json"
+            neg_path.write_text(json.dumps(neg_w) + "\n", encoding="utf-8")
+            rc_neg, verdict_neg, raw_neg = run_fmx_tv_check(lake_bin, formal_dir, neg_path)
+            if rc_neg == 0 or verdict_neg.get("status") != "FAIL":
+                raise RuntimeError(
+                    f"NEGATIVE v3 C23-REFINEMENT CHECK ({neg_name}) UNEXPECTEDLY PASSED (rc={rc_neg}): {raw_neg}"
+                )
+            print(f"[PASS] {neg_name} -> fmx-tv rejected (rc={rc_neg}, FAIL)")
+
     v2_count = len(V2_DROP_CORPUS) + len(V2_BCE_CORPUS) + 1
     v2_note = (
         f" + {v2_count}/{v2_count} v2 witnesses verified & 2/2 v2 negative mutations rejected"
@@ -1128,7 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"TRANSLATION VALIDATION GATE PASSED: {len(CORPUS)}/{len(CORPUS)} positive v1 witnesses verified + "
         f"2/2 negative v1 mutations rejected{v2_note} + "
-        f"3/3 live v3 (cfg & core-ir) witnesses verified & 4/4 v3 negative mutations rejected."
+        f"5/5 live v3 (cfg, core-ir & c23-refinement) witnesses verified & 7/7 v3 negative mutations rejected."
     )
     return 0
 

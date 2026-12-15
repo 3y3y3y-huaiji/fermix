@@ -34,7 +34,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "e553496793ac30498074fb4a928b6a23b76b8bd7")
+        self.assertEqual(sha, "52497484f169262b0e06321dc6a069aac7be6095")
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]
@@ -203,6 +203,10 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertIn("enum_match.fmx", tv_text)
         self.assertIn("test_exhaustive_match_and_catch.fmx", tv_text)
         self.assertIn("--mode=core-ir", tv_text)
+        self.assertIn("--mode=c23-refinement", tv_text)
+        self.assertIn("negative_v3_c23_missing_wrapv", tv_text)
+        self.assertIn("negative_v3_c23_unaligned_deref", tv_text)
+        self.assertIn("negative_v3_c23_dangling_escape", tv_text)
 
 
 
