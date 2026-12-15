@@ -362,6 +362,62 @@ fn load_file_recursive(path_h: i64, visited_buf: i64, out_src: i64) -> i64 using
     return 0;
 }
 
+fn unquote_str_tok(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    let a: i64 = fmx_ast_a(toks, pos) + 1;
+    let b: i64 = fmx_ast_b(toks, pos) - 1;
+    if b < a {
+        return fmx_str_new();
+    }
+    return fmx_str_slice(src, a, b);
+}
+
+fn is_safe_embed_rel_path(rel_h: i64) -> bool using (FFI) {
+    while true {
+        let n: i64 = fmx_str_len(rel_h);
+        if n <= 0 {
+            return false;
+        }
+        let b0: i64 = fmx_str_byte_at(rel_h, 0);
+        if b0 == 47 || b0 == 92 {
+            return false;
+        }
+        var i: i64 = 0;
+        var seg_start: i64 = 0;
+        while i <= n {
+            var ch: i64 = 47;
+            if i < n {
+                ch = fmx_str_byte_at(rel_h, i);
+            }
+            if ch == 92 || ch == 0 {
+                return false;
+            }
+            if ch == 47 {
+                let seg_len: i64 = i - seg_start;
+                if seg_len == 2 && fmx_str_byte_at(rel_h, seg_start) == 46 && fmx_str_byte_at(rel_h, seg_start + 1) == 46 {
+                    return false;
+                }
+                seg_start = i + 1;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+fn resolve_embed_bytes_path_h(base_h: i64, rel_h: i64) -> i64 using (FFI) {
+    while true {
+        if !is_safe_embed_rel_path(rel_h) {
+            return -1;
+        }
+        if base_h < 0 || fmx_str_len(base_h) == 0 {
+            return normalize_path(rel_h);
+        }
+        return resolve_import_path(base_h, rel_h);
+    }
+    return -1;
+}
+
 fn load_source_with_imports(in_path: str) -> i64 using (FFI) {
     let path_h: i64 = fmx_str_from_cstr(in_path);
     let visited_buf: i64 = fmx_str_new();

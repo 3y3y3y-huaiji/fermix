@@ -4046,6 +4046,156 @@ fn main() -> i32 {
     print("[PASS] stage1 #83 P0/P1 contracts (let _xxx, E2002, export C resilient guard, --static, type inference)")
 
 
+
+
+def verify_issue77_p2b_p3_primitives(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify #77 P2b/P3 primitives: errdefer, ms_abi/efiapi, @embed_bytes, @used/@weak/@link_name."""
+    d = work / "issue77_p2b_p3"
+    d.mkdir(parents=True, exist_ok=True)
+    src_fmx = root / "bootstrap/stage1/tests/test_issue77_p2b_p3.fmx"
+
+    # 1. Clean check
+    run_cmd([str(stage1), "check", str(src_fmx)], cwd=root, env=env)
+
+    # 2. Emit C23 and inspect emitted macros/attributes/static const uint8_t
+    out_c23 = d / "test_issue77_p2b_p3.c"
+    run_cmd([str(stage1), "emit", str(src_fmx), str(out_c23)], cwd=root, env=env)
+    c_text = out_c23.read_text(encoding="utf-8")
+    for expected in [
+        "#define FMX_MS_ABI __attribute__((ms_abi))",
+        "#define FMX_USED __attribute__((used))",
+        "#define FMX_WEAK __attribute__((weak))",
+        "#define FMX_LINK_NAME(sym) __asm__(sym)",
+        "FMX_MS_ABI int64_t ms_abi_helper(",
+        "FMX_MS_ABI int64_t ms_abi_exported(",
+        "FMX_MS_ABI int64_t efi_entry_stub(",
+        "FMX_USED const uint8_t EMBED_FIXTURE[] = { 70, 77, 88, 0, 222, 173, 190, 239 };",
+        "FMX_WEAK int64_t weak_hook_fn(",
+        'FMX_LINK_NAME("fmx_custom_linked_fn")',
+        'FMX_LINK_NAME("fmx_custom_linked_var")',
+    ]:
+        if expected not in c_text:
+            raise RuntimeError(f"#77 P2b/P3 emitted C missing expected snippet: {expected}")
+
+    # 3. Compile & run C23 with -Wall -Wextra -Werror
+    exe = d / f"test_issue77_p2b_p3{exe_suffix}"
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(out_c23), "-o", str(exe)], cwd=root, env=env)
+    run_cmd([str(exe)], cwd=root, env=env)
+
+    # 4. Verify linker symbols via nm if available
+    nm_bin = shutil.which("nm")
+    if nm_bin:
+        nm_proc = subprocess.run([nm_bin, str(exe)], cwd=root, env=env, capture_output=True, text=True, check=True)
+        nm_out = nm_proc.stdout
+        for sym in ["fmx_custom_linked_fn", "fmx_custom_linked_var", "weak_hook_fn", "g_weak_counter", "EMBED_FIXTURE"]:
+            if sym not in nm_out:
+                raise RuntimeError(f"#77 P2b/P3 nm output missing symbol `{sym}`")
+
+    # 5. Verify C99, C89, and freestanding compilation
+    cstd_bin = d / "cstd_fixture.bin"
+    cstd_bin.write_bytes(b"\xDE\xAD\xBE\xEF")
+    cstd_fmx = d / "cstd_attrs.fmx"
+    cstd_fmx.write_text(
+        """module cstd_attrs;
+@calling_conv("ms_abi")
+fn ms_helper(a: i64, b: i64) -> i64 { return a + b; }
+@calling_conv("ms_abi")
+export "C" fn ms_export(x: i64) -> i64 { return x * 2; }
+export "efiapi" fn efi_export(x: i64) -> i64 { return x + 1; }
+extern "efiapi" fn efi_ext(x: i64) -> i64;
+@used
+const EMBED_CSTD: [u8] = @embed_bytes("cstd_fixture.bin");
+@weak
+fn weak_cstd_fn(x: i64) -> i64 { return x; }
+@used
+@link_name("fmx_cstd_sym")
+fn linked_cstd_fn(x: i64) -> i64 { return ms_helper(x, weak_cstd_fn(x)) + (EMBED_CSTD[0] as i64); }
+""",
+        encoding="utf-8",
+    )
+    for c_std in ("c99", "c89"):
+        out_std = d / f"test_issue77_{c_std}.c"
+        run_cmd([str(stage1), "emit", f"--c-std={c_std}", str(cstd_fmx), str(out_std)], cwd=root, env=env)
+        obj_std = d / f"test_issue77_{c_std}.o"
+        run_cmd([cc, f"-std={c_std}", "-Wall", "-Wextra", "-Werror", "-c", str(out_std), "-o", str(obj_std)], cwd=root, env=env)
+
+    out_fs = d / "test_issue77_fs.c"
+    run_cmd([str(stage1), "emit", "--profile=freestanding", str(src_fmx), str(out_fs)], cwd=root, env=env)
+    obj_fs = d / "test_issue77_fs.o"
+    run_cmd([cc, "-std=c23", "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-c", str(out_fs), "-o", str(obj_fs)], cwd=root, env=env)
+
+    # 6. Verify `extern "efiapi" fn`, `@calling_conv("ms_abi") extern "C" fn`, and `@link_name` on extern fn
+    ext_fmx = d / "ext_abi_link.fmx"
+    ext_fmx.write_text(
+        """module ext_abi_link;
+@calling_conv("ms_abi")
+extern "C" fn ext_ms_add(a: i64, b: i64) -> i64;
+extern "efiapi" fn ext_efi_xor(a: i64, b: i64) -> i64;
+@link_name("c_real_mul")
+extern "C" fn fmx_mul_alias(a: i64, b: i64) -> i64;
+
+fn main() -> i32 {
+    if ext_ms_add(10, 32) != 42 { return 1; }
+    if ext_efi_xor(0xAA, 0x55) != 0xFF { return 2; }
+    if fmx_mul_alias(6, 7) != 42 { return 3; }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    ext_c_helper = d / "ext_helper.c"
+    ext_c_helper.write_text(
+        """#include <stdint.h>
+__attribute__((ms_abi)) int64_t ext_ms_add(int64_t a, int64_t b) { return a + b; }
+__attribute__((ms_abi)) int64_t ext_efi_xor(int64_t a, int64_t b) { return a ^ b; }
+int64_t c_real_mul(int64_t a, int64_t b) { return a * b; }
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(ext_fmx)], cwd=root, env=env)
+    ext_out_c = d / "ext_abi_link.c"
+    run_cmd([str(stage1), "emit", str(ext_fmx), str(ext_out_c)], cwd=root, env=env)
+    ext_exe = d / f"ext_abi_link{exe_suffix}"
+    run_cmd([cc, "-std=c23", "-Wall", "-Wextra", "-Werror", str(ext_out_c), str(ext_c_helper), "-o", str(ext_exe)], cwd=root, env=env)
+    run_cmd([str(ext_exe)], cwd=root, env=env)
+
+    # 7. Negative diagnostics (all must fail with line-numbered diagnostics)
+    neg_cases = [
+        ("neg_errdefer_nonfallible.fmx", "module n1;\nfn f() -> i64 {\n    errdefer { let x: i64 = 1; }\n    return 0;\n}\n", "E1006"),
+        ("neg_unknown_cc.fmx", 'module n2;\n@calling_conv("bogus_abi")\nfn f() -> i64 { return 0; }\n', "E1006"),
+        ("neg_embed_traversal.fmx", 'module n3;\nconst B: [u8] = @embed_bytes("../escape.bin");\nfn main() -> i32 { return 0; }\n', "E3004"),
+        ("neg_embed_abs.fmx", 'module n4;\nconst B: [u8] = @embed_bytes("/etc/passwd");\nfn main() -> i32 { return 0; }\n', "E3004"),
+        ("neg_embed_missing.fmx", 'module n5;\nconst B: [u8] = @embed_bytes("definitely_missing_77.bin");\nfn main() -> i32 { return 0; }\n', "E3004"),
+        ("neg_used_args.fmx", "module n6;\n@used(1)\nfn f() -> i64 { return 0; }\n", "E1006"),
+        ("neg_weak_args.fmx", "module n7;\n@weak(1)\nfn f() -> i64 { return 0; }\n", "E1006"),
+        ("neg_link_name_empty.fmx", 'module n8;\n@link_name("")\nfn f() -> i64 { return 0; }\n', "E1006"),
+    ]
+    for fname, code, code_id in neg_cases:
+        nf = d / fname
+        nf.write_text(code, encoding="utf-8")
+        proc = subprocess.run([str(stage1), "check", str(nf)], cwd=root, env=env, capture_output=True, text=True)
+        out_all = proc.stdout + proc.stderr
+        if proc.returncode == 0 or code_id not in out_all or "line " not in out_all:
+            raise RuntimeError(f"Expected {code_id} line-numbered failure for {fname}, got rc={proc.returncode}: {out_all}")
+
+    # Also verify emit-c rejects traversal and missing file
+    for fname in ("neg_embed_traversal.fmx", "neg_embed_missing.fmx"):
+        nf = d / fname
+        proc = subprocess.run([str(stage1), "emit", str(nf), str(d / "should_fail.c")], cwd=root, env=env, capture_output=True, text=True)
+        out_all = proc.stdout + proc.stderr
+        if proc.returncode == 0 or "E3004" not in out_all:
+            raise RuntimeError(f"Expected emit-c E3004 failure for {fname}, got rc={proc.returncode}: {out_all}")
+
+    print("[PASS] stage1 #77 P2b/P3 primitives (errdefer, ms_abi/efiapi, @embed_bytes, @used/@weak/@link_name, 8 negative checks)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4090,6 +4240,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_json_diagnostics_and_hints(stage1, root, work, env)
             verify_cli_ux_bitmask_bce_and_comptime_fuel(stage1, cc, root, work, env, exe_suffix)
             verify_issue83_p0_p1_contracts(stage1, cc, root, work, env, exe_suffix)
+            verify_issue77_p2b_p3_primitives(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

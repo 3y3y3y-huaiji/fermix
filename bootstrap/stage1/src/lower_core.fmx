@@ -357,7 +357,7 @@ fn core_lower_block(
         }
 
         // 2. `defer` -> push onto LIFO cleanup stack (materialized as CORE_DROP at exit/return)
-        if tok_is_kw(toks, src, p, "defer") {
+        if tok_is_kw(toks, src, p, "defer") || tok_is_kw(toks, src, p, "errdefer") {
             p += 1;
             let defer_start: i64 = p;
             var defer_end: i64 = p;
@@ -1990,7 +1990,7 @@ fn core_is_non_type_kw(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
         if tok_is_kw(toks, src, pos, "struct") || tok_is_kw(toks, src, pos, "enum") || tok_is_kw(toks, src, pos, "interface") || tok_is_kw(toks, src, pos, "impl") || tok_is_kw(toks, src, pos, "fn") || tok_is_kw(toks, src, pos, "raw") {
             return true;
         }
-        if tok_is_kw(toks, src, pos, "defer") || tok_is_kw(toks, src, pos, "unsafe") || tok_is_kw(toks, src, pos, "return") || tok_is_kw(toks, src, pos, "catch") || tok_is_kw(toks, src, pos, "where") || tok_is_kw(toks, src, pos, "using") {
+        if tok_is_kw(toks, src, pos, "defer") || tok_is_kw(toks, src, pos, "errdefer") || tok_is_kw(toks, src, pos, "unsafe") || tok_is_kw(toks, src, pos, "return") || tok_is_kw(toks, src, pos, "catch") || tok_is_kw(toks, src, pos, "where") || tok_is_kw(toks, src, pos, "using") {
             return true;
         }
         if tok_is_kw(toks, src, pos, "let") || tok_is_kw(toks, src, pos, "var") || tok_is_kw(toks, src, pos, "sink") || tok_is_kw(toks, src, pos, "inout") || tok_is_kw(toks, src, pos, "true") || tok_is_kw(toks, src, pos, "false") {

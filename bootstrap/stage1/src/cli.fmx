@@ -239,10 +239,11 @@ fn parse_comptime_fuel_eq(arg: str) -> i64 using (FFI) {
     return -1;
 }
 
-fn enforce_comptime_fuel_or_stderr(toks: i64, src: i64, fuel_limit: i64) -> bool using (FFI) {
+fn enforce_comptime_fuel_or_stderr(toks: i64, src: i64, base_path: str, fuel_limit: i64) -> bool using (FFI) {
     while true {
     let diag: i64 = fmx_str_new();
-    let errs: i64 = check_comptime_fuel(toks, src, diag, fuel_limit);
+    var errs: i64 = check_comptime_fuel(toks, src, diag, fuel_limit);
+    errs += check_embed_bytes(toks, src, base_path, diag);
     if errs > 0 {
         eprint_str_handle(diag);
         fmx_str_free(diag);
@@ -263,7 +264,7 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
 
     let toks: i64 = fmx_ast_new();
     let tok_count: i64 = lex_source(src, toks);
-    if tok_count >= 0 && !enforce_comptime_fuel_or_stderr(toks, src, fuel_limit) {
+    if tok_count >= 0 && !enforce_comptime_fuel_or_stderr(toks, src, in_path, fuel_limit) {
         fmx_ast_free(toks);
         fmx_str_free(src);
         return -2;
@@ -272,7 +273,7 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
     let out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module_with_config(toks, src, false, profile, c_std);
+        let ctx: i64 = prescan_module_with_path(toks, src, false, profile, c_std, in_path);
         let emit_os_args: bool = uses_os_args(toks, src);
         emit_declarations_pass(toks, src, out, ctx, emit_os_args);
         emit_definitions_pass(toks, src, out, ctx, emit_os_args, false);
@@ -344,7 +345,7 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
 
     let toks: i64 = fmx_ast_new();
     let tok_count: i64 = lex_source(src, toks);
-    if tok_count >= 0 && !enforce_comptime_fuel_or_stderr(toks, src, fuel_limit) {
+    if tok_count >= 0 && !enforce_comptime_fuel_or_stderr(toks, src, in_path, fuel_limit) {
         fmx_ast_free(toks);
         fmx_str_free(src);
         return 1;
@@ -353,7 +354,7 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
     let c_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module_with_config(toks, src, true, profile, c_std);
+        let ctx: i64 = prescan_module_with_path(toks, src, true, profile, c_std, in_path);
         let emit_os_args: bool = uses_os_args(toks, src);
 
         emit_c_header(toks, src, h_out, ctx, true);
@@ -539,7 +540,7 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
         if json_mode {
             errs = check_module_json_with_fuel(toks, src, in_path, diag_out, fuel_limit);
         } else {
-            errs = check_module_with_fuel(toks, src, diag_out, fuel_limit);
+            errs = check_module_with_path_and_fuel(toks, src, in_path, diag_out, fuel_limit);
         }
     }
 
@@ -1219,7 +1220,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
 
     let toks: i64 = fmx_ast_new();
     let tok_count: i64 = lex_source(src, toks);
-    if tok_count >= 0 && !enforce_comptime_fuel_or_stderr(toks, src, fuel_limit) {
+    if tok_count >= 0 && !enforce_comptime_fuel_or_stderr(toks, src, in_path, fuel_limit) {
         fmx_ast_free(toks);
         fmx_str_free(src);
         return 1;
@@ -1552,7 +1553,7 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     let h_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module_with_config(toks, src, true, profile, c_std);
+        let ctx: i64 = prescan_module_with_path(toks, src, true, profile, c_std, in_path);
         emit_c_header(toks, src, h_out, ctx, false);
         free_ctx(ctx);
     }

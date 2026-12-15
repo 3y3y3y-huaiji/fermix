@@ -1179,7 +1179,7 @@ fn is_sink_ignored_kw(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_is_kw(toks, src, pos, "true") || tok_is_kw(toks, src, pos, "false") || tok_is_kw(toks, src, pos, "as") {
         return true;
     }
-    if tok_is_kw(toks, src, pos, "catch") || tok_is_kw(toks, src, pos, "defer") || tok_is_kw(toks, src, pos, "zeroed") {
+    if tok_is_kw(toks, src, pos, "catch") || tok_is_kw(toks, src, pos, "defer") || tok_is_kw(toks, src, pos, "errdefer") || tok_is_kw(toks, src, pos, "zeroed") {
         return true;
     }
     return false;
@@ -3813,15 +3813,26 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                     emit_diag(diag_out, src, toks, p, "E1006", -1, "`@section` requires a string literal section name");
                     errs += 1;
                 }
-            } else if tok_is_kw(toks, src, p + 1, "packed") {
+            } else if tok_is_kw(toks, src, p + 1, "packed") || tok_is_kw(toks, src, p + 1, "naked") || tok_is_kw(toks, src, p + 1, "used") || tok_is_kw(toks, src, p + 1, "weak") {
+                if tok_is_kw(toks, src, p + 1, "naked") { naked_at = p; }
                 if tok_kind(toks, p + 2) == TOK_LPAREN {
-                    emit_diag(diag_out, src, toks, p, "E1006", -1, "`@packed` does not take arguments");
+                    emit_diag(diag_out, src, toks, p, "E1006", -1, "attribute does not take arguments");
                     errs += 1;
                 }
-            } else if tok_is_kw(toks, src, p + 1, "naked") {
-                naked_at = p;
-                if tok_kind(toks, p + 2) == TOK_LPAREN {
-                    emit_diag(diag_out, src, toks, p, "E1006", -1, "`@naked` does not take arguments");
+            } else if tok_is_kw(toks, src, p + 1, "link_name") {
+                if !(tok_kind(toks, p + 2) == TOK_LPAREN && tok_kind(toks, p + 3) == TOK_STR && tok_kind(toks, p + 4) == TOK_RPAREN && fmx_ast_b(toks, p + 3) - fmx_ast_a(toks, p + 3) > 2) {
+                    emit_diag(diag_out, src, toks, p, "E1006", -1, "`@link_name` requires a non-empty string literal symbol name");
+                    errs += 1;
+                }
+            } else if tok_is_kw(toks, src, p + 1, "calling_conv") {
+                var cc_ok: bool = false;
+                if tok_kind(toks, p + 2) == TOK_LPAREN && tok_kind(toks, p + 3) == TOK_STR && tok_kind(toks, p + 4) == TOK_RPAREN {
+                    if tok_str_content_eq(toks, src, p + 3, "C") || tok_str_content_eq(toks, src, p + 3, "ms_abi") || tok_str_content_eq(toks, src, p + 3, "efiapi") {
+                        cc_ok = true;
+                    }
+                }
+                if !cc_ok {
+                    emit_diag(diag_out, src, toks, p, "E1006", -1, "unknown `@calling_conv` calling convention; supported: \"C\", \"ms_abi\", \"efiapi\"");
                     errs += 1;
                 }
             }
@@ -3854,18 +3865,43 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
             continue;
         }
         if tok_is_kw(toks, src, p, "pub") { p += 1; }
-        if tok_is_kw(toks, src, p, "export") {
+        if tok_is_kw(toks, src, p, "export") || tok_is_kw(toks, src, p, "extern") {
             p += 1;
             if tok_kind(toks, p) == TOK_STR { p += 1; }
         }
         if tok_is_kw(toks, src, p, "frozen") || tok_is_kw(toks, src, p, "resilient") { p += 1; }
-        if naked_at >= 0 {
-            if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+            if naked_at >= 0 {
                 errs += check_naked_fn_decl(toks, src, diag_out, naked_at, p);
-            } else {
-                emit_diag(diag_out, src, toks, naked_at, "E1006", -1, "`@naked` attribute is only valid on `fn` declarations");
-                errs += 1;
             }
+            let fn_name: i64 = p + 1;
+            var lp: i64 = fn_name + 1;
+            if tok_kind(toks, lp) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let after_p: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let is_fallible: bool = tok_kind(toks, after_p) == TOK_ARROW && tok_kind(toks, skip_type_simple(toks, after_p + 1)) == TOK_BANG;
+                var bp: i64 = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, after_p)));
+                if tok_kind(toks, bp) == TOK_LBRACE {
+                    let be: i64 = skip_balanced(toks, bp, TOK_LBRACE, TOK_RBRACE);
+                    if !is_fallible {
+                        var q: i64 = bp + 1;
+                        while q < be - 1 {
+                            if tok_is_kw(toks, src, q, "errdefer") {
+                                emit_diag(diag_out, src, toks, q, "E1006", fn_name, "`errdefer` requires fallible fn (`-> T ! E`)");
+                                errs += 1;
+                            }
+                            q += 1;
+                        }
+                    }
+                    p = be;
+                    continue;
+                }
+            }
+        } else if naked_at >= 0 {
+            emit_diag(diag_out, src, toks, naked_at, "E1006", -1, "`@naked` attribute is only valid on `fn` declarations");
+            errs += 1;
         }
         if tok_is_kw(toks, src, p, "const") && mmio_at >= 0 {
             let cname: i64 = p + 1;
@@ -5363,7 +5399,44 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
     return 0;
 }
 
-fn check_module_with_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+fn check_embed_bytes(toks: i64, src: i64, base_path: str, diag_out: i64) -> i64 using (FFI) {
+    while true {
+        var errs: i64 = 0;
+        let base_h: i64 = fmx_str_from_cstr(base_path);
+        var p: i64 = 0;
+        while tok_kind(toks, p) != TOK_EOF {
+            if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "embed_bytes") {
+                if !(tok_kind(toks, p + 2) == TOK_LPAREN && tok_kind(toks, p + 3) == TOK_STR && tok_kind(toks, p + 4) == TOK_RPAREN) {
+                    emit_diag(diag_out, src, toks, p, "E1006", -1, "`@embed_bytes` requires a relative file path string literal");
+                    errs += 1;
+                } else {
+                    let rel_h: i64 = unquote_str_tok(toks, src, p + 3);
+                    if !is_safe_embed_rel_path(rel_h) {
+                        emit_diag(diag_out, src, toks, p, "E3004", -1, "`@embed_bytes` path must be a safe relative path without `..` traversal");
+                        errs += 1;
+                    } else {
+                        let full_h: i64 = resolve_embed_bytes_path_h(base_h, rel_h);
+                        let data_h: i64 = fmx_file_read(fmx_str_as_cstr(full_h));
+                        fmx_str_free(full_h);
+                        if data_h < 0 {
+                            emit_diag(diag_out, src, toks, p, "E3004", -1, "`@embed_bytes` file not found");
+                            errs += 1;
+                        } else {
+                            fmx_str_free(data_h);
+                        }
+                    }
+                    fmx_str_free(rel_h);
+                }
+            }
+            p += 1;
+        }
+        fmx_str_free(base_h);
+        return errs;
+    }
+    return 0;
+}
+
+fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     let ctx: i64 = prescan_module(toks, src, false);
     var errs: i64 = 0;
     errs += check_syntax_ergonomics(toks, src, diag_out);
@@ -5381,19 +5454,20 @@ fn check_module_with_fuel(toks: i64, src: i64, diag_out: i64, fuel_limit: i64) -
     errs += check_core_lowering_and_exprs(toks, src, diag_out);
     errs += check_unhandled_fallible_calls(toks, src, diag_out, ctx);
     errs += check_resilient_c_abi(toks, src, diag_out);
+    errs += check_embed_bytes(toks, src, base_path, diag_out);
     errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);
     ctx_free(ctx);
     return errs;
 }
 
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
-    return check_module_with_fuel(toks, src, diag_out, DEFAULT_COMPTIME_FUEL);
+    return check_module_with_path_and_fuel(toks, src, "", diag_out, DEFAULT_COMPTIME_FUEL);
 }
 
 fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     let raw_buf: i64 = fmx_str_new();
     fmx_str_push_byte(raw_buf, 1);
-    let errs: i64 = check_module_with_fuel(toks, src, raw_buf, fuel_limit);
+    let errs: i64 = check_module_with_path_and_fuel(toks, src, file_path, raw_buf, fuel_limit);
     let n: i64 = fmx_str_len(raw_buf);
     fmx_str_push_cstr(json_out, "[");
     var i: i64 = 1;
