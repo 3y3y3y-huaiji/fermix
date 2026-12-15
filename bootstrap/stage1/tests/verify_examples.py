@@ -4867,6 +4867,120 @@ def verify_stage1_safety_diagnostics(
     print(f"[PASS] stage1 safety diagnostics ({len(neg_cases)} negative text+JSON + {len(pos_cases)} positive cases for E1001/E1004/E1009/E2005/E3001/E3002)")
 
 
+
+def verify_defer_stmt_builtins(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify single-stmt and block defer/errdefer with @print, @assert, locals, and control flow."""
+    ddir = work / "defer_stmt_builtins"
+    ddir.mkdir(parents=True, exist_ok=True)
+
+    fmx_path = ddir / "defer_builtins.fmx"
+    fmx_path.write_text(
+        """module defer_builtins;
+
+fn test_defer_lifo() {
+    defer @print("single", 42);
+    defer { @print("block", 42); }
+    defer {
+        let x: i64 = 40;
+        if x > 0 {
+            @print("compound", x + 2);
+        }
+    }
+    defer @assert(true);
+    defer { @assert(true); }
+    @print("body", 1);
+}
+
+fn may_fail(should_fail: bool) -> i64 ! i32 {
+    errdefer @print("err_single", 99);
+    errdefer { @print("err_block", 88); }
+    defer @assert(true);
+    defer { @assert(true); }
+    if should_fail {
+        fail 7;
+    }
+    return 10;
+}
+
+fn main() -> i32 {
+    test_defer_lifo();
+    let ok_val: i64 = may_fail(false) catch -1;
+    @print("ok_path", ok_val);
+    let err_val: i64 = may_fail(true) catch -1;
+    @print("err_path", err_val);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    run_cmd([str(stage1), "check", str(fmx_path)], cwd=root, env=env, expect_success=True)
+
+    c_path = ddir / "defer_builtins.c"
+    bin_path = ddir / f"defer_builtins{exe_suffix}"
+    run_cmd([str(stage1), str(fmx_path), str(c_path)], cwd=root, env=env, expect_success=True)
+
+    c_text = c_path.read_text(encoding="utf-8")
+    if "print(" in c_text.replace("fprintf(", "").replace("printf(", "").replace("__fmx_print_", ""):
+        raise RuntimeError("Generated C still contains bare `print(` call from broken defer lowering")
+
+    run_cmd(
+        [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(c_path), "-o", str(bin_path)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    proc = run_cmd([str(bin_path)], cwd=root, env=env, expect_success=True)
+    expected_lines = [
+        "body = 1",
+        "compound = 42",
+        "block = 42",
+        "single = 42",
+        "ok_path = 10",
+        "err_block = 88",
+        "err_single = 99",
+        "err_path = -1",
+    ]
+    actual_lines = [ln.strip() for ln in proc.stdout.strip().splitlines() if ln.strip()]
+    if actual_lines != expected_lines:
+        raise RuntimeError(
+            f"Unexpected defer/errdefer output:\n  expected: {expected_lines!r}\n  actual:   {actual_lines!r}"
+        )
+
+    # Also verify a failing `defer @assert(false);` actually traps at runtime.
+    trap_fmx = ddir / "defer_assert_trap.fmx"
+    trap_fmx.write_text(
+        """module defer_assert_trap;
+
+fn main() -> i32 {
+    defer @assert(false);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    trap_c = ddir / "defer_assert_trap.c"
+    trap_bin = ddir / f"defer_assert_trap{exe_suffix}"
+    run_cmd([str(stage1), str(trap_fmx), str(trap_c)], cwd=root, env=env, expect_success=True)
+    run_cmd(
+        [cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(trap_c), "-o", str(trap_bin)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    trap_proc = run_cmd([str(trap_bin)], cwd=root, env=env, expect_success=False)
+    if trap_proc.returncode == 0:
+        raise RuntimeError("Expected `defer @assert(false);` to trap with non-zero exit code")
+
+    print("[PASS] defer/errdefer statement-builtin & compound-block lowering (LIFO @print, @assert, let/if, ok/err paths)")
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4917,6 +5031,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue85_fcore_resilient_ghost(stage1, cc, root, work, env, exe_suffix)
             verify_issue96_polish(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_safety_diagnostics(stage1, root, work, env)
+            verify_defer_stmt_builtins(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
