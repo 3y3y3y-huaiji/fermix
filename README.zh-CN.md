@@ -11,6 +11,7 @@
 - **项目路线图与公开待办**：[Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
 - **架构决策记录（ADR）**：[docs/DECISIONS.md](docs/DECISIONS.md)（[English](docs/DECISIONS.en.md)）
 - **Stage-0 冻结与零 Rust 自举**：[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)（[English](docs/STAGE0_FREEZE.md)）
+- **FPGA SoC 固件与 C99/C23 HLS**：[docs/FPGA_HLS.zh-CN.md](docs/FPGA_HLS.zh-CN.md)（[English](docs/FPGA_HLS.md)）· [`examples/fpga_dsp_axis.fmx`](examples/fpga_dsp_axis.fmx)
 - **生态关联仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化证明） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（20 个纯 Fermix 系统轮子） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` OS 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织控制面）
 - **贡献、Agent 协作与安全政策**：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
