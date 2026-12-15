@@ -85,6 +85,9 @@ fn main() -> i32 {
     if cstr_eq(cmd, "bindgen-rust") {
         return run_bindgen_rust_cmd(arg_count);
     }
+    if cstr_eq(cmd, "emit-fmxi") {
+        return run_emit_fmxi_cmd(arg_count);
+    }
     if cstr_eq(cmd, "cache") {
         return run_cache_cmd(arg_count);
     }

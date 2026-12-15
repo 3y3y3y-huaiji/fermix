@@ -1036,6 +1036,13 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
         fmx_str_push_cstr(out, "#define FMX_UNREACHABLE() FMX_TRAP(FMX_TRAP_UNREACHABLE)\n");
         fmx_str_push_cstr(out, "#endif\n\n");
     }
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE void fmx_copy_raw(void *dst, const void *src, size_t n) {\n");
+    fmx_str_push_cstr(out, "#if defined(__GNUC__) || defined(__clang__)\n");
+    fmx_str_push_cstr(out, "    __builtin_memcpy(dst, src, n);\n");
+    fmx_str_push_cstr(out, "#else\n");
+    fmx_str_push_cstr(out, "    uint8_t *d = (uint8_t *)dst; const uint8_t *s = (const uint8_t *)src; size_t i; for (i = 0; i < n; ++i) { d[i] = s[i]; }\n");
+    fmx_str_push_cstr(out, "#endif\n}\n");
+
     }
 }
 

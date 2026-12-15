@@ -52,7 +52,7 @@ python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 ```
 
-### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|cache|version`）
+### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|emit-fmxi|cache|version`）
 
 ```bash
 # 使用 ADR-08 内容寻址构建缓存进行编译、运行、测试与检查
@@ -64,6 +64,7 @@ fermix1 check bootstrap/stage1/fermix1.fmx
 # 导出 C23 头文件、调用侧零 unsafe Rust 绑定与独立 Lean 4（fmx-lean-v1）证明义务
 fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
 fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
+fermix1 emit-fmxi examples/resilient_export.fmx /tmp/resilient_export.fmxi
 fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
 fermix1 emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
 fermix1 emit-tv bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/tv_witness.json

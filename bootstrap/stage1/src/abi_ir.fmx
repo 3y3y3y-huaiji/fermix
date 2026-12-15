@@ -513,13 +513,19 @@ fn abi_extract_fn_sig(
     while cur < rp - 1 && tok_kind(toks, cur) != TOK_EOF {
         var is_inout: i64 = 0;
         var is_in: i64 = 0;
+        var param_mode: i64 = 0;
         if tok_is_kw(toks, src, cur, "inout") {
             is_inout = 1;
+            param_mode = 1;
             cur += 1;
         } else if tok_is_kw(toks, src, cur, "in") {
             is_in = 1;
+            param_mode = 2;
             cur += 1;
-        } else if tok_is_kw(toks, src, cur, "sink") || tok_is_kw(toks, src, cur, "let") {
+        } else if tok_is_kw(toks, src, cur, "sink") {
+            param_mode = 3;
+            cur += 1;
+        } else if tok_is_kw(toks, src, cur, "let") {
             cur += 1;
         }
         let pname_pos: i64 = cur;
@@ -559,7 +565,7 @@ fn abi_extract_fn_sig(
                 ptid = abi_push_type(inout amod, AbiTypeKind.Inout, ptid, 1, 0);
             }
         }
-        fmx_ast_push(amod.params, is_inout, pname_pos, ptid, 0);
+        fmx_ast_push(amod.params, is_inout, pname_pos, ptid, param_mode);
         amod.n_params += 1;
         pcount += 1;
         if tok_kind(toks, cur) == TOK_COMMA {
@@ -2028,4 +2034,243 @@ fn abi_emit_rust_bindings(amod: AbiModule, toks: i64, src: i64, rs_out: i64) usi
 
     fmx_str_free(wrap_out);
     fmx_str_free(ext_out);
+}
+
+// ============================================================================
+// Stable Plain-Text Module Interface Emitter (`emit-fmxi`, #124 B26)
+// Projects a deterministic, human-readable `.fmxi` interface strictly from
+// `AbiModule` (no private implementation bodies, no generic monomorphizations).
+// ============================================================================
+
+fn abi_emit_fmxi_prim(out: i64, prim: i64) using (FFI) {
+    if prim == ABI_PRIM_VOID { fmx_str_push_cstr(out, "void"); return; }
+    if prim == ABI_PRIM_BOOL { fmx_str_push_cstr(out, "bool"); return; }
+    if prim == ABI_PRIM_I8 { fmx_str_push_cstr(out, "i8"); return; }
+    if prim == ABI_PRIM_I16 { fmx_str_push_cstr(out, "i16"); return; }
+    if prim == ABI_PRIM_I32 { fmx_str_push_cstr(out, "i32"); return; }
+    if prim == ABI_PRIM_I64 { fmx_str_push_cstr(out, "i64"); return; }
+    if prim == ABI_PRIM_U8 { fmx_str_push_cstr(out, "u8"); return; }
+    if prim == ABI_PRIM_U16 { fmx_str_push_cstr(out, "u16"); return; }
+    if prim == ABI_PRIM_U32 { fmx_str_push_cstr(out, "u32"); return; }
+    if prim == ABI_PRIM_U64 { fmx_str_push_cstr(out, "u64"); return; }
+    if prim == ABI_PRIM_ISIZE { fmx_str_push_cstr(out, "isize"); return; }
+    if prim == ABI_PRIM_USIZE { fmx_str_push_cstr(out, "usize"); return; }
+    if prim == ABI_PRIM_F32 { fmx_str_push_cstr(out, "f32"); return; }
+    if prim == ABI_PRIM_F64 { fmx_str_push_cstr(out, "f64"); return; }
+    if prim == ABI_PRIM_STR { fmx_str_push_cstr(out, "str"); return; }
+    if prim == ABI_PRIM_CLOSURE { fmx_str_push_cstr(out, "FmxClosure"); return; }
+    fmx_str_push_cstr(out, "i64");
+}
+
+// Exhaustive `.fmxi` type projection over `AbiTypeKind` (E3005 enforced, no `_`).
+fn abi_project_fmxi_type(amod: AbiModule, toks: i64, src: i64, out: i64, tid: i64) using (FFI) {
+    let kind: AbiTypeKind = abi_type_kind_from_id(fmx_ast_tag(amod.types, tid));
+    let a: i64 = fmx_ast_a(amod.types, tid);
+    let b: i64 = fmx_ast_b(amod.types, tid);
+    let c: i64 = fmx_ast_c(amod.types, tid);
+
+    match kind {
+        AbiTypeKind.Prim => {
+            abi_emit_fmxi_prim(out, a);
+        }
+        AbiTypeKind.FixedArray => {
+            fmx_str_push_cstr(out, "[");
+            abi_project_fmxi_type(amod, toks, src, out, a);
+            fmx_str_push_cstr(out, "; ");
+            if b >= 0 {
+                fmx_str_push_i64(out, b);
+            } else {
+                emit_tok_text(toks, src, out, c);
+            }
+            fmx_str_push_cstr(out, "]");
+        }
+        AbiTypeKind.Slice => {
+            fmx_str_push_cstr(out, "[");
+            abi_project_fmxi_type(amod, toks, src, out, a);
+            fmx_str_push_cstr(out, "]");
+        }
+        AbiTypeKind.Inout => {
+            abi_project_fmxi_type(amod, toks, src, out, a);
+        }
+        AbiTypeKind.Enum => {
+            emit_tok_text(toks, src, out, a);
+        }
+        AbiTypeKind.Struct => {
+            emit_tok_text(toks, src, out, a);
+        }
+        AbiTypeKind.Ptr => {
+            if b != 0 {
+                fmx_str_push_cstr(out, "*mut ");
+            } else {
+                fmx_str_push_cstr(out, "*const ");
+            }
+            abi_project_fmxi_type(amod, toks, src, out, a);
+        }
+    }
+}
+
+fn abi_emit_fmxi(amod: AbiModule, toks: i64, src: i64, out: i64) using (FFI) {
+    fmx_str_push_cstr(out, "// fermix-module-interface v1.0\n");
+    fmx_str_push_cstr(out, "abi_version = \"FMX1\";\n");
+    fmx_str_push_cstr(out, "endian = \"little\";\n");
+
+    // Emit module declaration if present in token stream.
+    var mp: i64 = 0;
+    while tok_kind(toks, mp) != TOK_EOF {
+        if tok_is_kw(toks, src, mp, "module") && tok_kind(toks, mp + 1) == TOK_IDENT {
+            fmx_str_push_cstr(out, "module ");
+            emit_tok_text(toks, src, out, mp + 1);
+            fmx_str_push_cstr(out, ";\n");
+            break;
+        }
+        mp += 1;
+    }
+    fmx_str_push_cstr(out, "\n");
+
+    // 1. Public enums (repr(u32))
+    var ei: i64 = 0;
+    while ei < amod.n_enums {
+        let eflags: i64 = fmx_ast_tag(amod.enums, ei);
+        let is_payload: bool = (eflags & ABI_FLAG_PAYLOAD_ENUM) != 0;
+        let is_pub: bool = (eflags & ABI_FLAG_PUB) != 0;
+        if !is_payload && is_pub {
+            let ename_pos: i64 = fmx_ast_a(amod.enums, ei);
+            let first_v: i64 = fmx_ast_b(amod.enums, ei);
+            let vcount: i64 = fmx_ast_c(amod.enums, ei);
+            fmx_str_push_cstr(out, "pub enum ");
+            emit_tok_text(toks, src, out, ename_pos);
+            fmx_str_push_cstr(out, " {\n");
+            var vi: i64 = 0;
+            while vi < vcount {
+                fmx_str_push_cstr(out, "    ");
+                emit_tok_text(toks, src, out, fmx_ast_a(amod.variants, first_v + vi));
+                fmx_str_push_cstr(out, " = ");
+                fmx_str_push_i64(out, fmx_ast_tag(amod.variants, first_v + vi));
+                fmx_str_push_cstr(out, ",\n");
+                vi += 1;
+            }
+            fmx_str_push_cstr(out, "}\n\n");
+        }
+        ei += 1;
+    }
+
+    // 2. Public frozen & resilient struct declarations
+    var n_resilient: i64 = 0;
+    var si: i64 = 0;
+    while si < amod.n_structs {
+        let sflags: i64 = fmx_ast_tag(amod.structs, si);
+        let is_resilient: bool = (sflags & ABI_FLAG_RESILIENT) != 0;
+        let is_packed: bool = (sflags & ABI_FLAG_PACKED) != 0;
+        let is_pub: bool = (sflags & (ABI_FLAG_PUB | ABI_FLAG_FROZEN | ABI_FLAG_RESILIENT)) != 0;
+        if is_pub {
+            let sname_pos: i64 = fmx_ast_a(amod.structs, si);
+            if is_resilient {
+                n_resilient += 1;
+                fmx_str_push_cstr(out, "@resilient pub struct ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, ";\n\n");
+            } else {
+                let first_f: i64 = fmx_ast_b(amod.structs, si);
+                let fcount: i64 = fmx_ast_c(amod.structs, si);
+                if is_packed {
+                    fmx_str_push_cstr(out, "@packed ");
+                }
+                fmx_str_push_cstr(out, "@frozen pub struct ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, " {\n");
+                var fi: i64 = 0;
+                while fi < fcount {
+                    let fname_pos: i64 = fmx_ast_a(amod.fields, first_f + fi);
+                    let ftid: i64 = fmx_ast_b(amod.fields, first_f + fi);
+                    fmx_str_push_cstr(out, "    pub ");
+                    emit_tok_text(toks, src, out, fname_pos);
+                    fmx_str_push_cstr(out, ": ");
+                    abi_project_fmxi_type(amod, toks, src, out, ftid);
+                    fmx_str_push_cstr(out, ",\n");
+                    fi += 1;
+                }
+                fmx_str_push_cstr(out, "}\n\n");
+            }
+        }
+        si += 1;
+    }
+
+    // 3. Exported function signatures (no private bodies, no generic monomorphs)
+    var fi: i64 = 0;
+    while fi < amod.n_fns {
+        let fflags: i64 = fmx_ast_tag(amod.fns, fi);
+        let is_exported: bool = (fflags & ABI_FN_EXTERN_C) == 0 && (fflags & (ABI_FN_EXPORT_C | ABI_FN_PUB)) != 0;
+        if is_exported {
+            let fname_pos: i64 = fmx_ast_a(amod.fns, fi);
+            let first_p: i64 = fmx_ast_b(amod.fns, fi);
+            let pcount: i64 = fmx_ast_c(amod.fns, fi);
+            let has_ret: i64 = fmx_ast_tag(amod.fn_rets, fi);
+            let rtid: i64 = fmx_ast_a(amod.fn_rets, fi);
+            let ret_ok_pos: i64 = fmx_ast_b(amod.fn_rets, fi);
+            let ret_err_pos: i64 = fmx_ast_c(amod.fn_rets, fi);
+
+            if (fflags & ABI_FN_EXPORT_C) != 0 {
+                fmx_str_push_cstr(out, "@export(\"C\") ");
+            }
+            fmx_str_push_cstr(out, "pub fn ");
+            emit_tok_text(toks, src, out, fname_pos);
+            fmx_str_push_cstr(out, "(");
+            var pi: i64 = 0;
+            while pi < pcount {
+                if pi > 0 {
+                    fmx_str_push_cstr(out, ", ");
+                }
+                let pname_pos: i64 = fmx_ast_a(amod.params, first_p + pi);
+                let ptid: i64 = fmx_ast_b(amod.params, first_p + pi);
+                let pmode: i64 = fmx_ast_c(amod.params, first_p + pi);
+                if pmode == 1 {
+                    fmx_str_push_cstr(out, "inout ");
+                } else if pmode == 2 {
+                    fmx_str_push_cstr(out, "in ");
+                } else if pmode == 3 {
+                    fmx_str_push_cstr(out, "sink ");
+                }
+                emit_tok_text(toks, src, out, pname_pos);
+                fmx_str_push_cstr(out, ": ");
+                abi_project_fmxi_type(amod, toks, src, out, ptid);
+                pi += 1;
+            }
+            fmx_str_push_cstr(out, ")");
+            if has_ret != 0 && ret_err_pos >= 0 {
+                fmx_str_push_cstr(out, " -> ");
+                if tok_kind(toks, ret_ok_pos) == TOK_LPAREN {
+                    fmx_str_push_cstr(out, "()");
+                } else {
+                    emit_tok_text(toks, src, out, ret_ok_pos);
+                }
+                fmx_str_push_cstr(out, " ! ");
+                emit_tok_text(toks, src, out, ret_err_pos);
+            } else if has_ret != 0 && rtid >= 0 {
+                fmx_str_push_cstr(out, " -> ");
+                abi_project_fmxi_type(amod, toks, src, out, rtid);
+            }
+            fmx_str_push_cstr(out, ";\n");
+        }
+        fi += 1;
+    }
+
+    // 4. Value Witness Table (VWT) contract summary for resilient types
+    if n_resilient > 0 {
+        fmx_str_push_cstr(out, "\n// Value Witness Table (VWT) Contract Summary\n");
+        si = 0;
+        while si < amod.n_structs {
+            let sflags: i64 = fmx_ast_tag(amod.structs, si);
+            if (sflags & ABI_FLAG_RESILIENT) != 0 {
+                let sname_pos: i64 = fmx_ast_a(amod.structs, si);
+                fmx_str_push_cstr(out, "vwt ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "_vwt {\n    type = ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, ";\n    magic = \"FMX1\";\n    symbol = \"");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "_vwt\";\n}\n");
+            }
+            si += 1;
+        }
+    }
 }
