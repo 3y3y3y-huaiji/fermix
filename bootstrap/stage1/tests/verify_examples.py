@@ -343,6 +343,195 @@ def verify_library_export(
     print(f"[PASS] library export (--lib + -c): {LIBRARY_EXAMPLE_REL}")
 
 
+def verify_cursor_flatten_sync_and_expr_if_match(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify DynamicCursorBce `@flatten` Pass 2 sync and first-class `if`/`match` RHS value expressions."""
+    fdir = work / "cursor_flatten_and_expr_if_match"
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Positive: `@flatten` dual-slice `while pos + 4 <= src.len && pos + 4 <= dst.len`
+    #    passes `check`, `emit-tv --mode=flatten-audit` (topIntervalCount == 0, residualAssertCount == 0),
+    #    and strict `-std=c23 -pedantic` compilation + execution.
+    pos_cursor = fdir / "pos_cursor_flatten.fmx"
+    pos_cursor_tv = fdir / "pos_cursor_flatten.tv.json"
+    pos_cursor_c = fdir / "pos_cursor_flatten.c"
+    pos_cursor_exe = fdir / f"pos_cursor_flatten{exe_suffix}"
+    pos_cursor.write_text(
+        "module pos_cursor_flatten;\n"
+        "@flatten\n"
+        "export \"C\" fn dual_copy4(inout dst: [u8], src: [u8]) -> u64 {\n"
+        "    var pos: usize = 0;\n"
+        "    var acc: u64 = 0;\n"
+        "    while pos + 4 <= src.len && pos + 4 <= dst.len {\n"
+        "        dst[pos] = src[pos];\n"
+        "        dst[pos + 1] = src[pos + 1];\n"
+        "        dst[pos + 2] = src[pos + 2];\n"
+        "        dst[pos + 3] = src[pos + 3];\n"
+        "        acc = acc + (src[pos] as u64) + (src[pos + 3] as u64);\n"
+        "        pos = pos + 4;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    var src: [u8; 8] = [0; 8];\n"
+        "    var dst: [u8; 8] = [0; 8];\n"
+        "    for i in 0..8 { src[i] = (i + 1) as u8; }\n"
+        "    let s: u64 = dual_copy4(inout dst, src);\n"
+        "    @assert(s == (1 + 4 + 5 + 8));\n"
+        "    @assert(dst[7] == 8);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_cursor)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-tv", "--mode=flatten-audit", str(pos_cursor), str(pos_cursor_tv)], cwd=root, env=env)
+    tv_data = json.loads(pos_cursor_tv.read_text(encoding="utf-8"))
+    flat_fn = next(f for f in tv_data["functions"] if f["name"] == "dual_copy4")
+    if not flat_fn["flattenAnnotated"] or flat_fn["topIntervalCount"] != 0 or flat_fn["residualAssertCount"] != 0:
+        raise RuntimeError(f"Expected clean flatten-audit for dual_copy4, got: {flat_fn}")
+    run_cmd([str(stage1), "emit", str(pos_cursor), str(pos_cursor_c)], cwd=root, env=env)
+    run_cmd(
+        [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
+         str(pos_cursor_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
+         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_cursor_exe)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(pos_cursor_exe)], cwd=root, env=env)
+
+    # 2. Negative: `@flatten` out-of-range `src[pos + 4]` under `pos + 4 <= src.len` rejected with E6001
+    neg_oob = fdir / "neg_cursor_oob.fmx"
+    neg_oob.write_text(
+        "module neg_cursor_oob;\n"
+        "@flatten\n"
+        "fn bad_oob(src: [u8]) -> u64 {\n"
+        "    var pos: usize = 0;\n"
+        "    var acc: u64 = 0;\n"
+        "    while pos + 4 <= src.len {\n"
+        "        acc = acc + (src[pos + 4] as u64);\n"
+        "        pos += 4;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    p_oob = subprocess.run([str(stage1), "check", str(neg_oob)], cwd=root, env=env, text=True, capture_output=True)
+    if p_oob.returncode == 0 or "E6001" not in (p_oob.stdout + p_oob.stderr):
+        raise RuntimeError(f"Expected E6001 for out-of-range cursor access, got rc={p_oob.returncode}: {p_oob.stdout}{p_oob.stderr}")
+
+    # 3. Negative: `@flatten` signed cursor without `pos >= 0` rejected with E6001
+    neg_signed = fdir / "neg_cursor_signed.fmx"
+    neg_signed.write_text(
+        "module neg_cursor_signed;\n"
+        "@flatten\n"
+        "fn bad_signed(src: [u8], pos: i64) -> u64 {\n"
+        "    if pos + 4 <= src.len {\n"
+        "        return src[pos + 3] as u64;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    p_signed = subprocess.run([str(stage1), "check", str(neg_signed)], cwd=root, env=env, text=True, capture_output=True)
+    if p_signed.returncode == 0 or "E6001" not in (p_signed.stdout + p_signed.stderr):
+        raise RuntimeError(f"Expected E6001 for unproven non-negative signed cursor, got rc={p_signed.returncode}: {p_signed.stdout}{p_signed.stderr}")
+
+    # 4. Positive: `let x = if ... else ...` & `let y = match pkt { ... }` (payload enum + block arms),
+    #    strict portable C23 (zero GNU `({...})`), and `emit-core` CORE_BRANCH + CORE_BIND.
+    pos_expr = fdir / "pos_expr_if_match.fmx"
+    pos_expr_c = fdir / "pos_expr_if_match.c"
+    pos_expr_core = fdir / "pos_expr_if_match.core"
+    pos_expr_exe = fdir / f"pos_expr_if_match{exe_suffix}"
+    pos_expr.write_text(
+        "module pos_expr_if_match;\n"
+        "enum Ev { None, Val(u64), Pair(u64, u64) }\n"
+        "fn eval_ev(e: Ev, flag: bool) -> u64 {\n"
+        "    let base: u64 = match e {\n"
+        "        Ev.None => 0,\n"
+        "        Ev.Val(v) => v + 1,\n"
+        "        Ev.Pair(a, b) => { let s: u64 = a + b; s * 2 },\n"
+        "    };\n"
+        "    let adj: u64 = if flag { let k: u64 = base + 3; k } else if base > 5 { base - 1 } else { 1 };\n"
+        "    var res: u64 = 0;\n"
+        "    res = match e { Ev.None => adj, Ev.Val(v) => adj + v, Ev.Pair(a, b) => adj + a + b };\n"
+        "    return if res > 20 { res } else { res + 10 };\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    @assert(eval_ev(Ev.None, false) == 11);\n"
+        "    @assert(eval_ev(Ev.Val(5), true) == 24);\n"
+        "    @assert(eval_ev(Ev.Pair(3, 4), false) == 30);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_expr)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-core", str(pos_expr), str(pos_expr_core)], cwd=root, env=env)
+    core_txt = pos_expr_core.read_text(encoding="utf-8")
+    if "CORE_BRANCH" not in core_txt or "CORE_BIND[payload]" not in core_txt:
+        raise RuntimeError(f"Expected CORE_BRANCH and CORE_BIND[payload] in emit-core output")
+    run_cmd([str(stage1), "emit", str(pos_expr), str(pos_expr_c)], cwd=root, env=env)
+    c_txt = pos_expr_c.read_text(encoding="utf-8")
+    if "({" in c_txt:
+        raise RuntimeError("Found forbidden GNU statement expression `({` in emitted C23!")
+    run_cmd(
+        [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
+         str(pos_expr_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
+         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_expr_exe)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(pos_expr_exe)], cwd=root, env=env)
+
+    # 5. Negative: `let x = if cond { 1 };` (missing `else`) rejected with E1006
+    neg_if_no_else = fdir / "neg_if_no_else.fmx"
+    neg_if_no_else.write_text(
+        "module neg_if_no_else;\n"
+        "fn f(c: bool) -> i64 {\n"
+        "    let x: i64 = if c { 1 };\n"
+        "    return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    p_no_else = subprocess.run([str(stage1), "check", str(neg_if_no_else)], cwd=root, env=env, text=True, capture_output=True)
+    if p_no_else.returncode == 0 or "E1006" not in (p_no_else.stdout + p_no_else.stderr):
+        raise RuntimeError(f"Expected E1006 for if-expr missing else, got rc={p_no_else.returncode}: {p_no_else.stdout}{p_no_else.stderr}")
+
+    # 6. Negative: incompatible branch types `let x = if c { true } else { 1 };` rejected with E1006
+    neg_if_mismatch = fdir / "neg_if_mismatch.fmx"
+    neg_if_mismatch.write_text(
+        "module neg_if_mismatch;\n"
+        "fn f(c: bool) -> i64 {\n"
+        "    let x: i64 = if c { true } else { 1 };\n"
+        "    return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    p_mm = subprocess.run([str(stage1), "check", str(neg_if_mismatch)], cwd=root, env=env, text=True, capture_output=True)
+    if p_mm.returncode == 0 or "E1006" not in (p_mm.stdout + p_mm.stderr):
+        raise RuntimeError(f"Expected E1006 for incompatible if-expr branch types, got rc={p_mm.returncode}: {p_mm.stdout}{p_mm.stderr}")
+
+    # 7. Negative: non-exhaustive `let y: u64 = match ...` rejected with E1008
+    neg_match_nonexh = fdir / "neg_match_nonexh.fmx"
+    neg_match_nonexh.write_text(
+        "module neg_match_nonexh;\n"
+        "enum Color { Red, Green, Blue }\n"
+        "fn f(c: Color) -> u64 {\n"
+        "    let y: u64 = match c {\n"
+        "        Color.Red => 1,\n"
+        "        Color.Green => 2,\n"
+        "    };\n"
+        "    return y;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    p_nonexh = subprocess.run([str(stage1), "check", str(neg_match_nonexh)], cwd=root, env=env, text=True, capture_output=True)
+    if p_nonexh.returncode == 0 or "E3005" not in (p_nonexh.stdout + p_nonexh.stderr):
+        raise RuntimeError(f"Expected E3005 for non-exhaustive match-expr, got rc={p_nonexh.returncode}: {p_nonexh.stdout}{p_nonexh.stderr}")
+
+    print("[PASS] cursor_flatten_sync_and_expr_if_match (pos+neg @flatten cursor BCE + portable if/match RHS exprs)")
+
+
 def verify_stage1_build(
     stage1: Path,
     root: Path,
@@ -5900,6 +6089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_flatten_audit_120(stage1, root, work, env)
             verify_in_readonly_borrow_124(stage1, cc, root, work, env, exe_suffix)
             verify_slice_views_and_flat_branch_124(stage1, cc, root, work, env, exe_suffix)
+            verify_cursor_flatten_sync_and_expr_if_match(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
