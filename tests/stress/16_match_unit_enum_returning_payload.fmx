@@ -1,0 +1,67 @@
+module stress_16_match_unit_enum_returning_payload;
+
+// Regression Test (Stage-1 Bug #5): `match_uses_payload_enum()` Must Scan Only Arm Patterns
+// Verifies that `match` on a unit-only enum AND `match` on an `i32` scalar whose arm bodies
+// construct/return a payload enum (e.g. `Poll.Ready(42)`) compile and execute cleanly without
+// being misclassified as a payload-enum match.
+
+pub enum State {
+    Idle,
+    Running,
+    Done,
+    Errored,
+}
+
+pub enum Poll {
+    Pending,
+    Ready(i64),
+    Failed { code: i32, detail: i32 },
+}
+
+fn step_state(s: State, v: i64) -> Poll {
+    return match s {
+        State.Idle => Poll.Pending,
+        State.Running => Poll.Ready(v * 2),
+        State.Done => Poll.Ready(99),
+        State.Errored => Poll.Failed { code: 5, detail: 17 },
+    };
+}
+
+fn classify_code(code: i32) -> Poll {
+    return match code {
+        0 => Poll.Pending,
+        1 => Poll.Ready(42),
+        _ => Poll.Failed { code: code, detail: -1 },
+    };
+}
+
+fn eval_poll(p: Poll) -> i64 {
+    return match p {
+        Poll.Pending => 0,
+        Poll.Ready(val) => val,
+        Poll.Failed { code, detail } => (code as i64) * 100 + (detail as i64),
+    };
+}
+
+fn main() -> i32 {
+    @assert(eval_poll(step_state(State.Idle, 10)) == 0);
+    @assert(eval_poll(step_state(State.Running, 21)) == 42);
+    @assert(eval_poll(step_state(State.Done, 0)) == 99);
+    @assert(eval_poll(step_state(State.Errored, 0)) == 517);
+
+    @assert(eval_poll(classify_code(0)) == 0);
+    @assert(eval_poll(classify_code(1)) == 42);
+    @assert(eval_poll(classify_code(7)) == 699);
+
+    // Statement-form unit-enum match assigning a payload enum in arm bodies:
+    var out: Poll = Poll.Pending;
+    let cur: State = State.Running;
+    match cur {
+        State.Idle => { out = Poll.Pending; },
+        State.Running => { out = Poll.Ready(123); },
+        State.Done => { out = Poll.Ready(0); },
+        State.Errored => { out = Poll.Failed { code: 1, detail: 2 }; },
+    }
+    @assert(eval_poll(out) == 123);
+    return 0;
+}

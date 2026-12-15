@@ -1,0 +1,45 @@
+module stress_13_field_reassign_drop_leak;
+
+import "../../bootstrap/stage1/stdlib_generic.fmx";
+
+// Regression Test (Issue #100, Stage-1 Bug #2): Drop-Before-Overwrite on Struct Field Reassignment
+// Reassigning a `Drop`-owning struct field (`h.v = ...`, nested `o.h.v = ...`) must drop the
+// previous value after evaluating the RHS so LeakSanitizer reports zero heap leaks.
+
+struct Holder {
+    pub v: Vec[i64],
+}
+
+struct OuterHolder {
+    pub h: Holder,
+}
+
+fn make_seeded(seed: i64) -> Vec[i64] using (Mem) {
+    var v: Vec[i64] = vec_new.[i64]();
+    vec_push.[i64](inout v, seed);
+    return sink v;
+}
+
+fn main() -> i32 using (Mem) {
+    var h: Holder = Holder.{ v: vec_new.[i64]() };
+    vec_push.[i64](inout h.v, 1);
+    vec_push.[i64](inout h.v, 2);
+    // Overwrite Drop-owning field using a RHS that reads the old field first:
+    h.v = make_seeded(vec_len.[i64](inout h.v) + 10);
+    vec_push.[i64](inout h.v, 3);
+    @assert(vec_len.[i64](inout h.v) == 2);
+    let h0: i64 = vec_get.[i64](inout h.v, 0) catch -1;
+    let h1: i64 = vec_get.[i64](inout h.v, 1) catch -1;
+    @assert(h0 == 12);
+    @assert(h1 == 3);
+
+    // Nested field reassignment must also drop the previous Vec:
+    var o: OuterHolder = OuterHolder.{ h: Holder.{ v: vec_new.[i64]() } };
+    vec_push.[i64](inout o.h.v, 100);
+    o.h.v = vec_new.[i64]();
+    vec_push.[i64](inout o.h.v, 200);
+    @assert(vec_len.[i64](inout o.h.v) == 1);
+    let o0: i64 = vec_get.[i64](inout o.h.v, 0) catch -1;
+    @assert(o0 == 200);
+    return 0;
+}

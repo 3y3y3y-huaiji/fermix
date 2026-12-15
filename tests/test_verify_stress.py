@@ -38,7 +38,8 @@ class TestVerifyStress(unittest.TestCase):
 
         discovered = self.mod.discover_stress_files(STRESS_DIR)
         self.assertEqual(len(discovered), len(self.mod.STRESS_CASES))
-        self.assertGreaterEqual(len(discovered), 11)
+        self.assertGreaterEqual(len(discovered), 16)
+        self.assertTrue(all(c.mode != "xfail" for c in self.mod.STRESS_CASES))
 
         non_xfail_cats = {c.category for c in self.mod.STRESS_CASES if c.mode != "xfail"}
         self.assertEqual(non_xfail_cats, self.mod.REQUIRED_CATEGORIES)
@@ -65,9 +66,18 @@ class TestVerifyStress(unittest.TestCase):
         self.assertGreaterEqual(len(kernel_only), 2)
         self.assertTrue(all(c.category == "kernel_freestanding" for c in kernel_only))
 
-        no_xfail = self.mod.select_cases(all_cases, skip_xfail=True)
+        synthetic_xfail = self.mod.StressCase(
+            name="synthetic_xfail",
+            file="synthetic_xfail.fmx",
+            category="enums_match",
+            mode="xfail",
+            xfail_stage="gcc",
+            xfail_reason="synthetic filter test",
+        )
+        with_xfail = (*all_cases, synthetic_xfail)
+        no_xfail = self.mod.select_cases(with_xfail, skip_xfail=True)
         self.assertTrue(all(c.mode != "xfail" for c in no_xfail))
-        self.assertLess(len(no_xfail), len(all_cases))
+        self.assertEqual(len(no_xfail), len(all_cases))
 
         single = self.mod.select_cases(all_cases, names=["07_dominated_interval_bce"])
         self.assertEqual([c.name for c in single], ["07_dominated_interval_bce"])

@@ -34,6 +34,35 @@ fn cleanup_push_drop(cleanups: i64, top: i64, scope_depth: i64, name_pos: i64, t
     return fmx_ast_push(cleanups, encoded_tag, name_pos, type_pos, top);
 }
 
+fn cleanup_push_loop_mark(cleanups: i64, top: i64, loop_scope_depth: i64) -> i64 using (FFI) {
+    let encoded_tag: i64 = loop_scope_depth * 4 + CLEANUP_INOUT;
+    return fmx_ast_push(cleanups, encoded_tag, -1, 0, top);
+}
+
+fn cleanup_find_loop_scope(cleanups: i64, top: i64) -> i64 using (FFI) {
+    var cur: i64 = top;
+    while cur >= 0 {
+        let kind: i64 = fmx_ast_tag(cleanups, cur) % 4;
+        if kind == CLEANUP_INOUT && fmx_ast_a(cleanups, cur) == -1 {
+            return cleanup_entry_scope(cleanups, cur);
+        }
+        cur = fmx_ast_c(cleanups, cur);
+    }
+    return -1;
+}
+
+fn has_active_cleanups(cleanups: i64, top: i64) -> bool using (FFI) {
+    var cur: i64 = top;
+    while cur >= 0 {
+        let kind: i64 = fmx_ast_tag(cleanups, cur) % 4;
+        if kind != CLEANUP_INOUT {
+            return true;
+        }
+        cur = fmx_ast_c(cleanups, cur);
+    }
+    return false;
+}
+
 fn emit_indent(out: i64, depth: i64) using (FFI) {
     var d: i64 = 0;
     while d < depth {

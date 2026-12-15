@@ -1,0 +1,70 @@
+module stress_15_loop_defer_break_continue;
+
+// Regression Test (Issue #100, Stage-1 Bug #4): `defer` Inside Loop Body Unwound on `break`/`continue`
+// Verifies innermost-loop LIFO defer unwinding on `continue` and `break` in `while` and nested `for` loops.
+
+static var g_count: i64 = 0;
+static var g_trace: i64 = 0;
+
+fn bump() using (Mem) {
+    raw(Mem) {
+        g_count += 1;
+    }
+}
+
+fn push_trace(d: i64) using (Mem) {
+    raw(Mem) {
+        g_trace = g_trace * 10 + d;
+    }
+}
+
+fn read_count() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_count;
+    }
+    return v;
+}
+
+fn read_trace() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_trace;
+    }
+    return v;
+}
+
+fn main() -> i32 using (Mem) {
+    var i: i64 = 0;
+    while i < 4 {
+        defer bump();
+        i += 1;
+        if i == 1 {
+            continue;
+        }
+        if i == 3 {
+            break;
+        }
+    }
+    // Loop executed 3 iterations (i=1 continue, i=2 normal, i=3 break) => expected 3 defers.
+    @assert(read_count() == 3);
+
+    // Nested `for` loops with LIFO ordering on inner `break` and `continue`:
+    for outer in 0..2 {
+        defer push_trace(9);
+        for inner in 0..3 {
+            defer push_trace(1);
+            if inner == 0 {
+                defer push_trace(2);
+                continue;
+            }
+            if inner == 1 {
+                defer push_trace(3);
+                break;
+            }
+        }
+    }
+    // Each outer iter: inner=0 (2, 1), inner=1 (3, 1), outer end (9) => 21319 twice => 2131921319.
+    @assert(read_trace() == 2131921319);
+    return 0;
+}
