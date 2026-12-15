@@ -5604,6 +5604,122 @@ def verify_flatten_audit_120(stage1: Path, root: Path, work: Path, env: dict[str
         f"({len(pos_cases)} positive + {len(neg_cases)} negative cases verified)"
     )
 
+
+def verify_in_readonly_borrow_124(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify #124 A1: explicit `in` read-only borrow, MVS aliasing, C23 zero-copy, and @flatten >64B audit."""
+    fdir = work / "in_borrow_124"
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Positive E2E test: valid `in` borrow, forwarding `in -> in`, shared aliasing `in x, in x`,
+    #    `@flatten` with >64B struct via `in` (and <=64B by value), and C23 `const ... * FMX_RESTRICT`.
+    pos_fmx = fdir / "pos_in_borrow.fmx"
+    pos_c = fdir / "pos_in_borrow.c"
+    pos_exe = fdir / f"pos_in_borrow{exe_suffix}"
+    pos_fmx.write_text(
+        "module pos_in_borrow;\n"
+        "struct BigBuf { pub data: [u8; 128], pub tag: i64 }\n"
+        "struct SmallPair { pub a: i64, pub b: i64 }\n"
+        "@flatten fn read_at(in b: BigBuf, idx: usize) -> i64 {\n"
+        "    return (b.data[idx & 127] as i64) + b.tag;\n"
+        "}\n"
+        "@flatten fn sum_two(in x: BigBuf, in y: BigBuf, i: usize) -> i64 {\n"
+        "    return read_at(in x, i) + read_at(in y, i + 1);\n"
+        "}\n"
+        "@flatten fn small_byval(s: SmallPair) -> i64 { return s.a + s.b; }\n"
+        "fn main() -> i32 {\n"
+        "    var buf: BigBuf = BigBuf.{ data: [0; 128], tag: 10 };\n"
+        "    buf.data[0] = 5;\n"
+        "    buf.data[1] = 7;\n"
+        "    let v: i64 = sum_two(in buf, in buf, 0);\n"
+        "    @assert(v == 32);\n"
+        "    let sp: SmallPair = SmallPair.{ a: 3, b: 4 };\n"
+        "    @assert(small_byval(sp) == 7);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit", str(pos_fmx), str(pos_c)], cwd=root, env=env)
+    c_src = pos_c.read_text(encoding="utf-8")
+    if "const BigBuf * FMX_RESTRICT" not in c_src:
+        raise RuntimeError(f"Expected `const BigBuf * FMX_RESTRICT` in C23 output of {pos_fmx}")
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(pos_c), "-o", str(pos_exe)], cwd=root, env=env)
+    run_cmd([str(pos_exe)], cwd=root, env=env)
+
+    # 2. Negative tests
+    neg_cases = [
+        (
+            "in_neg_reassign_param",
+            "module t; struct S { pub x: i64 } fn f(in s: S) -> i64 { s = S.{ x: 1 }; return s.x; }\n",
+            "E1008",
+        ),
+        (
+            "in_neg_mutate_field",
+            "module t; struct S { pub x: i64 } fn f(in s: S) -> i64 { s.x = 2; return s.x; }\n",
+            "E1008",
+        ),
+        (
+            "in_neg_mutate_index",
+            "module t; struct B { pub arr: [i64; 4] } fn f(in b: B) -> i64 { b.arr[0] = 9; return b.arr[0]; }\n",
+            "E1008",
+        ),
+        (
+            "in_neg_forward_to_inout",
+            "module t; struct S { pub x: i64 } fn mut_s(inout s: S) -> void { s.x = 1; } fn f(in s: S) -> void { mut_s(inout s); }\n",
+            "E1008",
+        ),
+        (
+            "in_neg_mvs_inout_in_conflict",
+            "module t; struct S { pub x: i64 } fn g(inout a: S, in b: S) -> i64 { a.x = b.x; return a.x; } fn main() -> i32 { var s: S = S.{ x: 1 }; return g(inout s, in s) as i32; }\n",
+            "E1003",
+        ),
+        (
+            "in_neg_mvs_in_inout_conflict",
+            "module t; struct S { pub x: i64 } fn g(in a: S, inout b: S) -> i64 { b.x = a.x; return b.x; } fn main() -> i32 { var s: S = S.{ x: 1 }; return g(in s, inout s) as i32; }\n",
+            "E1003",
+        ),
+        (
+            "in_neg_missing_call_in",
+            "module t; struct S { pub x: i64 } fn f(in s: S) -> i64 { return s.x; } fn main() -> i32 { let s: S = S.{ x: 1 }; return f(s) as i32; }\n",
+            "E1007",
+        ),
+        (
+            "in_neg_unexpected_call_in",
+            "module t; struct S { pub x: i64 } fn f(s: S) -> i64 { return s.x; } fn main() -> i32 { let s: S = S.{ x: 1 }; return f(in s) as i32; }\n",
+            "E1007",
+        ),
+        (
+            "flatten_neg_large_struct_byval",
+            "module t; struct Big { pub data: [u8; 128] } @flatten fn bad(b: Big) -> u8 { return b.data[0]; }\n",
+            "E6001",
+        ),
+        (
+            "flatten_neg_large_array_byval",
+            "module t; @flatten fn bad_arr(a: [u64; 16]) -> u64 { return a[0]; }\n",
+            "E6001",
+        ),
+    ]
+
+    for name, src, expected_code in neg_cases:
+        fmx = fdir / f"{name}.fmx"
+        fmx.write_text(src, encoding="utf-8")
+        proc = subprocess.run(
+            [str(stage1), "check", str(fmx)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        diag_txt = (proc.stderr or "") + (proc.stdout or "")
+        if proc.returncode == 0 or expected_code not in diag_txt:
+            raise RuntimeError(
+                f"in-borrow negative `{name}` expected `{expected_code}`, got exit={proc.returncode}:\n{diag_txt}"
+            )
+
+    print(f"[PASS] stage1 #124 A1 `in` read-only borrow + @flatten >64B audit (1 positive + {len(neg_cases)} negative cases verified)")
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -5658,6 +5774,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_defer_stmt_builtins(stage1, cc, root, work, env, exe_suffix)
             verify_emit_tv_witness(stage1, root, work, env)
             verify_flatten_audit_120(stage1, root, work, env)
+            verify_in_readonly_borrow_124(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
