@@ -4981,6 +4981,63 @@ fn main() -> i32 {
 
     print("[PASS] defer/errdefer statement-builtin & compound-block lowering (LIFO @print, @assert, let/if, ok/err paths)")
 
+
+
+def _tv_collect_ops(node: dict) -> set[str]:
+    ops: set[str] = set()
+    op = node.get("op")
+    if isinstance(op, str):
+        ops.add(op)
+    for key in ("s1", "s2", "body", "tBranch", "fBranch"):
+        child = node.get(key)
+        if isinstance(child, dict):
+            ops.update(_tv_collect_ops(child))
+    return ops
+
+
+def verify_emit_tv_witness(stage1: Path, root: Path, work: Path, env: dict[str, str]) -> None:
+    """Verify `fermix1 emit-tv` emits valid `fmx-tv-v1` JSON with defer-free lowered Core IR."""
+    tv_dir = work / "emit_tv_reg"
+    tv_dir.mkdir(parents=True, exist_ok=True)
+    fmx_path = tv_dir / "tv_sample.fmx"
+    json_path = tv_dir / "tv_sample.json"
+    fmx_path.write_text(
+        """module tv_sample;
+fn main() -> i32 {
+    defer @print(42);
+    errdefer @print(99);
+    @print(1);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    run_cmd([str(stage1), "emit-tv", str(fmx_path), str(json_path)], cwd=root, env=env, expect_success=True)
+    witness = json.loads(json_path.read_text(encoding="utf-8"))
+    if witness.get("schema") != "fmx-tv-v1":
+        raise RuntimeError(f"emit-tv schema mismatch: {witness.get('schema')!r}")
+    if witness.get("name") != "main":
+        raise RuntimeError(f"emit-tv function name mismatch: {witness.get('name')!r}")
+
+    surf_ops = _tv_collect_ops(witness["surface"])
+    low_ops = _tv_collect_ops(witness["lowered"])
+    if "defer" not in surf_ops or "errdefer" not in surf_ops or "builtinPrint" not in surf_ops:
+        raise RuntimeError(f"emit-tv surface IR missing expected ops: {sorted(surf_ops)}")
+    forbidden = low_ops & {"defer", "errdefer", "block"}
+    if forbidden:
+        raise RuntimeError(f"emit-tv lowered IR is not defer-free: {sorted(forbidden)}")
+    if "builtinPrint" not in low_ops or "retOk" not in low_ops:
+        raise RuntimeError(f"emit-tv lowered IR missing builtinPrint/retOk: {sorted(low_ops)}")
+
+    # Also verify stdout mode when <output.json> is omitted
+    stdout_proc = run_cmd([str(stage1), "emit-tv", str(fmx_path)], cwd=root, env=env, expect_success=True)
+    stdout_witness = json.loads(stdout_proc.stdout)
+    if stdout_witness != witness:
+        raise RuntimeError("emit-tv stdout witness differs from file-output witness")
+
+    print("[PASS] emit-tv fmx-tv-v1 JSON witness emission (defer-free Core IR + stdout/file parity)")
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -5032,6 +5089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue96_polish(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_safety_diagnostics(stage1, root, work, env)
             verify_defer_stmt_builtins(stage1, cc, root, work, env, exe_suffix)
+            verify_emit_tv_witness(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
