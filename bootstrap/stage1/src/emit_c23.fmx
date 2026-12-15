@@ -1248,6 +1248,18 @@ fn emit_stmt(
     while true {
     var p: i64 = pos;
 
+    // Zero-byte proof erasure for `ghost` and `observe` statements
+    if tok_is_kw(toks, src, p, "ghost") {
+        p += 1;
+        if tok_kind(toks, p) == TOK_LBRACE {
+            return skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+        }
+        return skip_stmt_tokens(toks, p);
+    }
+    if tok_is_kw(toks, src, p, "observe") {
+        return skip_stmt_tokens(toks, p + 1);
+    }
+
     // `@print(...)` intrinsic
     if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "print") {
         return emit_print_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
@@ -1832,6 +1844,19 @@ fn emit_block_body(
     let stmt_out: i64 = out;
 
     while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "ghost") {
+            p += 1;
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            } else {
+                p = skip_stmt_tokens(toks, p);
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "observe") {
+            p = skip_stmt_tokens(toks, p + 1);
+            continue;
+        }
         if tok_is_kw(toks, src, p, "defer") {
             let defer_pos: i64 = p + 1;
             cur_top = cleanup_push_defer(cleanups, cur_top, scope_depth, defer_pos);
@@ -3340,6 +3365,18 @@ fn emit_types_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_ctors: bool) us
             p = skip_balanced(toks, p + 1, TOK_LBRACE, TOK_RBRACE);
             continue;
         }
+        if tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+            p = skip_extern_decl(toks, p + 2);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "export") && (tok_is_kw(toks, src, p + 1, "struct") || tok_is_kw(toks, src, p + 1, "frozen") || tok_is_kw(toks, src, p + 1, "resilient") || tok_is_kw(toks, src, p + 1, "enum") || tok_is_kw(toks, src, p + 1, "interface")) {
+            p += 1;
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
         if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") {
             p = skip_extern_decl(toks, p + 1);
             continue;
@@ -3786,11 +3823,19 @@ fn emit_protos_pass(toks: i64, src: i64, out: i64, ctx: i64, lib_mode: bool, hea
             p += 1;
         }
         if tok_is_kw(toks, src, p, "export") {
+            if tok_is_kw(toks, src, p + 1, "module") {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
             is_export = true;
             p += 1;
             if tok_kind(toks, p) == TOK_STR {
                 p += 1;
             }
+        }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
         }
         if tok_is_kw(toks, src, p, "struct") || tok_is_kw(toks, src, p, "frozen") || tok_is_kw(toks, src, p, "resilient") || tok_is_kw(toks, src, p, "enum") || tok_is_kw(toks, src, p, "interface") {
             while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
@@ -4445,7 +4490,48 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args:
     emit_lifted_closures_pass(toks, src, out, ctx);
 }
 
+// Seed function-entry BCE bounds directly from unified F-Core `cmod.intervals` IR (#85).
+fn core_seed_fn_bounds_into_locals(cmod: CoreModule, name_pos: i64, fn_body_lbrace: i64, toks: i64, src: i64, fc: i64, locals_head: i64) -> i64 using (FFI) {
+    while true {
+        let fi: i64 = core_find_fn_idx(cmod, toks, src, name_pos);
+        if fi < 0 || fc < 0 {
+            return locals_head;
+        }
+        let locals: i64 = fc_locals(fc);
+        var head: i64 = locals_head;
+        var ii: i64 = 0;
+        while ii < cmod.n_intervals {
+            if fmx_ast_a(cmod.intervals, ii) == fi {
+                let scope_tok: i64 = fmx_ast_c(cmod.intervals, ii);
+                if fn_body_lbrace < 0 || scope_tok < fn_body_lbrace {
+                    let gk: i64 = fmx_ast_tag(cmod.intervals, ii);
+                    let iex: i64 = fmx_ast_b(cmod.intervals, ii);
+                    let sl_t: i64 = fmx_ast_tag(cmod.extras, iex);
+                    let bs_t: i64 = fmx_ast_a(cmod.extras, iex);
+                    let ln_t: i64 = fmx_ast_b(cmod.extras, iex);
+                    let nn: i64 = fmx_ast_c(cmod.extras, iex);
+                    if gk == CORE_BCE_MIN_LEN && sl_t >= 0 && ln_t > 0 {
+                        head = push_bound_min_len(locals, head, fmx_ast_a(toks, sl_t), fmx_ast_b(toks, sl_t), ln_t);
+                    } else if gk == CORE_BCE_NONNEG && bs_t >= 0 {
+                        head = push_bound_nonneg(locals, head, fmx_ast_a(toks, bs_t), fmx_ast_b(toks, bs_t));
+                    } else if gk == CORE_BCE_IDX_LT && sl_t >= 0 && bs_t >= 0 && nn != 0 {
+                        head = push_bound_idx_lt(locals, head, bs_t, fmx_ast_a(toks, sl_t), fmx_ast_b(toks, sl_t));
+                    } else if gk == CORE_BCE_INTERVAL_SUM && sl_t >= 0 && bs_t >= 0 && ln_t >= 0 && nn != 0 {
+                        head = push_bound_interval(locals, head, sl_t, bs_t, ln_t);
+                    } else if gk == CORE_BCE_SLICE_LE && sl_t >= 0 && bs_t >= 0 {
+                        head = push_bound_slice_le(locals, head, sl_t, fmx_ast_a(toks, bs_t), fmx_ast_b(toks, bs_t));
+                    }
+                }
+            }
+            ii += 1;
+        }
+        return head;
+    }
+    return locals_head;
+}
+
 fn emit_single_fn_body_2(
+    cmod: CoreModule,
     toks: i64,
     src: i64,
     out: i64,
@@ -4495,6 +4581,8 @@ fn emit_single_fn_body_2(
         p = emit_naked_fn_body(toks, src, out, p, ctx, fc, locals_head);
     } else {
         let init_top: i64 = emit_fn_prologue(toks, src, out, lparen_pos, ctx, fc, is_drop_method);
+        let body_lb: i64 = skip_where_clause(toks, src, p);
+        locals_head = core_seed_fn_bounds_into_locals(cmod, name_pos, body_lb, toks, src, fc, locals_head);
         locals_head = collect_where_slice_bounds(toks, src, p, fc, locals_head);
         let has_where_c89: bool = ctx_is_c89(ctx) && ((ctx_is_audit(ctx) && linkage == LINK_EXPORT) || tok_is_kw(toks, src, p, "where"));
         if ctx_is_audit(ctx) && linkage == LINK_EXPORT {
@@ -4518,6 +4606,7 @@ fn emit_single_fn_body_2(
 }
 
 fn emit_single_fn_body(
+    cmod: CoreModule,
     toks: i64,
     src: i64,
     out: i64,
@@ -4530,11 +4619,12 @@ fn emit_single_fn_body(
     subst_to: i64,
     is_drop_method: bool
 ) -> i64 using (FFI) {
-    return emit_single_fn_body_2(toks, src, out, ctx, name_pos, linkage, prefix_pos, suffix_pos, -1, subst_from, subst_to, -1, -1, is_drop_method);
+    return emit_single_fn_body_2(cmod, toks, src, out, ctx, name_pos, linkage, prefix_pos, suffix_pos, -1, subst_from, subst_to, -1, -1, is_drop_method);
 }
 
 // Pass 2: emit all function, subscript, impl method, and monomorphized generic bodies.
 fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: bool, lib_mode: bool) using (FFI) {
+    let cmod: CoreModule = core_lower_module(toks, src);
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
         if tok_kind(toks, p) == TOK_AT {
@@ -4563,11 +4653,19 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
             p += 1;
         }
         if tok_is_kw(toks, src, p, "export") {
+            if tok_is_kw(toks, src, p + 1, "module") {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
             is_export = true;
             p += 1;
             if tok_kind(toks, p) == TOK_STR {
                 p += 1;
             }
+        }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
         }
         if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") || tok_is_kw(toks, src, p, "type") {
             p = skip_extern_decl(toks, p + 1);
@@ -4589,7 +4687,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
                 var cur: i64 = p + 5;
                 while cur < rb - 1 && tok_kind(toks, cur) != TOK_EOF {
                     if tok_is_kw(toks, src, cur, "fn") {
-                        cur = emit_single_fn_body(toks, src, out, ctx, cur + 1, LINK_STATIC, type_pos, -1, -1, -1, is_drop_impl);
+                        cur = emit_single_fn_body(cmod, toks, src, out, ctx, cur + 1, LINK_STATIC, type_pos, -1, -1, -1, is_drop_impl);
                         continue;
                     }
                     cur += 1;
@@ -4646,7 +4744,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
             if is_export || (lib_mode && is_pub) {
                 link = LINK_EXPORT;
             }
-            p = emit_single_fn_body(toks, src, out, ctx, name_pos, link, -1, -1, -1, -1, false);
+            p = emit_single_fn_body(cmod, toks, src, out, ctx, name_pos, link, -1, -1, -1, -1, false);
             continue;
         }
         p += 1;
@@ -4785,7 +4883,8 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
         let gname_pos: i64 = fmx_ast_a(g_arr, gi);
         let tparam_pos: i64 = fmx_ast_b(g_arr, gi);
         let tparam_pos2: i64 = fmx_ast_c(g_arr, gi);
-        emit_single_fn_body_2(toks, src, out, ctx, gname_pos, LINK_STATIC, -1, targ_pos, targ_pos2, tparam_pos, targ_pos, tparam_pos2, targ_pos2, false);
+        emit_single_fn_body_2(cmod, toks, src, out, ctx, gname_pos, LINK_STATIC, -1, targ_pos, targ_pos2, tparam_pos, targ_pos, tparam_pos2, targ_pos2, false);
         mi += 1;
     }
+    core_module_free(cmod);
 }

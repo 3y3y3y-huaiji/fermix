@@ -5438,6 +5438,7 @@ fn resilient_list_contains(res_arr: i64, res_n: i64, toks: i64, src: i64, ty_pos
 
 fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     while true {
+    let mod_resilient: bool = module_decl_is_resilient(toks, src);
     let res_arr: i64 = fmx_ast_new();
     var res_n: i64 = 0;
     var p: i64 = 0;
@@ -5446,14 +5447,38 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
             p = skip_decorator(toks, p);
             continue;
         }
-        if tok_is_kw(toks, src, p, "extern") {
+        if tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+            p = skip_extern_decl(toks, p + 2);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "ghost") {
             p = skip_extern_decl(toks, p + 1);
             continue;
         }
-        if tok_is_kw(toks, src, p, "resilient") && tok_is_kw(toks, src, p + 1, "struct") && tok_kind(toks, p + 2) == TOK_IDENT {
-            fmx_ast_push(res_arr, 1, p + 2, 0, 0);
+        var is_pub_or_exp: bool = false;
+        if tok_is_kw(toks, src, p, "pub") || (tok_is_kw(toks, src, p, "export") && tok_kind(toks, p + 1) != TOK_STR) {
+            is_pub_or_exp = true;
+            p += 1;
+        }
+        if tok_is_kw(toks, src, p, "frozen") && tok_is_kw(toks, src, p + 1, "struct") {
+            p += 2;
+            while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            }
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "resilient") && tok_is_kw(toks, src, p + 1, "struct") && tok_kind(toks, p + 2) == TOK_IDENT)
+            || (mod_resilient && is_pub_or_exp && tok_is_kw(toks, src, p, "struct") && tok_kind(toks, p + 1) == TOK_IDENT) {
+            var sname_p: i64 = p + 1;
+            if tok_is_kw(toks, src, p, "resilient") {
+                sname_p = p + 2;
+            }
+            fmx_ast_push(res_arr, 1, sname_p, 0, 0);
             res_n += 1;
-            p += 3;
+            p = sname_p + 1;
             while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
                 p += 1;
             }
@@ -5624,6 +5649,7 @@ fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out
     errs += check_core_lowering_and_exprs(toks, src, diag_out);
     errs += check_unhandled_fallible_calls(toks, src, diag_out, ctx);
     errs += check_resilient_c_abi(toks, src, diag_out);
+    errs += check_ghost_purity(toks, src, diag_out);
     errs += check_embed_bytes(toks, src, base_path, diag_out);
     errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);
     ctx_free(ctx);
@@ -5703,4 +5729,452 @@ fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i6
 
 fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 using (FFI) {
     return check_module_json_with_fuel(toks, src, file_path, json_out, DEFAULT_COMPTIME_FUEL);
+}
+
+// ============================================================================
+// Check 15: Ghost / Observe Purity & Zero-Mutation Guard (`E4002`)
+// ============================================================================
+fn ghost_is_assign_op(k: i64) -> bool {
+    while true {
+
+        return k == TOK_EQ || k == TOK_PLUS_EQ || k == TOK_MINUS_EQ
+            || k == TOK_AMP_EQ || k == TOK_PIPE_EQ || k == TOK_CARET_EQ
+            || k == TOK_SHL_EQ || k == TOK_SHR_EQ;
+    }
+    return false;
+}
+
+fn ghost_list_contains(arr: i64, n: i64, toks: i64, src: i64, name_pos: i64) -> bool using (FFI) {
+    while true {
+
+        var i: i64 = 0;
+        while i < n {
+            if tok_eq_tok(toks, src, fmx_ast_a(arr, i), name_pos) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+    return false;
+}
+
+fn check_ghost_span_purity(
+    toks: i64,
+    src: i64,
+    diag_out: i64,
+    fn_pos: i64,
+    span_s: i64,
+    span_e: i64,
+    eff_fns: i64,
+    n_eff: i64,
+    allow_local_vars: bool
+) -> i64 using (FFI) {
+    while true {
+        var errs: i64 = 0;
+        let ghost_locals: i64 = fmx_ast_new();
+        var n_gl: i64 = 0;
+        var p: i64 = span_s;
+        while p < span_e && tok_kind(toks, p) != TOK_EOF {
+            let k: i64 = tok_kind(toks, p);
+            // Track ghost-local declarations (`let x = ...`, `var x = ...`) inside ghost fn / ghost block
+            if allow_local_vars && (tok_is_kw(toks, src, p, "let") || tok_is_kw(toks, src, p, "var")) && p + 1 < span_e && tok_kind(toks, p + 1) == TOK_IDENT {
+                fmx_ast_push(ghost_locals, 1, p + 1, 0, 0);
+                n_gl += 1;
+                p += 2;
+                if p < span_e && tok_kind(toks, p) == TOK_COLON {
+                    p = core_skip_type(toks, src, p + 1);
+                }
+                if p < span_e && tok_kind(toks, p) == TOK_EQ {
+                    p += 1;
+                }
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "raw") && p + 1 < span_e && tok_kind(toks, p + 1) == TOK_LPAREN {
+                emit_diag(diag_out, src, toks, p, "E4002", fn_pos, "`raw(...)` block is forbidden inside `ghost`/`observe` proof code");
+                errs += 1;
+                p += 1;
+                continue;
+            }
+            // Reject calling non-pure / FFI / extern functions inside ghost code
+            if k == TOK_IDENT && p + 1 < span_e && tok_kind(toks, p + 1) == TOK_LPAREN {
+                if ghost_list_contains(eff_fns, n_eff, toks, src, p) {
+                    emit_diag_ident_with_hint(
+                        diag_out, src, toks, p, "E4002", fn_pos,
+                        "ghost/observe code cannot call non-pure or FFI function `", p, "`",
+                        "call only pure functions or `ghost fn` helpers inside proof statements"
+                    );
+                    errs += 1;
+                }
+            }
+            // Reject mutating non-ghost runtime variables/fields/slices (`x = ...`, `x += ...`, `x.f = ...`, `x[i] = ...`)
+            if k == TOK_IDENT && !(p > span_s && (tok_is_kw(toks, src, p - 1, "let") || tok_is_kw(toks, src, p - 1, "var"))) {
+                var rhs_op: i64 = p + 1;
+                while rhs_op < span_e {
+                    let rk: i64 = tok_kind(toks, rhs_op);
+                    if rk == TOK_DOT && rhs_op + 1 < span_e && tok_kind(toks, rhs_op + 1) == TOK_IDENT {
+                        rhs_op += 2;
+                    } else if rk == TOK_LBRACKET {
+                        rhs_op = skip_balanced(toks, rhs_op, TOK_LBRACKET, TOK_RBRACKET);
+                    } else {
+                        break;
+                    }
+                }
+                if rhs_op < span_e && ghost_is_assign_op(tok_kind(toks, rhs_op)) {
+                    if !ghost_list_contains(ghost_locals, n_gl, toks, src, p) {
+                        emit_diag_ident_with_hint(
+                            diag_out, src, toks, p, "E4002", fn_pos,
+                            "ghost/observe code cannot mutate runtime variable `", p, "`",
+                            "ghost code is erased at zero runtime cost and must be side-effect-free"
+                        );
+                        errs += 1;
+                        p = rhs_op + 1;
+                        continue;
+                    }
+                }
+            }
+            p += 1;
+        }
+        fmx_ast_free(ghost_locals);
+        return errs;
+    }
+    return 0;
+}
+
+fn check_ghost_purity(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    while true {
+        // Pass 1: Collect all effectful (`using(...)`) and `extern` function names
+        let eff_fns: i64 = fmx_ast_new();
+        var n_eff: i64 = 0;
+        var p: i64 = 0;
+        while tok_kind(toks, p) != TOK_EOF {
+            if tok_kind(toks, p) == TOK_AT { p = skip_decorator(toks, p); continue; }
+            if tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "extern") {
+                var ep: i64 = p + 1;
+                if tok_kind(toks, ep) == TOK_STR { ep += 1; }
+                if tok_is_kw(toks, src, ep, "fn") && tok_kind(toks, ep + 1) == TOK_IDENT {
+                    fmx_ast_push(eff_fns, 1, ep + 1, 0, 0);
+                    n_eff += 1;
+                }
+                p = skip_extern_decl(toks, p + 1);
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+                let fname: i64 = p + 1;
+                var cur: i64 = fname + 1;
+                if tok_kind(toks, cur) == TOK_LBRACKET { cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET); }
+                if tok_kind(toks, cur) == TOK_LPAREN { cur = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN); }
+                cur = skip_fn_ret(toks, src, cur);
+                if tok_is_kw(toks, src, cur, "using") {
+                    fmx_ast_push(eff_fns, 1, fname, 0, 0);
+                    n_eff += 1;
+                    cur = skip_using_clause(toks, src, cur);
+                }
+                cur = skip_where_clause(toks, src, cur);
+                if tok_kind(toks, cur) == TOK_LBRACE { p = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE); }
+                else { p = cur + 1; }
+                continue;
+            }
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                continue;
+            }
+            p += 1;
+        }
+
+        // Pass 2: Validate `ghost fn` declarations and in-body `ghost` / `observe` statements
+        var errs: i64 = 0;
+        p = 0;
+        while tok_kind(toks, p) != TOK_EOF {
+            if tok_kind(toks, p) == TOK_AT { p = skip_decorator(toks, p); continue; }
+            if tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "ghost") && tok_is_kw(toks, src, p + 1, "fn") && tok_kind(toks, p + 2) == TOK_IDENT {
+                let gfn: i64 = p + 2;
+                var cur: i64 = gfn + 1;
+                if tok_kind(toks, cur) == TOK_LBRACKET { cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET); }
+                if tok_kind(toks, cur) == TOK_LPAREN {
+                    let rp: i64 = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN);
+                    var pp: i64 = cur + 1;
+                    while pp < rp - 1 {
+                        if tok_is_kw(toks, src, pp, "inout") {
+                            emit_diag(diag_out, src, toks, pp, "E4002", gfn, "`ghost fn` cannot take `inout` mutable parameters");
+                            errs += 1;
+                        }
+                        pp += 1;
+                    }
+                    cur = rp;
+                }
+                cur = skip_fn_ret(toks, src, cur);
+                if tok_is_kw(toks, src, cur, "using") {
+                    emit_diag(diag_out, src, toks, cur, "E4002", gfn, "`ghost fn` cannot declare `using(...)` runtime effects");
+                    errs += 1;
+                    cur = skip_using_clause(toks, src, cur);
+                }
+                cur = skip_where_clause(toks, src, cur);
+                if tok_kind(toks, cur) == TOK_LBRACE {
+                    let rb: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
+                    errs += check_ghost_span_purity(toks, src, diag_out, gfn, cur + 1, rb - 1, eff_fns, n_eff, true);
+                    p = rb;
+                    continue;
+                }
+                p = cur;
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+                let fname: i64 = p + 1;
+                var cur: i64 = fname + 1;
+                if tok_kind(toks, cur) == TOK_LBRACKET { cur = skip_balanced(toks, cur, TOK_LBRACKET, TOK_RBRACKET); }
+                if tok_kind(toks, cur) == TOK_LPAREN { cur = skip_balanced(toks, cur, TOK_LPAREN, TOK_RPAREN); }
+                cur = skip_fn_ret(toks, src, cur);
+                cur = skip_using_clause(toks, src, cur);
+                cur = skip_where_clause(toks, src, cur);
+                if tok_kind(toks, cur) == TOK_LBRACE {
+                    let rb: i64 = skip_balanced(toks, cur, TOK_LBRACE, TOK_RBRACE);
+                    var bp: i64 = cur + 1;
+                    while bp < rb - 1 && tok_kind(toks, bp) != TOK_EOF {
+                        if tok_is_kw(toks, src, bp, "ghost") {
+                            if tok_kind(toks, bp + 1) == TOK_LBRACE {
+                                let gb_end: i64 = skip_balanced(toks, bp + 1, TOK_LBRACE, TOK_RBRACE);
+                                errs += check_ghost_span_purity(toks, src, diag_out, fname, bp + 2, gb_end - 1, eff_fns, n_eff, true);
+                                bp = gb_end;
+                                continue;
+                            }
+                            var gs_end: i64 = bp + 1;
+                            while gs_end < rb - 1 && tok_kind(toks, gs_end) != TOK_SEMI && tok_kind(toks, gs_end) != TOK_EOF {
+                                gs_end += 1;
+                            }
+                            let is_glet: bool = tok_is_kw(toks, src, bp + 1, "let") || tok_is_kw(toks, src, bp + 1, "var");
+                            errs += check_ghost_span_purity(toks, src, diag_out, fname, bp + 1, gs_end, eff_fns, n_eff, is_glet);
+                            bp = gs_end;
+                            if tok_kind(toks, bp) == TOK_SEMI { bp += 1; }
+                            continue;
+                        }
+                        if tok_is_kw(toks, src, bp, "observe") {
+                            var os_end: i64 = bp + 1;
+                            while os_end < rb - 1 && tok_kind(toks, os_end) != TOK_SEMI && tok_kind(toks, os_end) != TOK_EOF {
+                                os_end += 1;
+                            }
+                            errs += check_ghost_span_purity(toks, src, diag_out, fname, bp + 1, os_end, eff_fns, n_eff, false);
+                            bp = os_end;
+                            if tok_kind(toks, bp) == TOK_SEMI { bp += 1; }
+                            continue;
+                        }
+                        bp += 1;
+                    }
+                    p = rb;
+                    continue;
+                }
+                p = cur;
+                continue;
+            }
+            p += 1;
+        }
+        fmx_ast_free(eff_fns);
+        return errs;
+    }
+    return 0;
+}
+
+// ============================================================================
+// Structured JSON Contract Diagnostics (`fermix1 check --json-contracts`)
+// ============================================================================
+fn emit_json_tok_span(toks: i64, src: i64, out: i64, start_pos: i64, end_pos: i64) using (FFI) {
+    while true {
+
+        let tmp: i64 = fmx_str_new();
+        core_dump_tok_span(toks, src, tmp, start_pos, end_pos);
+        emit_json_escaped_range(tmp, out, 0, fmx_str_len(tmp));
+        fmx_str_free(tmp);
+        break;
+    }
+}
+
+fn emit_json_cmp_op_text(out: i64, op: i64) using (FFI) {
+    while true {
+
+        if op == TOK_LT { fmx_str_push_cstr(out, "<"); }
+        else if op == TOK_LE { fmx_str_push_cstr(out, "<="); }
+        else if op == TOK_GT { fmx_str_push_cstr(out, ">"); }
+        else if op == TOK_GE { fmx_str_push_cstr(out, ">="); }
+        else if op == TOK_EQEQ { fmx_str_push_cstr(out, "=="); }
+        else if op == TOK_NE { fmx_str_push_cstr(out, "!="); }
+        else { fmx_str_push_cstr(out, "predicate"); }
+        break;
+    }
+}
+
+fn check_module_contracts_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+    while true {
+        let diag_json: i64 = fmx_str_new();
+        let errs: i64 = check_module_json_with_fuel(toks, src, file_path, diag_json, fuel_limit);
+        let cmod: CoreModule = core_lower_module(toks, src);
+
+        var n_proven: i64 = 0;
+        var n_unknown: i64 = 0;
+        var n_refuted: i64 = 0;
+        var ci: i64 = 0;
+        while ci < cmod.n_contracts {
+            let cex: i64 = fmx_ast_b(cmod.contracts, ci);
+            let cst: i64 = fmx_ast_b(cmod.extras, cex);
+            if cst == CORE_PROOF_PROVEN { n_proven += 1; }
+            else if cst == CORE_PROOF_VIOLATED { n_refuted += 1; }
+            else { n_unknown += 1; }
+            ci += 1;
+        }
+
+        fmx_str_push_cstr(json_out, "{\n  \"status\": \"");
+        if errs > 0 {
+            fmx_str_push_cstr(json_out, "error");
+        } else if n_refuted > 0 || n_unknown > 0 {
+            fmx_str_push_cstr(json_out, "unverified");
+        } else {
+            fmx_str_push_cstr(json_out, "verified");
+        }
+        fmx_str_push_cstr(json_out, "\",\n  \"file\": \"");
+        emit_json_escaped_cstr(json_out, file_path);
+        fmx_str_push_cstr(json_out, "\",\n  \"abi_mode\": \"");
+        if cmod.abi_mode == CORE_ABI_RESILIENT {
+            fmx_str_push_cstr(json_out, "resilient");
+        } else {
+            fmx_str_push_cstr(json_out, "static");
+        }
+        fmx_str_push_cstr(json_out, "\",\n  \"summary\": {\"total_contracts\": ");
+        fmx_str_push_i64(json_out, cmod.n_contracts);
+        fmx_str_push_cstr(json_out, ", \"proven\": ");
+        fmx_str_push_i64(json_out, n_proven);
+        fmx_str_push_cstr(json_out, ", \"unknown\": ");
+        fmx_str_push_i64(json_out, n_unknown);
+        fmx_str_push_cstr(json_out, ", \"refuted\": ");
+        fmx_str_push_i64(json_out, n_refuted);
+        fmx_str_push_cstr(json_out, ", \"bce_proofs\": ");
+        fmx_str_push_i64(json_out, cmod.n_intervals);
+        fmx_str_push_cstr(json_out, ", \"ghost_items\": ");
+        fmx_str_push_i64(json_out, cmod.n_ghosts);
+        fmx_str_push_cstr(json_out, ", \"errors\": ");
+        fmx_str_push_i64(json_out, errs);
+        fmx_str_push_cstr(json_out, "},\n  \"contracts\": [");
+
+        ci = 0;
+        while ci < cmod.n_contracts {
+            let ck: i64 = fmx_ast_tag(cmod.contracts, ci);
+            let fi: i64 = fmx_ast_a(cmod.contracts, ci);
+            let cex: i64 = fmx_ast_b(cmod.contracts, ci);
+            let ctok: i64 = fmx_ast_c(cmod.contracts, ci);
+            let cs: i64 = fmx_ast_tag(cmod.extras, cex);
+            let ce: i64 = fmx_ast_a(cmod.extras, cex);
+            let cst: i64 = fmx_ast_b(cmod.extras, cex);
+            let wex: i64 = fmx_ast_c(cmod.extras, cex);
+            if ci > 0 { fmx_str_push_cstr(json_out, ","); }
+            fmx_str_push_cstr(json_out, "\n    {\"function\": \"");
+            if fi >= 0 && fi < cmod.n_fns {
+                emit_tok_text(toks, src, json_out, fmx_ast_tag(cmod.fns, fi));
+            }
+            fmx_str_push_cstr(json_out, "\", \"kind\": \"");
+            core_dump_contract_kind(json_out, ck);
+            fmx_str_push_cstr(json_out, "\", \"line\": ");
+            fmx_str_push_i64(json_out, line_of_offset(src, fmx_ast_a(toks, ctok)));
+            fmx_str_push_cstr(json_out, ", \"expr\": \"");
+            emit_json_tok_span(toks, src, json_out, cs, ce);
+            fmx_str_push_cstr(json_out, "\", \"status\": \"");
+            if cst == CORE_PROOF_PROVEN { fmx_str_push_cstr(json_out, "proven"); }
+            else if cst == CORE_PROOF_VIOLATED { fmx_str_push_cstr(json_out, "refuted"); }
+            else { fmx_str_push_cstr(json_out, "unknown"); }
+            fmx_str_push_cstr(json_out, "\", \"counterexample\": ");
+            if wex >= 0 && cst != CORE_PROOF_PROVEN {
+                let wv: i64 = fmx_ast_tag(cmod.extras, wex);
+                let wval: i64 = fmx_ast_a(cmod.extras, wex);
+                let wop: i64 = fmx_ast_b(cmod.extras, wex);
+                let wrhs: i64 = fmx_ast_c(cmod.extras, wex);
+                fmx_str_push_cstr(json_out, "{\"var\": \"");
+                if wv >= 0 {
+                    emit_tok_text(toks, src, json_out, wv);
+                } else {
+                    fmx_str_push_cstr(json_out, "_const");
+                }
+                fmx_str_push_cstr(json_out, "\", \"value\": ");
+                fmx_str_push_i64(json_out, wval);
+                fmx_str_push_cstr(json_out, ", \"reason\": \"violates ");
+                if wv >= 0 {
+                    emit_tok_text(toks, src, json_out, wv);
+                    fmx_str_push_cstr(json_out, " ");
+                }
+                emit_json_cmp_op_text(json_out, wop);
+                fmx_str_push_cstr(json_out, " ");
+                fmx_str_push_i64(json_out, wrhs);
+                fmx_str_push_cstr(json_out, "\"}");
+            } else {
+                fmx_str_push_cstr(json_out, "null");
+            }
+            fmx_str_push_cstr(json_out, "}");
+            ci += 1;
+        }
+        if cmod.n_contracts > 0 { fmx_str_push_cstr(json_out, "\n  "); }
+        fmx_str_push_cstr(json_out, "],\n  \"bce_proofs\": [");
+
+        var ii: i64 = 0;
+        while ii < cmod.n_intervals {
+            let gk: i64 = fmx_ast_tag(cmod.intervals, ii);
+            let fi: i64 = fmx_ast_a(cmod.intervals, ii);
+            let iex: i64 = fmx_ast_b(cmod.intervals, ii);
+            let sl_t: i64 = fmx_ast_tag(cmod.extras, iex);
+            let bs_t: i64 = fmx_ast_a(cmod.extras, iex);
+            let ln_t: i64 = fmx_ast_b(cmod.extras, iex);
+            let nn: i64 = fmx_ast_c(cmod.extras, iex);
+            if ii > 0 { fmx_str_push_cstr(json_out, ","); }
+            fmx_str_push_cstr(json_out, "\n    {\"function\": \"");
+            if fi >= 0 && fi < cmod.n_fns {
+                emit_tok_text(toks, src, json_out, fmx_ast_tag(cmod.fns, fi));
+            }
+            fmx_str_push_cstr(json_out, "\", \"kind\": \"");
+            core_dump_bce_kind(json_out, gk);
+            fmx_str_push_cstr(json_out, "\", \"slice\": ");
+            if sl_t >= 0 {
+                fmx_str_push_cstr(json_out, "\"");
+                emit_tok_text(toks, src, json_out, sl_t);
+                fmx_str_push_cstr(json_out, "\"");
+            } else {
+                fmx_str_push_cstr(json_out, "null");
+            }
+            fmx_str_push_cstr(json_out, ", \"base\": ");
+            if bs_t >= 0 {
+                fmx_str_push_cstr(json_out, "\"");
+                emit_tok_text(toks, src, json_out, bs_t);
+                fmx_str_push_cstr(json_out, "\"");
+            } else {
+                fmx_str_push_cstr(json_out, "null");
+            }
+            fmx_str_push_cstr(json_out, ", \"len\": ");
+            if ln_t >= 0 {
+                if gk == CORE_BCE_MIN_LEN || gk == CORE_BCE_BITMASK || gk == CORE_BCE_WINDOW {
+                    fmx_str_push_i64(json_out, ln_t);
+                } else {
+                    fmx_str_push_cstr(json_out, "\"");
+                    emit_tok_text(toks, src, json_out, ln_t);
+                    fmx_str_push_cstr(json_out, "\"");
+                }
+            } else {
+                fmx_str_push_cstr(json_out, "null");
+            }
+            fmx_str_push_cstr(json_out, ", \"proven_nonneg\": ");
+            if nn != 0 { fmx_str_push_cstr(json_out, "true"); } else { fmx_str_push_cstr(json_out, "false"); }
+            fmx_str_push_cstr(json_out, "}");
+            ii += 1;
+        }
+        if cmod.n_intervals > 0 { fmx_str_push_cstr(json_out, "\n  "); }
+        fmx_str_push_cstr(json_out, "],\n  \"diagnostics\": ");
+        fmx_str_push_handle(json_out, diag_json);
+        fmx_str_push_cstr(json_out, "\n}");
+
+        core_module_free(cmod);
+        fmx_str_free(diag_json);
+        return errs;
+    }
+    return 0;
 }

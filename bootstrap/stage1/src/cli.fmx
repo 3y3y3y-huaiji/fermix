@@ -447,6 +447,7 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     var diag_path: str = "";
     var has_diag: bool = false;
     var json_mode: bool = false;
+    var json_contracts_mode: bool = false;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
 
     var i: i64 = 2;
@@ -455,6 +456,11 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
             print_subcmd_help("check");
             return 0;
+        }
+        if cstr_eq(arg, "--json-contracts") || cstr_eq(arg, "--json") {
+            json_contracts_mode = true;
+            i += 1;
+            continue;
         }
         if cstr_eq(arg, "--format=json") {
             json_mode = true;
@@ -540,7 +546,9 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     var errs: i64 = 0;
 
     if tok_count >= 0 {
-        if json_mode {
+        if json_contracts_mode {
+            errs = check_module_contracts_json_with_fuel(toks, src, in_path, diag_out, fuel_limit);
+        } else if json_mode {
             errs = check_module_json_with_fuel(toks, src, in_path, diag_out, fuel_limit);
         } else {
             errs = check_module_with_path_and_fuel(toks, src, in_path, diag_out, fuel_limit);
@@ -549,11 +557,11 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
 
     var wr: i64 = 0;
     if has_diag {
-        if json_mode {
+        if json_mode || json_contracts_mode {
             fmx_str_push_byte(diag_out, 10);
         }
         wr = fmx_file_write(diag_path, diag_out);
-    } else if json_mode || errs > 0 {
+    } else if json_mode || json_contracts_mode || errs > 0 {
         puts(fmx_str_as_cstr(diag_out));
     }
 
@@ -1245,10 +1253,18 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
                 continue;
             }
             if tok_is_kw(toks, src, p, "export") {
+                if tok_is_kw(toks, src, p + 1, "module") {
+                    p = skip_extern_decl(toks, p + 2);
+                    continue;
+                }
                 p += 1;
                 if tok_kind(toks, p) == TOK_STR {
                     p += 1;
                 }
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "ghost") {
+                p = skip_extern_decl(toks, p + 1);
                 continue;
             }
             if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") {

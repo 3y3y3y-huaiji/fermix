@@ -648,3 +648,40 @@ fn eprint_cli_err(msg_a: str, item: str, msg_b: str, subcmd: str) using (FFI) {
         break;
     }
 }
+
+// Scans top-level tokens for `export module <name> [abi("1.0")] resilient;`.
+fn module_decl_is_resilient(toks: i64, src: i64) -> bool using (FFI) {
+    while true {
+        var p: i64 = 0;
+        var depth: i64 = 0;
+        while tok_kind(toks, p) != TOK_EOF {
+            let k: i64 = tok_kind(toks, p);
+            if k == TOK_LBRACE {
+                depth += 1;
+                p += 1;
+                continue;
+            }
+            if k == TOK_RBRACE {
+                if depth > 0 {
+                    depth -= 1;
+                }
+                p += 1;
+                continue;
+            }
+            if depth == 0 && tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+                var q: i64 = p + 2;
+                while tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_EOF {
+                    if tok_is_kw(toks, src, q, "resilient") {
+                        return true;
+                    }
+                    q += 1;
+                }
+                p = q;
+                continue;
+            }
+            p += 1;
+        }
+        return false;
+    }
+    return false;
+}

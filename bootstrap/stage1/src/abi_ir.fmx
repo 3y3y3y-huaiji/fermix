@@ -238,6 +238,8 @@ fn extract_abi_module(toks: i64, src: i64, ctx: i64) -> AbiModule using (FFI) {
         n_params: 0,
     };
 
+    let mod_resilient: bool = module_decl_is_resilient(toks, src);
+
     // Pass 1: Extract all `enum` and `struct` declarations (order-preserving).
     var p: i64 = 0;
     var pending_packed: bool = false;
@@ -259,10 +261,18 @@ fn extract_abi_module(toks: i64, src: i64, ctx: i64) -> AbiModule using (FFI) {
             p += 1;
         }
         if tok_is_kw(toks, src, p, "export") {
+            if tok_is_kw(toks, src, p + 1, "module") {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
+            flags = flags | ABI_FLAG_PUB;
             p += 1;
             if tok_kind(toks, p) == TOK_STR {
                 p += 1;
             }
+        }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p = skip_extern_decl(toks, p + 1);
             continue;
         }
         if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") || tok_is_kw(toks, src, p, "type") {
@@ -320,6 +330,9 @@ fn extract_abi_module(toks: i64, src: i64, ctx: i64) -> AbiModule using (FFI) {
             continue;
         }
         if tok_is_kw(toks, src, p, "struct") {
+            if mod_resilient && (flags & ABI_FLAG_PUB) != 0 && (flags & ABI_FLAG_FROZEN) == 0 {
+                flags = flags | ABI_FLAG_RESILIENT;
+            }
             let name_pos: i64 = p + 1;
             var lb: i64 = name_pos + 1;
             while tok_kind(toks, lb) != TOK_LBRACE && tok_kind(toks, lb) != TOK_EOF {
@@ -391,11 +404,19 @@ fn extract_abi_module(toks: i64, src: i64, ctx: i64) -> AbiModule using (FFI) {
             p += 1;
         }
         if tok_is_kw(toks, src, p, "export") {
+            if tok_is_kw(toks, src, p + 1, "module") {
+                p = skip_extern_decl(toks, p + 2);
+                continue;
+            }
             fn_flags = fn_flags | ABI_FN_EXPORT_C;
             p += 1;
             if tok_kind(toks, p) == TOK_STR {
                 p += 1;
             }
+        }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
         }
         if tok_is_kw(toks, src, p, "extern") {
             fn_flags = fn_flags | ABI_FN_EXTERN_C;

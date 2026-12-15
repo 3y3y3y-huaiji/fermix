@@ -71,6 +71,9 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "bootstrap/stage1/tests/test_syntax_expressiveness_e2_e4.fmx",
     "bootstrap/stage1/tests/test_core_ir_lowering.fmx",
     "bootstrap/stage1/tests/test_core_ir_unit.fmx",
+    "bootstrap/stage1/tests/test_fcore_p2_p3_unified.fmx",
+    "bootstrap/stage1/tests/test_resilient_module_abi.fmx",
+    "bootstrap/stage1/tests/test_ghost_observe_contracts.fmx",
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
@@ -115,6 +118,8 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("bootstrap/stage1/tests/test_lean_code_extraction.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_core_ir_lowering.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_core_ir_unit.fmx", link_std=True),
+    EmitTarget("bootstrap/stage1/tests/test_fcore_p2_p3_unified.fmx"),
+    EmitTarget("bootstrap/stage1/tests/test_ghost_observe_contracts.fmx"),
     EmitTarget("bootstrap/stage1/tests/multi_file/main_app.fmx"),
 )
 
@@ -4503,6 +4508,144 @@ int main(void) {
         "[PASS] stage1 #93 bulk slice intrinsics (@copy_slice/@move_slice/@fill_slice + OOB/overflow traps + freestanding C23/C99/C89) & dominated interval BCE (0 traps guarded, >=1 unguarded/mutated)"
     )
 
+
+def verify_issue85_fcore_resilient_ghost(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify #85: unified F-Core interval/BCE IR, resilient module ABI header, and ghost/observe erasure + JSON contracts."""
+    out_dir = work / "issue85"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Unified F-Core Phase 2/3 BCE & emit-lean sharing interval/BCE records
+    fcore_src = root / "bootstrap/stage1/tests/test_fcore_p2_p3_unified.fmx"
+    fcore_ir = out_dir / "unified.fcore"
+    fcore_c = out_dir / "unified.c"
+    fcore_lean = out_dir / "unified.lean"
+    run_cmd([str(stage1), "emit-core", str(fcore_src), str(fcore_ir)], cwd=root, env=env)
+    ir_txt = fcore_ir.read_text(encoding="utf-8")
+    for needle in (
+        "intervals=",
+        "contracts=",
+        "; bce_proof[fn=sum_fixed_and_mask, kind=min_len, slice=buf, len=4",
+        "; bce_proof[fn=sum_fixed_and_mask, kind=bitmask, base=idx, len=3",
+        "; bce_proof[fn=sum_loop_and_interval, kind=idx_lt, slice=buf, base=i",
+    ):
+        if needle not in ir_txt:
+            raise RuntimeError(f"Expected `{needle}` in #85 unified F-Core dump:\n{ir_txt}")
+
+    run_cmd([str(stage1), "emit", str(fcore_src), str(fcore_c)], cwd=root, env=env)
+    c_txt = fcore_c.read_text(encoding="utf-8")
+    if c_txt.count("fmx_idx_check(") > 1:
+        raise RuntimeError(f"Expected 0 runtime fmx_idx_check calls in unified BCE C23 output")
+    fcore_bin = out_dir / f"unified{exe_suffix}"
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(fcore_c), "-o", str(fcore_bin)], cwd=root, env=env)
+    run_cmd([str(fcore_bin)], cwd=root, env=env)
+
+    run_cmd([str(stage1), "emit-lean", str(fcore_src), str(fcore_lean)], cwd=root, env=env)
+    lean_txt = fcore_lean.read_text(encoding="utf-8")
+    for needle in (
+        "-- fcore_bce_proof: fn=sum_fixed_and_mask kind=min_len slice=buf len=4",
+        "-- fcore_bce_proof: fn=sum_fixed_and_mask kind=bitmask base=idx len=3",
+        "-- fcore_bce_proof: fn=sum_loop_and_interval kind=idx_lt slice=buf base=i",
+    ):
+        if needle not in lean_txt:
+            raise RuntimeError(f"Expected unified `{needle}` in emit-lean output")
+
+    # 2. Explicit Resilient Module ABI Header (`export module ... abi("1.0") resilient;`)
+    res_src = root / "bootstrap/stage1/tests/test_resilient_module_abi.fmx"
+    res_h = out_dir / "ledger.h"
+    res_rs = out_dir / "ledger.rs"
+    res_ir = out_dir / "ledger.fcore"
+    run_cmd([str(stage1), "export-h", str(res_src), "-o", str(res_h)], cwd=root, env=env)
+    h_txt = res_h.read_text(encoding="utf-8")
+    for needle in (
+        "FERMIX_VWT_MAGIC UINT32_C(0x464D5831)",
+        "typedef struct fermix_vwt_t {",
+        "typedef struct LedgerAccount LedgerAccount;",
+        "typedef struct AuditEntry AuditEntry;",
+        "typedef struct FixedPoint {",
+    ):
+        if needle not in h_txt:
+            raise RuntimeError(f"Missing `{needle}` in resilient module C header:\n{h_txt}")
+    if "secret_pin" in h_txt or "internal_hash" in h_txt:
+        raise RuntimeError("Private fields of default-resilient structs leaked into public header")
+
+    run_cmd([str(stage1), "bindgen-rust", str(res_src), "-o", str(res_rs)], cwd=root, env=env)
+    rs_txt = res_rs.read_text(encoding="utf-8")
+    if "pub struct LedgerAccount" not in rs_txt or "pub struct FixedPoint" not in rs_txt:
+        raise RuntimeError("Resilient module bindgen-rust missing expected structs")
+
+    run_cmd([str(stage1), "emit-core", str(res_src), str(res_ir)], cwd=root, env=env)
+    if "abi_mode=resilient" not in res_ir.read_text(encoding="utf-8"):
+        raise RuntimeError("Expected `abi_mode=resilient` in F-Core IR for resilient module")
+
+    # Negative check: passing default-resilient struct by value across export "C" must fail with E4001
+    res_bad = out_dir / "resilient_mod_bad.fmx"
+    res_bad.write_text(
+        'export module bad_mod abi("1.0") resilient;\n'
+        'pub struct SecretBox { pub id: u64, internal: u32 }\n'
+        'export "C" fn bad_by_val(b: SecretBox) -> u64 { return b.id; }\n',
+        encoding="utf-8",
+    )
+    proc_e4001 = subprocess.run([str(stage1), "check", str(res_bad)], cwd=root, env=env, capture_output=True, text=True)
+    if proc_e4001.returncode == 0 or "E4001" not in (proc_e4001.stdout + proc_e4001.stderr):
+        raise RuntimeError(f"Expected E4001 for default-resilient struct by value, got rc={proc_e4001.returncode}")
+
+    # 3. Ghost / Observe 0-byte C23 erasure, Lean 4 emission, E4002 purity guard, & `--json-contracts`
+    ghost_src = root / "bootstrap/stage1/tests/test_ghost_observe_contracts.fmx"
+    ghost_c = out_dir / "ghost.c"
+    ghost_lean = out_dir / "ghost.lean"
+    run_cmd([str(stage1), "emit", str(ghost_src), str(ghost_c)], cwd=root, env=env)
+    gc_txt = ghost_c.read_text(encoding="utf-8")
+    for forbidden in ("double_bound", "ghost_sentinel_var", "observe", "ghost"):
+        if forbidden in gc_txt:
+            raise RuntimeError(f"Ghost/observe symbol `{forbidden}` leaked into C23 output (violates 0-byte erasure)")
+
+    run_cmd([str(stage1), "emit-lean", str(ghost_src), str(ghost_lean)], cwd=root, env=env)
+    gl_txt = ghost_lean.read_text(encoding="utf-8")
+    for needle in ("-- ghost fn (erased in C23): double_bound", "def double_bound", "-- ghost observe", "-- ghost assert"):
+        if needle not in gl_txt:
+            raise RuntimeError(f"Expected `{needle}` in emit-lean output for ghost/observe")
+
+    # Structured JSON contracts (proven case)
+    proc_ok = run_cmd([str(stage1), "check", "--json-contracts", str(ghost_src)], cwd=root, env=env)
+    data_ok = json.loads(proc_ok.stdout)
+    if data_ok.get("status") != "verified" or data_ok["summary"]["proven"] < 4 or data_ok["summary"]["errors"] != 0:
+        raise RuntimeError(f"Unexpected verified JSON contracts output: {data_ok}")
+
+    # Structured JSON contracts (counterexample witness case)
+    cex_src = out_dir / "cex_contracts.fmx"
+    cex_src.write_text(
+        "module cex_contracts;\n"
+        "fn needs_pos(x: i64, y: u8) -> i64 where static requires(x >= 10), static requires(y < 50) {\n"
+        "    observe x > 100;\n"
+        "    return x + (y as i64);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    proc_cex = run_cmd([str(stage1), "check", "--json-contracts", str(cex_src)], cwd=root, env=env)
+    data_cex = json.loads(proc_cex.stdout)
+    if data_cex.get("status") != "unverified" or data_cex["summary"]["unknown"] < 3:
+        raise RuntimeError(f"Expected unverified JSON contracts with witnesses: {data_cex}")
+    cex_list = [c.get("counterexample") for c in data_cex["contracts"]]
+    if any(w is None or "var" not in w or "value" not in w for w in cex_list):
+        raise RuntimeError(f"Missing concrete counterexample witnesses in JSON contracts: {data_cex}")
+
+    # Negative check: ghost runtime mutation & FFI call must fail with E4002
+    ghost_bad = out_dir / "ghost_bad.fmx"
+    ghost_bad.write_text(
+        'module ghost_bad;\n'
+        'extern "C" fn puts(s: str) -> i32;\n'
+        'ghost fn bad_ffi(x: i64) -> i64 { let _r: i32 = puts("x"); return x; }\n'
+        'fn bad_mut(x: i64) -> i64 { var c: i64 = x; ghost { c = 1; } return c; }\n',
+        encoding="utf-8",
+    )
+    proc_e4002 = subprocess.run([str(stage1), "check", str(ghost_bad)], cwd=root, env=env, capture_output=True, text=True)
+    if proc_e4002.returncode == 0 or "E4002" not in (proc_e4002.stdout + proc_e4002.stderr):
+        raise RuntimeError(f"Expected E4002 for ghost mutation/FFI call, got rc={proc_e4002.returncode}")
+
+    print("[PASS] stage1 #85 unified F-Core BCE/Lean IR, resilient module ABI header, ghost/observe 0-byte erasure & JSON contract witnesses")
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4550,6 +4693,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue77_p2b_p3_primitives(stage1, cc, root, work, env, exe_suffix)
             verify_issue89_ergonomics(stage1, cc, root, work, env, exe_suffix)
             verify_issue93_slice_bulk_bce(stage1, cc, root, work, env, exe_suffix)
+            verify_issue85_fcore_resilient_ghost(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

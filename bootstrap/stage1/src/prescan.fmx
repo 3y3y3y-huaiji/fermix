@@ -1053,6 +1053,10 @@ fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c
             p = skip_extern_decl(toks, p + 1);
             continue;
         }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
         if tok_is_kw(toks, src, p, "module") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "static") || tok_is_kw(toks, src, p, "type") {
             if tok_is_kw(toks, src, p, "const") && tok_kind(toks, p + 1) == TOK_IDENT && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 4) == TOK_IDENT && tok_kind(toks, p + 5) == TOK_RBRACKET {
                 fmx_ast_push(embed_slices, 1, p + 1, 0, 0);
@@ -1285,10 +1289,18 @@ fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c
                 continue;
             }
             if tok_is_kw(toks, src, p, "export") {
+                if tok_is_kw(toks, src, p + 1, "module") {
+                    p = skip_extern_decl(toks, p + 2);
+                    continue;
+                }
                 p += 1;
                 if tok_kind(toks, p) == TOK_STR {
                     p += 1;
                 }
+                continue;
+            }
+            if tok_is_kw(toks, src, p, "ghost") {
+                p = skip_extern_decl(toks, p + 1);
                 continue;
             }
             if tok_is_kw(toks, src, p, "struct") || tok_is_kw(toks, src, p, "frozen") || tok_is_kw(toks, src, p, "resilient") {

@@ -105,9 +105,32 @@ const CORE_EFF_IO: i64 = 8;
 const CORE_EFF_ALLOC: i64 = 16;
 const CORE_EFF_SPAWN: i64 = 32;
 
-// ---- Module-level ABI layout mode (reserved for `export module ... abi("1.0") resilient;`) ----
+// ---- Module-level ABI layout mode (`export module ... abi("1.0") resilient;`) ----
 const CORE_ABI_STATIC: i64 = 0;
 const CORE_ABI_RESILIENT: i64 = 1;
+
+// ---- Unified F-Core Phase 2/3 Interval & BCE Proof Record Kinds ----
+const CORE_BCE_MIN_LEN: i64 = 1;
+const CORE_BCE_IDX_LT: i64 = 2;
+const CORE_BCE_INTERVAL_SUM: i64 = 3;
+const CORE_BCE_BITMASK: i64 = 4;
+const CORE_BCE_SLICE_LE: i64 = 5;
+const CORE_BCE_NONNEG: i64 = 6;
+const CORE_BCE_WINDOW: i64 = 7;
+
+// ---- Unified F-Core Contract Obligation Kinds ----
+const CORE_CONTRACT_REQUIRES: i64 = 1;
+const CORE_CONTRACT_STATIC_REQUIRES: i64 = 2;
+const CORE_CONTRACT_ENSURES: i64 = 3;
+const CORE_CONTRACT_OBSERVE: i64 = 4;
+const CORE_CONTRACT_GHOST_ASSERT: i64 = 5;
+const CORE_CONTRACT_BOUNDS: i64 = 6;
+
+// ---- Unified F-Core Ghost / Proof-Erasure Record Kinds ----
+const CORE_GHOST_FN: i64 = 1;
+const CORE_GHOST_LET: i64 = 2;
+const CORE_GHOST_OBSERVE: i64 = 3;
+const CORE_GHOST_ASSERT: i64 = 4;
 
 // ---- Flat Integer-Handle CoreModule Container ----
 pub struct CoreModule {
@@ -119,6 +142,12 @@ pub struct CoreModule {
     pub n_links: i64,
     pub fns: i64,
     pub n_fns: i64,
+    pub intervals: i64,
+    pub n_intervals: i64,
+    pub contracts: i64,
+    pub n_contracts: i64,
+    pub ghosts: i64,
+    pub n_ghosts: i64,
     pub eliminated_asserts: i64,
     pub folded_consts: i64,
     pub abi_mode: i64,
@@ -175,13 +204,19 @@ fn core_module_new() -> CoreModule using (FFI) {
             n_links: 0,
             fns: fmx_ast_new(),
             n_fns: 0,
+            intervals: fmx_ast_new(),
+            n_intervals: 0,
+            contracts: fmx_ast_new(),
+            n_contracts: 0,
+            ghosts: fmx_ast_new(),
+            n_ghosts: 0,
             eliminated_asserts: 0,
             folded_consts: 0,
             abi_mode: CORE_ABI_STATIC,
         };
         return cmod;
     }
-    var empty: CoreModule = CoreModule.{ nodes: 0, n_nodes: 0, extras: 0, n_extras: 0, links: 0, n_links: 0, fns: 0, n_fns: 0, eliminated_asserts: 0, folded_consts: 0, abi_mode: 0 };
+    var empty: CoreModule = CoreModule.{ nodes: 0, n_nodes: 0, extras: 0, n_extras: 0, links: 0, n_links: 0, fns: 0, n_fns: 0, intervals: 0, n_intervals: 0, contracts: 0, n_contracts: 0, ghosts: 0, n_ghosts: 0, eliminated_asserts: 0, folded_consts: 0, abi_mode: 0 };
     return empty;
 }
 
@@ -191,8 +226,47 @@ fn core_module_free(cmod: CoreModule) using (FFI) {
         fmx_ast_free(cmod.extras);
         fmx_ast_free(cmod.links);
         fmx_ast_free(cmod.fns);
+        fmx_ast_free(cmod.intervals);
+        fmx_ast_free(cmod.contracts);
+        fmx_ast_free(cmod.ghosts);
         break;
     }
+}
+
+// ---- Unified Interval/BCE, Contract & Ghost Record Push Helpers ----
+// Interval record: tag=guard_kind, a=func_idx, b=extra_idx(slice_tok, base_tok, len_tok, proven_nonneg), c=scope_tok
+fn core_push_interval(inout cmod: CoreModule, guard_kind: i64, func_idx: i64, slice_tok: i64, base_tok: i64, len_tok: i64, proven_nonneg: i64, scope_tok: i64) -> i64 using (FFI) {
+    while true {
+        let ex: i64 = core_push_extra(inout cmod, slice_tok, base_tok, len_tok, proven_nonneg);
+        let idx: i64 = cmod.n_intervals;
+        fmx_ast_push(cmod.intervals, guard_kind, func_idx, ex, scope_tok);
+        cmod.n_intervals += 1;
+        return idx;
+    }
+    return 0;
+}
+
+// Contract record: tag=ckind, a=func_idx, b=extra_idx(cond_start, cond_end, proof_status, witness_extra), c=cond_tok
+fn core_push_contract(inout cmod: CoreModule, ckind: i64, func_idx: i64, cond_start: i64, cond_end: i64, status: i64, witness_extra: i64, cond_tok: i64) -> i64 using (FFI) {
+    while true {
+        let ex: i64 = core_push_extra(inout cmod, cond_start, cond_end, status, witness_extra);
+        let idx: i64 = cmod.n_contracts;
+        fmx_ast_push(cmod.contracts, ckind, func_idx, ex, cond_tok);
+        cmod.n_contracts += 1;
+        return idx;
+    }
+    return 0;
+}
+
+// Ghost record: tag=gkind, a=func_idx, b=start_tok, c=end_tok
+fn core_push_ghost(inout cmod: CoreModule, gkind: i64, func_idx: i64, start_tok: i64, end_tok: i64) -> i64 using (FFI) {
+    while true {
+        let idx: i64 = cmod.n_ghosts;
+        fmx_ast_push(cmod.ghosts, gkind, func_idx, start_tok, end_tok);
+        cmod.n_ghosts += 1;
+        return idx;
+    }
+    return 0;
 }
 
 // ---- Low-level Arena Push Helpers ----

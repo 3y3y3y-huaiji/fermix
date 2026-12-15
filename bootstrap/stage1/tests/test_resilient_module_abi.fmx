@@ -1,0 +1,26 @@
+export module ledger abi("1.0") resilient;
+
+pub struct LedgerAccount {
+    pub id: u64,
+    pub balance: i64,
+    secret_pin: u32,
+}
+
+export struct AuditEntry {
+    pub seq: u64,
+    internal_hash: u64,
+}
+
+frozen struct FixedPoint {
+    pub x: i64,
+    pub y: i64,
+}
+
+export "C" fn ledger_deposit(inout acc: LedgerAccount, delta: FixedPoint) -> i64 {
+    acc.balance = acc.balance + delta.x + delta.y;
+    return acc.balance;
+}
+
+export "C" fn ledger_fixed_sum(a: FixedPoint, b: FixedPoint) -> FixedPoint {
+    return FixedPoint.{ x: a.x + b.x, y: a.y + b.y };
+}

@@ -304,6 +304,15 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
 
 ---
 
+
+### 3.13 Unified F-Core Interval/BCE IR, Resilient Module ABI Header & Ghost Proof Erasure
+
+- **Unified F-Core Phase 2/3 IR**: `CoreModule` (`core_ir.fmx` / `lower_core.fmx`) carries structured interval facts, dominated BCE proof records (`min_len`, `idx_lt`, `interval_sum`, `bitmask`, `slice_le`, `nonneg`, `window`), contract obligations (`requires`, `static requires`, `ensures`, `observe`, `ghost assert`), and ghost proof declarations in a single shared IR consumed by both C23 codegen (`emit_c23.fmx`) and Lean 4 extraction (`emit_lean.fmx`).
+- **Explicit Resilient Module ABI Header**: `export module <name> abi("1.0") resilient;` switches the module's `CoreModule.abi_mode` to `resilient`. In a `resilient` module, all `pub struct` and `export struct` declarations default to the canonical `"FMX1"` Value Witness Table (`fermix_vwt_t`) opaque layout unless explicitly annotated `frozen struct` (flat C-compatible layout). Non-resilient modules remain 100% backward compatible.
+- **Zero-Byte Proof Erasure (`ghost` / `observe`) & Structured JSON Contract Diagnostics**:
+  - `ghost fn`, `ghost let`, `ghost { ... }`, `ghost assert <expr>;`, and `observe <expr>;` are checked for strict purity (`E4002` rejects runtime state mutation, `raw(...)`, `inout`, and non-pure/FFI calls), extracted into Lean 4 (`emit-lean`) as executable definitions/theorem obligations, and completely erased (0 bytes, 0 symbols, 0 runtime overhead) in C23 codegen (`emit`).
+  - `fermix1 check --json-contracts <file.fmx>` (alias `--json`) emits machine-readable JSON containing `status`, `abi_mode`, `summary`, `contracts` (proven vs unknown/refuted with concrete counterexample witnesses), `bce_proofs`, and `diagnostics`.
+
 ## 4. Formal Context-Free Grammar (EBNF)
 
 ```ebnf
@@ -538,5 +547,6 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) |
 | `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) |
 | `E4001` | ABI Boundary | Passing or returning a `resilient struct` by value across C ABI |
+| `E4002` | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |

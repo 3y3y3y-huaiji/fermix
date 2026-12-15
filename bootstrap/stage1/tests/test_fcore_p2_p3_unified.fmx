@@ -1,0 +1,28 @@
+module test_fcore_p2_p3_unified;
+
+fn sum_fixed_and_mask(buf: [i64], x: i64) -> i64
+    where requires(buf.len >= 4), static requires(buf.len >= 2)
+{
+    let idx: i64 = x & 3;
+    return buf[0] + buf[3] + buf[idx];
+}
+
+fn sum_loop_and_interval(buf: [i64], off: i64, n: i64) -> i64 {
+    if off < 0 || n < 0 || off + n > (buf.len as i64) {
+        return -1;
+    }
+    var acc: i64 = 0;
+    for i in 0..buf.len {
+        acc += buf[i];
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    let data: [i64; 4] = [10, 20, 30, 40];
+    let s1: i64 = sum_fixed_and_mask(data, 5);
+    let s2: i64 = sum_loop_and_interval(data, 1, 2);
+    if s1 != 70 { return 1; }
+    if s2 != 100 { return 2; }
+    return 0;
+}
