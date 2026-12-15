@@ -4781,6 +4781,92 @@ def verify_issue96_polish(
     print("[PASS] stage1 #96 polish (const-bound BCE=0 traps, usize for-var, tri-state field/index infer, closure _param, if-expr, JSON severity/end_col, E3005 hint, text ^^^ caret)")
 
 
+def verify_stage1_safety_diagnostics(
+    stage1: Path,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+) -> None:
+    """Verify Stage-1 safety diagnostics E1001, E1004, E1009, E2005, E3001, E3002 (text + JSON)."""
+    sdir = work / "stage1_safety_diags"
+    sdir.mkdir(parents=True, exist_ok=True)
+
+    neg_cases: tuple[tuple[str, str, str], ...] = (
+        ("e1001_struct_bare_ref", "E1001", "module t;\nstruct Bad { r: &i64 }\n"),
+        ("e1001_struct_inout_field", "E1001", "module t;\nstruct Bad { r: inout i64 }\n"),
+        ("e1001_struct_nested_slice_ref", "E1001", "module t;\nstruct Bad { s: [&i64] }\n"),
+        ("e1001_enum_payload_ref", "E1001", "module t;\nenum Bad { Ref(&i64), Empty }\n"),
+        ("e1004_fn_return_inout_ty", "E1004", "module t;\nfn bad(inout x: i64) -> inout i64 { return x; }\n"),
+        ("e1004_return_inout_borrow", "E1004", "module t;\nfn bad(var x: i64) -> i64 { return inout x; }\n"),
+        ("e1004_let_inout_borrow", "E1004", "module t;\nfn bad(var x: i64) { let r = inout x; }\n"),
+        ("e1004_assign_inout_borrow", "E1004", "module t;\nfn bad(var x: i64, var y: i64) { x = inout y; }\n"),
+        ("e1004_sink_inout_param", "E1004", "module t;\nfn consume(sink v: i64) {}\nfn bad(inout x: i64) { consume(sink x); }\n"),
+        (
+            "e1004_subscript_projection_let",
+            "E1004",
+            "module t;\nstruct Boxed { v: i64 }\nsubscript slot(inout b: Boxed) -> inout i64 { yield inout b.v; }\nfn bad(var b: Boxed) { let r = slot(inout b); }\n",
+        ),
+        (
+            "e1004_subscript_projection_return",
+            "E1004",
+            "module t;\nstruct Boxed { v: i64 }\nsubscript slot(inout b: Boxed) -> inout i64 { yield inout b.v; }\nfn bad(var b: Boxed) -> i64 { return slot(inout b); }\n",
+        ),
+        ("e1009_yield_outside_subscript", "E1009", "module t;\nfn bad(x: i64) -> i64 { yield x; }\n"),
+        ("e1009_subscript_missing_yield", "E1009", "module t;\nsubscript bad(x: i64) -> i64 { let y: i64 = x + 1; }\n"),
+        ("e1009_inout_subscript_plain_yield", "E1009", "module t;\nsubscript bad(inout x: i64) -> inout i64 { yield x; }\n"),
+        ("e1009_immut_subscript_yield_inout", "E1009", "module t;\nsubscript bad(x: i64) -> i64 { yield inout x; }\n"),
+        ("e2005_must_use_fn", "E2005", "module t;\n@must_use\nfn make_id() -> i64 { return 1; }\nfn bad() { make_id(); }\n"),
+        ("e2005_must_use_struct_ret", "E2005", "module t;\n@must_use\nstruct Token { id: i64 }\nfn mint() -> Token { return Token.{ id: 1 }; }\nfn bad() { mint(); }\n"),
+        ("e2005_must_use_struct_lit", "E2005", "module t;\n@must_use\nstruct Token { id: i64 }\nfn bad() { Token.{ id: 1 }; }\n"),
+        ("e3001_read_uninit_buf", "E3001", "module t;\nfn bad() -> i64 {\n    var b: UninitBuf[i64, 4] = uninit_buf();\n    return buf_read(b, 0);\n}\n"),
+        ("e3001_read_partial_unwritten_idx", "E3001", "module t;\nfn bad() -> i64 {\n    var b: UninitBuf[i64, 4] = uninit_buf();\n    buf_write(b, 0, 42);\n    return buf_read(b, 1);\n}\n"),
+        ("e3001_index_uninit_buf", "E3001", "module t;\nfn bad() -> i64 {\n    var b: UninitBuf[i64, 4] = uninit_buf();\n    return b[0];\n}\n"),
+        ("e3001_branch_partial_init", "E3001", "module t;\nfn bad(cond: bool) -> i64 {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    if cond { buf_fill(b, 1); }\n    return buf_read(b, 0);\n}\n"),
+        ("e3002_freeze_uninit_buf", "E3002", "module t;\nfn bad() {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    let _s = buf_freeze(b);\n}\n"),
+        ("e3002_freeze_partial_buf", "E3002", "module t;\nfn bad() {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    buf_write(b, 0, 10);\n    let _s = buf_freeze(b);\n}\n"),
+    )
+
+    for name, expected_code, code in neg_cases:
+        nf = sdir / f"{name}.fmx"
+        df = sdir / f"{name}.diag"
+        nf.write_text(code, encoding="utf-8")
+
+        tproc = run_cmd([str(stage1), "check", str(nf), str(df)], cwd=root, env=env, expect_success=False)
+        if tproc.returncode == 0:
+            raise RuntimeError(f"Expected non-zero exit in text mode for {name}")
+        ttext = df.read_text(encoding="utf-8") if df.is_file() else (tproc.stdout + tproc.stderr)
+        if expected_code not in ttext:
+            raise RuntimeError(f"Expected {expected_code} in text diag for {name}, got:\n{ttext}")
+
+        jproc = run_cmd([str(stage1), "check", "--format=json", str(nf)], cwd=root, env=env, expect_success=False)
+        if jproc.returncode == 0:
+            raise RuntimeError(f"Expected non-zero exit in JSON mode for {name}")
+        arr = json.loads(jproc.stdout)
+        matches = [d for d in arr if d.get("code") == expected_code]
+        if not matches:
+            raise RuntimeError(f"Expected {expected_code} in JSON diag for {name}, got: {arr!r}")
+        d0 = matches[0]
+        if d0.get("severity") != "error":
+            raise RuntimeError(f"Expected severity=error for {name}, got: {d0!r}")
+        if not isinstance(d0.get("end_col"), int) or d0["end_col"] <= d0.get("col", 0):
+            raise RuntimeError(f"Expected end_col > col for {name}, got: {d0!r}")
+
+    pos_cases: tuple[tuple[str, str], ...] = (
+        ("pos_owned_struct_and_bitand_len", "module t;\nconst M: i64 = 7;\nstruct Good { data: [u8; M & 3], ptr: *i64 }\nenum Ok { Val(i64), Empty }\n"),
+        ("pos_valid_subscripts", "module t;\nstruct Boxed { v: i64 }\nsubscript get(b: Boxed) -> i64 { yield b.v; }\nsubscript get_mut(inout b: Boxed) -> inout i64 { yield inout b.v; }\nfn ok(b: Boxed) -> i64 { let x: i64 = get(b); return x; }\n"),
+        ("pos_must_use_consumed", "module t;\n@must_use\nfn make_id() -> i64 { return 1; }\nfn ok() -> i64 { let x: i64 = make_id(); return make_id() + x; }\n"),
+        ("pos_uninit_buf_elementwise_init", "module t;\nfn ok() -> i64 {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    buf_write(b, 0, 10);\n    let a: i64 = buf_read(b, 0);\n    b[1] = 20;\n    let c: i64 = b[1];\n    let _s = buf_freeze(b);\n    return a + c;\n}\n"),
+        ("pos_uninit_buf_both_branches_fill", "module t;\nfn ok(cond: bool) -> i64 {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    if cond { buf_fill(b, 1); } else { buf_fill(b, 2); }\n    let _s = buf_freeze(b);\n    return buf_read(b, 0);\n}\n"),
+        ("pos_sink_inout_reinit_in_place", "module t;\nstruct Widget { id: i64 }\nfn destroy_in_place(inout w: Widget) {\n    let owned: Widget = sink w;\n    w = Widget.{ id: 0 };\n}\n"),
+    )
+    for name, code in pos_cases:
+        pf = sdir / f"{name}.fmx"
+        pf.write_text(code, encoding="utf-8")
+        run_cmd([str(stage1), "check", str(pf)], cwd=root, env=env, expect_success=True)
+
+    print(f"[PASS] stage1 safety diagnostics ({len(neg_cases)} negative text+JSON + {len(pos_cases)} positive cases for E1001/E1004/E1009/E2005/E3001/E3002)")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -4830,6 +4916,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_issue93_slice_bulk_bce(stage1, cc, root, work, env, exe_suffix)
             verify_issue85_fcore_resilient_ghost(stage1, cc, root, work, env, exe_suffix)
             verify_issue96_polish(stage1, cc, root, work, env, exe_suffix)
+            verify_stage1_safety_diagnostics(stage1, root, work, env)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")
