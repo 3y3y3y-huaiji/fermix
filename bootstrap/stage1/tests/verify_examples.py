@@ -4857,6 +4857,7 @@ def verify_stage1_safety_diagnostics(
         ("pos_must_use_consumed", "module t;\n@must_use\nfn make_id() -> i64 { return 1; }\nfn ok() -> i64 { let x: i64 = make_id(); return make_id() + x; }\n"),
         ("pos_uninit_buf_elementwise_init", "module t;\nfn ok() -> i64 {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    buf_write(b, 0, 10);\n    let a: i64 = buf_read(b, 0);\n    b[1] = 20;\n    let c: i64 = b[1];\n    let _s = buf_freeze(b);\n    return a + c;\n}\n"),
         ("pos_uninit_buf_both_branches_fill", "module t;\nfn ok(cond: bool) -> i64 {\n    var b: UninitBuf[i64, 2] = uninit_buf();\n    if cond { buf_fill(b, 1); } else { buf_fill(b, 2); }\n    let _s = buf_freeze(b);\n    return buf_read(b, 0);\n}\n"),
+        ("pos_sink_inout_reinit_in_place", "module t;\nstruct Widget { id: i64 }\nfn destroy_in_place(inout w: Widget) {\n    let owned: Widget = sink w;\n    w = Widget.{ id: 0 };\n}\n"),
     )
     for name, code in pos_cases:
         pf = sdir / f"{name}.fmx"

@@ -28138,8 +28138,24 @@ FMX_MAYBE_UNUSED static int64_t check_inout_and_projection_safety(int64_t toks, 
                         }
                         if (ip_n > 0 && tok_is_kw(toks, src, q, "sink") && tok_kind(toks, q + 1) == TOK_IDENT && tok_kind(toks, q + 2) != TOK_COLON) {
                             if (tok_list_contains(inout_params, ip_n, toks, src, q + 1)) {
-                                emit_diag_ident_with_hint(diag_out, src, toks, q, "E1004", fn_name, "cannot move `inout` parameter `", q + 1, "` via `sink`", "an `inout` parameter is borrowed and cannot escape via `sink`");
-                                errs += 1;
+                                bool reinit = false;
+                                int64_t r = q + 2;
+                                while (r < body_end) {
+                                    if (tok_is_kw(toks, src, r, "return")) {
+                                        break;
+                                    }
+                                    if (tok_kind(toks, r) == TOK_IDENT && tok_eq_tok(toks, src, r, q + 1) && r + 1 < body_end && tok_kind(toks, r + 1) == TOK_EQ) {
+                                        if (r == 0 || (tok_kind(toks, r - 1) != TOK_DOT && tok_kind(toks, r - 1) != TOK_COLON)) {
+                                            reinit = true;
+                                            break;
+                                        }
+                                    }
+                                    r += 1;
+                                }
+                                if ((!reinit)) {
+                                    emit_diag_ident_with_hint(diag_out, src, toks, q, "E1004", fn_name, "cannot move `inout` parameter `", q + 1, "` via `sink`", "an `inout` parameter is borrowed and cannot escape via `sink`");
+                                    errs += 1;
+                                }
                             }
                         }
                         q += 1;
