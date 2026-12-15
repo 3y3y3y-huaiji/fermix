@@ -4988,7 +4988,7 @@ def _tv_collect_ops(node: dict) -> set[str]:
     op = node.get("op")
     if isinstance(op, str):
         ops.add(op)
-    for key in ("s1", "s2", "body", "tBranch", "fBranch"):
+    for key in ("s1", "s2", "body", "tBranch", "fBranch", "t", "e"):
         child = node.get(key)
         if isinstance(child, dict):
             ops.update(_tv_collect_ops(child))
@@ -5036,7 +5036,84 @@ fn main() -> i32 {
     if stdout_witness != witness:
         raise RuntimeError("emit-tv stdout witness differs from file-output witness")
 
-    print("[PASS] emit-tv fmx-tv-v1 JSON witness emission (defer-free Core IR + stdout/file parity)")
+    # Verify `--mode=drop` (`fmx-tv-v2`)
+    drop_fmx = tv_dir / "tv_drop.fmx"
+    drop_json = tv_dir / "tv_drop.json"
+    drop_fmx.write_text(
+        """module tv_drop;
+fn main() -> i32 {
+    var x: i64 = 10;
+    var y: i64 = 20;
+    if true {
+        sink x;
+    } else {
+        sink y;
+    }
+    x = 30;
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit-tv", "--mode=drop", str(drop_fmx), str(drop_json)], cwd=root, env=env, expect_success=True)
+    drop_w = json.loads(drop_json.read_text(encoding="utf-8"))
+    if drop_w.get("schema") != "fmx-tv-v2" or drop_w.get("kind") != "drop" or drop_w.get("name") != "main":
+        raise RuntimeError(f"emit-tv --mode=drop header mismatch: {drop_w}")
+    drop_surf_ops = _tv_collect_ops(drop_w["surface"])
+    drop_low_ops = _tv_collect_ops(drop_w["lowered"])
+    if not {"varDecl", "sinkMove", "overwrite", "branch"}.issubset(drop_surf_ops):
+        raise RuntimeError(f"emit-tv --mode=drop surface missing ops: {sorted(drop_surf_ops)}")
+    if not {"flagSet", "flagClear", "ifFlagDrop", "branch"}.issubset(drop_low_ops):
+        raise RuntimeError(f"emit-tv --mode=drop lowered missing ops: {sorted(drop_low_ops)}")
+    if drop_low_ops & {"varDecl", "sinkMove", "overwrite"}:
+        raise RuntimeError(f"emit-tv --mode=drop lowered leaked surface ops: {sorted(drop_low_ops)}")
+
+    # Verify `--mode=bce` (`fmx-tv-v2`)
+    bce_fmx = tv_dir / "tv_bce.fmx"
+    bce_json = tv_dir / "tv_bce.json"
+    bce_fmx.write_text(
+        """module tv_bce;
+fn main() -> i32 {
+    let arr: [i64; 8] = [0; 8];
+    let bound: i64 = 5;
+    let len: i64 = 8;
+    if bound <= len {
+        for i in 0..bound {
+            let v: i64 = arr[i];
+        }
+    }
+    let ok_v: i64 = arr[3];
+    let oob_v: i64 = arr[9];
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "emit-tv", "--mode=bce", str(bce_fmx), str(bce_json)], cwd=root, env=env, expect_success=True)
+    bce_w = json.loads(bce_json.read_text(encoding="utf-8"))
+    if bce_w.get("schema") != "fmx-tv-v2" or bce_w.get("kind") != "bce" or bce_w.get("name") != "main":
+        raise RuntimeError(f"emit-tv --mode=bce header mismatch: {bce_w}")
+    bce_surf_ops = _tv_collect_ops(bce_w["surface"])
+    bce_low_ops = _tv_collect_ops(bce_w["lowered"])
+    if not {"guardedLoop", "checkedIdx"}.issubset(bce_surf_ops):
+        raise RuntimeError(f"emit-tv --mode=bce surface missing ops: {sorted(bce_surf_ops)}")
+    if not {"guardedUncheckedLoop", "uncheckedIdx", "checkedIdx"}.issubset(bce_low_ops):
+        raise RuntimeError(f"emit-tv --mode=bce lowered missing ops: {sorted(bce_low_ops)}")
+    if "guardedLoop" in bce_low_ops:
+        raise RuntimeError("emit-tv --mode=bce lowered leaked surface-only guardedLoop")
+
+    # Verify unknown mode rejected
+    bad_mode = run_cmd([str(stage1), "emit-tv", "--mode=bogus", str(fmx_path)], cwd=root, env=env, expect_success=False)
+    if bad_mode.returncode != 2:
+        raise RuntimeError(f"emit-tv --mode=bogus expected rc=2, got {bad_mode.returncode}")
+
+    # Regression check: legacy raw-token `emit_simple_stmt_inline` bypass must stay retired
+    stage1_src_dir = root / "bootstrap" / "stage1" / "src"
+    for fmx_src in sorted(stage1_src_dir.glob("*.fmx")):
+        if "emit_simple_stmt_inline" in fmx_src.read_text(encoding="utf-8"):
+            raise RuntimeError(f"retired emit_simple_stmt_inline bypass reappeared in {fmx_src.name}")
+
+    print("[PASS] emit-tv fmx-tv-v1/v2 (defer/drop/bce) JSON witness emission & retired token bypass guard")
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)

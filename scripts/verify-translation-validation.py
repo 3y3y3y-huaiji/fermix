@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""End-to-end Lean 4 Translation Validation Gate for Fermix Stage-1 (`fmx-tv-v1`, Issue #106).
+"""End-to-end Lean 4 Translation Validation Gate for Fermix Stage-1 (`fmx-tv-v1` & `fmx-tv-v2`, Issue #106).
 
-Runs `fermix1 emit-tv` over a corpus of Fermix programs exercising `defer`, `errdefer`,
-nested LIFO unwinding (`retOk` and `retErr`), `inout` take-and-reinit (`sink`),
-`if` branches, and `@print` / `@assert` builtins, then verifies every emitted
-`fmx-tv-v1` JSON witness with Lean 4 `lake exe fmx-tv --check <witness.json>`.
-
-Also runs negative mutation checks by mutating real `fermix1`-emitted witnesses
-(dropping a `builtinPrint` node and swapping LIFO unwind order) and asserting
-that `lake exe fmx-tv --check` rejects them with exit code 1 (`FAIL`).
+Runs `fermix1 emit-tv` over a corpus of Fermix programs exercising:
+  - `fmx-tv-v1` (default): `defer`, `errdefer`, nested LIFO unwinding (`retOk` and `retErr`),
+    `inout` take-and-reinit (`sink`), `if` branches, and `@print` / `@assert` builtins,
+    verified with Lean 4 `lake exe fmx-tv --check <witness.json>` + 2 negative mutations.
+  - `fmx-tv-v2` (`--mode=drop` and `--mode=bce`): automatic `_fmx_drop_<x>` drop-flag
+    lowering and interval-guarded BCE lowering witnesses, always validated structurally
+    and optionally verified end-to-end with Lean 4 `lake exe fmx-tv --check` when
+    `--check-v2` is passed against a v2-capable `fermix-formal` checkout.
 """
 
 from __future__ import annotations
@@ -35,12 +35,21 @@ FERMIX_FORMAL_SHA = "d5b01bea425b9bd5cb847267a279fe902f3e1dd6"
 
 DISALLOWED_CORE_OPS = frozenset({"block", "defer", "errdefer"})
 
+V2_DROP_SURFACE_OPS = frozenset({"nop", "varDecl", "sinkMove", "overwrite", "seq", "branch"})
+V2_DROP_CORE_OPS = frozenset({"nop", "flagSet", "flagClear", "ifFlagDrop", "seq", "branch"})
+
+V2_BCE_SURFACE_OPS = frozenset({"nop", "checkedIdx", "guardedLoop", "seq"})
+V2_BCE_CORE_OPS = frozenset(
+    {"nop", "checkedIdx", "uncheckedIdx", "guardedUncheckedLoop", "uncheckedLoop", "seq"}
+)
+
 
 @dataclass(frozen=True)
 class TvCorpusCase:
     name: str
     source: str
     expected_fn: str = "main"
+    mode: str = "defer"
 
 
 CORPUS: tuple[TvCorpusCase, ...] = (
@@ -135,6 +144,74 @@ CORPUS: tuple[TvCorpusCase, ...] = (
     ),
 )
 
+V2_DROP_CORPUS: tuple[TvCorpusCase, ...] = (
+    TvCorpusCase(
+        name="v2_drop_cond_move_and_overwrite",
+        mode="drop",
+        source=(
+            "module tv_drop_cond;\n"
+            "fn main() -> i32 {\n"
+            "    var x: i64 = 10;\n"
+            "    var y: i64 = 20;\n"
+            "    if true {\n"
+            "        sink x;\n"
+            "    } else {\n"
+            "        sink y;\n"
+            "    }\n"
+            "    x = 30;\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+    ),
+    TvCorpusCase(
+        name="v2_drop_let_sink_lifo",
+        mode="drop",
+        source=(
+            "module tv_drop_lifo;\n"
+            "fn transfer() -> i32 {\n"
+            "    let a: i64 = 1;\n"
+            "    let b: i64 = sink a;\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+        expected_fn="transfer",
+    ),
+)
+
+V2_BCE_CORPUS: tuple[TvCorpusCase, ...] = (
+    TvCorpusCase(
+        name="v2_bce_guarded_loop_and_inbounds_idx",
+        mode="bce",
+        source=(
+            "module tv_bce_guarded;\n"
+            "fn main() -> i32 {\n"
+            "    let arr: [i64; 8] = [0; 8];\n"
+            "    let bound: i64 = 5;\n"
+            "    let len: i64 = 8;\n"
+            "    if bound <= len {\n"
+            "        for i in 0..bound {\n"
+            "            let v: i64 = arr[i];\n"
+            "        }\n"
+            "    }\n"
+            "    let x: i64 = arr[3];\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+    ),
+    TvCorpusCase(
+        name="v2_bce_oob_stays_checked",
+        mode="bce",
+        source=(
+            "module tv_bce_oob;\n"
+            "fn main() -> i32 {\n"
+            "    let arr: [i64; 4] = [0; 4];\n"
+            "    let x: i64 = arr[5];\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+    ),
+)
+
 
 def find_c_compiler() -> str:
     for candidate in (os.environ.get("CC"), "gcc", "clang", "cc"):
@@ -213,11 +290,45 @@ def collect_ops(node: dict[str, Any]) -> set[str]:
     op = node.get("op")
     if isinstance(op, str):
         ops.add(op)
-    for key in ("s1", "s2", "body", "tBranch", "fBranch"):
+    for key in ("s1", "s2", "body", "tBranch", "fBranch", "t", "e"):
         child = node.get(key)
         if isinstance(child, dict):
             ops.update(collect_ops(child))
     return ops
+
+
+def validate_v2_witness_structure(witness: dict[str, Any], expected_kind: str, expected_fn: str) -> None:
+    """Validate structural well-formedness of an `fmx-tv-v2` (`drop` or `bce`) JSON witness."""
+    if witness.get("schema") != "fmx-tv-v2":
+        raise RuntimeError(f"expected schema 'fmx-tv-v2', got {witness.get('schema')!r}")
+    if witness.get("kind") != expected_kind:
+        raise RuntimeError(f"expected kind {expected_kind!r}, got {witness.get('kind')!r}")
+    if witness.get("name") != expected_fn:
+        raise RuntimeError(f"expected fn name {expected_fn!r}, got {witness.get('name')!r}")
+    surface = witness.get("surface")
+    lowered = witness.get("lowered")
+    if not isinstance(surface, dict) or not isinstance(lowered, dict):
+        raise RuntimeError("fmx-tv-v2 witness missing 'surface' or 'lowered' object")
+
+    surf_ops = collect_ops(surface)
+    core_ops = collect_ops(lowered)
+
+    if expected_kind == "drop":
+        bad_surf = surf_ops - V2_DROP_SURFACE_OPS
+        bad_core = core_ops - V2_DROP_CORE_OPS
+        if bad_surf:
+            raise RuntimeError(f"drop surface IR has invalid ops: {sorted(bad_surf)}")
+        if bad_core:
+            raise RuntimeError(f"drop lowered IR has invalid ops: {sorted(bad_core)}")
+    elif expected_kind == "bce":
+        bad_surf = surf_ops - V2_BCE_SURFACE_OPS
+        bad_core = core_ops - V2_BCE_CORE_OPS
+        if bad_surf:
+            raise RuntimeError(f"bce surface IR has invalid ops: {sorted(bad_surf)}")
+        if bad_core:
+            raise RuntimeError(f"bce lowered IR has invalid ops: {sorted(bad_core)}")
+    else:
+        raise RuntimeError(f"unsupported fmx-tv-v2 kind: {expected_kind!r}")
 
 
 def run_fmx_tv_check(
@@ -272,6 +383,34 @@ def mutate_swap_print_vals(node: dict[str, Any], val_a: int, val_b: int) -> int:
     return swapped
 
 
+def mutate_v2_drop_clear_to_nop(node: dict[str, Any]) -> bool:
+    """Replace the first `flagClear` op with `nop` to simulate a double-drop bug."""
+    if node.get("op") == "flagClear":
+        node.clear()
+        node["op"] = "nop"
+        return True
+    for key in ("s1", "s2", "t", "e"):
+        child = node.get(key)
+        if isinstance(child, dict) and mutate_v2_drop_clear_to_nop(child):
+            return True
+    return False
+
+
+def mutate_v2_bce_oob_to_unchecked(node: dict[str, Any]) -> bool:
+    """Replace the first `checkedIdx` with `uncheckedIdx` to simulate unsound OOB BCE."""
+    if node.get("op") == "checkedIdx":
+        idx = node["idx"]
+        node.clear()
+        node["op"] = "uncheckedIdx"
+        node["idx"] = idx
+        return True
+    for key in ("s1", "s2"):
+        child = node.get(key)
+        if isinstance(child, dict) and mutate_v2_bce_oob_to_unchecked(child):
+            return True
+    return False
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify Fermix Stage-1 `emit-tv` JSON witnesses with Lean 4 `lake exe fmx-tv --check`."
@@ -291,6 +430,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             f"{FERMIX_FORMAL_REPO}@{FERMIX_FORMAL_SHA[:12]} into a temp directory)."
         ),
     )
+    parser.add_argument(
+        "--check-v2",
+        action="store_true",
+        help=(
+            "Also feed emitted `fmx-tv-v2` (`--mode=drop`, `--mode=bce`) witnesses and v2 "
+            "negative mutations to `lake exe fmx-tv --check` (requires a v2-capable `fermix-formal`)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -308,14 +455,13 @@ def main(argv: list[str] | None = None) -> int:
 
         emitted_witnesses: dict[str, dict[str, Any]] = {}
 
-        # 1. Positive corpus checks: emit-tv -> Lean 4 fmx-tv --check == PASS (rc 0)
+        # 1. Positive fmx-tv-v1 corpus checks: emit-tv -> Lean 4 fmx-tv --check == PASS (rc 0)
         for idx, case in enumerate(CORPUS):
             fmx_path = work / f"{case.name}.fmx"
             json_path = work / f"{case.name}.json"
             fmx_path.write_text(case.source, encoding="utf-8")
 
             if idx == 0:
-                # Exercise stdout mode when <output.json> is omitted, then write to file for fmx-tv
                 proc_stdout = subprocess.run(
                     [str(stage1_bin), "emit-tv", str(fmx_path)],
                     cwd=REPO_ROOT,
@@ -384,9 +530,73 @@ def main(argv: list[str] | None = None) -> int:
             )
         print("[PASS] negative_mutation_swap_lifo_order -> fmx-tv rejected (rc=1, FAIL)")
 
+        # 4. fmx-tv-v2 structural validation (`--mode=drop` and `--mode=bce`) + optional `--check-v2` Lean checks
+        v2_witnesses: dict[str, dict[str, Any]] = {}
+        for case in (*V2_DROP_CORPUS, *V2_BCE_CORPUS):
+            fmx_path = work / f"{case.name}.fmx"
+            json_path = work / f"{case.name}.json"
+            fmx_path.write_text(case.source, encoding="utf-8")
+            subprocess.run(
+                [str(stage1_bin), "emit-tv", f"--mode={case.mode}", str(fmx_path), str(json_path)],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            witness = json.loads(json_path.read_text(encoding="utf-8"))
+            validate_v2_witness_structure(witness, case.mode, case.expected_fn)
+            v2_witnesses[case.name] = witness
+
+            if args.check_v2:
+                rc_v2, verdict_v2, raw_v2 = run_fmx_tv_check(lake_bin, formal_dir, json_path)
+                if rc_v2 != 0 or verdict_v2.get("status") != "PASS":
+                    raise RuntimeError(
+                        f"POSITIVE v2 TV CHECK FAILED for {case.name} (rc={rc_v2}): {raw_v2}"
+                    )
+                print(f"[PASS] {case.name} (fmx-tv-v2/{case.mode}) -> fmx-tv PASS")
+            else:
+                print(f"[PASS] {case.name} (fmx-tv-v2/{case.mode}) -> structural validation PASS")
+
+        # Verify key lowering invariants on emitted v2 witnesses
+        if "guardedUncheckedLoop" not in collect_ops(
+            v2_witnesses["v2_bce_guarded_loop_and_inbounds_idx"]["lowered"]
+        ):
+            raise RuntimeError("v2_bce_guarded_loop_and_inbounds_idx: expected guardedUncheckedLoop in lowered IR")
+        if "checkedIdx" not in collect_ops(v2_witnesses["v2_bce_oob_stays_checked"]["lowered"]):
+            raise RuntimeError("v2_bce_oob_stays_checked: OOB checkedIdx was unsoundly elided")
+
+        if args.check_v2:
+            neg_v2_drop = copy.deepcopy(v2_witnesses["v2_drop_cond_move_and_overwrite"])
+            if not mutate_v2_drop_clear_to_nop(neg_v2_drop["lowered"]):
+                raise RuntimeError("Failed to mutate v2 drop witness (flagClear not found)")
+            neg_v2_drop_path = work / "neg_v2_drop_double_drop.json"
+            neg_v2_drop_path.write_text(json.dumps(neg_v2_drop) + "\n", encoding="utf-8")
+            rc_nd, verdict_nd, raw_nd = run_fmx_tv_check(lake_bin, formal_dir, neg_v2_drop_path)
+            if rc_nd != 1 or verdict_nd.get("status") != "FAIL":
+                raise RuntimeError(
+                    f"NEGATIVE v2 DROP CHECK UNEXPECTEDLY PASSED (rc={rc_nd}): {raw_nd}"
+                )
+            print("[PASS] negative_v2_drop_double_drop -> fmx-tv rejected (rc=1, FAIL)")
+
+            neg_v2_bce = copy.deepcopy(v2_witnesses["v2_bce_oob_stays_checked"])
+            if not mutate_v2_bce_oob_to_unchecked(neg_v2_bce["lowered"]):
+                raise RuntimeError("Failed to mutate v2 bce witness (checkedIdx not found)")
+            neg_v2_bce_path = work / "neg_v2_bce_unsound_oob.json"
+            neg_v2_bce_path.write_text(json.dumps(neg_v2_bce) + "\n", encoding="utf-8")
+            rc_nb, verdict_nb, raw_nb = run_fmx_tv_check(lake_bin, formal_dir, neg_v2_bce_path)
+            if rc_nb != 1 or verdict_nb.get("status") != "FAIL":
+                raise RuntimeError(
+                    f"NEGATIVE v2 BCE CHECK UNEXPECTEDLY PASSED (rc={rc_nb}): {raw_nb}"
+                )
+            print("[PASS] negative_v2_bce_unsound_oob -> fmx-tv rejected (rc=1, FAIL)")
+
+    v2_count = len(V2_DROP_CORPUS) + len(V2_BCE_CORPUS)
+    v2_note = (
+        f" + {v2_count}/{v2_count} v2 witnesses verified & 2/2 v2 negative mutations rejected"
+        if args.check_v2
+        else f" + {v2_count}/{v2_count} v2 witnesses structurally validated"
+    )
     print(
-        f"TRANSLATION VALIDATION GATE PASSED: {len(CORPUS)}/{len(CORPUS)} positive witnesses verified + "
-        "2/2 negative mutations rejected by Lean 4 fmx-tv."
+        f"TRANSLATION VALIDATION GATE PASSED: {len(CORPUS)}/{len(CORPUS)} positive v1 witnesses verified + "
+        f"2/2 negative v1 mutations rejected{v2_note}."
     )
     return 0
 

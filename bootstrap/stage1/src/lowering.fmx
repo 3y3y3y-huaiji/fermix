@@ -42,76 +42,8 @@ fn emit_indent(out: i64, depth: i64) using (FFI) {
     }
 }
 
-fn emit_simple_stmt_inline(
-    toks: i64,
-    src: i64,
-    out: i64,
-    pos: i64,
-    ctx: i64,
-    fc: i64,
-    locals_head: i64,
-    cur_top: i64,
-    depth: i64
-) -> i64 using (FFI) {
-    var p: i64 = pos;
-    if fc >= 0 && tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_EQ {
-        let drop_tp: i64 = find_drop_local_type(toks, src, fc_cleanups(fc), cur_top, p);
-        if drop_tp >= 0 {
-            let lhs_pos: i64 = p;
-            emit_indent(out, depth);
-            fmx_str_push_cstr(out, "{ auto __fmx_assign_rhs = ");
-            p = emit_expr_ctx(toks, src, out, p + 2, ctx, fc, locals_head, cur_top);
-            fmx_str_push_cstr(out, "; if (_fmx_drop_");
-            emit_tok_text(toks, src, out, lhs_pos);
-            fmx_str_push_cstr(out, ") { ");
-            emit_drop_type_name(ctx, toks, src, out, drop_tp, fc);
-            fmx_str_push_cstr(out, "_drop(");
-            emit_tok_text(toks, src, out, lhs_pos);
-            fmx_str_push_cstr(out, "); } ");
-            emit_tok_text(toks, src, out, lhs_pos);
-            fmx_str_push_cstr(out, " = __fmx_assign_rhs; _fmx_drop_");
-            emit_tok_text(toks, src, out, lhs_pos);
-            fmx_str_push_cstr(out, " = true; }\n");
-            if tok_kind(toks, p) == TOK_SEMI {
-                p += 1;
-            }
-            return p;
-        }
-    }
-    emit_indent(out, depth);
-    p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
-    let op: i64 = tok_kind(toks, p);
-    if op == TOK_EQ {
-        fmx_str_push_cstr(out, " = ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_PLUS_EQ {
-        fmx_str_push_cstr(out, " += ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_MINUS_EQ {
-        fmx_str_push_cstr(out, " -= ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_AMP_EQ {
-        fmx_str_push_cstr(out, " &= ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_PIPE_EQ {
-        fmx_str_push_cstr(out, " |= ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_CARET_EQ {
-        fmx_str_push_cstr(out, " ^= ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_SHL_EQ {
-        fmx_str_push_cstr(out, " <<= ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    } else if op == TOK_SHR_EQ {
-        fmx_str_push_cstr(out, " >>= ");
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
-    }
-    fmx_str_push_cstr(out, ";\n");
-    if tok_kind(toks, p) == TOK_SEMI {
-        p += 1;
-    }
-    return p;
-}
+// Note: Legacy raw-token inline statement bypass was retired in Phase 3b (Issue #106).
+// All statement lowering routes directly through `emit_stmt` / `emit_block_body` in `emit_c23.fmx`.
 
 // Note: `emit_cleanup_entry`, `emit_scope_cleanups`, and `emit_return_cleanups`
 // live in `emit_c23.fmx` so `defer`/`errdefer` bodies lower through `emit_stmt`
