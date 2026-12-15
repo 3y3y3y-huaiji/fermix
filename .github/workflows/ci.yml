@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   governance-and-lint:
-    name: Governance & Harness Tests
+    name: Governance, Format & Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
