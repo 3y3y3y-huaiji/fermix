@@ -251,6 +251,51 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         ),
         forbidden_substrings=("FsCap", "NetCap", "Alloc"),
     ),
+    SnapshotSpec(
+        golden_name="resilient_export.fmxi",
+        subcommand="emit-fmxi",
+        source_rel="examples/resilient_export.fmx",
+        required_substrings=(
+            "// fermix-module-interface v1.0",
+            'abi_version = "FMX1";',
+            'endian = "little";',
+            "@frozen pub struct Money",
+            "@resilient pub struct Account;",
+            '@export("C") pub fn money_add(a: Money, b: Money) -> Money;',
+            '@export("C") pub fn account_deposit(inout acc: Account, amount: Money) -> i64;',
+            "vwt Account_vwt {",
+            'magic = "FMX1";',
+            'symbol = "Account_vwt";',
+        ),
+        forbidden_substrings=(
+            "internal_flags",
+            "balance_cents",
+            "owner_id",
+            "return ",
+        ),
+    ),
+    SnapshotSpec(
+        golden_name="test_abi_v1_0_core_b1_b22.fmxi",
+        subcommand="emit-fmxi",
+        source_rel="bootstrap/stage1/tests/test_abi_v1_0_core_b1_b22.fmx",
+        required_substrings=(
+            "// fermix-module-interface v1.0",
+            'abi_version = "FMX1";',
+            'endian = "little";',
+            "pub enum IoErr {",
+            "@frozen pub struct PacketHeader {",
+            '@export("C") pub fn abi_inspect_header(in hdr: PacketHeader) -> u64;',
+            '@export("C") pub fn abi_check_unit_fallible(code: u32) -> () ! IoErr;',
+            '@export("C") pub fn abi_cap_erased_read(buf: [u8]) -> usize;',
+            '@export("C") pub fn abi_cstr_and_closure(path: str, cb: FmxClosure) -> i64;',
+        ),
+        forbidden_substrings=(
+            "FsCap",
+            "NetCap",
+            "Alloc",
+            "return ",
+        ),
+    ),
 )
 
 def find_c_compiler() -> str:

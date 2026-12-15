@@ -1,0 +1,20 @@
+// fermix-module-interface v1.0
+abi_version = "FMX1";
+endian = "little";
+
+@frozen pub struct Money {
+    pub cents: i64,
+    pub currency_code: u32,
+}
+
+@resilient pub struct Account;
+
+@export("C") pub fn money_add(a: Money, b: Money) -> Money;
+@export("C") pub fn account_deposit(inout acc: Account, amount: Money) -> i64;
+
+// Value Witness Table (VWT) Contract Summary
+vwt Account_vwt {
+    type = Account;
+    magic = "FMX1";
+    symbol = "Account_vwt";
+}

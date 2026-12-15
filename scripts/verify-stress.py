@@ -273,6 +273,12 @@ STRESS_CASES: tuple[StressCase, ...] = (
             "dns_header_early_exit_id",
         ),
     ),
+    StressCase(
+        name="24_try_match_defer_fallthrough",
+        file="24_try_match_defer_fallthrough.fmx",
+        category="control_flow_defer",
+        mode="asan_ubsan",
+    ),
 )
 
 
@@ -494,6 +500,8 @@ def run_stress_case(
         "-Wall",
         "-Wextra",
         "-Werror",
+        "-Werror=implicit-fallthrough",
+        "-Werror=int-conversion",
         "-fsanitize=address,undefined",
         str(out_c),
         str(RUNTIME_C),
