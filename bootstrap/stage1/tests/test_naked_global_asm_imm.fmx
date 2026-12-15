@@ -1,0 +1,104 @@
+module test_naked_global_asm_imm;
+
+// Stage-1 P1b + P2a bare-metal assembly primitives (#77):
+// - `@naked` function attribute (`FMX_NAKED` / `__attribute__((naked))`)
+// - top-level `@global_asm(...)` (direct, `raw(Asm) { ... }`, and `comptime { ... }`)
+// - multiline `\\` assembly string literals joined with `\n`
+// - `@asm` compile-time immediate constraints `"i"` and `"N"`
+
+const PORT_DEBUG: u16 = 0x80;
+const PORT_PIC1_DATA: u16 = 0x20 + 1;
+const IMM_DELTA: i64 = 19;
+const MSR_EFER: u32 = 0xC0000080;
+
+@global_asm(
+    \\.text
+    \\.globl fmx_gasm_nop_stub
+    \\fmx_gasm_nop_stub:
+    \\nop
+    \\ret
+);
+
+raw(Asm) {
+    @global_asm(".text\n.globl fmx_gasm_raw_stub\nfmx_gasm_raw_stub:\nret\n");
+}
+
+comptime {
+    @global_asm(
+        \\.text
+        \\.globl fmx_gasm_comptime_stub
+        \\fmx_gasm_comptime_stub:
+        \\nop
+        \\ret
+    ) using (Asm);
+}
+
+@naked
+export "C" fn fmx_context_switch(old_rsp: *var u64, new_rsp: u64) using (Asm) {
+    raw(Asm) {
+        @asm(
+            \\mov %rsp, (%rdi)
+            \\mov %rsi, %rsp
+            \\ret
+        );
+    }
+}
+
+@naked
+export "C" fn fmx_isr_stub_zero() using (Asm) {
+    raw(Asm) {
+        @asm(
+            \\cli
+            \\push $0
+            \\pop %rax
+            \\sti
+            \\ret
+        );
+    }
+}
+
+export "C" fn port_out8_debug(val: u8) using (Asm) {
+    raw(Asm) {
+        @asm("outb %0, %1", in("a", val), in("N", PORT_DEBUG));
+    }
+}
+
+export "C" fn port_in8_pic() -> u8 using (Asm) {
+    var v: u8 = 0;
+    raw(Asm) {
+        @asm("inb %1, %0", out("=a", v), in("N", PORT_PIC1_DATA));
+    }
+    return v;
+}
+
+export "C" fn add_imm_const(x: i64) -> i64 using (Asm) {
+    var acc: i64 = x;
+    raw(Asm) {
+        @asm(
+            \\add %1, %0
+            \\add %2, %0
+            ,
+            inout("+r", acc),
+            in("i", IMM_DELTA),
+            in("i", 4)
+        );
+    }
+    return acc;
+}
+
+export "C" fn read_msr_efer_imm() -> u64 using (Asm) {
+    var lo: u32 = 0;
+    var hi: u32 = 0;
+    raw(Asm) {
+        @asm(
+            \\mov %2, %%ecx
+            \\rdmsr
+            ,
+            out("=a", lo),
+            out("=d", hi),
+            in("i", MSR_EFER),
+            clobber("ecx")
+        );
+    }
+    return ((hi as u64) << 32) | (lo as u64);
+}
