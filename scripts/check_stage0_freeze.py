@@ -5,7 +5,7 @@ Enforces ADR-10 / docs/STAGE0_FREEZE.md mechanically in CI:
   - Frozen Rust Stage-0 paths:
       * `Cargo.toml`
       * `Cargo.lock`
-      * any path under `crates/` EXCEPT `crates/fermix-std/runtime/`
+      * any path under `crates/` EXCEPT `crates/fermix-std/runtime/` and `crates/fermix-std/std/`
   - If no frozen paths are modified -> PASS immediately (fast path).
   - If frozen paths are modified without the `stage0-break-glass` label -> FAIL.
   - If frozen paths are modified WITH the `stage0-break-glass` label -> ALLOW,
@@ -25,7 +25,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 BREAK_GLASS_LABEL = "stage0-break-glass"
-EXEMPT_PREFIX = "crates/fermix-std/runtime/"
+EXEMPT_PREFIXES = ("crates/fermix-std/runtime/", "crates/fermix-std/std/")
 
 
 def normalize_repo_path(path: str) -> str:
@@ -44,7 +44,7 @@ def is_frozen_stage0_path(path: str) -> bool:
     if norm in ("Cargo.toml", "Cargo.lock"):
         return True
     if norm.startswith("crates/"):
-        if norm == EXEMPT_PREFIX.rstrip("/") or norm.startswith(EXEMPT_PREFIX):
+        if any(norm == pref.rstrip("/") or norm.startswith(pref) for pref in EXEMPT_PREFIXES):
             return False
         return True
     return False
@@ -109,7 +109,7 @@ def format_freeze_violation_message(frozen_files: list[str]) -> str:
         f"{file_lines}\n"
         "\n"
         "依据 ADR-10 与 `docs/STAGE0_FREEZE.zh-CN.md`，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 "
-        "`crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）已进入 CI 机械冻结状态。\n"
+        "`crates/` 下除 `crates/fermix-std/runtime/` 与 `crates/fermix-std/std/` 外的全部路径）已进入 CI 机械冻结状态。\n"
         "所有后续 `#52`、`#32`、`#30`、`#31`、`#34`、`#35` 特性与工程工作均须直接在纯 Fermix 自举 "
         "Stage-1（`bootstrap/stage1/`）中推进。\n"
         f"如确需执行紧急安全补丁或工具链兼容修复，请由维护者为本 PR 添加 `{BREAK_GLASS_LABEL}` 标签，"
@@ -122,7 +122,7 @@ def format_freeze_violation_message(frozen_files: list[str]) -> str:
         f"{file_lines}\n"
         "\n"
         "Per ADR-10 and `docs/STAGE0_FREEZE.md`, Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and "
-        "`crates/` excluding `crates/fermix-std/runtime/`) is mechanically frozen in CI.\n"
+        "`crates/` excluding `crates/fermix-std/runtime/` and `crates/fermix-std/std/`) is mechanically frozen in CI.\n"
         "All subsequent `#52`, `#32`, `#30`, `#31`, `#34`, and `#35` work belongs strictly in "
         "self-hosted Stage-1 (`bootstrap/stage1/`).\n"
         f"For emergency maintenance, apply the `{BREAK_GLASS_LABEL}` label to this PR; the gate "

@@ -268,13 +268,27 @@ fn ctx_enum_variant_count(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 u
 }
 
 fn skip_type_simple(toks: i64, pos: i64) -> i64 using (FFI) {
-    if tok_kind(toks, pos) == TOK_LPAREN && tok_kind(toks, pos + 1) == TOK_RPAREN {
-        return pos + 2;
+    var p: i64 = pos;
+    if tok_kind(toks, p) == TOK_STAR {
+        p += 1;
+        if tok_kind(toks, p) == TOK_IDENT {
+            let next_p: i64 = p + 1;
+            if tok_kind(toks, next_p) == TOK_IDENT || tok_kind(toks, next_p) == TOK_STAR || tok_kind(toks, next_p) == TOK_LBRACKET || tok_kind(toks, next_p) == TOK_LPAREN {
+                p = next_p;
+            }
+        }
+        return skip_type_simple(toks, p);
     }
-    if tok_kind(toks, pos) == TOK_IDENT && tok_kind(toks, pos + 1) == TOK_LBRACKET {
-        return skip_balanced(toks, pos + 1, TOK_LBRACKET, TOK_RBRACKET);
+    if tok_kind(toks, p) == TOK_LPAREN {
+        return skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
     }
-    return pos + 1;
+    if tok_kind(toks, p) == TOK_LBRACKET {
+        return skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
+    }
+    if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_LBRACKET {
+        return skip_balanced(toks, p + 1, TOK_LBRACKET, TOK_RBRACKET);
+    }
+    return p + 1;
 }
 
 fn ctx_find_generic_struct(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
@@ -2408,7 +2422,7 @@ fn unwrap_struct_type_pos(toks: i64, src: i64, tp: i64) -> i64 using (FFI) {
     }
     if tok_kind(toks, p) == TOK_STAR {
         p += 1;
-        if tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "const") || tok_is_kw(toks, src, p, "mut") {
+        if tok_is_kw(toks, src, p, "var") {
             p += 1;
         }
     }
@@ -2421,25 +2435,22 @@ fn extract_index_elem_type_pos(toks: i64, src: i64, tp: i64) -> i64 using (FFI) 
             return -1;
         }
         var p: i64 = tp;
-        if tok_is_kw(toks, src, p, "var") || tok_is_kw(toks, src, p, "mut") {
+        if tok_is_kw(toks, src, p, "var") {
             p += 1;
         }
+        if tok_is_kw(toks, src, p, "Slice") && tok_kind(toks, p + 1) == TOK_LBRACKET {
+            var ep: i64 = p + 2;
+            if tok_is_kw(toks, src, ep, "var") {
+                ep += 1;
+            }
+            return ep;
+        }
         if tok_kind(toks, p) == TOK_LBRACKET {
-            if tok_kind(toks, p + 1) == TOK_RBRACKET {
-                var ep: i64 = p + 2;
-                if tok_is_kw(toks, src, ep, "var") || tok_is_kw(toks, src, ep, "mut") {
-                    ep += 1;
-                }
-                return ep;
-            }
-            if (tok_is_kw(toks, src, p + 1, "mut") || tok_is_kw(toks, src, p + 1, "var")) && tok_kind(toks, p + 2) == TOK_RBRACKET {
-                return p + 3;
-            }
             return p + 1;
         }
         if tok_kind(toks, p) == TOK_STAR {
             var ep: i64 = p + 1;
-            if tok_is_kw(toks, src, ep, "var") || tok_is_kw(toks, src, ep, "const") || tok_is_kw(toks, src, ep, "mut") {
+            if tok_is_kw(toks, src, ep, "var") {
                 ep += 1;
             }
             return ep;

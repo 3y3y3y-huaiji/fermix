@@ -335,7 +335,7 @@ fn emit_struct_decl_mono(
             fmx_str_push_cstr(out, "    ");
             p = emit_c_type_subst(toks, src, out, p, fc);
             fmx_str_push_cstr(out, " ");
-            emit_tok_text(toks, src, out, field_pos);
+            emit_c_ident(toks, src, out, field_pos);
             fmx_str_push_cstr(out, "[");
             if tok_kind(toks, p) == TOK_SEMI {
                 p += 1;
@@ -349,7 +349,7 @@ fn emit_struct_decl_mono(
             fmx_str_push_cstr(out, "    ");
             p = emit_c_type_subst(toks, src, out, p, fc);
             fmx_str_push_cstr(out, " ");
-            emit_tok_text(toks, src, out, field_pos);
+            emit_c_ident(toks, src, out, field_pos);
             fmx_str_push_cstr(out, ";\n");
         }
         field_count += 1;
@@ -446,7 +446,7 @@ fn emit_decl_attrs(toks: i64, src: i64, out: i64, decl_pos: i64, is_struct: bool
                 fmx_str_push_cstr(out, "__attribute__((section(");
                 emit_tok_text(toks, src, out, ap + 3);
                 fmx_str_push_cstr(out, "))) ");
-            } else if (tok_is_kw(toks, src, ap + 1, "align") || tok_is_kw(toks, src, ap + 1, "aligned")) && tok_kind(toks, ap + 2) == TOK_LPAREN && tok_kind(toks, ap + 3) == TOK_INT {
+            } else if tok_is_kw(toks, src, ap + 1, "align") && tok_kind(toks, ap + 2) == TOK_LPAREN && tok_kind(toks, ap + 3) == TOK_INT {
                 fmx_str_push_cstr(out, "__attribute__((aligned(");
                 fmx_str_push_i64(out, fmx_ast_c(toks, ap + 3));
                 fmx_str_push_cstr(out, "))) ");
@@ -580,7 +580,7 @@ fn emit_struct_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) 
             fmx_str_push_cstr(out, "    ");
             p = emit_c_type(toks, src, out, p);
             fmx_str_push_cstr(out, " ");
-            emit_tok_text(toks, src, out, field_pos);
+            emit_c_ident(toks, src, out, field_pos);
             fmx_str_push_cstr(out, "[");
             if tok_kind(toks, p) == TOK_SEMI {
                 p += 1;
@@ -594,7 +594,7 @@ fn emit_struct_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) 
             fmx_str_push_cstr(out, "    ");
             p = emit_c_type(toks, src, out, p);
             fmx_str_push_cstr(out, " ");
-            emit_tok_text(toks, src, out, field_pos);
+            emit_c_ident(toks, src, out, field_pos);
             fmx_str_push_cstr(out, ";\n");
         }
         field_count += 1;
@@ -1761,8 +1761,7 @@ fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64,
         }
         // Enum variant: `Enum.Variant` or `Enum::Variant`
         if ctx >= 0 && ctx_is_enum(ctx, toks, src, p) {
-            if (p + 2 < end && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT)
-                || (p + 3 < end && tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT) {
+            if p + 2 < end && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT {
                 return p;
             }
         }
@@ -3558,7 +3557,7 @@ fn emit_primary_ctx(
                     first_gf = false;
                     let gfield_pos: i64 = p;
                     fmx_str_push_cstr(out, ".");
-                    emit_tok_text(toks, src, out, gfield_pos);
+                    emit_c_ident(toks, src, out, gfield_pos);
                     p += 1;
                     fmx_str_push_cstr(out, " = ");
                     if tok_kind(toks, p) == TOK_COLON {
@@ -3578,14 +3577,10 @@ fn emit_primary_ctx(
                 return p;
             }
         }
-        // Enum variant expression `Enum.Variant`, `Enum::Variant`, `Enum::Variant(args...)`, or `Enum::Variant { fields... }`
+        // Enum variant expression `Enum.Variant`, `Enum.Variant(args...)`, or `Enum.Variant.{ fields... }`
         let is_enum_dot: bool = tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT;
-        let is_enum_col: bool = tok_kind(toks, p + 1) == TOK_COLON && tok_kind(toks, p + 2) == TOK_COLON && tok_kind(toks, p + 3) == TOK_IDENT;
-        if is_enum_dot || is_enum_col {
-            var var_pos: i64 = p + 2;
-            if is_enum_col {
-                var_pos = p + 3;
-            }
+        if is_enum_dot {
+            let var_pos: i64 = p + 2;
             var is_enum_expr: bool = ctx >= 0 && ctx_is_enum(ctx, toks, src, p);
             if !is_enum_expr {
                 let b0: i64 = fmx_str_byte_at(src, fmx_ast_a(toks, p));
@@ -3596,7 +3591,7 @@ fn emit_primary_ctx(
             if is_enum_expr {
                 let enum_pos: i64 = p;
                 p = var_pos + 1;
-                if tok_kind(toks, p) == TOK_LBRACE && ctx >= 0 && ctx_is_payload_enum(ctx, toks, src, enum_pos) && core_is_bare_struct_lit_brace(toks, src, p, -1) {
+                if tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_LBRACE && ctx >= 0 && ctx_is_payload_enum(ctx, toks, src, enum_pos) {
                     fmx_str_push_cstr(out, "(");
                     emit_tok_text(toks, src, out, enum_pos);
                     fmx_str_push_cstr(out, "){ .tag = ");
@@ -3606,7 +3601,7 @@ fn emit_primary_ctx(
                     fmx_str_push_cstr(out, ", .data.");
                     emit_tok_text(toks, src, out, var_pos);
                     fmx_str_push_cstr(out, " = { ");
-                    p += 1;
+                    p += 2;
                     var first_vf: bool = true;
                     while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
                         if !first_vf {
@@ -3615,7 +3610,7 @@ fn emit_primary_ctx(
                         first_vf = false;
                         let vf_pos: i64 = p;
                         fmx_str_push_cstr(out, ".");
-                        emit_tok_text(toks, src, out, vf_pos);
+                        emit_c_ident(toks, src, out, vf_pos);
                         p += 1;
                         fmx_str_push_cstr(out, " = ");
                         if tok_kind(toks, p) == TOK_COLON {
@@ -3661,7 +3656,7 @@ fn emit_primary_ctx(
                 first_field = false;
                 let sfield_pos: i64 = p;
                 fmx_str_push_cstr(out, ".");
-                emit_tok_text(toks, src, out, sfield_pos);
+                emit_c_ident(toks, src, out, sfield_pos);
                 p += 1;
                 fmx_str_push_cstr(out, " = ");
                 if tok_kind(toks, p) == TOK_COLON {
@@ -3786,14 +3781,16 @@ fn emit_primary_ctx(
             }
         } else if param_kind == PARAM_CONST_PTR {
             if next_is_dot {
-                emit_tok_text(toks, src, out, ident_pos);
+                emit_c_ident(toks, src, out, ident_pos);
             } else {
                 fmx_str_push_cstr(out, "(*");
-                emit_tok_text(toks, src, out, ident_pos);
+                emit_c_ident(toks, src, out, ident_pos);
                 fmx_str_push_cstr(out, ")");
             }
-        } else {
+        } else if tok_kind(toks, p) == TOK_LPAREN && (tok_is_kw(toks, src, ident_pos, "sizeof") || tok_is_kw(toks, src, ident_pos, "alignof")) {
             emit_tok_text(toks, src, out, ident_pos);
+        } else {
+            emit_c_ident(toks, src, out, ident_pos);
         }
 
         // Function call `ident(arg1, arg2, ...)`
@@ -3955,7 +3952,7 @@ fn emit_primary_ctx(
             p += 1;
             if tok_kind(toks, p) == TOK_IDENT {
                 let field_pos: i64 = p;
-                emit_tok_text(toks, src, out, field_pos);
+                emit_c_ident(toks, src, out, field_pos);
                 if ctx >= 0 && cur_type_pos >= 0 {
                     cur_arr_len = lookup_struct_field_array_len(ctx, toks, src, cur_type_pos, field_pos);
                     cur_type_pos = -1;

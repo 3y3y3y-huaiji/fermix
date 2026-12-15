@@ -279,6 +279,12 @@ STRESS_CASES: tuple[StressCase, ...] = (
         category="control_flow_defer",
         mode="asan_ubsan",
     ),
+    StressCase(
+        name="25_c_reserved_keyword_idents",
+        file="25_c_reserved_keyword_idents.fmx",
+        category="generics_structs",
+        mode="asan_ubsan",
+    ),
 )
 
 

@@ -184,11 +184,11 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - Module-level `@global_asm("...")` (or multiline `\\` assembly literal, optionally wrapped in top-level `raw(Asm) { ... }` or `comptime { ... }` and with optional `using (Asm)`) emits file-scope `__asm__("...");` in C source files (omitted from `.h` headers).
   - `@global_asm(...)` accepts a single template argument with no operand clauses (`E1006`), is forbidden inside function bodies (`E1006`), and top-level `raw(...)` wrappers around `@global_asm` must specify `Asm` (`E2007`).
 - **Stage-1 Ergonomic Expressiveness (Tagged Enums, Range/Slice `for`-Loops, Shorthand & Tuples):**
-  - **Tagged `enum` Payloads & Exhaustive `match` Destructuring:** `enum` declarations support mixed unit, tuple (`Key(u32)`, `Pair(i64, i64)`), and struct (`Mouse { x: i32, y: i32 }`) variants lowered to C23 tagged unions (`enum Name_Tag` + `struct Name { enum Name_Tag tag; union { ... } data; }`), preserving pure unit-enum ABI layout unchanged. Both `Enum::Variant` and `Enum.Variant` construction and `match` destructuring (`Event::Key(code)`, `Input::Mouse { x, y }`, `Input::Scroll { dx: sx, dy: _ }`, `_`) are verified for exhaustiveness (`E3005`).
+  - **Tagged `enum` Payloads & Exhaustive `match` Destructuring:** `enum` declarations support mixed unit, tuple (`Key(u32)`, `Pair(i64, i64)`), and struct (`Mouse { x: i32, y: i32 }`) variants lowered to C23 tagged unions (`enum Name_Tag` + `struct Name { enum Name_Tag tag; union { ... } data; }`), preserving pure unit-enum ABI layout unchanged. Canonical `Enum.Variant` construction (`Event.Key(code)`, `Input.Mouse.{ x, y }`) and `match` destructuring (`Event.Key(code)`, `Input.Mouse { x, y }`, `Input.Scroll { dx: sx, dy: _ }`, `_`) are verified for exhaustiveness (`E3005`); legacy `::` paths and dotless struct/variant construction (`Type { ... }`, `Enum.Variant { ... }`) are rejected under strict LL(2) (`E1005`).
   - **Range & Collection `for`-Loops with BCE Proof Propagation:** `for i in lo..hi` (exclusive), `for i in lo..=hi` (inclusive), `for item in coll`, and `for (i, item) in coll` (over slices `[T]` and fixed arrays `[T; N]`) propagate proven `0 <= i < len` / `0 <= i <= C` index facts into the loop body to eliminate redundant `fmx_idx_check` runtime bounds traps.
   - **Safe Bulk Slice Intrinsics (`@copy_slice`, `@move_slice`, `@fill_slice`):** `@copy_slice(inout dst, dst_off, src, src_off, len)`, `@move_slice(inout dst, dst_off, src, src_off, len)`, and `@fill_slice(inout dst, dst_off, len, val)` perform a single overflow-safe entry bounds check (`off >= 0 && len >= 0 && off <= slice.len && len <= slice.len - off`, trapping with `FMX_TRAP_OOB` on violation) and lower to freestanding-safe `__builtin_memcpy` / `__builtin_memmove` / `__builtin_memset` (or auto-vectorizable scalar fill loop) with zero libc dependency. Checker enforces exact arity (`E1007`) and mutable `inout` destination (`E1007`/`E1008`).
   - **Dominated Interval-Guard BCE:** Enclosing `if` guards (`base + n <= slice.len`, `n + base <= slice.len`, `base <= slice.len && n <= slice.len - base`) and early-exit guards (`if base + n > slice.len { return/fail/break; }`) with non-negative `base` propagate interval bounds into dominated `for i in 0..n` and bounded `while i < n` loops, eliminating `fmx_idx_check` on `slice[base + i]` / `slice[i + base]` whenever `base`, `n`, and `i` are unmutated inside the loop.
-  - **Struct Field Shorthand & Tuple Destructuring:** Struct literals (`Point { x, y }`, `Point { x, y: 20 }`, `Point.{ x, y }`) and struct enum variants (`Input::Mouse { x, y }`) desugar shorthand fields to `.field = field`. Basic 2- and 3-tuples `(T1, T2)` / `(T1, T2, T3)` lower to deduplicated `FmxTuple_*` C23 structs with `.0`/`.1`/`.2` indexing and `let (a, b) = expr;` / `let (a, _) = expr;` destructuring (clean under `-Werror=unused-variable`).
+  - **Struct Field Shorthand & Tuple Destructuring:** Struct literals (`Point.{ x, y }`, `Point.{ x, y: 20 }`, `.{ x, y }`) and struct enum variants (`Input.Mouse.{ x, y }`) desugar shorthand fields to `.field = field`. Basic 2- and 3-tuples `(T1, T2)` / `(T1, T2, T3)` lower to deduplicated `FmxTuple_*` C23 structs with `.0`/`.1`/`.2` indexing and `let (a, b) = expr;` / `let (a, _) = expr;` destructuring (clean under `-Werror=unused-variable`).
 - **Error-Path Scoped Cleanup (`errdefer`):**
   - `errdefer { ... }` and single-statement `errdefer stmt;` register lexically-scoped cleanup actions that execute in LIFO order (interleaved with `defer` and `Drop`) **only** on error exits (`fail expr;` or `?` error propagation), and are skipped on normal `return` or normal block exit.
   - `errdefer` is statically restricted to fallible functions (`-> T ! E`; rejected in non-fallible functions with a line-numbered `E1006` diagnostic).
@@ -196,9 +196,9 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - `@calling_conv("ms_abi")` (or `"efiapi"` / `"C"`) on `fn`, `export "C" fn`, and `extern "C" fn`, as well as `extern "efiapi" fn` / `export "efiapi" fn` shorthands, emit the guarded `FMX_MS_ABI` macro (`__attribute__((ms_abi))` under GCC/Clang, empty fallback otherwise) across C23/C99/C89 and freestanding headers; unknown calling conventions are rejected (`E1006`).
 - **Compile-Time Binary Embedding (`@embed_bytes("relative/path")`):**
   - `@embed_bytes("relative/path")` embeds a binary file at compile time as a read-only `[u8]` slice backed by `static const uint8_t` storage, resolved safely relative to the source file's directory; absolute paths, `..` directory traversal, and missing files are rejected with line-numbered `E3004` diagnostics.
-- **Bare-Metal Layout & Linker Attributes (`@section`, `@align` / `@aligned`, `@packed`, `@interrupt`, `@naked`, `@used`, `@weak`, `@link_name`):**
+- **Bare-Metal Layout & Linker Attributes (`@section`, `@align`, `@packed`, `@interrupt`, `@naked`, `@used`, `@weak`, `@link_name`):**
   - `@section(".text.boot")` on `fn`, `const`, and `static var` lowers to `__attribute__((section("...")))` (string literal required, `E1006`).
-  - `@align(N)` / `@aligned(N)` on `fn`, `struct`, `const`, and `static var` lowers to `__attribute__((aligned(N)))` with static positive power-of-two validation (`E3003`).
+  - `@align(N)` on `fn`, `struct`, `const`, and `static var` lowers to `__attribute__((aligned(N)))` with static positive power-of-two validation (`E3003`).
   - `@packed` on `struct` (no arguments permitted, `E1006`) emits `FMX_PACKED` (`__attribute__((packed))` under GCC/Clang, portable macro fallback) in both emitted C sources and `export-h` / `emit --lib` headers, eliminating inter-field padding and setting struct alignment to `1`.
   - `@interrupt` on `fn` lowers via the guarded `FMX_INTERRUPT` macro (`__attribute__((interrupt))` on bare-metal targets with target-safe override support).
   - `@naked` on `fn` (no arguments permitted, `E1006`; valid only on `fn`, `E1006`) lowers via the portable `FMX_NAKED` macro (`__attribute__((naked))` on GCC/Clang) with `FMX_MAYBE_UNUSED` parameters and zero C prologue/epilogue statements. `@naked` functions must declare `using(Asm)` (`E2007`) and their body must consist exclusively of one or more `raw(Asm) { @asm(...); }` statements (rejecting local variables, `return`, and other C statements with line-numbered `E1006` diagnostics).
@@ -365,7 +365,7 @@ GenericParam   = [ "comptime" ] Ident [ ":" TypeExpr ] ;
 
 ParamList      = Param { "," Param } [ "," ] ;
 Param          = [ ParamMode ] Ident ":" TypeExpr ;
-ParamMode      = "let" | "inout" | "sink" | "comptime" ;
+ParamMode      = "in" | "let" | "inout" | "sink" | "comptime" ;
 
 UsingClause    = "using" "(" [ CapParam { "," CapParam } [ "," ] ] ")" ;
 CapParam       = [ "let" | "inout" ] ( Ident ":" TypeExpr | TypeExpr ) ;
@@ -421,13 +421,16 @@ Stmt           = LetStmt
                | VarStmt
                | ConstDecl
                | DeferStmt
+               | GhostStmt
                | Item
                | ExprStmt
                | ";" ;
 
 LetStmt        = "let" Pattern [ ":" TypeExpr ] "=" Expr ";" ;
 VarStmt        = "var" Ident [ ":" TypeExpr ] "=" Expr ";" ;
-DeferStmt      = "defer" ( Block | Expr ";" ) ;
+DeferStmt      = ( "defer" | "errdefer" ) ( Block | Expr ";" ) ;
+GhostStmt      = "ghost" ( LetStmt | Block | "assert" Expr ";" )
+               | "observe" Expr ";" ;
 ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolon *) ) ;
 
 (* Expressions: Pratt Precedence Hierarchy *)
@@ -466,7 +469,7 @@ LoopExpr       = "loop" [ "(" "max" "=" Expr ")" ] Block ;
 ParallelExpr   = "parallel" Block ;
 ClosureExpr    = "fn" "(" [ Param { "," Param } [ "," ] ] ")" [ "->" TypeExpr ] ( "=>" Expr | Block ) ;
 YieldExpr      = "yield" [ "inout" ] Expr ;
-CallArg        = [ "inout" | "sink" ] Expr ;
+CallArg        = [ "in" | "inout" | "sink" ] Expr ;
 WithExpr       = "with" "(" WithBinding { "," WithBinding } [ "," ] ")" Block ;
 WithBinding    = [ "inout" ] Ident "=" Expr ;
 
@@ -548,7 +551,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) |
 | `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) |
 | `E4001` | ABI Boundary | Passing or returning a `resilient struct` by value across C ABI |
-| `E4002` | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
+| `E4002` | Verification / Purity | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |
 | `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, non-pure effect / residual runtime assert, or >64B pass-by-value parameter) |

@@ -508,6 +508,9 @@ fn hir_classify_type_pos(
         if tok_is_kw(toks, src, tp, "str") {
             return HirTypeInfo.{ kind: HIR_TY_STR, tok: tp, flags: 0, buf_len: -1 };
         }
+        if tok_is_kw(toks, src, tp, "Slice") && tok_kind(toks, tp + 1) == TOK_LBRACKET {
+            return HirTypeInfo.{ kind: HIR_TY_SLICE, tok: tp, flags: 0, buf_len: -1 };
+        }
         if tok_is_kw(toks, src, tp, "UninitBuf") {
             var blen: i64 = -1;
             if tok_kind(toks, tp + 1) == TOK_LBRACKET {
@@ -1136,7 +1139,14 @@ fn hir_lower_match(
             break;
         }
 
-        // Bind any payload pattern identifiers inside `Variant(a, b)` into arm child scope
+        let arm_bb: i64 = hir_cfg_alloc_bb(inout g);
+        if sw_bb >= 0 {
+            hir_cfg_add_edge(inout g, sw_bb, arm_bb, CFG_EDGE_SWITCH_ARM);
+        }
+        hir_cfg_start_bb(inout g, arm_bb);
+
+        // Bind payload pattern identifiers inside `Variant(a, b)` and `Variant { x, y: z }` into arm child scope
+        // and emit HIR_STMT_DECL so loop back-edges reset loop-local pattern bindings to MOVE_OWNED (Bug #10)
         var arm_scope: i64 = scope_head;
         var pp: i64 = pat_start;
         while pp < arrow {
@@ -1147,20 +1157,36 @@ fn hir_lower_match(
                     if tok_kind(g.toks, bp) == TOK_IDENT && !tok_is_kw(g.toks, g.src, bp, "_") {
                         let unk: HirTypeInfo = HirTypeInfo.{ kind: HIR_TY_UNKNOWN, tok: -1, flags: 0, buf_len: -1 };
                         arm_scope = hir_bind_sym(inout g, arm_scope, scope_depth + 1, bp, unk, 0, bp);
+                        let pat_sym: i64 = g.n_syms - 1;
+                        hir_cfg_push_stmt(inout g, HIR_STMT_DECL, pat_sym, -1, -1, arm_scope, bp, 0, 0);
                     }
                     bp += 1;
                 }
                 pp = prp;
+            } else if tok_kind(g.toks, pp) == TOK_LBRACE {
+                let prb: i64 = skip_balanced(g.toks, pp, TOK_LBRACE, TOK_RBRACE);
+                var bp: i64 = pp + 1;
+                while bp < prb - 1 {
+                    if tok_kind(g.toks, bp) == TOK_IDENT {
+                        var bind_tok: i64 = bp;
+                        if bp + 2 < prb - 1 && tok_kind(g.toks, bp + 1) == TOK_COLON {
+                            bind_tok = bp + 2;
+                            bp += 2;
+                        }
+                        if tok_kind(g.toks, bind_tok) == TOK_IDENT && !tok_is_kw(g.toks, g.src, bind_tok, "_") {
+                            let unk: HirTypeInfo = HirTypeInfo.{ kind: HIR_TY_UNKNOWN, tok: -1, flags: 0, buf_len: -1 };
+                            arm_scope = hir_bind_sym(inout g, arm_scope, scope_depth + 1, bind_tok, unk, 0, bind_tok);
+                            let pat_sym: i64 = g.n_syms - 1;
+                            hir_cfg_push_stmt(inout g, HIR_STMT_DECL, pat_sym, -1, -1, arm_scope, bind_tok, 0, 0);
+                        }
+                    }
+                    bp += 1;
+                }
+                pp = prb;
             } else {
                 pp += 1;
             }
         }
-
-        let arm_bb: i64 = hir_cfg_alloc_bb(inout g);
-        if sw_bb >= 0 {
-            hir_cfg_add_edge(inout g, sw_bb, arm_bb, CFG_EDGE_SWITCH_ARM);
-        }
-        hir_cfg_start_bb(inout g, arm_bb);
 
         let body_p: i64 = arrow + 2;
         if body_p < m_end - 1 && tok_kind(g.toks, body_p) == TOK_LBRACE {
@@ -3533,14 +3559,51 @@ fn flatten_fixed_array_len(toks: i64, src: i64, arr_type_tok: i64) -> i64 using 
         } else if tk == TOK_RBRACKET || tk == TOK_RPAREN {
             if depth > 0 { depth -= 1; }
         } else if tk == TOK_SEMI && depth == 0 {
-            if tok_kind(toks, q + 1) == TOK_INT {
+            if tok_kind(toks, q + 1) == TOK_INT && q + 2 == rb - 1 {
                 return fmx_ast_c(toks, q + 1);
             }
-            return -1;
+            let scratch: i64 = fmx_ast_new();
+            let ev: i64 = core_eval_module_const_int(toks, src, q + 1, rb - 1, -1, scratch);
+            var res: i64 = -1;
+            if fmx_ast_tag(scratch, ev) != 0 {
+                res = fmx_ast_a(scratch, ev);
+            }
+            fmx_ast_free(scratch);
+            return res;
         }
         q += 1;
     }
     return -1;
+}
+
+
+fn flatten_guards_prove_var_le_int(toks: i64, src: i64, pos_tok: i64, var_tok: i64, k_max: i64, guards: i64, n_guards: i64) -> bool using (FFI) {
+    var gi: i64 = 0;
+    while gi < n_guards {
+        if pos_tok > fmx_ast_b(guards, gi) && pos_tok < fmx_ast_c(guards, gi) {
+            let gs: i64 = fmx_ast_tag(guards, gi);
+            let ge: i64 = fmx_ast_a(guards, gi);
+            var p: i64 = gs;
+            while p + 2 < ge {
+                if tok_kind(toks, p) == TOK_IDENT && tok_eq_tok(toks, src, p, var_tok) {
+                    let op: i64 = tok_kind(toks, p + 1);
+                    if tok_kind(toks, p + 2) == TOK_INT {
+                        let cv: i64 = fmx_ast_c(toks, p + 2);
+                        if (op == TOK_GT || op == TOK_LE) && cv <= k_max { return true; }
+                        if (op == TOK_GE || op == TOK_LT) && cv - 1 <= k_max { return true; }
+                    }
+                } else if tok_kind(toks, p) == TOK_INT && p + 2 < ge && tok_kind(toks, p + 2) == TOK_IDENT && tok_eq_tok(toks, src, p + 2, var_tok) {
+                    let op: i64 = tok_kind(toks, p + 1);
+                    let cv: i64 = fmx_ast_c(toks, p);
+                    if (op == TOK_LT || op == TOK_GE) && cv <= k_max { return true; }
+                    if (op == TOK_LE || op == TOK_GT) && cv - 1 <= k_max { return true; }
+                }
+                p += 1;
+            }
+        }
+        gi += 1;
+    }
+    return false;
 }
 
 fn flatten_range_has_ident(toks: i64, src: i64, start_p: i64, end_p: i64, ident_tok: i64) -> bool using (FFI) {
@@ -4729,12 +4792,29 @@ fn flatten_analyze_fn(
                 continue;
             }
         }
-        if tok_kind(toks, q) == TOK_IDENT && tok_kind(toks, q + 1) == TOK_LBRACKET
-            && (q == body_lb + 1 || tok_kind(toks, q - 1) != TOK_DOT) {
+        if tok_kind(toks, q) == TOK_IDENT && tok_kind(toks, q + 1) == TOK_LBRACKET {
             let rb: i64 = skip_balanced(toks, q + 1, TOK_LBRACKET, TOK_RBRACKET);
-            let asym: i64 = flatten_find_sym(g, q);
-            if asym >= 0 {
-                let atk: i64 = fmx_ast_a(g.syms, asym);
+            var atk: i64 = -1;
+            var arr_ty_tok: i64 = -1;
+            if q > body_lb + 2 && tok_kind(toks, q - 1) == TOK_DOT && tok_kind(toks, q - 2) == TOK_IDENT {
+                let bsym: i64 = flatten_find_sym(g, q - 2);
+                if bsym >= 0 {
+                    let bty_tok: i64 = fmx_ast_b(g.syms, bsym);
+                    let fty_tok: i64 = ctx_find_struct_field_type_pos(g.ctx, toks, src, bty_tok, q);
+                    if fty_tok >= 0 {
+                        let fti: HirTypeInfo = hir_classify_type_pos(toks, src, g.ctx, -1, 0, fty_tok);
+                        atk = fti.kind;
+                        arr_ty_tok = fti.tok;
+                    }
+                }
+            } else if q == body_lb + 1 || tok_kind(toks, q - 1) != TOK_DOT {
+                let asym: i64 = flatten_find_sym(g, q);
+                if asym >= 0 {
+                    atk = fmx_ast_a(g.syms, asym);
+                    arr_ty_tok = fmx_ast_b(g.syms, asym);
+                }
+            }
+            if atk >= 0 {
                 if atk == HIR_TY_RAW_PTR || atk == HIR_TY_VOID_PTR {
                     fa.aliasing_disjoint = false;
                     if fa.alias_tok < 0 { fa.alias_tok = q; }
@@ -4766,7 +4846,7 @@ fn flatten_analyze_fn(
 
                     var proven: bool = false;
                     if !has_wrap {
-                        let fixed_n: i64 = flatten_fixed_array_len(toks, src, fmx_ast_b(g.syms, asym));
+                        let fixed_n: i64 = flatten_fixed_array_len(toks, src, arr_ty_tok);
                         // Sub-slice `arr[lo..hi]` BCE inside `@flatten`
                         var sub_dd: i64 = -1;
                         var sq: i64 = idx_s;
@@ -4795,16 +4875,20 @@ fn flatten_analyze_fn(
                             }
                         }
                         if !proven && fixed_n > 0 && idx_s + 2 < idx_e {
-                            var mq: i64 = idx_s;
-                            while mq + 1 < idx_e {
-                                if tok_kind(toks, mq) == TOK_AMP && tok_kind(toks, mq + 1) == TOK_INT {
-                                    let mv: i64 = fmx_ast_c(toks, mq + 1);
-                                    if mv >= 0 && mv < fixed_n {
-                                        proven = true;
-                                        break;
-                                    }
+                            let bmax: i64 = core_eval_bitmask_upper_bound(toks, src, idx_s, idx_e);
+                            if bmax >= 0 && bmax < fixed_n {
+                                proven = true;
+                            }
+                        }
+                        // Bug #8: Guarded unsigned subtraction `x - k` requires BOTH lower bound `lo(x) >= k` AND upper bound `x <= fixed_n + k - 1`
+                        if !proven && idx_s + 3 == idx_e && tok_kind(toks, idx_s) == TOK_IDENT && tok_kind(toks, idx_s + 1) == TOK_MINUS && tok_kind(toks, idx_s + 2) == TOK_INT {
+                            let kv: i64 = fmx_ast_c(toks, idx_s + 2);
+                            if kv > 0 {
+                                let lo_ok: bool = flatten_guards_prove_var_ge_int(toks, src, q, idx_s, kv, guards, n_guards);
+                                let hi_ok: bool = fixed_n > 0 && flatten_guards_prove_var_le_int(toks, src, q, idx_s, fixed_n + kv - 1, guards, n_guards);
+                                if lo_ok && hi_ok {
+                                    proven = true;
                                 }
-                                mq += 1;
                             }
                         }
                         if !proven {

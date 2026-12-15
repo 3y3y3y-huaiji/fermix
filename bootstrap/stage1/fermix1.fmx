@@ -39,7 +39,7 @@ import src.lower_core;
 import src.hir_cfg;
 import src.emit_tv;
 
-fn main() -> i32 {
+fn main() -> i32 using (FFI) {
     while true {
     let arg_count: i64 = fermix_os_argc();
     if arg_count < 2 {
