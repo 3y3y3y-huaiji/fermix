@@ -34,7 +34,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "52497484f169262b0e06321dc6a069aac7be6095")
+        self.assertEqual(sha, "f71d6a7dca2b53ddd4f387d9f01a480e1f0a5cf8")
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]
@@ -195,6 +195,7 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertIn("name: Test Matrix (${{ matrix.os }})", ci_text)
         self.assertIn("name: Lean 4.36 Triple-Check Gate", ci_text)
         self.assertIn("python3 scripts/verify-stress.py", ci_text)
+        self.assertIn("python3 scripts/verify-flatten-asm.py", ci_text)
         tv_text = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertIn("17_lz4_cursor_bce_wildcopy.fmx", tv_text)
         self.assertIn("--mode=cursor-bce", tv_text)
@@ -207,6 +208,10 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertIn("negative_v3_c23_missing_wrapv", tv_text)
         self.assertIn("negative_v3_c23_unaligned_deref", tv_text)
         self.assertIn("negative_v3_c23_dangling_escape", tv_text)
+        self.assertIn("19_flatten_zero_overhead.fmx", tv_text)
+        self.assertIn("--mode=flatten-audit", tv_text)
+        self.assertIn("negative_v3_flatten_escape_arg", tv_text)
+        self.assertIn("negative_v3_flatten_residual_assert", tv_text)
 
 
 
@@ -416,6 +421,53 @@ class TestVerifyTranslationValidation(unittest.TestCase):
             self.assertTrue(mutator(mut))
             with self.assertRaises(RuntimeError):
                 self.mod.validate_v3_c23_refinement_witness(mut)
+
+
+
+    def test_v3_flatten_audit_structural_validation_and_negative_mutations(self) -> None:
+        flatten_witness: dict[str, Any] = {
+            "schema": "fmx-tv-v3",
+            "kind": "flatten-audit",
+            "source": "tests/stress/19_flatten_zero_overhead.fmx",
+            "functions": [
+                {
+                    "name": "helper",
+                    "flattenAnnotated": False,
+                    "escapeMax": "NoEscape",
+                    "aliasingDisjoint": True,
+                    "indirectCallCount": 0,
+                    "topIntervalCount": 0,
+                    "residualAssertCount": 0,
+                    "effectMask": 0,
+                    "symbols": [{"name": "x", "escape": "NoEscape"}],
+                },
+                {
+                    "name": "flatten_sum_guarded",
+                    "flattenAnnotated": True,
+                    "escapeMax": "NoEscape",
+                    "aliasingDisjoint": True,
+                    "indirectCallCount": 0,
+                    "topIntervalCount": 0,
+                    "residualAssertCount": 0,
+                    "effectMask": 0,
+                    "symbols": [{"name": "buf", "escape": "NoEscape"}],
+                },
+            ],
+        }
+        self.mod.validate_v3_flatten_audit_witness(flatten_witness)
+
+        for mutator in (
+            self.mod.mutate_v3_flatten_escape_arg,
+            self.mod.mutate_v3_flatten_aliasing_false,
+            self.mod.mutate_v3_flatten_indirect_call,
+            self.mod.mutate_v3_flatten_top_interval,
+            self.mod.mutate_v3_flatten_effect_mask,
+            self.mod.mutate_v3_flatten_residual_assert,
+        ):
+            mut = copy.deepcopy(flatten_witness)
+            self.assertTrue(mutator(mut))
+            with self.assertRaises(RuntimeError):
+                self.mod.validate_v3_flatten_audit_witness(mut)
 
 
 if __name__ == "__main__":

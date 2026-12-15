@@ -130,4 +130,6 @@ jobs:
 
       - name: Run Stage-1 adversarial stress suite (ASan + UBSan, Linux)
         if: runner.os == 'Linux'
-        run: python3 scripts/verify-stress.py
+        run: |
+          python3 scripts/verify-stress.py
+          python3 scripts/verify-flatten-asm.py
