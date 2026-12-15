@@ -200,5 +200,142 @@ class TestVerifyTranslationValidation(unittest.TestCase):
         self.assertIn("--mode=cursor-bce", tv_text)
 
 
+
+    def test_v3_cfg_structural_validation_and_negative_mutations(self) -> None:
+        cfg_witness: dict[str, Any] = {
+            "schema": "fmx-tv-v3",
+            "kind": "cfg",
+            "source": "sample.fmx",
+            "functions": [
+                {
+                    "name": "early_ret",
+                    "entry": 0,
+                    "symbols": [
+                        {"id": 0, "name": "cond", "isDrop": False, "isUninitBuf": False, "bufLen": 0},
+                        {"id": 1, "name": "x", "isDrop": True, "isUninitBuf": False, "bufLen": 0},
+                        {"id": 2, "name": "b", "isDrop": False, "isUninitBuf": True, "bufLen": 2},
+                    ],
+                    "blocks": [
+                        {
+                            "id": 0,
+                            "reachable": True,
+                            "terminator": "branch",
+                            "succs": [1, 2],
+                            "moveIn": [1, 0, 0],
+                            "moveOut": [1, 1, 1],
+                            "initIn": [3, 3, 0],
+                            "initOut": [3, 3, 1],
+                            "ops": [
+                                {"op": "decl", "sym": 1},
+                                {"op": "decl", "sym": 2},
+                                {"op": "use", "sym": 0},
+                            ],
+                        },
+                        {
+                            "id": 1,
+                            "reachable": True,
+                            "terminator": "return",
+                            "succs": [],
+                            "moveIn": [1, 1, 1],
+                            "moveOut": [1, 2, 1],
+                            "initIn": [3, 3, 1],
+                            "initOut": [3, 3, 1],
+                            "ops": [{"op": "move", "sym": 1}],
+                        },
+                        {
+                            "id": 2,
+                            "reachable": True,
+                            "terminator": "return",
+                            "succs": [],
+                            "moveIn": [1, 1, 1],
+                            "moveOut": [1, 1, 1],
+                            "initIn": [3, 3, 1],
+                            "initOut": [3, 3, 3],
+                            "ops": [
+                                {"op": "buf_fill", "sym": 2},
+                                {"op": "buf_read", "sym": 2},
+                                {"op": "use", "sym": 1},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+        self.mod.validate_v3_cfg_witness(cfg_witness)
+
+        mut_edge = copy.deepcopy(cfg_witness)
+        self.assertTrue(self.mod.mutate_v3_cfg_edge_violation(mut_edge))
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v3_cfg_witness(mut_edge)
+
+        mut_step = copy.deepcopy(cfg_witness)
+        self.assertTrue(self.mod.mutate_v3_cfg_step_mismatch(mut_step))
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v3_cfg_witness(mut_step)
+
+    def test_v3_core_ir_structural_validation_and_negative_mutations(self) -> None:
+        core_ir_witness: dict[str, Any] = {
+            "schema": "fmx-tv-v3",
+            "kind": "core-ir",
+            "source": "demo.fmx",
+            "functions": [
+                {
+                    "name": "demo",
+                    "isGenericInstance": False,
+                    "mangledName": "demo",
+                    "loweringSteps": [
+                        {
+                            "pass": "match_enum",
+                            "enumName": "Opt",
+                            "variantCount": 2,
+                            "coveredVariants": 2,
+                            "hasWildcard": False,
+                            "exhaustive": True,
+                        },
+                        {
+                            "pass": "try_catch",
+                            "fallibleCalls": 1,
+                            "catchHandlers": 1,
+                            "errPropagations": 1,
+                            "errDefersRunBeforeReturn": True,
+                        },
+                        {
+                            "pass": "closure_env",
+                            "closureName": "__closure_0",
+                            "capturedSyms": ["x"],
+                            "escaping": False,
+                            "envStructFields": 1,
+                        },
+                        {
+                            "pass": "monomorph",
+                            "templateName": "id",
+                            "typeArgs": ["i64"],
+                            "instanceName": "id__i64",
+                            "topoOrderIndex": 0,
+                        },
+                    ],
+                    "surfaceOpCount": 5,
+                    "coreOpCount": 5,
+                }
+            ],
+        }
+        self.mod.validate_v3_core_ir_witness(core_ir_witness)
+
+        mut_exh = copy.deepcopy(core_ir_witness)
+        self.assertTrue(self.mod.mutate_v3_core_ir_nonexhaustive(mut_exh))
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v3_core_ir_witness(mut_exh)
+
+        mut_esc = copy.deepcopy(core_ir_witness)
+        self.assertTrue(self.mod.mutate_v3_core_ir_escaping_closure(mut_esc))
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v3_core_ir_witness(mut_esc)
+
+        bad_fields = copy.deepcopy(core_ir_witness)
+        bad_fields["functions"][0]["loweringSteps"][2]["envStructFields"] = 99
+        with self.assertRaises(RuntimeError):
+            self.mod.validate_v3_core_ir_witness(bad_fields)
+
+
 if __name__ == "__main__":
     unittest.main()

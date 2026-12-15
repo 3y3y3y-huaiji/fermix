@@ -2557,3 +2557,770 @@ fn check_hir_cfg_module(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 usi
     fmx_ast_free(type_defs);
     return total_errs;
 }
+
+// ============================================================================
+// Translation Validation v3 (`fmx-tv-v3` `--mode=cfg`) CFG Witness Exporter
+// ============================================================================
+
+fn hir_tv_push_json_cstr(out: i64, s: str) using (FFI) {
+    let h: i64 = fmx_str_from_cstr(s);
+    let n: i64 = fmx_str_len(h);
+    fmx_str_push_byte(out, 34);
+    var i: i64 = 0;
+    while i < n {
+        let ch: i64 = fmx_str_byte_at(h, i);
+        if ch == 34 {
+            fmx_str_push_cstr(out, "\\\"");
+        } else if ch == 92 {
+            fmx_str_push_cstr(out, "\\\\");
+        } else if ch == 10 {
+            fmx_str_push_cstr(out, "\\n");
+        } else if ch == 13 {
+            fmx_str_push_cstr(out, "\\r");
+        } else if ch == 9 {
+            fmx_str_push_cstr(out, "\\t");
+        } else {
+            fmx_str_push_byte(out, ch);
+        }
+        i += 1;
+    }
+    fmx_str_push_byte(out, 34);
+    fmx_str_free(h);
+}
+
+fn hir_tv_push_term_str(out: i64, term_kind: i64) using (FFI) {
+    if term_kind == CFG_TERM_JUMP {
+        fmx_str_push_cstr(out, "\"jump\"");
+    } else if term_kind == CFG_TERM_BRANCH {
+        fmx_str_push_cstr(out, "\"branch\"");
+    } else if term_kind == CFG_TERM_SWITCH {
+        fmx_str_push_cstr(out, "\"switch\"");
+    } else if term_kind == CFG_TERM_RETURN {
+        fmx_str_push_cstr(out, "\"return\"");
+    } else if term_kind == CFG_TERM_BREAK {
+        fmx_str_push_cstr(out, "\"break\"");
+    } else if term_kind == CFG_TERM_CONTINUE {
+        fmx_str_push_cstr(out, "\"continue\"");
+    } else {
+        fmx_str_push_cstr(out, "\"unreachable\"");
+    }
+}
+
+fn hir_tv_emit_op(out: i64, inout first: bool, op_name: str, sym_id: i64) using (FFI) {
+    if !first {
+        fmx_str_push_byte(out, 44);
+    }
+    first = false;
+    fmx_str_push_cstr(out, "{\"op\":\"");
+    fmx_str_push_cstr(out, op_name);
+    fmx_str_push_cstr(out, "\",\"sym\":");
+    fmx_str_push_i64(out, sym_id);
+    fmx_str_push_byte(out, 125);
+}
+
+fn hir_tv_emit_buf_reads_range(
+    g: HirCfg,
+    start_p: i64,
+    end_p: i64,
+    scope_head: i64,
+    out: i64,
+    inout first: bool
+) using (FFI) {
+    if start_p < 0 || start_p >= end_p {
+        return;
+    }
+    var q: i64 = start_p;
+    while q < end_p && tok_kind(g.toks, q) != TOK_EOF {
+        if tok_is_kw(g.toks, g.src, q, "buf_read") && tok_kind(g.toks, q + 1) == TOK_LPAREN {
+            let rp: i64 = skip_balanced(g.toks, q + 1, TOK_LPAREN, TOK_RPAREN);
+            var a1: i64 = q + 2;
+            if tok_is_kw(g.toks, g.src, a1, "inout") || tok_is_kw(g.toks, g.src, a1, "let") {
+                a1 += 1;
+            }
+            if tok_kind(g.toks, a1) == TOK_IDENT {
+                let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, a1);
+                if sym_id >= 0 && hir_sym_buf_slot(g, sym_id) >= 0 {
+                    hir_tv_emit_op(out, inout first, "buf_read", sym_id);
+                }
+            }
+            q = rp;
+            continue;
+        }
+        if tok_is_kw(g.toks, g.src, q, "buf_freeze") && tok_kind(g.toks, q + 1) == TOK_LPAREN {
+            let rp: i64 = skip_balanced(g.toks, q + 1, TOK_LPAREN, TOK_RPAREN);
+            var a1: i64 = q + 2;
+            if tok_is_kw(g.toks, g.src, a1, "sink") || tok_is_kw(g.toks, g.src, a1, "inout") {
+                a1 += 1;
+            }
+            if tok_kind(g.toks, a1) == TOK_IDENT {
+                let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, a1);
+                if sym_id >= 0 && hir_sym_buf_slot(g, sym_id) >= 0 {
+                    hir_tv_emit_op(out, inout first, "buf_read", sym_id);
+                }
+            }
+            q = rp;
+            continue;
+        }
+        if tok_kind(g.toks, q) == TOK_IDENT && (q == start_p || tok_kind(g.toks, q - 1) != TOK_DOT) {
+            let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, q);
+            if sym_id >= 0 && hir_sym_buf_slot(g, sym_id) >= 0 {
+                if tok_kind(g.toks, q + 1) == TOK_DOT
+                    && (tok_is_kw(g.toks, g.src, q + 2, "read") || tok_is_kw(g.toks, g.src, q + 2, "freeze"))
+                    && tok_kind(g.toks, q + 3) == TOK_LPAREN {
+                    let rp: i64 = skip_balanced(g.toks, q + 3, TOK_LPAREN, TOK_RPAREN);
+                    hir_tv_emit_op(out, inout first, "buf_read", sym_id);
+                    q = rp;
+                    continue;
+                }
+                if tok_kind(g.toks, q + 1) == TOK_LBRACKET {
+                    let rb: i64 = skip_balanced(g.toks, q + 1, TOK_LBRACKET, TOK_RBRACKET);
+                    if tok_kind(g.toks, rb) != TOK_EQ {
+                        hir_tv_emit_op(out, inout first, "buf_read", sym_id);
+                    }
+                    q = rb;
+                    continue;
+                }
+            }
+        }
+        q += 1;
+    }
+}
+
+fn hir_tv_step_move_expr(
+    g: HirCfg,
+    inout st: MoveState,
+    start_p: i64,
+    end_p: i64,
+    scope_head: i64,
+    forbid_bare_drop: bool,
+    out: i64,
+    inout first: bool
+) using (FFI) {
+    if start_p < 0 || start_p >= end_p {
+        return;
+    }
+    var q: i64 = start_p;
+    var call_depth: i64 = 0;
+    while q < end_p && tok_kind(g.toks, q) != TOK_EOF {
+        let k: i64 = tok_kind(g.toks, q);
+        if k == TOK_LPAREN {
+            call_depth += 1;
+            q += 1;
+            continue;
+        }
+        if k == TOK_RPAREN {
+            if call_depth > 0 {
+                call_depth -= 1;
+            }
+            q += 1;
+            continue;
+        }
+        if tok_is_kw(g.toks, g.src, q, "sink") && q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_IDENT {
+            let vpos: i64 = q + 1;
+            let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, vpos);
+            if sym_id >= 0 {
+                let mv: i64 = move_state_get(st, sym_id);
+                if (mv & MOVE_MOVED) == 0 {
+                    move_state_set(inout st, sym_id, MOVE_MOVED);
+                }
+                hir_tv_emit_op(out, inout first, "move", sym_id);
+            }
+            q += 2;
+            continue;
+        }
+        if tok_is_kw(g.toks, g.src, q, "inout") && q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_IDENT {
+            let vpos: i64 = q + 1;
+            let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, vpos);
+            if sym_id >= 0 {
+                hir_tv_emit_op(out, inout first, "use", sym_id);
+            }
+            q += 2;
+            continue;
+        }
+        if k == TOK_IDENT && !hir_is_sink_ignored_kw(g.toks, g.src, q) {
+            let prev_is_dot: bool = q > 0 && tok_kind(g.toks, q - 1) == TOK_DOT;
+            let prev_is_at: bool = q > 0 && tok_kind(g.toks, q - 1) == TOK_AT;
+            let next_is_lp: bool = q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_LPAREN;
+            let next_is_dot: bool = q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_DOT;
+            let next_is_colon: bool = q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_COLON && (q + 2 >= end_p || tok_kind(g.toks, q + 2) != TOK_COLON);
+            if !prev_is_dot && !prev_is_at && !next_is_lp && !next_is_colon {
+                let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, q);
+                if sym_id >= 0 {
+                    let mv: i64 = move_state_get(st, sym_id);
+                    if (mv & MOVE_MOVED) == 0 && !next_is_dot && (hir_sym_flags(g, sym_id) & HIR_SYM_DROP) != 0
+                        && ((forbid_bare_drop && call_depth == 0) || call_depth > 0) {
+                        move_state_set(inout st, sym_id, MOVE_MOVED);
+                        hir_tv_emit_op(out, inout first, "move", sym_id);
+                    } else {
+                        hir_tv_emit_op(out, inout first, "use", sym_id);
+                    }
+                }
+            }
+        }
+        q += 1;
+    }
+}
+
+fn hir_tv_buf_mark_written(inout bs: BufState, slot: i64, blen: i64, idx_val: i64) -> bool {
+    if slot < 0 || slot >= HIR_MAX_BUFS {
+        return false;
+    }
+    if bs.states[slot] == BUF_INIT {
+        return false;
+    }
+    if idx_val >= 0 && idx_val < 61 {
+        let nm: i64 = bs.masks[slot] | hir_bit(idx_val);
+        bs.masks[slot] = nm;
+        if blen > 0 && blen <= 61 {
+            let full: i64 = hir_bit(blen) - 1;
+            if (nm & full) == full {
+                bs.states[slot] = BUF_INIT;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn hir_tv_transfer_buf_block(
+    g: HirCfg,
+    inout bs: BufState,
+    stmt_start: i64,
+    stmt_end: i64
+) using (FFI) {
+    var si: i64 = stmt_start;
+    while si < stmt_end {
+        let sk: i64 = fmx_ast_tag(g.stmts, si);
+        let a: i64 = fmx_ast_a(g.stmts, si);
+        let b: i64 = fmx_ast_b(g.stmts, si);
+        if sk == HIR_STMT_DECL {
+            let slot: i64 = hir_sym_buf_slot(g, a);
+            if slot >= 0 {
+                if hir_sym_buf_len(g, a) == 0 {
+                    bs.states[slot] = BUF_INIT;
+                } else {
+                    bs.states[slot] = BUF_UNINIT;
+                }
+                bs.masks[slot] = 0;
+            }
+        } else if sk == HIR_STMT_BUF_FILL {
+            let slot: i64 = hir_sym_buf_slot(g, a);
+            if slot >= 0 {
+                bs.states[slot] = BUF_INIT;
+            }
+        } else if sk == HIR_STMT_BUF_WRITE {
+            let slot: i64 = hir_sym_buf_slot(g, a);
+            if slot >= 0 {
+                let _done: bool = hir_tv_buf_mark_written(inout bs, slot, hir_sym_buf_len(g, a), b);
+            }
+        }
+        si += 1;
+    }
+}
+
+fn hir_tv_step_and_emit_block_ops(
+    g: HirCfg,
+    inout st: MoveState,
+    inout bs: BufState,
+    stmt_start: i64,
+    stmt_end: i64,
+    out: i64
+) using (FFI) {
+    var first: bool = true;
+    var si: i64 = stmt_start;
+    while si < stmt_end {
+        let sk: i64 = fmx_ast_tag(g.stmts, si);
+        let a: i64 = fmx_ast_a(g.stmts, si);
+        let b: i64 = fmx_ast_b(g.stmts, si);
+        let c: i64 = fmx_ast_c(g.stmts, si);
+        let e0: i64 = fmx_ast_tag(g.stmt_extra, si);
+        let e1: i64 = fmx_ast_a(g.stmt_extra, si);
+        let e2: i64 = fmx_ast_b(g.stmt_extra, si);
+
+        if sk == HIR_STMT_DECL {
+            if b >= 0 {
+                hir_tv_emit_buf_reads_range(g, b, c, e0, out, inout first);
+                hir_tv_step_move_expr(g, inout st, b, c, e0, true, out, inout first);
+            }
+            if a >= 0 {
+                move_state_set(inout st, a, MOVE_OWNED);
+                let slot: i64 = hir_sym_buf_slot(g, a);
+                if slot >= 0 {
+                    if hir_sym_buf_len(g, a) == 0 {
+                        bs.states[slot] = BUF_INIT;
+                    } else {
+                        bs.states[slot] = BUF_UNINIT;
+                    }
+                    bs.masks[slot] = 0;
+                }
+                hir_tv_emit_op(out, inout first, "decl", a);
+            }
+        } else if sk == HIR_STMT_ASSIGN {
+            hir_tv_emit_buf_reads_range(g, b, c, e0, out, inout first);
+            hir_tv_step_move_expr(g, inout st, b, c, e0, true, out, inout first);
+            if a >= 0 {
+                move_state_set(inout st, a, MOVE_OWNED);
+                hir_tv_emit_op(out, inout first, "assign", a);
+            }
+        } else if sk == HIR_STMT_EXPR {
+            hir_tv_emit_buf_reads_range(g, a, b, c, out, inout first);
+            hir_tv_step_move_expr(g, inout st, a, b, c, e0 != 0, out, inout first);
+        } else if sk == HIR_STMT_COND {
+            hir_tv_emit_buf_reads_range(g, a, b, c, out, inout first);
+            hir_tv_step_move_expr(g, inout st, a, b, c, false, out, inout first);
+        } else if sk == HIR_STMT_RETURN {
+            hir_tv_emit_buf_reads_range(g, a, b, c, out, inout first);
+            hir_tv_step_move_expr(g, inout st, a, b, c, true, out, inout first);
+        } else if sk == HIR_STMT_BUF_FILL {
+            hir_tv_emit_buf_reads_range(g, b, c, e1, out, inout first);
+            hir_tv_step_move_expr(g, inout st, b, c, e1, false, out, inout first);
+            if a >= 0 {
+                let slot: i64 = hir_sym_buf_slot(g, a);
+                if slot >= 0 {
+                    bs.states[slot] = BUF_INIT;
+                }
+                hir_tv_emit_op(out, inout first, "buf_fill", a);
+            }
+        } else if sk == HIR_STMT_BUF_WRITE {
+            hir_tv_emit_buf_reads_range(g, c, e0, e2, out, inout first);
+            hir_tv_step_move_expr(g, inout st, c, e0, e2, false, out, inout first);
+            if a >= 0 {
+                let slot: i64 = hir_sym_buf_slot(g, a);
+                if slot >= 0 && hir_tv_buf_mark_written(inout bs, slot, hir_sym_buf_len(g, a), b) {
+                    hir_tv_emit_op(out, inout first, "buf_fill", a);
+                }
+            }
+        }
+        si += 1;
+    }
+}
+
+fn hir_cfg_solve_and_emit_tv(inout g: HirCfg, out: i64) using (FFI) {
+    var n_bb: i64 = g.n_blocks;
+    if n_bb <= 0 {
+        return;
+    }
+    if n_bb > HIR_MAX_BLOCKS {
+        n_bb = HIR_MAX_BLOCKS;
+    }
+
+    var bb_sstart: [i64; 2048] = @zeroed();
+    var bb_send: [i64; 2048] = @zeroed();
+    var bb_term: [i64; 2048] = @zeroed();
+    var bb_succ_head: [i64; 2048] = @zeroed();
+    var bb_pred_head: [i64; 2048] = @zeroed();
+    var bi: i64 = 0;
+    while bi < n_bb {
+        bb_succ_head[bi] = -1;
+        bb_pred_head[bi] = -1;
+        bi += 1;
+    }
+
+    var si: i64 = 0;
+    while si < g.n_seals {
+        let bb: i64 = fmx_ast_tag(g.bb_seals, si);
+        if bb >= 0 && bb < n_bb {
+            bb_sstart[bb] = fmx_ast_a(g.bb_seals, si);
+            bb_send[bb] = fmx_ast_b(g.bb_seals, si);
+            bb_term[bb] = fmx_ast_c(g.bb_seals, si);
+        }
+        si += 1;
+    }
+
+    let adj: i64 = fmx_ast_new();
+    var ei: i64 = 0;
+    while ei < g.n_edges {
+        let from_bb: i64 = fmx_ast_a(g.edges, ei);
+        let to_bb: i64 = fmx_ast_b(g.edges, ei);
+        if from_bb >= 0 && from_bb < n_bb && to_bb >= 0 && to_bb < n_bb {
+            bb_succ_head[from_bb] = fmx_ast_push(adj, to_bb, bb_succ_head[from_bb], 0, 0);
+            bb_pred_head[to_bb] = fmx_ast_push(adj, from_bb, bb_pred_head[to_bb], 0, 0);
+        }
+        ei += 1;
+    }
+
+    let n_words: i64 = move_state_word_count(g.n_syms);
+    var entry_move: MoveState = move_state_zero();
+    var entry_buf: BufState = buf_state_zero();
+    var sym_i: i64 = 0;
+    while sym_i < g.n_syms {
+        if (hir_sym_flags(g, sym_i) & HIR_SYM_PARAM) != 0 {
+            move_state_set(inout entry_move, sym_i, MOVE_OWNED);
+            let slot: i64 = hir_sym_buf_slot(g, sym_i);
+            if slot >= 0 {
+                if hir_sym_buf_len(g, sym_i) == 0 {
+                    entry_buf.states[slot] = BUF_INIT;
+                } else {
+                    entry_buf.states[slot] = BUF_UNINIT;
+                }
+                entry_buf.masks[slot] = 0;
+            }
+        }
+        sym_i += 1;
+    }
+
+    // Pass A: Move fixpoint
+    let mpool: i64 = fmx_ast_new();
+    var bb_mout: [i64; 2048] = @zeroed();
+    var bb_reached: [i64; 2048] = @zeroed();
+    var in_wl: [i64; 2048] = @zeroed();
+    var wl: [i64; 2048] = @zeroed();
+    bi = 0;
+    while bi < n_bb {
+        bb_mout[bi] = -1;
+        bi += 1;
+    }
+
+    var wl_head: i64 = 0;
+    var wl_tail: i64 = 0;
+    wl[wl_tail] = 0;
+    wl_tail = (wl_tail + 1) % HIR_MAX_BLOCKS;
+    in_wl[0] = 1;
+    bb_reached[0] = 1;
+
+    var iter_guard: i64 = 0;
+    let max_iters: i64 = n_bb * 16 + 64;
+    while wl_head != wl_tail && iter_guard < max_iters {
+        let bb: i64 = wl[wl_head];
+        wl_head = (wl_head + 1) % HIR_MAX_BLOCKS;
+        in_wl[bb] = 0;
+        iter_guard += 1;
+
+        var st: MoveState = move_state_zero();
+        if bb == 0 {
+            st = entry_move;
+        }
+        var pe: i64 = bb_pred_head[bb];
+        while pe >= 0 {
+            let pred: i64 = fmx_ast_tag(adj, pe);
+            if bb_mout[pred] >= 0 {
+                move_state_join_snapshot(inout st, mpool, bb_mout[pred], n_words);
+            }
+            pe = fmx_ast_a(adj, pe);
+        }
+
+        hir_transfer_move_block(inout g, inout st, bb_sstart[bb], bb_send[bb], false);
+
+        if !move_state_eq_snapshot(st, mpool, bb_mout[bb], n_words) {
+            bb_mout[bb] = move_state_push_snapshot(mpool, st, n_words);
+            var se: i64 = bb_succ_head[bb];
+            while se >= 0 {
+                let succ: i64 = fmx_ast_tag(adj, se);
+                bb_reached[succ] = 1;
+                if in_wl[succ] == 0 {
+                    wl[wl_tail] = succ;
+                    wl_tail = (wl_tail + 1) % HIR_MAX_BLOCKS;
+                    in_wl[succ] = 1;
+                }
+                se = fmx_ast_a(adj, se);
+            }
+        }
+    }
+
+    // Pass B: UninitBuf fixpoint
+    let bpool: i64 = fmx_ast_new();
+    var bb_bout: [i64; 2048] = @zeroed();
+    bi = 0;
+    while bi < n_bb {
+        bb_bout[bi] = -1;
+        in_wl[bi] = 0;
+        bi += 1;
+    }
+    if g.n_bufs > 0 {
+        wl_head = 0;
+        wl_tail = 0;
+        wl[wl_tail] = 0;
+        wl_tail = (wl_tail + 1) % HIR_MAX_BLOCKS;
+        in_wl[0] = 1;
+
+        iter_guard = 0;
+        while wl_head != wl_tail && iter_guard < max_iters {
+            let bb: i64 = wl[wl_head];
+            wl_head = (wl_head + 1) % HIR_MAX_BLOCKS;
+            in_wl[bb] = 0;
+            iter_guard += 1;
+
+            var bs: BufState = buf_state_zero();
+            if bb == 0 {
+                bs = entry_buf;
+            }
+            var pe: i64 = bb_pred_head[bb];
+            while pe >= 0 {
+                let pred: i64 = fmx_ast_tag(adj, pe);
+                if bb_bout[pred] >= 0 {
+                    buf_state_join_snapshot(inout bs, bpool, bb_bout[pred], g.n_bufs);
+                }
+                pe = fmx_ast_a(adj, pe);
+            }
+
+            hir_tv_transfer_buf_block(g, inout bs, bb_sstart[bb], bb_send[bb]);
+
+            if !buf_state_eq_snapshot(bs, bpool, bb_bout[bb], g.n_bufs) {
+                bb_bout[bb] = buf_state_push_snapshot(bpool, bs, g.n_bufs);
+                var se: i64 = bb_succ_head[bb];
+                while se >= 0 {
+                    let succ: i64 = fmx_ast_tag(adj, se);
+                    if in_wl[succ] == 0 {
+                        wl[wl_tail] = succ;
+                        wl_tail = (wl_tail + 1) % HIR_MAX_BLOCKS;
+                        in_wl[succ] = 1;
+                    }
+                    se = fmx_ast_a(adj, se);
+                }
+            }
+        }
+    }
+
+    // Emit function JSON object
+    fmx_str_push_cstr(out, "{\"name\":\"");
+    emit_tok_text(g.toks, g.src, out, g.fn_pos);
+    fmx_str_push_cstr(out, "\",\"entry\":0,\"symbols\":[");
+
+    sym_i = 0;
+    while sym_i < g.n_syms {
+        if sym_i > 0 {
+            fmx_str_push_byte(out, 44);
+        }
+        let sflags: i64 = hir_sym_flags(g, sym_i);
+        fmx_str_push_cstr(out, "{\"id\":");
+        fmx_str_push_i64(out, sym_i);
+        fmx_str_push_cstr(out, ",\"name\":\"");
+        emit_tok_text(g.toks, g.src, out, fmx_ast_tag(g.syms, sym_i));
+        fmx_str_push_cstr(out, "\",\"isDrop\":");
+        if (sflags & HIR_SYM_DROP) != 0 {
+            fmx_str_push_cstr(out, "true");
+        } else {
+            fmx_str_push_cstr(out, "false");
+        }
+        fmx_str_push_cstr(out, ",\"isUninitBuf\":");
+        if (sflags & HIR_SYM_UNINIT_BUF) != 0 {
+            fmx_str_push_cstr(out, "true");
+        } else {
+            fmx_str_push_cstr(out, "false");
+        }
+        var blen_out: i64 = hir_sym_buf_len(g, sym_i);
+        if blen_out < 0 {
+            blen_out = 0;
+        }
+        fmx_str_push_cstr(out, ",\"bufLen\":");
+        fmx_str_push_i64(out, blen_out);
+        fmx_str_push_byte(out, 125);
+        sym_i += 1;
+    }
+
+    fmx_str_push_cstr(out, "],\"blocks\":[");
+
+    bi = 0;
+    while bi < n_bb {
+        if bi > 0 {
+            fmx_str_push_byte(out, 44);
+        }
+        let is_reach: bool = bb_reached[bi] != 0;
+        var st_in: MoveState = move_state_zero();
+        var st_out: MoveState = move_state_zero();
+        var bs_in: BufState = buf_state_zero();
+        var bs_out: BufState = buf_state_zero();
+        let ops_buf: i64 = fmx_str_new();
+
+        if is_reach {
+            if bi == 0 {
+                st_in = entry_move;
+                bs_in = entry_buf;
+            }
+            var pe: i64 = bb_pred_head[bi];
+            while pe >= 0 {
+                let pred: i64 = fmx_ast_tag(adj, pe);
+                if bb_mout[pred] >= 0 {
+                    move_state_join_snapshot(inout st_in, mpool, bb_mout[pred], n_words);
+                }
+                if g.n_bufs > 0 && bb_bout[pred] >= 0 {
+                    buf_state_join_snapshot(inout bs_in, bpool, bb_bout[pred], g.n_bufs);
+                }
+                pe = fmx_ast_a(adj, pe);
+            }
+            st_out = st_in;
+            bs_out = bs_in;
+            hir_tv_step_and_emit_block_ops(g, inout st_out, inout bs_out, bb_sstart[bi], bb_send[bi], ops_buf);
+        }
+
+        fmx_str_push_cstr(out, "{\"id\":");
+        fmx_str_push_i64(out, bi);
+        fmx_str_push_cstr(out, ",\"reachable\":");
+        if is_reach {
+            fmx_str_push_cstr(out, "true");
+        } else {
+            fmx_str_push_cstr(out, "false");
+        }
+        fmx_str_push_cstr(out, ",\"terminator\":");
+        hir_tv_push_term_str(out, bb_term[bi]);
+        fmx_str_push_cstr(out, ",\"succs\":[");
+
+        var first_succ: bool = true;
+        var ej: i64 = 0;
+        while ej < g.n_edges {
+            if fmx_ast_a(g.edges, ej) == bi {
+                let to_bb: i64 = fmx_ast_b(g.edges, ej);
+                if to_bb >= 0 && to_bb < n_bb {
+                    if !first_succ {
+                        fmx_str_push_byte(out, 44);
+                    }
+                    first_succ = false;
+                    fmx_str_push_i64(out, to_bb);
+                }
+            }
+            ej += 1;
+        }
+
+        fmx_str_push_cstr(out, "],\"moveIn\":[");
+        sym_i = 0;
+        while sym_i < g.n_syms {
+            if sym_i > 0 { fmx_str_push_byte(out, 44); }
+            if is_reach { fmx_str_push_i64(out, move_state_get(st_in, sym_i)); } else { fmx_str_push_i64(out, 0); }
+            sym_i += 1;
+        }
+
+        fmx_str_push_cstr(out, "],\"moveOut\":[");
+        sym_i = 0;
+        while sym_i < g.n_syms {
+            if sym_i > 0 { fmx_str_push_byte(out, 44); }
+            if is_reach { fmx_str_push_i64(out, move_state_get(st_out, sym_i)); } else { fmx_str_push_i64(out, 0); }
+            sym_i += 1;
+        }
+
+        fmx_str_push_cstr(out, "],\"initIn\":[");
+        sym_i = 0;
+        while sym_i < g.n_syms {
+            if sym_i > 0 { fmx_str_push_byte(out, 44); }
+            if !is_reach {
+                fmx_str_push_i64(out, 0);
+            } else {
+                let slot: i64 = hir_sym_buf_slot(g, sym_i);
+                if slot >= 0 {
+                    fmx_str_push_i64(out, bs_in.states[slot]);
+                } else {
+                    fmx_str_push_i64(out, BUF_INIT);
+                }
+            }
+            sym_i += 1;
+        }
+
+        fmx_str_push_cstr(out, "],\"initOut\":[");
+        sym_i = 0;
+        while sym_i < g.n_syms {
+            if sym_i > 0 { fmx_str_push_byte(out, 44); }
+            if !is_reach {
+                fmx_str_push_i64(out, 0);
+            } else {
+                let slot: i64 = hir_sym_buf_slot(g, sym_i);
+                if slot >= 0 {
+                    fmx_str_push_i64(out, bs_out.states[slot]);
+                } else {
+                    fmx_str_push_i64(out, BUF_INIT);
+                }
+            }
+            sym_i += 1;
+        }
+
+        fmx_str_push_cstr(out, "],\"ops\":[");
+        fmx_str_push_handle(out, ops_buf);
+        fmx_str_free(ops_buf);
+        fmx_str_push_cstr(out, "]}");
+        bi += 1;
+    }
+
+    fmx_str_push_cstr(out, "]}");
+    fmx_ast_free(bpool);
+    fmx_ast_free(mpool);
+    fmx_ast_free(adj);
+}
+
+fn emit_hir_cfg_tv_v3_module(toks: i64, src: i64, ctx: i64, source_path: str, out: i64) using (FFI) {
+    let diag_out: i64 = fmx_str_new();
+    let ns_arr: i64 = fmx_ast_new();
+
+    fmx_str_push_cstr(out, "{\"schema\":\"fmx-tv-v3\",\"kind\":\"cfg\",\"source\":");
+    hir_tv_push_json_cstr(out, source_path);
+    fmx_str_push_cstr(out, ",\"functions\":[");
+
+    var first_fn: bool = true;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "extern") {
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
+            let name_pos: i64 = p + 1;
+            var lparen_pos: i64 = name_pos + 1;
+            if tok_kind(toks, lparen_pos) == TOK_LBRACKET {
+                lparen_pos = skip_balanced(toks, lparen_pos, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lparen_pos) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            p = skip_balanced(toks, lparen_pos, TOK_LPAREN, TOK_RPAREN);
+            p = skip_fn_ret(toks, src, p);
+            let cap_flags: i64 = parse_using_flags(toks, src, p);
+            p = skip_using_clause(toks, src, p);
+            p = skip_where_clause(toks, src, p);
+            if tok_kind(toks, p) == TOK_LBRACE {
+                let body_end: i64 = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                var g: HirCfg = HirCfg.{
+                    toks: toks,
+                    src: src,
+                    ctx: ctx,
+                    diag_out: diag_out,
+                    fn_pos: name_pos,
+                    has_spawn: has_flag_spawn(cap_flags),
+                    ns_arr: ns_arr,
+                    ns_count: 0,
+                    syms: fmx_ast_new(),
+                    sym_meta: fmx_ast_new(),
+                    n_syms: 0,
+                    n_bufs: 0,
+                    scopes: fmx_ast_new(),
+                    stmts: fmx_ast_new(),
+                    stmt_extra: fmx_ast_new(),
+                    n_stmts: 0,
+                    n_blocks: 0,
+                    bb_seals: fmx_ast_new(),
+                    n_seals: 0,
+                    edges: fmx_ast_new(),
+                    n_edges: 0,
+                    cur_bb: -1,
+                    cur_stmt_start: 0,
+                    errs: 0,
+                };
+                let entry_bb: i64 = hir_cfg_alloc_bb(inout g);
+                hir_cfg_start_bb(inout g, entry_bb);
+                let param_scope: i64 = hir_bind_fn_params(inout g, lparen_pos);
+                hir_lower_block(inout g, p + 1, body_end - 1, param_scope, 1, -1, -1);
+                if g.cur_bb >= 0 {
+                    hir_cfg_seal_cur(inout g, CFG_TERM_RETURN);
+                }
+                if !first_fn {
+                    fmx_str_push_byte(out, 44);
+                }
+                first_fn = false;
+                hir_cfg_solve_and_emit_tv(inout g, out);
+
+                fmx_ast_free(g.syms);
+                fmx_ast_free(g.sym_meta);
+                fmx_ast_free(g.scopes);
+                fmx_ast_free(g.stmts);
+                fmx_ast_free(g.stmt_extra);
+                fmx_ast_free(g.bb_seals);
+                fmx_ast_free(g.edges);
+
+                p = body_end;
+                continue;
+            }
+        }
+        p += 1;
+    }
+
+    fmx_str_push_cstr(out, "]}");
+    fmx_ast_free(ns_arr);
+    fmx_str_free(diag_out);
+}
