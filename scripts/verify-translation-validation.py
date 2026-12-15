@@ -6,9 +6,9 @@ Runs `fermix1 emit-tv` over a corpus of Fermix programs exercising:
     `inout` take-and-reinit (`sink`), `if` branches, and `@print` / `@assert` builtins,
     verified with Lean 4 `lake exe fmx-tv --check <witness.json>` + 2 negative mutations.
   - `fmx-tv-v2` (`--mode=drop` and `--mode=bce`): automatic `_fmx_drop_<x>` drop-flag
-    lowering and interval-guarded BCE lowering witnesses, always validated structurally
-    and optionally verified end-to-end with Lean 4 `lake exe fmx-tv --check` when
-    `--check-v2` is passed against a v2-capable `fermix-formal` checkout.
+    lowering and interval-guarded BCE lowering witnesses, validated structurally and
+    verified end-to-end with Lean 4 `lake exe fmx-tv --check` + 2 negative v2 mutations
+    by default (pass `--no-check-v2` to run structural validation only).
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ RUNTIME_DIR = REPO_ROOT / "crates" / "fermix-std" / "runtime"
 RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
 
 FERMIX_FORMAL_REPO = "https://github.com/fermix-lang/fermix-formal.git"
-FERMIX_FORMAL_SHA = "d5b01bea425b9bd5cb847267a279fe902f3e1dd6"
+FERMIX_FORMAL_SHA = "35d2ca68680dedfe9d8848a3fe3be772241c9fed"
 
 DISALLOWED_CORE_OPS = frozenset({"block", "defer", "errdefer"})
 
@@ -432,10 +432,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--check-v2",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
-            "Also feed emitted `fmx-tv-v2` (`--mode=drop`, `--mode=bce`) witnesses and v2 "
-            "negative mutations to `lake exe fmx-tv --check` (requires a v2-capable `fermix-formal`)."
+            "Feed emitted `fmx-tv-v2` (`--mode=drop`, `--mode=bce`) witnesses and v2 "
+            "negative mutations to `lake exe fmx-tv --check` (enabled by default; use "
+            "`--no-check-v2` for structural validation only)."
         ),
     )
     return parser.parse_args(argv)
