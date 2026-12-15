@@ -343,6 +343,154 @@ def verify_library_export(
     print(f"[PASS] library export (--lib + -c): {LIBRARY_EXAMPLE_REL}")
 
 
+def verify_dynamic_subslice_flatten_audit(
+    stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
+) -> None:
+    """Verify dynamic lower-bound zero-copy sub-slices (`wire[17..ct_end]`, `pkt[q_next..pkt.len]`) in `@flatten` Pass 2 & C23 codegen."""
+    fdir = work / "dynamic_subslice_flatten"
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Positive: guarded `wire[17..ct_end]`, `pkt[q_next..pkt.len]`, and `buf[lo..hi]`
+    #    pass `check`, `emit-tv --mode=flatten-audit` (topIntervalCount == 0, residualAssertCount == 0),
+    #    emit 0 `fmx_idx_check`/`fmx_subslice_off`/`fermix_trap` calls in `@flatten` functions,
+    #    and compile/execute cleanly under strict `-std=c23 -pedantic`.
+    pos_fmx = fdir / "pos_dynamic_subslice.fmx"
+    pos_tv = fdir / "pos_dynamic_subslice.tv.json"
+    pos_c = fdir / "pos_dynamic_subslice.c"
+    pos_exe = fdir / f"pos_dynamic_subslice{exe_suffix}"
+    pos_fmx.write_text(
+        "module pos_dynamic_subslice;\n"
+        "@flatten\n"
+        "export \"C\" fn quic_slice_early_exit(in wire: [u8], ct_end: usize) -> u64 {\n"
+        "    if wire.len < ct_end || ct_end < 17 { return 0; }\n"
+        "    let body: [u8] = wire[17..ct_end];\n"
+        "    var acc: u64 = 0;\n"
+        "    for i in 0..body.len { acc = @wrap_add.[u64](acc, body[i] as u64); }\n"
+        "    return acc;\n"
+        "}\n"
+        "@flatten\n"
+        "export \"C\" fn dns_tail_early_exit(in pkt: [u8], q_next: usize) -> u64 {\n"
+        "    if q_next > pkt.len { return 0; }\n"
+        "    let rest: [u8] = pkt[q_next..pkt.len];\n"
+        "    var pos: usize = 0;\n"
+        "    var acc: u64 = 0;\n"
+        "    while pos + 4 <= rest.len {\n"
+        "        acc = @wrap_add.[u64](acc, (rest[pos] as u64) + (rest[pos + 3] as u64));\n"
+        "        pos += 4;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n"
+        "@flatten\n"
+        "export \"C\" fn dyn_lo_hi_pos_if(in buf: [u8], lo: usize, hi: usize) -> u64 {\n"
+        "    if lo <= hi && hi <= buf.len {\n"
+        "        let sub: [u8] = buf[lo..hi];\n"
+        "        var acc: u64 = 0;\n"
+        "        for i in 0..sub.len { acc = @wrap_add.[u64](acc, sub[i] as u64); }\n"
+        "        return acc;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    var buf: [u8; 32] = [0; 32];\n"
+        "    for i in 0..32 { buf[i] = (i + 1) as u8; }\n"
+        "    @assert(quic_slice_early_exit(in buf[0..32], 21) == (18 + 19 + 20 + 21));\n"
+        "    @assert(quic_slice_early_exit(in buf[0..32], 10) == 0);\n"
+        "    @assert(dns_tail_early_exit(in buf[0..32], 24) == (25 + 28 + 29 + 32));\n"
+        "    @assert(dyn_lo_hi_pos_if(in buf[0..32], 2, 5) == (3 + 4 + 5));\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_fmx)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-tv", "--mode=flatten-audit", str(pos_fmx), str(pos_tv)], cwd=root, env=env)
+    tv_data = json.loads(pos_tv.read_text(encoding="utf-8"))
+    for fname in ("quic_slice_early_exit", "dns_tail_early_exit", "dyn_lo_hi_pos_if"):
+        ff = next(f for f in tv_data["functions"] if f["name"] == fname)
+        if not ff["flattenAnnotated"] or ff["topIntervalCount"] != 0 or ff["residualAssertCount"] != 0:
+            raise RuntimeError(f"Expected clean flatten-audit for {fname}, got: {ff}")
+    run_cmd([str(stage1), "emit", str(pos_fmx), str(pos_c)], cwd=root, env=env)
+    c_text = pos_c.read_text(encoding="utf-8")
+    for fname in ("quic_slice_early_exit", "dns_tail_early_exit", "dyn_lo_hi_pos_if"):
+        idx = c_text.find(f" {fname}(")
+        if idx < 0:
+            raise RuntimeError(f"Function {fname} not found in emitted C23")
+        fn_end = c_text.find("\n}\n", idx)
+        body_c = c_text[idx:fn_end]
+        for forbidden in ("fmx_idx_check(", "fmx_subslice_off(", "fermix_trap("):
+            if forbidden in body_c:
+                raise RuntimeError(f"Forbidden trap/check {forbidden} emitted in @flatten {fname}")
+    run_cmd(
+        [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
+         str(pos_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
+         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_exe)],
+        cwd=root,
+        env=env,
+    )
+    run_cmd([str(pos_exe)], cwd=root, env=env)
+
+    # 2. Negative cases: unguarded or partially guarded dynamic sub-slices MUST be rejected with E6001
+    neg_cases = [
+        (
+            "neg_missing_lo_guard.fmx",
+            "module neg_missing_lo_guard;\n"
+            "@flatten\n"
+            "fn bad_lo(in wire: [u8], ct_end: usize) -> u64 {\n"
+            "    if wire.len < ct_end { return 0; }\n"
+            "    let body: [u8] = wire[17..ct_end];\n"
+            "    return body.len as u64;\n"
+            "}\n",
+        ),
+        (
+            "neg_missing_hi_guard.fmx",
+            "module neg_missing_hi_guard;\n"
+            "@flatten\n"
+            "fn bad_hi(in wire: [u8], ct_end: usize) -> u64 {\n"
+            "    if ct_end < 17 { return 0; }\n"
+            "    let body: [u8] = wire[17..ct_end];\n"
+            "    return body.len as u64;\n"
+            "}\n",
+        ),
+        (
+            "neg_dns_unguarded.fmx",
+            "module neg_dns_unguarded;\n"
+            "@flatten\n"
+            "fn bad_dns(in pkt: [u8], q_next: usize) -> u64 {\n"
+            "    let rest: [u8] = pkt[q_next..pkt.len];\n"
+            "    return rest.len as u64;\n"
+            "}\n",
+        ),
+        (
+            "neg_signed_missing_nonneg.fmx",
+            "module neg_signed_missing_nonneg;\n"
+            "@flatten\n"
+            "fn bad_signed(in pkt: [u8], q_next: i64) -> u64 {\n"
+            "    if q_next > (pkt.len as i64) { return 0; }\n"
+            "    let rest: [u8] = pkt[q_next..pkt.len];\n"
+            "    return rest.len as u64;\n"
+            "}\n",
+        ),
+        (
+            "neg_wrong_demorgan_and.fmx",
+            "module neg_wrong_demorgan_and;\n"
+            "@flatten\n"
+            "fn bad_demorgan(in wire: [u8], ct_end: usize) -> u64 {\n"
+            "    if wire.len < ct_end && ct_end < 17 { return 0; }\n"
+            "    let body: [u8] = wire[17..ct_end];\n"
+            "    return body.len as u64;\n"
+            "}\n",
+        ),
+    ]
+    for fname, src_code in neg_cases:
+        nf = fdir / fname
+        nf.write_text(src_code, encoding="utf-8")
+        proc = subprocess.run([str(stage1), "check", str(nf)], cwd=root, env=env, text=True, capture_output=True)
+        if proc.returncode == 0 or "E6001" not in (proc.stdout + proc.stderr):
+            raise RuntimeError(
+                f"Expected E6001 for {fname}, got rc={proc.returncode}: {proc.stdout}{proc.stderr}"
+            )
+    print("[PASS] dynamic sub-slice @flatten Pass 2 + C23 BCE positive & 5 E6001 negative tests")
+
+
 def verify_cursor_flatten_sync_and_expr_if_match(
     stage1: Path, cc: str, root: Path, work: Path, env: dict[str, str], exe_suffix: str
 ) -> None:
@@ -6090,6 +6238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_in_readonly_borrow_124(stage1, cc, root, work, env, exe_suffix)
             verify_slice_views_and_flat_branch_124(stage1, cc, root, work, env, exe_suffix)
             verify_cursor_flatten_sync_and_expr_if_match(stage1, cc, root, work, env, exe_suffix)
+            verify_dynamic_subslice_flatten_audit(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

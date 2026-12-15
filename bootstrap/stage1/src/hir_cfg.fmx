@@ -3936,6 +3936,456 @@ fn flatten_cursor_eff_window(toks: i64, src: i64, scope_lb: i64, access_q: i64, 
     return rem;
 }
 
+fn flatten_same_or_inner_block(toks: i64, start_p: i64, target_p: i64) -> bool using (FFI) {
+    var d: i64 = 0;
+    var p: i64 = start_p;
+    while p < target_p {
+        let tk: i64 = tok_kind(toks, p);
+        if tk == TOK_LBRACE {
+            d += 1;
+        } else if tk == TOK_RBRACE {
+            d -= 1;
+            if d < 0 {
+                return false;
+            }
+        }
+        p += 1;
+    }
+    return true;
+}
+
+fn flatten_cond_has_top_op(toks: i64, raw_s: i64, raw_e: i64, target_op: i64) -> bool using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    var p: i64 = s;
+    var pd: i64 = 0;
+    while p < e {
+        let tk: i64 = tok_kind(toks, p);
+        if tk == TOK_LPAREN || tk == TOK_LBRACKET { pd += 1; }
+        else if tk == TOK_RPAREN || tk == TOK_RBRACKET { if pd > 0 { pd -= 1; } }
+        else if pd == 0 && tk == target_op { return true; }
+        p += 1;
+    }
+    return false;
+}
+
+fn flatten_guards_prove_var_ge_int(toks: i64, src: i64, q: i64, var_tok: i64, min_val: i64, guards: i64, n_guards: i64) -> bool using (FFI) {
+    var gi: i64 = 0;
+    while gi < n_guards {
+        let gs: i64 = fmx_ast_tag(guards, gi);
+        let ge: i64 = fmx_ast_a(guards, gi);
+        let scope_lb: i64 = fmx_ast_b(guards, gi);
+        let scope_end: i64 = fmx_ast_c(guards, gi);
+        if q > scope_lb && q < scope_end {
+            let is_neg: bool = scope_lb > ge;
+            var ok_dom: bool = true;
+            if is_neg && !flatten_same_or_inner_block(toks, scope_lb, q) {
+                ok_dom = false;
+            }
+            if ok_dom && !flatten_var_mutated_in_range(toks, src, scope_lb, q, var_tok) {
+                var cs_all: i64 = gs;
+                var ce_all: i64 = ge;
+                while cs_all < ce_all && tok_kind(toks, cs_all) == TOK_LPAREN && skip_balanced(toks, cs_all, TOK_LPAREN, TOK_RPAREN) == ce_all {
+                    cs_all += 1;
+                    ce_all -= 1;
+                }
+                let bad_op: i64 = if is_neg { TOK_ANDAND } else { TOK_OROR };
+                let sep_op: i64 = if is_neg { TOK_OROR } else { TOK_ANDAND };
+                if !flatten_cond_has_top_op(toks, cs_all, ce_all, bad_op) {
+                    var seg: i64 = cs_all;
+                    while seg < ce_all {
+                        var se: i64 = seg;
+                        var pd: i64 = 0;
+                        while se < ce_all {
+                            let tk: i64 = tok_kind(toks, se);
+                            if tk == TOK_LPAREN || tk == TOK_LBRACKET { pd += 1; }
+                            else if tk == TOK_RPAREN || tk == TOK_RBRACKET { if pd > 0 { pd -= 1; } }
+                            else if pd == 0 && tk == sep_op { break; }
+                            se += 1;
+                        }
+                        var cs: i64 = seg;
+                        var ce: i64 = se;
+                        while cs < ce && tok_kind(toks, cs) == TOK_LPAREN && skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN) == ce {
+                            cs += 1;
+                            ce -= 1;
+                        }
+                        if ce - cs == 3 {
+                            let op: i64 = tok_kind(toks, cs + 1);
+                            if tok_kind(toks, cs) == TOK_IDENT && tok_eq_tok(toks, src, cs, var_tok) && tok_kind(toks, cs + 2) == TOK_INT {
+                                let kv: i64 = fmx_ast_c(toks, cs + 2);
+                                if !is_neg {
+                                    if (op == TOK_GE || op == TOK_EQEQ) && kv >= min_val { return true; }
+                                    if op == TOK_GT && kv + 1 >= min_val { return true; }
+                                } else {
+                                    if op == TOK_LT && kv >= min_val { return true; }
+                                    if op == TOK_LE && kv + 1 >= min_val { return true; }
+                                }
+                            }
+                            if tok_kind(toks, cs) == TOK_INT && tok_kind(toks, cs + 2) == TOK_IDENT && tok_eq_tok(toks, src, cs + 2, var_tok) {
+                                let kv: i64 = fmx_ast_c(toks, cs);
+                                if !is_neg {
+                                    if (op == TOK_LE || op == TOK_EQEQ) && kv >= min_val { return true; }
+                                    if op == TOK_LT && kv + 1 >= min_val { return true; }
+                                } else {
+                                    if op == TOK_GT && kv >= min_val { return true; }
+                                    if op == TOK_GE && kv + 1 >= min_val { return true; }
+                                }
+                            }
+                        }
+                        seg = se + 1;
+                    }
+                }
+            }
+        }
+        gi += 1;
+    }
+    return false;
+}
+
+fn flatten_guards_prove_var_le_slice(toks: i64, src: i64, q: i64, var_tok: i64, sl_tok: i64, guards: i64, n_guards: i64) -> bool using (FFI) {
+    var gi: i64 = 0;
+    while gi < n_guards {
+        let gs: i64 = fmx_ast_tag(guards, gi);
+        let ge: i64 = fmx_ast_a(guards, gi);
+        let scope_lb: i64 = fmx_ast_b(guards, gi);
+        let scope_end: i64 = fmx_ast_c(guards, gi);
+        if q > scope_lb && q < scope_end {
+            let is_neg: bool = scope_lb > ge;
+            var ok_dom: bool = true;
+            if is_neg && !flatten_same_or_inner_block(toks, scope_lb, q) {
+                ok_dom = false;
+            }
+            if ok_dom && !flatten_var_mutated_in_range(toks, src, scope_lb, q, var_tok) {
+                var cs_all: i64 = gs;
+                var ce_all: i64 = ge;
+                while cs_all < ce_all && tok_kind(toks, cs_all) == TOK_LPAREN && skip_balanced(toks, cs_all, TOK_LPAREN, TOK_RPAREN) == ce_all {
+                    cs_all += 1;
+                    ce_all -= 1;
+                }
+                let bad_op: i64 = if is_neg { TOK_ANDAND } else { TOK_OROR };
+                let sep_op: i64 = if is_neg { TOK_OROR } else { TOK_ANDAND };
+                if !flatten_cond_has_top_op(toks, cs_all, ce_all, bad_op) {
+                    var seg: i64 = cs_all;
+                    while seg < ce_all {
+                        var se: i64 = seg;
+                        var pd: i64 = 0;
+                        while se < ce_all {
+                            let tk: i64 = tok_kind(toks, se);
+                            if tk == TOK_LPAREN || tk == TOK_LBRACKET { pd += 1; }
+                            else if tk == TOK_RPAREN || tk == TOK_RBRACKET { if pd > 0 { pd -= 1; } }
+                            else if pd == 0 && tk == sep_op { break; }
+                            se += 1;
+                        }
+                        var cs: i64 = seg;
+                        var ce: i64 = se;
+                        while cs < ce && tok_kind(toks, cs) == TOK_LPAREN && skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN) == ce {
+                            cs += 1;
+                            ce -= 1;
+                        }
+                        if ce - cs >= 5 {
+                            if tok_kind(toks, cs) == TOK_IDENT && tok_eq_tok(toks, src, cs, var_tok) {
+                                let op: i64 = tok_kind(toks, cs + 1);
+                                let sl_m: i64 = flatten_match_slice_len(toks, src, cs + 2, ce);
+                                if sl_m >= 0 && tok_eq_tok(toks, src, sl_m, sl_tok) {
+                                    if !is_neg && (op == TOK_LE || op == TOK_LT || op == TOK_EQEQ) { return true; }
+                                    if is_neg && (op == TOK_GT || op == TOK_GE) { return true; }
+                                }
+                            }
+                            if tok_kind(toks, ce - 1) == TOK_IDENT && tok_eq_tok(toks, src, ce - 1, var_tok) {
+                                let op: i64 = tok_kind(toks, ce - 2);
+                                let sl_m: i64 = flatten_match_slice_len(toks, src, cs, ce - 2);
+                                if sl_m >= 0 && tok_eq_tok(toks, src, sl_m, sl_tok) {
+                                    if !is_neg && (op == TOK_GE || op == TOK_GT || op == TOK_EQEQ) { return true; }
+                                    if is_neg && (op == TOK_LT || op == TOK_LE) { return true; }
+                                }
+                            }
+                        }
+                        seg = se + 1;
+                    }
+                }
+            }
+        }
+        gi += 1;
+    }
+    return false;
+}
+
+fn flatten_guards_prove_var_le_var(toks: i64, src: i64, q: i64, lo_tok: i64, hi_tok: i64, guards: i64, n_guards: i64) -> bool using (FFI) {
+    if tok_eq_tok(toks, src, lo_tok, hi_tok) {
+        return true;
+    }
+    var gi: i64 = 0;
+    while gi < n_guards {
+        let gs: i64 = fmx_ast_tag(guards, gi);
+        let ge: i64 = fmx_ast_a(guards, gi);
+        let scope_lb: i64 = fmx_ast_b(guards, gi);
+        let scope_end: i64 = fmx_ast_c(guards, gi);
+        if q > scope_lb && q < scope_end {
+            let is_neg: bool = scope_lb > ge;
+            var ok_dom: bool = true;
+            if is_neg && !flatten_same_or_inner_block(toks, scope_lb, q) {
+                ok_dom = false;
+            }
+            if ok_dom
+                && !flatten_var_mutated_in_range(toks, src, scope_lb, q, lo_tok)
+                && !flatten_var_mutated_in_range(toks, src, scope_lb, q, hi_tok) {
+                var cs_all: i64 = gs;
+                var ce_all: i64 = ge;
+                while cs_all < ce_all && tok_kind(toks, cs_all) == TOK_LPAREN && skip_balanced(toks, cs_all, TOK_LPAREN, TOK_RPAREN) == ce_all {
+                    cs_all += 1;
+                    ce_all -= 1;
+                }
+                let bad_op: i64 = if is_neg { TOK_ANDAND } else { TOK_OROR };
+                let sep_op: i64 = if is_neg { TOK_OROR } else { TOK_ANDAND };
+                if !flatten_cond_has_top_op(toks, cs_all, ce_all, bad_op) {
+                    var seg: i64 = cs_all;
+                    while seg < ce_all {
+                        var se: i64 = seg;
+                        var pd: i64 = 0;
+                        while se < ce_all {
+                            let tk: i64 = tok_kind(toks, se);
+                            if tk == TOK_LPAREN || tk == TOK_LBRACKET { pd += 1; }
+                            else if tk == TOK_RPAREN || tk == TOK_RBRACKET { if pd > 0 { pd -= 1; } }
+                            else if pd == 0 && tk == sep_op { break; }
+                            se += 1;
+                        }
+                        var cs: i64 = seg;
+                        var ce: i64 = se;
+                        while cs < ce && tok_kind(toks, cs) == TOK_LPAREN && skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN) == ce {
+                            cs += 1;
+                            ce -= 1;
+                        }
+                        if ce - cs == 3 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 2) == TOK_IDENT {
+                            let op: i64 = tok_kind(toks, cs + 1);
+                            if tok_eq_tok(toks, src, cs, lo_tok) && tok_eq_tok(toks, src, cs + 2, hi_tok) {
+                                if !is_neg && (op == TOK_LE || op == TOK_LT || op == TOK_EQEQ) { return true; }
+                                if is_neg && (op == TOK_GT || op == TOK_GE) { return true; }
+                            }
+                            if tok_eq_tok(toks, src, cs, hi_tok) && tok_eq_tok(toks, src, cs + 2, lo_tok) {
+                                if !is_neg && (op == TOK_GE || op == TOK_GT || op == TOK_EQEQ) { return true; }
+                                if is_neg && (op == TOK_LT || op == TOK_LE) { return true; }
+                            }
+                        }
+                        seg = se + 1;
+                    }
+                }
+            }
+        }
+        gi += 1;
+    }
+    return false;
+}
+
+fn flatten_guards_prove_slice_min_len(toks: i64, src: i64, q: i64, sl_tok: i64, min_val: i64, guards: i64, n_guards: i64) -> bool using (FFI) {
+    var gi: i64 = 0;
+    while gi < n_guards {
+        let gs: i64 = fmx_ast_tag(guards, gi);
+        let ge: i64 = fmx_ast_a(guards, gi);
+        let scope_lb: i64 = fmx_ast_b(guards, gi);
+        let scope_end: i64 = fmx_ast_c(guards, gi);
+        if q > scope_lb && q < scope_end {
+            let is_neg: bool = scope_lb > ge;
+            var ok_dom: bool = true;
+            if is_neg && !flatten_same_or_inner_block(toks, scope_lb, q) {
+                ok_dom = false;
+            }
+            if ok_dom {
+                var cs_all: i64 = gs;
+                var ce_all: i64 = ge;
+                while cs_all < ce_all && tok_kind(toks, cs_all) == TOK_LPAREN && skip_balanced(toks, cs_all, TOK_LPAREN, TOK_RPAREN) == ce_all {
+                    cs_all += 1;
+                    ce_all -= 1;
+                }
+                let bad_op: i64 = if is_neg { TOK_ANDAND } else { TOK_OROR };
+                let sep_op: i64 = if is_neg { TOK_OROR } else { TOK_ANDAND };
+                if !flatten_cond_has_top_op(toks, cs_all, ce_all, bad_op) {
+                    var seg: i64 = cs_all;
+                    while seg < ce_all {
+                        var se: i64 = seg;
+                        var pd: i64 = 0;
+                        while se < ce_all {
+                            let tk: i64 = tok_kind(toks, se);
+                            if tk == TOK_LPAREN || tk == TOK_LBRACKET { pd += 1; }
+                            else if tk == TOK_RPAREN || tk == TOK_RBRACKET { if pd > 0 { pd -= 1; } }
+                            else if pd == 0 && tk == sep_op { break; }
+                            se += 1;
+                        }
+                        var cs: i64 = seg;
+                        var ce: i64 = se;
+                        while cs < ce && tok_kind(toks, cs) == TOK_LPAREN && skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN) == ce {
+                            cs += 1;
+                            ce -= 1;
+                        }
+                        if ce - cs >= 5 {
+                            if tok_kind(toks, ce - 1) == TOK_INT {
+                                let op: i64 = tok_kind(toks, ce - 2);
+                                let kv: i64 = fmx_ast_c(toks, ce - 1);
+                                let sl_m: i64 = flatten_match_slice_len(toks, src, cs, ce - 2);
+                                if sl_m >= 0 && tok_eq_tok(toks, src, sl_m, sl_tok) {
+                                    if !is_neg {
+                                        if (op == TOK_GE || op == TOK_EQEQ) && kv >= min_val { return true; }
+                                        if op == TOK_GT && kv + 1 >= min_val { return true; }
+                                    } else {
+                                        if op == TOK_LT && kv >= min_val { return true; }
+                                        if op == TOK_LE && kv + 1 >= min_val { return true; }
+                                    }
+                                }
+                            }
+                            if tok_kind(toks, cs) == TOK_INT {
+                                let op: i64 = tok_kind(toks, cs + 1);
+                                let kv: i64 = fmx_ast_c(toks, cs);
+                                let sl_m: i64 = flatten_match_slice_len(toks, src, cs + 2, ce);
+                                if sl_m >= 0 && tok_eq_tok(toks, src, sl_m, sl_tok) {
+                                    if !is_neg {
+                                        if (op == TOK_LE || op == TOK_EQEQ) && kv >= min_val { return true; }
+                                        if op == TOK_LT && kv + 1 >= min_val { return true; }
+                                    } else {
+                                        if op == TOK_GT && kv >= min_val { return true; }
+                                        if op == TOK_GE && kv + 1 >= min_val { return true; }
+                                    }
+                                }
+                            }
+                        }
+                        seg = se + 1;
+                    }
+                }
+            }
+        }
+        gi += 1;
+    }
+    return false;
+}
+
+fn flatten_subslice_is_nonneg(g: HirCfg, body_lb: i64, q: i64, var_tok: i64, guards: i64, n_guards: i64) -> bool using (FFI) {
+    let toks: i64 = g.toks;
+    let src: i64 = g.src;
+    let sym: i64 = flatten_find_sym(g, var_tok);
+    if sym >= 0 && flatten_is_unsigned_type_tok(toks, src, fmx_ast_b(g.syms, sym)) {
+        return true;
+    }
+    if flatten_guards_prove_var_ge_int(toks, src, q, var_tok, 0, guards, n_guards) {
+        return true;
+    }
+    return flatten_var_nonneg_monotonic(toks, src, body_lb, q, q, var_tok);
+}
+
+fn flatten_subslice_proven(
+    g: HirCfg,
+    body_lb: i64,
+    q: i64,
+    fixed_n: i64,
+    idx_s: i64,
+    sub_dd: i64,
+    idx_e: i64,
+    guards: i64,
+    n_guards: i64,
+    cwins: i64,
+    n_cwins: i64
+) -> bool using (FFI) {
+    let toks: i64 = g.toks;
+    let src: i64 = g.src;
+    var lo_s: i64 = idx_s;
+    var lo_e: i64 = sub_dd;
+    while lo_s < lo_e && tok_kind(toks, lo_s) == TOK_LPAREN && skip_balanced(toks, lo_s, TOK_LPAREN, TOK_RPAREN) == lo_e {
+        lo_s += 1;
+        lo_e -= 1;
+    }
+    var hi_s: i64 = sub_dd + 2;
+    var hi_e: i64 = idx_e;
+    while hi_s < hi_e && tok_kind(toks, hi_s) == TOK_LPAREN && skip_balanced(toks, hi_s, TOK_LPAREN, TOK_RPAREN) == hi_e {
+        hi_s += 1;
+        hi_e -= 1;
+    }
+    let lo_empty: bool = lo_s >= lo_e;
+    let hi_empty: bool = hi_s >= hi_e;
+    let hi_sl: i64 = if hi_empty { -1 } else { flatten_match_slice_len(toks, src, hi_s, hi_e) };
+    let hi_is_base_len: bool = hi_empty || (hi_sl >= 0 && tok_eq_tok(toks, src, hi_sl, q));
+    let lo_is_const: bool = lo_empty || (lo_e == lo_s + 1 && tok_kind(toks, lo_s) == TOK_INT);
+    let lo_val: i64 = if lo_empty { 0 } else if lo_is_const { fmx_ast_c(toks, lo_s) } else { -1 };
+
+    // Case 1: constant lower bound (`lo_empty` => 0, or non-negative integer literal `lo_val`)
+    if lo_is_const {
+        if lo_val < 0 {
+            return false;
+        }
+        if hi_is_base_len {
+            if lo_val == 0 {
+                return true;
+            }
+            if fixed_n > 0 && lo_val <= fixed_n {
+                return true;
+            }
+            return flatten_guards_prove_slice_min_len(toks, src, q, q, lo_val, guards, n_guards);
+        }
+        if hi_e == hi_s + 1 && tok_kind(toks, hi_s) == TOK_INT {
+            let hv: i64 = fmx_ast_c(toks, hi_s);
+            if hv < lo_val {
+                return false;
+            }
+            if fixed_n > 0 && hv <= fixed_n {
+                return true;
+            }
+            return flatten_guards_prove_slice_min_len(toks, src, q, q, hv, guards, n_guards);
+        }
+        if hi_e == hi_s + 1 && tok_kind(toks, hi_s) == TOK_IDENT {
+            let lo_ok: bool = if lo_val == 0 {
+                flatten_subslice_is_nonneg(g, body_lb, q, hi_s, guards, n_guards)
+            } else {
+                flatten_guards_prove_var_ge_int(toks, src, q, hi_s, lo_val, guards, n_guards)
+            };
+            if lo_ok && flatten_guards_prove_var_le_slice(toks, src, q, hi_s, q, guards, n_guards) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Case 2: dynamic identifier lower bound `lo_s`
+    if lo_e == lo_s + 1 && tok_kind(toks, lo_s) == TOK_IDENT {
+        if !flatten_subslice_is_nonneg(g, body_lb, q, lo_s, guards, n_guards) {
+            return false;
+        }
+        // `base[lo..base.len]` or `base[lo..]`
+        if hi_is_base_len {
+            return flatten_guards_prove_var_le_slice(toks, src, q, lo_s, q, guards, n_guards);
+        }
+        // `base[lo..hi]` with guarded `lo <= hi && hi <= base.len`
+        if hi_e == hi_s + 1 && tok_kind(toks, hi_s) == TOK_IDENT {
+            if flatten_guards_prove_var_le_var(toks, src, q, lo_s, hi_s, guards, n_guards)
+                && flatten_guards_prove_var_le_slice(toks, src, q, hi_s, q, guards, n_guards) {
+                return true;
+            }
+        }
+        // `base[pos..pos + K]` under a cursor window `pos + W <= base.len` (K <= W)
+        if hi_e == hi_s + 3 && tok_kind(toks, hi_s) == TOK_IDENT && tok_eq_tok(toks, src, hi_s, lo_s)
+            && tok_kind(toks, hi_s + 1) == TOK_PLUS && tok_kind(toks, hi_s + 2) == TOK_INT {
+            let k: i64 = fmx_ast_c(toks, hi_s + 2);
+            if k >= 0 {
+                var ci: i64 = 0;
+                while ci < n_cwins {
+                    let w_pos: i64 = fmx_ast_tag(cwins, ci * 2);
+                    let w_sl: i64 = fmx_ast_a(cwins, ci * 2);
+                    let w_k: i64 = fmx_ast_b(cwins, ci * 2);
+                    let w_lb: i64 = fmx_ast_tag(cwins, ci * 2 + 1);
+                    let w_end: i64 = fmx_ast_a(cwins, ci * 2 + 1);
+                    if q > w_lb && q < w_end && tok_eq_tok(toks, src, w_sl, q) && tok_eq_tok(toks, src, w_pos, lo_s) {
+                        let eff_w: i64 = flatten_cursor_eff_window(toks, src, w_lb, q, w_pos, w_k);
+                        if eff_w > 0 && k <= eff_w {
+                            return true;
+                        }
+                    }
+                    ci += 1;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 fn flatten_analyze_fn(
     g: HirCfg,
     fn_kw_pos: i64,
@@ -4206,13 +4656,13 @@ fn flatten_analyze_fn(
             }
             if cp < body_end - 1 && tok_kind(toks, cp) == TOK_LBRACE {
                 let if_end: i64 = skip_balanced(toks, cp, TOK_LBRACE, TOK_RBRACE);
-                if flatten_block_always_returns(toks, src, cp, if_end) {
-                    fmx_ast_push(guards, q + 1, cp, if_end, body_end);
-                } else {
-                    fmx_ast_push(guards, q + 1, cp, cp, if_end);
-                    flatten_extract_cursor_windows(g, body_lb, q + 1, cp, cp, if_end, guards, n_guards, cwins, inout n_cwins);
-                }
+                fmx_ast_push(guards, q + 1, cp, cp, if_end);
                 n_guards += 1;
+                flatten_extract_cursor_windows(g, body_lb, q + 1, cp, cp, if_end, guards, n_guards, cwins, inout n_cwins);
+                if flatten_block_always_returns(toks, src, cp, if_end) && !tok_is_kw(toks, src, if_end, "else") {
+                    fmx_ast_push(guards, q + 1, cp, if_end, body_end);
+                    n_guards += 1;
+                }
             }
         }
 
@@ -4329,26 +4779,8 @@ fn flatten_analyze_fn(
                             sq += 1;
                         }
                         if sub_dd >= 0 {
-                            let lo_empty: bool = idx_s >= sub_dd;
-                            let hi_empty: bool = sub_dd + 2 >= idx_e;
-                            let lo_zero: bool = lo_empty || (sub_dd == idx_s + 1 && tok_kind(toks, idx_s) == TOK_INT && fmx_ast_c(toks, idx_s) == 0);
-                            if lo_zero && hi_empty {
-                                proven = true;
-                            } else if lo_zero && idx_e == sub_dd + 5 && tok_kind(toks, sub_dd + 2) == TOK_IDENT && tok_eq_tok(toks, src, sub_dd + 2, q) && tok_kind(toks, sub_dd + 3) == TOK_DOT && tok_is_kw(toks, src, sub_dd + 4, "len") {
-                                proven = true;
-                            } else if fixed_n > 0 && !lo_empty && !hi_empty && sub_dd == idx_s + 1 && idx_e == sub_dd + 3 && tok_kind(toks, idx_s) == TOK_INT && tok_kind(toks, sub_dd + 2) == TOK_INT {
-                                let lv: i64 = fmx_ast_c(toks, idx_s);
-                                let hv: i64 = fmx_ast_c(toks, sub_dd + 2);
-                                if lv >= 0 && hv >= lv && hv <= fixed_n {
-                                    proven = true;
-                                }
-                            } else if fixed_n > 0 && lo_empty && !hi_empty && idx_e == sub_dd + 3 && tok_kind(toks, sub_dd + 2) == TOK_INT {
-                                let hv: i64 = fmx_ast_c(toks, sub_dd + 2);
-                                if hv >= 0 && hv <= fixed_n {
-                                    proven = true;
-                                }
-                            }
-                        }
+                            proven = flatten_subslice_proven(g, body_lb, q, fixed_n, idx_s, sub_dd, idx_e, guards, n_guards, cwins, n_cwins);
+                        } else {
                         if fixed_n > 0 && idx_s + 1 == idx_e && tok_kind(toks, idx_s) == TOK_INT {
                             let kv: i64 = fmx_ast_c(toks, idx_s);
                             if kv >= 0 && kv < fixed_n {
@@ -4486,6 +4918,7 @@ fn flatten_analyze_fn(
                                     ci += 1;
                                 }
                             }
+                        }
                         }
                     }
 

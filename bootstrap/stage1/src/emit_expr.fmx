@@ -2156,11 +2156,57 @@ fn is_subslice_proven_safe(
             }
         }
     }
-    if fc >= 0 && !lo_empty && !hi_empty && lo_e == lo_s + 1 && tok_kind(toks, lo_s) == TOK_IDENT {
-        let base_a: i64 = fmx_ast_a(toks, base_pos);
-        let base_b: i64 = fmx_ast_b(toks, base_pos);
+    let hi_sl_tok: i64 = if hi_empty { -1 } else { match_slice_len_tok(toks, src, hi_s, hi_e) };
+    let hi_is_base_len: bool = hi_empty || (hi_sl_tok >= 0 && tok_eq_tok(toks, src, hi_sl_tok, base_pos));
+    let base_a: i64 = fmx_ast_a(toks, base_pos);
+    let base_b: i64 = fmx_ast_b(toks, base_pos);
+    // Constant lower bound `K >= 0` with `base.len` or guarded dynamic `hi`
+    if !lo_empty && lo_e == lo_s + 1 && tok_kind(toks, lo_s) == TOK_INT {
+        let lv: i64 = fmx_ast_c(toks, lo_s);
+        if lv >= 0 {
+            if hi_is_base_len {
+                if lv == 0 || (arr_len > 0 && lv <= arr_len) {
+                    return true;
+                }
+                if fc >= 0 && bounds_lookup_min_len(fc_locals(fc), src, locals_head, base_a, base_b) >= lv {
+                    return true;
+                }
+            } else if fc >= 0 && hi_e == hi_s + 1 && tok_kind(toks, hi_s) == TOK_IDENT {
+                let locals: i64 = fc_locals(fc);
+                let lo_ok: bool = (lv == 0 && is_proven_nonneg(toks, src, fc, locals_head, 0, 0, hi_s))
+                    || (bounds_lookup_var_ge_int(locals, src, locals_head, fmx_ast_a(toks, hi_s), fmx_ast_b(toks, hi_s)) >= lv);
+                if lo_ok && bounds_is_var_le_slice(locals, toks, src, locals_head, hi_s, base_a, base_b) {
+                    return true;
+                }
+            }
+        }
+    }
+    // Empty lower bound (0) with guarded dynamic `hi`
+    if lo_empty && fc >= 0 && !hi_empty && hi_e == hi_s + 1 && tok_kind(toks, hi_s) == TOK_IDENT {
         let locals: i64 = fc_locals(fc);
-        if hi_e == hi_s + 3 && tok_kind(toks, hi_s) == TOK_IDENT && tok_eq_tok(toks, src, hi_s, lo_s)
+        if is_proven_nonneg(toks, src, fc, locals_head, 0, 0, hi_s)
+            && bounds_is_var_le_slice(locals, toks, src, locals_head, hi_s, base_a, base_b) {
+            return true;
+        }
+    }
+    if fc >= 0 && !lo_empty && lo_e == lo_s + 1 && tok_kind(toks, lo_s) == TOK_IDENT {
+        let locals: i64 = fc_locals(fc);
+        // Guarded dynamic lower bound + `base.len` (or empty) upper bound: `pkt[q_next..pkt.len]`
+        if hi_is_base_len {
+            if is_proven_nonneg(toks, src, fc, locals_head, 0, 0, lo_s)
+                && bounds_is_var_le_slice(locals, toks, src, locals_head, lo_s, base_a, base_b) {
+                return true;
+            }
+        }
+        // Guarded dynamic `lo <= hi && hi <= base.len`
+        if !hi_empty && hi_e == hi_s + 1 && tok_kind(toks, hi_s) == TOK_IDENT {
+            if is_proven_nonneg(toks, src, fc, locals_head, 0, 0, lo_s)
+                && bounds_is_var_le_var(locals, toks, src, locals_head, lo_s, fmx_ast_a(toks, hi_s), fmx_ast_b(toks, hi_s))
+                && bounds_is_var_le_slice(locals, toks, src, locals_head, hi_s, base_a, base_b) {
+                return true;
+            }
+        }
+        if !hi_empty && hi_e == hi_s + 3 && tok_kind(toks, hi_s) == TOK_IDENT && tok_eq_tok(toks, src, hi_s, lo_s)
             && tok_kind(toks, hi_s + 1) == TOK_PLUS && tok_kind(toks, hi_s + 2) == TOK_INT {
             let k: i64 = fmx_ast_c(toks, hi_s + 2);
             let win_n: i64 = bounds_lookup_window(locals, toks, src, locals_head, lo_s, base_a, base_b);
@@ -2168,7 +2214,7 @@ fn is_subslice_proven_safe(
                 return true;
             }
         }
-        if hi_e == hi_s + 3 && tok_kind(toks, hi_s) == TOK_IDENT && tok_eq_tok(toks, src, hi_s, lo_s)
+        if !hi_empty && hi_e == hi_s + 3 && tok_kind(toks, hi_s) == TOK_IDENT && tok_eq_tok(toks, src, hi_s, lo_s)
             && tok_kind(toks, hi_s + 1) == TOK_PLUS && tok_kind(toks, hi_s + 2) == TOK_IDENT {
             if bounds_is_interval_sum_in_slice(locals, toks, src, locals_head, lo_s, hi_s + 2, base_a, base_b)
                 || bounds_is_interval_sum_in_slice(locals, toks, src, locals_head, hi_s + 2, lo_s, base_a, base_b) {
