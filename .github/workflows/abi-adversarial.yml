@@ -1,0 +1,53 @@
+name: ABI · Adversarial C/C++ & Rust Gate
+
+on:
+  pull_request:
+    paths:
+      - "bootstrap/stage1/**"
+      - "bootstrap/seed/fermix1.c"
+      - "crates/fermix-std/runtime/**"
+      - "scripts/verify-abi-adversarial.py"
+      - ".github/workflows/abi-adversarial.yml"
+  schedule:
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: abi-adversarial-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  abi-adversarial-gate:
+    name: Adversarial C/C++ & Rust ABI Stress Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify C23, C++23 & Rust toolchains
+        run: |
+          gcc --version
+          g++ --version
+          rustc --version
+          cargo --version
+
+      - name: Build Stage-1 compiler once
+        run: |
+          gcc -std=c23 -O2 -Wall -Wextra -Werror \
+            -Icrates/fermix-std/runtime \
+            bootstrap/seed/fermix1.c \
+            crates/fermix-std/runtime/fermix_std.c \
+            -o /tmp/fermix1_abi
+
+      - name: Run C/C++ & Rust adversarial ABI stress gate
+        run: |
+          python3 scripts/verify-abi-adversarial.py \
+            --stage1 /tmp/fermix1_abi \
+            --require-cxx \
+            --require-rust
