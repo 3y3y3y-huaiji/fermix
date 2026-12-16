@@ -118,12 +118,21 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
             "#define FERMIX_VWT_FLAG_BITWISE_TAKABLE (1u << 1)",
             "#define FERMIX_VWT_FLAG_COMPAT_MASK UINT32_C(0x0000FFFF)",
             "#define FERMIX_VWT_FLAG_INCOMPAT_MASK UINT32_C(0xFFFF0000)",
+            "#define FERMIX_PROOF_ALG_NONE 0U",
+            "#define FERMIX_PROOF_ALG_SHA256 1U",
+            "#define FERMIX_PROOF_ALG_BLAKE3 2U",
+            "reserved[0] = 0; reserved[1] = 0;",
             "typedef struct fermix_vwt_t",
+            "uint16_t abi_minor;",
+            "uint16_t proof_alg;",
             "uint8_t proof_hash[32];",
             "uint64_t reserved[2];",
+            "_Static_assert(offsetof(fermix_vwt_t, abi_minor) == 12,",
+            "_Static_assert(offsetof(fermix_vwt_t, proof_alg) == 14,",
+            "_Static_assert(offsetof(fermix_vwt_t, size) == 16,",
             "typedef struct Money",
             "typedef struct Account Account;",
-            "FMX_EXPORT extern const fermix_vwt_t Account_vwt;",
+            "FMX_EXPORT extern const fermix_vwt_t fmx_vwt_resilient_export_Account;",
             "FMX_EXPORT Money money_add(Money a, Money b);",
             "FMX_EXPORT int64_t account_deposit(Account * FMX_RESTRICT acc, Money amount);",
         ),
@@ -159,10 +168,14 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
         required_substrings=(
             "#ifndef FERMIX_ABI_WIDGET_V1_H",
             "#define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)",
+            "#define FERMIX_PROOF_ALG_NONE 0U",
+            "reserved[0] = 0; reserved[1] = 0;",
             "typedef struct fermix_vwt_t",
+            "uint16_t abi_minor;",
+            "uint16_t proof_alg;",
             "uint8_t proof_hash[32];",
             "typedef struct Widget Widget;",
-            "FMX_EXPORT extern const fermix_vwt_t Widget_vwt;",
+            "FMX_EXPORT extern const fermix_vwt_t fmx_vwt_widget_Widget;",
             "FMX_EXPORT uint32_t widget_abi_version(void);",
             "FMX_EXPORT uint64_t widget_size(void);",
             "FMX_EXPORT uint64_t widget_align(void);",
@@ -263,9 +276,9 @@ ABI_V1_RC_SNAPSHOTS: tuple[SnapshotSpec, ...] = (
             "@resilient pub struct Account;",
             '@export("C") pub fn money_add(a: Money, b: Money) -> Money;',
             '@export("C") pub fn account_deposit(inout acc: Account, amount: Money) -> i64;',
-            "vwt Account_vwt {",
+            "vwt fmx_vwt_resilient_export_Account {",
             'magic = "FMX1";',
-            'symbol = "Account_vwt";',
+            'symbol = "fmx_vwt_resilient_export_Account";',
         ),
         forbidden_substrings=(
             "internal_flags",
@@ -386,11 +399,24 @@ def verify_vwt_fmx1_signature(root: Path) -> list[str]:
         spec_text = spec_md.read_text(encoding="utf-8")
         for token, label in (
             ("FMX1", 'canonical "FMX1" resilient VWT ABI specification'),
+            ("FERMIX_PROOF_ALG_NONE", "V1 VWT proof_alg constants"),
+            ("reserved[0] = 0; reserved[1] = 0;", "V2 VWT reserved[2] zero-initialization contract"),
+            ("fmx_vwt_<module>_<Type>", "V3 namespaced VWT symbol contract"),
             ("__fmx_res_", "fallible `! E` tagged-result C ABI specification"),
             ("fermix_v1__", "versioned symbol mangling contract"),
         ):
             if token not in spec_text:
                 errors.append(f"SPEC.md: missing {label} (`{token}`)")
+    abi_md = root / "docs" / "abi.md"
+    if abi_md.is_file():
+        abi_text = abi_md.read_text(encoding="utf-8")
+        for token, label in (
+            ("reserved[0] = 0; reserved[1] = 0;", "V2 VWT reserved[2] zero-initialization contract"),
+            ("fmx_vwt_<module>_<Type>", "V3 namespaced VWT symbol contract"),
+            ("FERMIX_PROOF_ALG_NONE", "V1 VWT proof_alg constants"),
+        ):
+            if token not in abi_text:
+                errors.append(f"docs/abi.md: missing {label} (`{token}`)")
     return errors
 
 
@@ -501,7 +527,11 @@ FMX_SA(FERMIX_VWT_MAGIC == UINT32_C(0x464D5831), "canonical FMX1 VWT magic");
 FMX_SA(FERMIX_VWT_FLAG_TRIVIAL == 1u && FERMIX_VWT_FLAG_BITWISE_TAKABLE == 2u, "B4/B17 VWT flags");
 FMX_SA(FERMIX_VWT_FLAG_INCOMPAT_MASK == UINT32_C(0xFFFF0000), "B4/B14 VWT incompat mask");
 FMX_SA(sizeof(fermix_vwt_t) >= 6 * sizeof(void *) + 32, "fermix_vwt_t holds 6 lifecycle ptrs + proof_hash");
+FMX_SA(FERMIX_PROOF_ALG_NONE == 0u && FERMIX_PROOF_ALG_SHA256 == 1u && FERMIX_PROOF_ALG_BLAKE3 == 2u, "V1 proof_alg constants");
 FMX_SA(offsetof(fermix_vwt_t, magic) == 0, "fermix_vwt_t magic at offset 0");
+FMX_SA(offsetof(fermix_vwt_t, abi_minor) == 12, "V1 fermix_vwt_t abi_minor at offset 12");
+FMX_SA(offsetof(fermix_vwt_t, proof_alg) == 14, "V1 fermix_vwt_t proof_alg at offset 14");
+FMX_SA(offsetof(fermix_vwt_t, size) == 16, "V1 fermix_vwt_t size at offset 16");
 FMX_SA(offsetof(fermix_vwt_t, proof_hash) > 0, "fermix_vwt_t algorithm-agnostic proof_hash");
 
 FMX_SA(offsetof(__fmx_res_i64_MathErr, is_ok) == 0, "B1 fallible result is_ok at offset 0");
@@ -577,6 +607,110 @@ int fmx_abi_probe_anchor(const Account *acc, const fermix_vwt_t *vwt) {
         errors.append(f"C header ILP32 (-m32) static_assert probe FAILED:\n{m32_proc.stderr}")
 
     return errors, ilp32_status
+
+
+def verify_runtime_vwt_contract(
+    compiler: Path,
+    root: Path,
+    work_dir: Path,
+    cc: str,
+) -> list[str]:
+    """Compile resilient `.so` libraries and verify V1-V4 runtime VWT symbols, reserved[2] == 0, and 6 trampolines."""
+    if os.name == "nt":
+        return []
+    errors: list[str] = []
+    example_dir = root / "examples" / "resilient_abi_upgrade"
+    state_c = example_dir / "widget_state.c"
+    if not state_c.is_file():
+        return [f"missing {state_c}"]
+
+    so_paths: list[Path] = []
+    for stem in ("widget_v1", "widget_v1_1"):
+        fmx = example_dir / f"{stem}.fmx"
+        prefix = work_dir / f"rt_{stem}"
+        so_out = work_dir / f"lib{stem}.so"
+        emit_proc = subprocess.run(
+            [str(compiler), "emit", "--lib", str(fmx), str(prefix)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if emit_proc.returncode != 0:
+            errors.append(f"runtime VWT emit --lib {stem} FAILED:\n{emit_proc.stderr}")
+            return errors
+        cc_proc = subprocess.run(
+            [
+                cc,
+                "-shared",
+                "-fPIC",
+                "-std=c23",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(prefix.with_suffix(".c")),
+                str(state_c),
+                f"-I{work_dir}",
+                "-o",
+                str(so_out),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cc_proc.returncode != 0:
+            errors.append(f"runtime VWT build {so_out.name} FAILED:\n{cc_proc.stderr}")
+            return errors
+        so_paths.append(so_out)
+
+    host_c = example_dir / "host_c_asan.c"
+    host_bin = work_dir / "vwt_runtime_host"
+    dl_flags = ["-ldl"] if sys.platform.startswith("linux") else []
+    build_host = subprocess.run(
+        [
+            cc,
+            "-std=c23",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(host_c),
+            *dl_flags,
+            "-o",
+            str(host_bin),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if build_host.returncode != 0:
+        errors.append(f"runtime VWT host compile FAILED:\n{build_host.stderr}")
+        return errors
+
+    run_host = subprocess.run(
+        [str(host_bin), str(so_paths[0]), str(so_paths[1])],
+        cwd=work_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if run_host.returncode != 0:
+        errors.append(
+            f"runtime VWT host execution FAILED (exit {run_host.returncode}):\n{run_host.stdout}\n{run_host.stderr}"
+        )
+        return errors
+
+    lines = [ln.strip() for ln in run_host.stdout.splitlines() if ln.strip()]
+    expected = [
+        "C23 ASan+UBSan host OK: abi=v1.0 size=16 align=8 score=115 drops=2",
+        "C23 ASan+UBSan host OK: abi=v1.1 size=32 align=8 score=115 drops=2",
+    ]
+    if lines != expected:
+        errors.append(f"runtime VWT host output mismatch:\n  expected: {expected}\n  actual:   {lines}")
+    return errors
 
 def diff_snapshots(
     generated: dict[str, bytes],
@@ -691,6 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(diff_snapshots(generated, golden_dir))
         probe_errors, ilp32_status = verify_c_header_static_asserts(gen_dir, work_dir, cc)
         errors.extend(probe_errors)
+        errors.extend(verify_runtime_vwt_contract(compiler, ROOT, work_dir, cc))
         if errors:
             print("ABI v1.0.0-beta.1 golden snapshot gate FAILED:", file=sys.stderr)
             for err in errors:

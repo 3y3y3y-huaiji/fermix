@@ -5,6 +5,7 @@ import lexer;
 import prescan;
 import emit_expr;
 import lowering;
+import abi_ir;
 import core_ir;
 import lower_core;
 
@@ -6154,5 +6155,137 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
         emit_single_fn_body_2(cmod, toks, src, out, ctx, gname_pos, LINK_STATIC, -1, targ_pos, targ_pos2, tparam_pos, targ_pos, tparam_pos2, targ_pos2, false);
         mi += 1;
     }
+
+    // Emit canonical "FMX1" .rodata Value Witness Tables & 6 lifecycle witness trampolines for resilient structs
+    let amod: AbiModule = extract_abi_module(toks, src, ctx);
+    emit_resilient_vwts(amod, toks, src, out, ctx);
+    free_abi_module(amod);
+
     core_module_free(cmod);
+}
+
+fn emit_vwt_trampoline_prefix(toks: i64, src: i64, ctx: i64, sname_pos: i64, out: i64) using (FFI) {
+    fmx_str_push_cstr(out, "__");
+    abi_emit_vwt_symbol(toks, src, ctx, sname_pos, out);
+    fmx_str_push_cstr(out, "_");
+}
+
+fn emit_resilient_vwts(amod: AbiModule, toks: i64, src: i64, out: i64, ctx: i64) using (FFI) {
+    var has_resilient: bool = false;
+    var si: i64 = 0;
+    while si < amod.n_structs {
+        if (fmx_ast_tag(amod.structs, si) & ABI_FLAG_RESILIENT) != 0 {
+            has_resilient = true;
+        }
+        si += 1;
+    }
+    if !has_resilient {
+        return;
+    }
+
+    abi_emit_vwt_typedef(out);
+
+    si = 0;
+    while si < amod.n_structs {
+        let sflags: i64 = fmx_ast_tag(amod.structs, si);
+        if (sflags & ABI_FLAG_RESILIENT) != 0 {
+            let sname_pos: i64 = fmx_ast_a(amod.structs, si);
+            let has_drop: bool = ctx_is_drop_type(ctx, toks, src, sname_pos);
+
+            // 1. init_default
+            fmx_str_push_cstr(out, "static void ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "init_default(uint8_t *dst) {\n    size_t i;\n    for (i = 0; i < sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "); ++i) { dst[i] = 0; }\n}\n");
+
+            // 2. init_with_copy
+            fmx_str_push_cstr(out, "static void ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "init_with_copy(uint8_t *dst, const uint8_t *src) {\n    size_t i;\n    for (i = 0; i < sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\n");
+
+            // 3. destroy
+            fmx_str_push_cstr(out, "static void ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "destroy(uint8_t *ptr) {\n");
+            if has_drop {
+                fmx_str_push_cstr(out, "    ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, " tmp;\n    uint8_t *dst_b = (uint8_t *)&tmp;\n    size_t i;\n    for (i = 0; i < sizeof(");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "); ++i) { dst_b[i] = ptr[i]; }\n    ");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "_drop(tmp);\n}\n");
+            } else {
+                fmx_str_push_cstr(out, "    (void)ptr;\n}\n");
+            }
+
+            // 4. assign_with_copy
+            fmx_str_push_cstr(out, "static void ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "assign_with_copy(uint8_t *dst, const uint8_t *src) {\n    size_t i;\n    if (dst == src) { return; }\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "destroy(dst);\n    for (i = 0; i < sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\n");
+
+            // 5. init_with_take
+            fmx_str_push_cstr(out, "static void ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "init_with_take(uint8_t *dst, uint8_t *src) {\n    size_t i;\n    if (dst == src) { return; }\n    for (i = 0; i < sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\n");
+
+            // 6. assign_with_take
+            fmx_str_push_cstr(out, "static void ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "assign_with_take(uint8_t *dst, uint8_t *src) {\n    size_t i;\n    if (dst == src) { return; }\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "destroy(dst);\n    for (i = 0; i < sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\n");
+
+            // Exported .rodata const fermix_vwt_t instance
+            fmx_str_push_cstr(out, "FMX_EXPORT const fermix_vwt_t ");
+            abi_emit_vwt_symbol(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, " = {\n");
+            fmx_str_push_cstr(out, "    FERMIX_VWT_MAGIC,\n");
+            fmx_str_push_cstr(out, "    (uint32_t)sizeof(fermix_vwt_t),\n");
+            if has_drop {
+                fmx_str_push_cstr(out, "    FERMIX_VWT_FLAG_BITWISE_TAKABLE,\n");
+            } else {
+                fmx_str_push_cstr(out, "    (FERMIX_VWT_FLAG_TRIVIAL | FERMIX_VWT_FLAG_BITWISE_TAKABLE),\n");
+            }
+            fmx_str_push_cstr(out, "    0U,\n");
+            fmx_str_push_cstr(out, "    FERMIX_PROOF_ALG_NONE,\n");
+            fmx_str_push_cstr(out, "    (uint64_t)sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "),\n    (uint64_t)FMX_ALIGNOF(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, "),\n    (uint64_t)(((sizeof(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, ") + FMX_ALIGNOF(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, ") - 1u) / FMX_ALIGNOF(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, ")) * FMX_ALIGNOF(");
+            emit_tok_text(toks, src, out, sname_pos);
+            fmx_str_push_cstr(out, ")),\n    { 0 },\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "init_default,\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "init_with_copy,\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "assign_with_copy,\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "destroy,\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "init_with_take,\n    ");
+            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+            fmx_str_push_cstr(out, "assign_with_take,\n    { 0, 0 }\n};\n\n");
+        }
+        si += 1;
+    }
 }

@@ -13,8 +13,8 @@ endian = "little";
 @export("C") pub fn account_deposit(inout acc: Account, amount: Money) -> i64;
 
 // Value Witness Table (VWT) Contract Summary
-vwt Account_vwt {
+vwt fmx_vwt_resilient_export_Account {
     type = Account;
     magic = "FMX1";
-    symbol = "Account_vwt";
+    symbol = "fmx_vwt_resilient_export_Account";
 }

@@ -62,6 +62,8 @@ typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;
 #endif
 
 /* Fermix ABI v1.0 canonical "FMX1" Value Witness Table (.rodata const) */
+/* v1.0 producers MUST zero-initialize reserved[0] = 0; reserved[1] = 0; */
+/* consumers MUST NOT read reserved[2] unless the corresponding feature flag is set. */
 #ifndef FERMIX_VWT_T_DEFINED
 #define FERMIX_VWT_T_DEFINED
 #define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)
@@ -69,10 +71,15 @@ typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;
 #define FERMIX_VWT_FLAG_BITWISE_TAKABLE (1u << 1)
 #define FERMIX_VWT_FLAG_COMPAT_MASK UINT32_C(0x0000FFFF)
 #define FERMIX_VWT_FLAG_INCOMPAT_MASK UINT32_C(0xFFFF0000)
+#define FERMIX_PROOF_ALG_NONE 0U
+#define FERMIX_PROOF_ALG_SHA256 1U
+#define FERMIX_PROOF_ALG_BLAKE3 2U
 typedef struct fermix_vwt_t {
     uint32_t magic;
     uint32_t vwt_size;
     uint32_t flags;
+    uint16_t abi_minor;
+    uint16_t proof_alg;
     uint64_t size;
     uint64_t align;
     uint64_t stride;
@@ -85,6 +92,11 @@ typedef struct fermix_vwt_t {
     void (*assign_with_take)(uint8_t *dst, uint8_t *src);
     uint64_t reserved[2];
 } fermix_vwt_t;
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(offsetof(fermix_vwt_t, abi_minor) == 12, "fermix_vwt_t abi_minor offset");
+_Static_assert(offsetof(fermix_vwt_t, proof_alg) == 14, "fermix_vwt_t proof_alg offset");
+_Static_assert(offsetof(fermix_vwt_t, size) == 16, "fermix_vwt_t size offset");
+#endif
 #endif
 
 typedef struct Money {
@@ -93,7 +105,7 @@ typedef struct Money {
 } Money;
 /* Opaque ABI-resilient handle (query layout via const fermix_vwt_t) */
 typedef struct Account Account;
-FMX_EXPORT extern const fermix_vwt_t Account_vwt;
+FMX_EXPORT extern const fermix_vwt_t fmx_vwt_resilient_export_Account;
 
 FMX_EXPORT Money money_add(Money a, Money b);
 FMX_EXPORT int64_t account_deposit(Account * FMX_RESTRICT acc, Money amount);

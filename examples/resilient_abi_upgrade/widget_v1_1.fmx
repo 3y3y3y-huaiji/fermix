@@ -1,4 +1,4 @@
-module widget_v1_1;
+module widget;
 
 // Fermix Resilient ABI v1.1 Library — Drop-in ABI-Evolved Upgrade
 // Compiled with Stage-1: `fermix1 emit --lib widget_v1_1.fmx <out_prefix>`
