@@ -1,6 +1,6 @@
 module test_abi_v1_0_1_fallible;
 
-// Fermix ABI v1.0.1 RC (`1.0.1-rc1`) fallible (`! E`) C/Rust ABI contract fixture.
+// Fermix ABI v1.0.0-beta.1 (`1.0.0-beta.1`) fallible (`! E`) C/Rust ABI contract fixture.
 // Exercises tagged-result lowering (`__fmx_res_<T>_<E>`) across both `export-h` and `bindgen-rust`.
 
 pub enum MathErr {

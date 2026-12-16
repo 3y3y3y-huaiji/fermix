@@ -62,7 +62,7 @@ STALE_STAGE0_TITLE_RE = re.compile(
     r"(?m)^#\s+Fermix\b[^\n]*Stage-0\s*(?:Compiler|编译器)"
 )
 SPEC_ABI_VERSION_RE = re.compile(
-    r"(?m)^###\s+\d+\.\d+\s+(ABI v[0-9.]+(?:\s+RC)?)\s+\(`([^`]+)`\)"
+    r"(?m)^###\s+\d+\.\d+\s+(ABI v[0-9.]+(?:-[0-9A-Za-z.]+)?(?:\s+RC)?)\s+\(`([^`]+)`\)"
 )
 
 
