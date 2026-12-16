@@ -250,6 +250,7 @@ fn lean_abi_type_supported(amod: AbiModule, toks: i64, src: i64, tid: i64, es: i
         AbiTypeKind.Slice => { ok = false; }
         AbiTypeKind.Inout => { ok = false; }
         AbiTypeKind.Ptr => { ok = false; }
+        AbiTypeKind.Vector => { ok = false; }
     }
     return ok;
 }
@@ -275,6 +276,7 @@ fn lean_emit_abi_field_type(amod: AbiModule, toks: i64, src: i64, out: i64, tid:
         AbiTypeKind.Slice => { fmx_str_push_cstr(out, "Int"); }
         AbiTypeKind.Inout => { fmx_str_push_cstr(out, "Int"); }
         AbiTypeKind.Ptr => { fmx_str_push_cstr(out, "Int"); }
+        AbiTypeKind.Vector => { fmx_str_push_cstr(out, "Int"); }
     }
 }
 
@@ -1782,6 +1784,7 @@ fn lean_emit_struct_field_bounds(
                     AbiTypeKind.Slice => {}
                     AbiTypeKind.Inout => {}
                     AbiTypeKind.Ptr => {}
+                    AbiTypeKind.Vector => {}
                 }
                 fi += 1;
             }

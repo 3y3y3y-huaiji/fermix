@@ -38,6 +38,7 @@ import src.core_ir;
 import src.lower_core;
 import src.hir_cfg;
 import src.emit_tv;
+import src.fcore_v2;
 
 fn main() -> i32 using (FFI) {
     while true {
@@ -98,7 +99,7 @@ fn main() -> i32 using (FFI) {
         return run_emit_lean_cmd(arg_count);
     }
     if cstr_eq(cmd, "emit-core") {
-        return run_emit_core_cmd(arg_count);
+        return run_emit_core_v2_cli(arg_count);
     }
     if cstr_eq(cmd, "emit-tv") {
         return run_emit_tv_cmd(arg_count);

@@ -22,6 +22,7 @@ pub enum AbiTypeKind {
     Enum,
     Struct,
     Ptr,
+    Vector,
 }
 
 pub struct AbiModule {
@@ -81,6 +82,7 @@ fn abi_type_kind_to_id(kind: AbiTypeKind) -> i64 {
         AbiTypeKind.Enum => { id = 4; }
         AbiTypeKind.Struct => { id = 5; }
         AbiTypeKind.Ptr => { id = 6; }
+        AbiTypeKind.Vector => { id = 7; }
     }
     return id;
 }
@@ -92,6 +94,7 @@ fn abi_type_kind_from_id(id: i64) -> AbiTypeKind {
     if id == 4 { return AbiTypeKind.Enum; }
     if id == 5 { return AbiTypeKind.Struct; }
     if id == 6 { return AbiTypeKind.Ptr; }
+    if id == 7 { return AbiTypeKind.Vector; }
     return AbiTypeKind.Prim;
 }
 
@@ -132,6 +135,34 @@ fn abi_classify_prim(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     if tok_is_kw(toks, src, pos, "f32") { return ABI_PRIM_F32; }
     if tok_is_kw(toks, src, pos, "f64") { return ABI_PRIM_F64; }
     if tok_is_kw(toks, src, pos, "str") || tok_is_kw(toks, src, pos, "CStr") { return ABI_PRIM_STR; }
+    return -1;
+}
+
+fn abi_resolve_const_int(toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_LBRACE {
+            p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "const") && tok_kind(toks, p + 1) == TOK_IDENT {
+            if tok_eq_tok(toks, src, p + 1, name_pos) {
+                var q: i64 = p + 2;
+                while tok_kind(toks, q) != TOK_EQ && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
+                    q += 1;
+                }
+                if tok_kind(toks, q) == TOK_EQ {
+                    if tok_kind(toks, q + 1) == TOK_INT && tok_kind(toks, q + 2) == TOK_SEMI {
+                        return fmx_ast_c(toks, q + 1);
+                    }
+                    if tok_kind(toks, q + 1) == TOK_MINUS && tok_kind(toks, q + 2) == TOK_INT && tok_kind(toks, q + 3) == TOK_SEMI {
+                        return -fmx_ast_c(toks, q + 2);
+                    }
+                }
+            }
+        }
+        p += 1;
+    }
     return -1;
 }
 
@@ -200,6 +231,23 @@ fn abi_parse_type(
         return pos + 1;
     }
     if k == TOK_IDENT {
+        if tok_is_kw(toks, src, pos, "Simd") && tok_kind(toks, pos + 1) == TOK_LBRACKET {
+            let rb: i64 = skip_balanced(toks, pos + 1, TOK_LBRACKET, TOK_RBRACKET);
+            var elem_tid: i64 = -1;
+            let after_elem: i64 = abi_parse_type(inout amod, toks, src, ctx, pos + 2, inout elem_tid);
+            var lane_pos: i64 = after_elem;
+            if tok_kind(toks, lane_pos) == TOK_COMMA {
+                lane_pos += 1;
+            }
+            var lanes: i64 = -1;
+            if tok_kind(toks, lane_pos) == TOK_INT {
+                lanes = fmx_ast_c(toks, lane_pos);
+            } else if tok_kind(toks, lane_pos) == TOK_IDENT {
+                lanes = abi_resolve_const_int(toks, src, lane_pos);
+            }
+            out_tid = abi_push_type(inout amod, AbiTypeKind.Vector, elem_tid, lanes, lane_pos);
+            return rb;
+        }
         if ctx >= 0 && ctx_is_enum(ctx, toks, src, pos) {
             var is_payload: i64 = 0;
             if ctx_is_payload_enum(ctx, toks, src, pos) {
@@ -553,6 +601,7 @@ fn abi_extract_fn_sig(
                 AbiTypeKind.Enum => {}
                 AbiTypeKind.Struct => {}
                 AbiTypeKind.Ptr => {}
+                AbiTypeKind.Vector => {}
             }
             if is_inout != 0 {
                 if is_slice {
@@ -654,6 +703,16 @@ fn abi_project_c_type(amod: AbiModule, toks: i64, src: i64, out: i64, tid: i64) 
             abi_project_c_type(amod, toks, src, out, a);
             fmx_str_push_cstr(out, " *");
         }
+        AbiTypeKind.Vector => {
+            fmx_str_push_cstr(out, "FmxSimd_");
+            abi_emit_fmxi_prim(out, fmx_ast_a(amod.types, a));
+            fmx_str_push_cstr(out, "_");
+            if b >= 0 {
+                fmx_str_push_i64(out, b);
+            } else {
+                emit_tok_text(toks, src, out, fmx_ast_c(amod.types, tid));
+            }
+        }
     }
 }
 
@@ -708,6 +767,12 @@ fn abi_project_c_field(amod: AbiModule, toks: i64, src: i64, out: i64, fname_pos
             fmx_str_push_cstr(out, ";\n");
         }
         AbiTypeKind.Ptr => {
+            abi_project_c_type(amod, toks, src, out, tid);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, fname_pos);
+            fmx_str_push_cstr(out, ";\n");
+        }
+        AbiTypeKind.Vector => {
             abi_project_c_type(amod, toks, src, out, tid);
             fmx_str_push_cstr(out, " ");
             emit_tok_text(toks, src, out, fname_pos);
@@ -787,6 +852,11 @@ fn abi_project_c_param(amod: AbiModule, toks: i64, src: i64, out: i64, pname_pos
             emit_tok_text(toks, src, out, pname_pos);
         }
         AbiTypeKind.Ptr => {
+            abi_project_c_type(amod, toks, src, out, tid);
+            fmx_str_push_cstr(out, " ");
+            emit_tok_text(toks, src, out, pname_pos);
+        }
+        AbiTypeKind.Vector => {
             abi_project_c_type(amod, toks, src, out, tid);
             fmx_str_push_cstr(out, " ");
             emit_tok_text(toks, src, out, pname_pos);
@@ -2406,6 +2476,17 @@ fn abi_project_rust_type(amod: AbiModule, toks: i64, src: i64, out: i64, tid: i6
             }
             abi_project_rust_type(amod, toks, src, out, a, true);
         }
+        AbiTypeKind.Vector => {
+            fmx_str_push_cstr(out, "[");
+            abi_project_rust_type(amod, toks, src, out, a, false);
+            fmx_str_push_cstr(out, "; ");
+            if b >= 0 {
+                fmx_str_push_i64(out, b);
+            } else {
+                emit_tok_text(toks, src, out, c);
+            }
+            fmx_str_push_cstr(out, "]");
+        }
     }
 }
 
@@ -2431,6 +2512,9 @@ fn abi_type_has_float(amod: AbiModule, tid: i64) -> bool using (FFI) {
         AbiTypeKind.Enum => {}
         AbiTypeKind.Struct => {}
         AbiTypeKind.Ptr => {}
+        AbiTypeKind.Vector => {
+            res = abi_type_has_float(amod, a);
+        }
     }
     return res;
 }
@@ -2563,6 +2647,17 @@ fn abi_project_rust_param(
 
             emit_tok_text(toks, src, w_args, pname_pos);
         }
+        AbiTypeKind.Vector => {
+            emit_tok_text(toks, src, ext_out, pname_pos);
+            fmx_str_push_cstr(ext_out, ": ");
+            abi_project_rust_type(amod, toks, src, ext_out, tid, false);
+
+            emit_tok_text(toks, src, w_params, pname_pos);
+            fmx_str_push_cstr(w_params, ": ");
+            abi_project_rust_type(amod, toks, src, w_params, tid, false);
+
+            emit_tok_text(toks, src, w_args, pname_pos);
+        }
     }
 }
 
@@ -2603,6 +2698,7 @@ fn abi_rust_type_has_raw_ptr(amod: AbiModule, tid: i64) -> bool using (FFI) {
         AbiTypeKind.Ptr => {
             res = true;
         }
+        AbiTypeKind.Vector => {}
     }
     return res;
 }
@@ -2930,6 +3026,17 @@ fn abi_project_fmxi_type(amod: AbiModule, toks: i64, src: i64, out: i64, tid: i6
                 fmx_str_push_cstr(out, "*const ");
             }
             abi_project_fmxi_type(amod, toks, src, out, a);
+        }
+        AbiTypeKind.Vector => {
+            fmx_str_push_cstr(out, "Simd[");
+            abi_project_fmxi_type(amod, toks, src, out, a);
+            fmx_str_push_cstr(out, ", ");
+            if b >= 0 {
+                fmx_str_push_i64(out, b);
+            } else {
+                emit_tok_text(toks, src, out, c);
+            }
+            fmx_str_push_cstr(out, "]");
         }
     }
 }

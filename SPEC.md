@@ -571,3 +571,4 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |
 | `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, non-pure effect / residual runtime assert, >64B pass-by-value parameter, or mixing `@flatten` with cross-boundary ABI-erased resilient generics) |
+| `E6002` | SIMD ABI Boundary | By-value `Simd[T, N]` passed or returned across `@export` / `export "C"` / `extern "C"` boundary or stored directly as a field in a `resilient struct` |
