@@ -1774,9 +1774,9 @@ fn run_emit_fmxi_cmd(argc: i64) -> i32 using (FFI) {
     let fmxi_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src, true);
+        let ctx: i64 = prescan_module_with_path(toks, src, true, PROFILE_HOSTED, C_STD_C23, in_path);
         let amod: AbiModule = extract_abi_module(toks, src, ctx);
-        abi_emit_fmxi(amod, toks, src, fmxi_out);
+        abi_emit_fmxi(amod, toks, src, ctx, fmxi_out);
         free_abi_module(amod);
         free_ctx(ctx);
     }

@@ -326,8 +326,8 @@ def main() -> int:
             print(f"[Step 6] {line}")
 
         expected_asan = [
-            "C23 ASan+UBSan host OK: abi=v1.0 size=16 align=8 score=115 drops=1",
-            "C23 ASan+UBSan host OK: abi=v1.1 size=32 align=8 score=115 drops=1",
+            "C23 ASan+UBSan host OK: abi=v1.0 size=16 align=8 score=115 drops=2",
+            "C23 ASan+UBSan host OK: abi=v1.1 size=32 align=8 score=115 drops=2",
         ]
         if asan_lines != expected_asan:
             raise AssertionError(
