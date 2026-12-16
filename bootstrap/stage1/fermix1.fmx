@@ -98,7 +98,7 @@ fn main() -> i32 using (FFI) {
     if cstr_eq(cmd, "emit-lean") {
         return run_emit_lean_cmd(arg_count);
     }
-    if cstr_eq(cmd, "emit-core") {
+    if cstr_eq(cmd, "emit-core") || cstr_eq(cmd, "emit-fcore-v2") {
         return run_emit_core_v2_cli(arg_count);
     }
     if cstr_eq(cmd, "emit-tv") {

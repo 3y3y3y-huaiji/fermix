@@ -60,6 +60,7 @@ fn core_parse_cap_bit(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
         if tok_is_kw(toks, src, pos, "IO") { return CORE_EFF_IO; }
         if tok_is_kw(toks, src, pos, "Alloc") { return CORE_EFF_ALLOC; }
         if tok_is_kw(toks, src, pos, "Spawn") { return CORE_EFF_SPAWN; }
+        if tok_is_kw(toks, src, pos, "Avx2") { return CORE_EFF_AVX2; }
         return CORE_EFF_NONE;
     }
     return 0;
@@ -1920,6 +1921,11 @@ fn core_dump_eff_mask(out: i64, mask: i64) using (FFI) {
         if (mask & CORE_EFF_SPAWN) != 0 {
             if !first { fmx_str_push_cstr(out, "|"); }
             fmx_str_push_cstr(out, "Spawn");
+            first = false;
+        }
+        if (mask & CORE_EFF_AVX2) != 0 {
+            if !first { fmx_str_push_cstr(out, "|"); }
+            fmx_str_push_cstr(out, "Avx2");
         }
         break;
     }

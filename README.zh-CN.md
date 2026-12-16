@@ -132,6 +132,7 @@ fermix bindgen-rust <file.fmx> -o <out.rs>
 fermix emit-fmxi <file.fmx> <out.fmxi>
 fermix emit-lean <file.fmx> <out.lean>     # 导出 Lean 4 形式化证明目标（fmx-lean-v2）
 fermix emit-core <file.fmx> <out.fcore>    # 导出 F-Core 中间表示
+fermix emit-fcore-v2 <file.fmx> <out.fcore2>  # 导出 F-Core v2 中间表示（四表 + Expr/Load/Store）
 fermix emit-tv <file.fmx> <out.json>       # 导出翻译验证见证（fmx-tv-v3）
 
 # 缓存、版本与帮助

@@ -156,7 +156,7 @@ struct Compiler {
     has_error: i64,
 
     // Source buffer
-    src: [u8; 32768],
+    src: [u8; 65536],
     src_len: i64,
 
     // String interning table
@@ -167,8 +167,8 @@ struct Compiler {
     n_ids: i64,
 
     // Token stream
-    tok_kind: [i64; 4096],
-    tok_val: [i64; 4096],
+    tok_kind: [i64; 8192],
+    tok_val: [i64; 8192],
     n_toks: i64,
     cur_tok: i64,
 
@@ -180,6 +180,15 @@ struct Compiler {
     // Parameters for current function
     param_vreg: [i64; 8],
     n_params: i64,
+
+    // F-Core v2 Table 2 Function Signatures (deterministic parameter order)
+    sig_fn_name: [i64; 64],
+    sig_param_start: [i64; 64],
+    sig_param_count: [i64; 64],
+    sig_param_names: [i64; 256],
+    n_sigs: i64,
+    n_sig_params: i64,
+    fcore_v2_seen: i64,
 
     // Vreg counter & label counter
     n_vregs: i64,
@@ -1183,6 +1192,64 @@ fn parse_core_cond(inout c: Compiler, false_lbl: i64) using (FFI) {
         return;
     }
     parse_cond_branch(inout c, false_lbl);
+}
+
+fn parse_fcore_v2_fn_sig(inout c: Compiler) using (FFI) {
+    // Format: fn_sig[idx] = <name>(<p0>:mode:type[t], <p1>:mode:type[t]) -> ...
+    c.fcore_v2_seen = 1;
+    advance_tok(inout c);
+    skip_brackets(inout c);
+    if cur_k(inout c) == TOK_EQ { advance_tok(inout c); }
+    if cur_k(inout c) != TOK_IDENT { return; }
+    let fname: i64 = cur_v(inout c);
+    advance_tok(inout c);
+    if cur_k(inout c) != TOK_LPAREN { return; }
+    advance_tok(inout c);
+    let pstart: i64 = c.n_sig_params;
+    var pcnt: i64 = 0;
+    while cur_k(inout c) != TOK_RPAREN && cur_k(inout c) != TOK_EOF {
+        if cur_k(inout c) == TOK_IDENT {
+            if c.n_sig_params < 256 {
+                c.sig_param_names[c.n_sig_params] = cur_v(inout c);
+                c.n_sig_params += 1;
+                pcnt += 1;
+            }
+            advance_tok(inout c);
+        }
+        // Skip `:mode:type[id]` until comma or `)`
+        while cur_k(inout c) != TOK_COMMA && cur_k(inout c) != TOK_RPAREN && cur_k(inout c) != TOK_EOF {
+            if cur_k(inout c) == TOK_LBRACK {
+                skip_brackets(inout c);
+            } else {
+                advance_tok(inout c);
+            }
+        }
+        if cur_k(inout c) == TOK_COMMA { advance_tok(inout c); }
+    }
+    if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+    if c.n_sigs < 64 {
+        c.sig_fn_name[c.n_sigs] = fname;
+        c.sig_param_start[c.n_sigs] = pstart;
+        c.sig_param_count[c.n_sigs] = pcnt;
+        c.n_sigs += 1;
+    }
+}
+
+fn bind_fcore_v2_sig_params(inout c: Compiler, fname: i64) {
+    var i: i64 = 0;
+    while i < c.n_sigs {
+        if c.sig_fn_name[i] == fname {
+            let ps: i64 = c.sig_param_start[i];
+            let pc: i64 = c.sig_param_count[i];
+            var k: i64 = 0;
+            while k < pc {
+                let _pv: i64 = lookup_or_bind_param(inout c, c.sig_param_names[ps + k]);
+                k += 1;
+            }
+            return;
+        }
+        i += 1;
+    }
 }
 
 fn parse_block(inout c: Compiler) using (FFI) {
@@ -2931,7 +2998,9 @@ fn compile_module_to_elf64(inout c: Compiler) -> CodeBuf using (FFI) {
     c.cur_fn_idx = 0;
 
     while cur_k(inout c) != TOK_EOF {
-        if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "fn") {
+        if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "fn_sig") {
+            parse_fcore_v2_fn_sig(inout c);
+        } else if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "fn") {
             advance_tok(inout c);
             if cur_k(inout c) != TOK_IDENT { continue; }
             c.cur_fn_name_id = cur_v(inout c);
@@ -2943,6 +3012,7 @@ fn compile_module_to_elf64(inout c: Compiler) -> CodeBuf using (FFI) {
             c.n_vregs = 0;
             c.n_labels = 0;
             c.n_rtl = 0;
+            bind_fcore_v2_sig_params(inout c, c.cur_fn_name_id);
 
             parse_block(inout c);
             if c.has_error != 0 {
@@ -2993,7 +3063,7 @@ fn compile_module_to_elf64(inout c: Compiler) -> CodeBuf using (FFI) {
 fn read_all_fd(inout c: Compiler, fd: i32) using (FFI) {
     var buf: [u8; 4096] = @zeroed();
     var total: i64 = 0;
-    while total < 32767 {
+    while total < 65535 {
         var n: i64 = 0;
         raw(FFI) {
             n = read(fd, buf, 4096);
@@ -3002,7 +3072,7 @@ fn read_all_fd(inout c: Compiler, fd: i32) using (FFI) {
             break;
         }
         var i: i64 = 0;
-        while i < n && total < 32767 {
+        while i < n && total < 65535 {
             c.src[total] = buf[i];
             total += 1;
             i += 1;
