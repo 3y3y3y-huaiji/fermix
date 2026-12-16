@@ -4487,7 +4487,7 @@ extern "efiapi" fn ext_efi_xor(a: i64, b: i64) -> i64;
 @link_name("c_real_mul")
 extern "C" fn fmx_mul_alias(a: i64, b: i64) -> i64;
 
-fn main() -> i32 {
+fn main() -> i32 using (FFI) {
     if ext_ms_add(10, 32) != 42 { return 1; }
     if ext_efi_xor(0xAA, 0x55) != 0xFF { return 2; }
     if fmx_mul_alias(6, 7) != 42 { return 3; }
@@ -5071,7 +5071,7 @@ def verify_issue96_polish(
         "enum Mode { A, B, C }\n"
         "fn classify(m: Mode) -> i32 {\n"
         "    match m {\n"
-        "        Mode::A => return 1,\n"
+        "        Mode.A => return 1,\n"
         "    }\n"
         "    return 0;\n"
         "}\n",
@@ -5098,8 +5098,8 @@ def verify_issue96_polish(
     if e0["col"] != 5 or e0["end_col"] != 10:
         raise RuntimeError(f"Expected col=5, end_col=10 for `match`, got: {e0!r}")
     hint = e0.get("hint") or ""
-    if "Mode::B" not in hint or "Mode::C" not in hint:
-        raise RuntimeError(f"Expected missing variants Mode::B and Mode::C in E3005 hint, got: {hint!r}")
+    if "Mode.B" not in hint or "Mode.C" not in hint:
+        raise RuntimeError(f"Expected missing variants Mode.B and Mode.C in E3005 hint, got: {hint!r}")
     if "^^^" in jproc.stdout:
         raise RuntimeError("JSON diagnostic output must remain compact without text caret snippet")
 
@@ -5116,7 +5116,7 @@ def verify_issue96_polish(
     ttext = txt_diag.read_text(encoding="utf-8") if txt_diag.is_file() else (tproc.stdout + tproc.stderr)
     if "4 |     match m {" not in ttext or "  |     ^^^^^" not in ttext:
         raise RuntimeError(f"Expected source snippet and `^^^^^` caret in text diag, got:\n{ttext}")
-    if "hint: add missing arm(s): Mode::B, Mode::C (or wildcard _)" not in ttext:
+    if "hint: add missing arm(s): Mode.B, Mode.C (or wildcard _)" not in ttext:
         raise RuntimeError(f"Expected concrete E3005 hint in text diag, got:\n{ttext}")
 
     print("[PASS] stage1 #96 polish (const-bound BCE=0 traps, usize for-var, tri-state field/index infer, closure _param, if-expr, JSON severity/end_col, E3005 hint, text ^^^ caret)")
@@ -6325,6 +6325,344 @@ def verify_wave12_early_exit_const_idx_and_fcore_funnel(
     print("[OK] verify_wave12_early_exit_const_idx_and_fcore_funnel passed")
 
 
+
+
+def verify_wave15_strict_ll2_and_backdoor_rejection(
+    stage1: Path,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+) -> None:
+    """Wave 15 negative regression tests for strict LL(2) syntax lock, legacy backdoor removal, @aligned, and B5 main FFI."""
+    d = work / "wave15_ll2_lock"
+    d.mkdir(parents=True, exist_ok=True)
+    cases = [
+        (
+            "neg_dotless_struct_lit.fmx",
+            "module w15_1;\nstruct Point { x: i64, y: i64 }\n"
+            "fn f() -> Point {\n    return Point { x: 1, y: 2 };\n}\n",
+            "E1005",
+            "Type.{ ... }",
+        ),
+        (
+            "neg_double_colon_path.fmx",
+            "module w15_2;\nenum Mode { A, B }\n"
+            "fn f() -> Mode {\n    return Mode::A;\n}\n",
+            "E1005",
+            "Enum.Variant",
+        ),
+        (
+            "neg_dotless_struct_variant.fmx",
+            "module w15_3;\nenum Input { Mouse { x: i32, y: i32 }, Quit }\n"
+            "fn f() -> Input {\n    return Input.Mouse { x: 1, y: 2 };\n}\n",
+            "E1005",
+            "Enum.Variant.{ ... }",
+        ),
+        (
+            "neg_legacy_star_mut.fmx",
+            "module w15_4;\nfn f(p: *mut i64) -> i64 {\n    return 0;\n}\n",
+            "E1005",
+            "*var T",
+        ),
+        (
+            "neg_legacy_star_const.fmx",
+            "module w15_5;\nfn f(p: *const i64) -> i64 {\n    return 0;\n}\n",
+            "E1005",
+            "*T",
+        ),
+        (
+            "neg_legacy_slice_mut.fmx",
+            "module w15_6;\nfn f(s: []mut u8) -> i64 {\n    return 0;\n}\n",
+            "E1005",
+            "Slice[var T]",
+        ),
+        (
+            "neg_legacy_bracket_mut_slice.fmx",
+            "module w15_7;\nfn f(s: [mut] u8) -> i64 {\n    return 0;\n}\n",
+            "E1005",
+            "Slice[var T]",
+        ),
+        (
+            "neg_legacy_zig_slice.fmx",
+            "module w15_8;\nfn f(s: []u8) -> i64 {\n    return 0;\n}\n",
+            "E1005",
+            "Slice[T]",
+        ),
+        (
+            "neg_legacy_aligned_attr.fmx",
+            "module w15_9;\n@aligned(32)\nstruct Block { x: u32 }\n",
+            "E1006",
+            "@align(N)",
+        ),
+        (
+            "neg_b5_main_implicit_ffi.fmx",
+            "module w15_10;\nextern \"C\" fn c_ext_fn() -> i32;\n"
+            "fn main() -> i32 {\n    return c_ext_fn();\n}\n",
+            "E2004",
+            "using (FFI)",
+        ),
+        (
+            "neg_b5_main_raw_ffi.fmx",
+            "module w15_11;\nfn main() -> i32 {\n    raw(FFI) { }\n    return 0;\n}\n",
+            "E2007",
+            "using (FFI)",
+        ),
+    ]
+    for fname, code, expected_code, expected_hint in cases:
+        f = d / fname
+        f.write_text(code, encoding="utf-8")
+        proc = subprocess.run(
+            [str(stage1), "check", "--format=json", str(f)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            raise RuntimeError(f"Wave 15 negative case {fname} unexpectedly passed check!")
+        items = json.loads(proc.stdout)
+        matched = False
+        for it in items:
+            if it.get("code") == expected_code and (
+                expected_hint in (it.get("message") or "")
+                or expected_hint in (it.get("hint") or "")
+            ):
+                matched = True
+                break
+        if not matched:
+            raise RuntimeError(
+                f"Wave 15 negative case {fname} expected {expected_code} with `{expected_hint}`, got: {items!r}"
+            )
+    print(f"[PASS] wave15 strict LL(2), legacy backdoor, @aligned, and B5 main FFI rejection ({len(cases)}/{len(cases)} negative diagnostics)")
+
+
+def verify_wave15_bugs_7_8_9_10(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    # Bug #7: `errdefer` inside `fn ... -> () ! E` with `return ();`, `fail E`, and `?`
+    bug7_src = """module bug7_unit_errdefer;
+
+struct FrameStats {
+    ok_runs: i32,
+    err_cleanups: i32,
+}
+
+enum DecodeError {
+    BadFrame,
+    Truncated,
+}
+
+fn run_all_tests(inout stats: FrameStats, should_fail: bool) -> () ! DecodeError {
+    errdefer {
+        stats.err_cleanups += 1;
+    }
+    if should_fail {
+        fail DecodeError.BadFrame;
+    }
+    stats.ok_runs += 1;
+    return ();
+}
+
+fn run_wrapper(inout stats: FrameStats, should_fail: bool) -> i32 ! DecodeError {
+    run_all_tests(inout stats, should_fail)?;
+    return 1;
+}
+
+fn main() -> i32 {
+    var st: FrameStats = FrameStats.{ ok_runs: 0, err_cleanups: 0 };
+    let r1: i32 = run_wrapper(inout st, false) catch 0;
+    let r2: i32 = run_wrapper(inout st, true) catch 0;
+    if r1 != 1 || r2 != 0 || st.ok_runs != 1 || st.err_cleanups != 1 {
+        return 1;
+    }
+    @print("bug7_unit_errdefer_ok", st.err_cleanups);
+    return 0;
+}
+"""
+    bug7_fmx = work / "bug7_unit_errdefer.fmx"
+    bug7_c = work / "bug7_unit_errdefer.c"
+    bug7_bin = work / f"bug7_unit_errdefer{exe_suffix}"
+    bug7_fmx.write_text(bug7_src, encoding="utf-8")
+    run_cmd([str(stage1), "check", str(bug7_fmx)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(stage1), str(bug7_fmx), str(bug7_c)], cwd=root, env=env, expect_success=True)
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(bug7_c), "-o", str(bug7_bin)], cwd=root, env=env, expect_success=True)
+    proc7 = run_cmd([str(bug7_bin)], cwd=root, env=env, expect_success=True)
+    if "bug7_unit_errdefer_ok" not in proc7.stdout:
+        raise RuntimeError(f"Bug #7 runtime check failed: {proc7.stdout!r}")
+    print("[PASS] wave15 bug #7 unit-Ok fallible `-> () ! E` with errdefer")
+
+    # Bug #8 (negative): `@flatten` MUST reject unproven unsigned underflow `pkt.data[total_len - 1]`
+    bug8_neg_src = """module bug8_flatten_underflow_neg;
+
+struct Packet {
+    length: usize,
+    data: [u8; 64],
+}
+
+@flatten
+fn last_byte_bad(in pkt: Packet, total_len: usize) -> u8 {
+    if total_len > pkt.length || total_len > 64 {
+        return 0;
+    }
+    return pkt.data[total_len - 1];
+}
+"""
+    bug8_neg = work / "bug8_flatten_underflow_neg.fmx"
+    bug8_neg.write_text(bug8_neg_src, encoding="utf-8")
+    proc8_neg = subprocess.run(
+        [str(stage1), "check", "--format=json", str(bug8_neg)],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if proc8_neg.returncode == 0:
+        raise RuntimeError("Bug #8 negative `@flatten` unsigned underflow unexpectedly passed check!")
+    items8 = json.loads(proc8_neg.stdout)
+    if not any(it.get("code") == "E6001" for it in items8):
+        raise RuntimeError(f"Bug #8 negative case expected E6001, got: {items8!r}")
+    print("[PASS] wave15 bug #8 negative `@flatten` unsigned underflow rejected (E6001)")
+
+    # Bug #8 (positive) + Enhancement #9 (positive): guarded `total_len - 1` + const-folded `idx & (CAP - 1)` and `((1 << 10) - 1)`
+    bug89_pos_src = """module bug89_flatten_pos;
+
+const CAP: usize = 1024;
+
+struct Packet {
+    length: usize,
+    data: [u8; 64],
+}
+
+@flatten
+fn last_byte_good(in pkt: Packet, total_len: usize) -> u8 {
+    if total_len < 1 || total_len > pkt.length || total_len > 64 {
+        return 0;
+    }
+    return pkt.data[total_len - 1];
+}
+
+@flatten
+fn ring_push(inout buf: [u32; CAP], idx: usize, v: u32) -> u32 {
+    buf[idx & (CAP - 1)] = v;
+    return buf[idx & ((1 << 10) - 1)];
+}
+
+fn main() -> i32 {
+    var pkt: Packet = Packet.{ length: 4, data: [0; 64] };
+    pkt.data[0] = 11;
+    pkt.data[2] = 42;
+    let b0: u8 = last_byte_good(in pkt, 0);
+    let b3: u8 = last_byte_good(in pkt, 3);
+    var ring: [u32; CAP] = [0; CAP];
+    let rv: u32 = ring_push(inout ring, 1029, 777);
+    if b0 != 0 || b3 != 42 || rv != 777 || ring[5] != 777 {
+        return 1;
+    }
+    @print("bug89_flatten_const_bitmask_ok", rv);
+    return 0;
+}
+"""
+    bug89_fmx = work / "bug89_flatten_pos.fmx"
+    bug89_c = work / "bug89_flatten_pos.c"
+    bug89_bin = work / f"bug89_flatten_pos{exe_suffix}"
+    bug89_fmx.write_text(bug89_pos_src, encoding="utf-8")
+    run_cmd([str(stage1), "check", str(bug89_fmx)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(stage1), str(bug89_fmx), str(bug89_c)], cwd=root, env=env, expect_success=True)
+    c_text = bug89_c.read_text(encoding="utf-8")
+    ring_fn_start = c_text.find("ring_push(")
+    ring_fn_end = c_text.find("}", ring_fn_start)
+    if ring_fn_start < 0 or "fmx_idx_check" in c_text[ring_fn_start:ring_fn_end]:
+        raise RuntimeError("Enhancement #9: expected zero fmx_idx_check inside ring_push C23 output!")
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(bug89_c), "-o", str(bug89_bin)], cwd=root, env=env, expect_success=True)
+    proc89 = run_cmd([str(bug89_bin)], cwd=root, env=env, expect_success=True)
+    if "bug89_flatten_const_bitmask_ok" not in proc89.stdout:
+        raise RuntimeError(f"Bug #8/#9 runtime check failed: {proc89.stdout!r}")
+    print("[PASS] wave15 bug #8 positive guarded `@flatten` + enhancement #9 const-folded bitmask BCE")
+
+    # Bug #10 (positive): loop-local match pattern binding moved on every iteration MUST PASS
+    bug10_pos_src = """module bug10_loop_pat_move_pos;
+
+struct Frame {
+    seq: i32,
+}
+
+enum Step {
+    Done(Frame),
+    Empty,
+}
+
+fn deliver(sink f: Frame) -> i32 {
+    return f.seq;
+}
+
+fn main() -> i32 {
+    var count: i32 = 3;
+    var acc: i32 = 0;
+    while count > 0 {
+        let step: Step = Step.Done(Frame.{ seq: count });
+        match step {
+            Step.Done(f) => {
+                acc += deliver(sink f);
+            },
+            Step.Empty => {},
+        }
+        count -= 1;
+    }
+    if acc != 6 {
+        return 1;
+    }
+    @print("bug10_loop_pat_ok", acc);
+    return 0;
+}
+"""
+    bug10_pos = work / "bug10_loop_pat_move_pos.fmx"
+    bug10_pos_c = work / "bug10_loop_pat_move_pos.c"
+    bug10_pos_bin = work / f"bug10_loop_pat_move_pos{exe_suffix}"
+    bug10_pos.write_text(bug10_pos_src, encoding="utf-8")
+    run_cmd([str(stage1), "check", str(bug10_pos)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(stage1), str(bug10_pos), str(bug10_pos_c)], cwd=root, env=env, expect_success=True)
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", str(bug10_pos_c), "-o", str(bug10_pos_bin)], cwd=root, env=env, expect_success=True)
+    proc10 = run_cmd([str(bug10_pos_bin)], cwd=root, env=env, expect_success=True)
+    if "bug10_loop_pat_ok" not in proc10.stdout:
+        raise RuntimeError(f"Bug #10 runtime check failed: {proc10.stdout!r}")
+
+    # Bug #10 (negative 1 & 2): outer var moved in loop + double-move of pattern binding in same arm MUST fail with E1002
+    bug10_neg_cases = [
+        (
+            "bug10_neg_outer_loop_move.fmx",
+            "module bug10_neg1;\nstruct Frame { seq: i32 }\n"
+            "fn deliver(sink f: Frame) -> i32 { return f.seq; }\n"
+            "fn bad_outer() -> i32 {\n    let outer: Frame = Frame.{ seq: 1 };\n"
+            "    var n: i32 = 2;\n    while n > 0 {\n        let _ = deliver(sink outer);\n        n -= 1;\n    }\n    return 0;\n}\n",
+        ),
+        (
+            "bug10_neg_double_pat_move.fmx",
+            "module bug10_neg2;\nstruct Frame { seq: i32 }\nenum Step { Done(Frame), Empty }\n"
+            "fn deliver(sink f: Frame) -> i32 { return f.seq; }\n"
+            "fn bad_double(step: Step) -> i32 {\n    match step {\n"
+            "        Step.Done(f) => {\n            let a: i32 = deliver(sink f);\n            let b: i32 = deliver(sink f);\n            return a + b;\n        },\n"
+            "        Step.Empty => { return 0; },\n    }\n}\n",
+        ),
+    ]
+    for fname, code in bug10_neg_cases:
+        nf = work / fname
+        nf.write_text(code, encoding="utf-8")
+        pr = subprocess.run(
+            [str(stage1), "check", "--format=json", str(nf)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if pr.returncode == 0 or not any(it.get("code") == "E1002" for it in json.loads(pr.stdout)):
+            raise RuntimeError(f"Bug #10 negative case {fname} expected E1002, got rc={pr.returncode}, out={pr.stdout!r}")
+    print("[PASS] wave15 bug #10 loop-local match pattern move (pos + 2 E1002 neg checks)")
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(__file__).resolve().parents[3]
@@ -6384,6 +6722,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_cursor_flatten_sync_and_expr_if_match(stage1, cc, root, work, env, exe_suffix)
             verify_dynamic_subslice_flatten_audit(stage1, cc, root, work, env, exe_suffix)
             verify_wave12_early_exit_const_idx_and_fcore_funnel(stage1, cc, root, work, env, exe_suffix)
+            verify_wave15_strict_ll2_and_backdoor_rejection(stage1, root, work, env)
+            verify_wave15_bugs_7_8_9_10(stage1, cc, root, work, env, exe_suffix)
             verify_stage1_build(stage1, root, work, env, exe_suffix)
 
         print("UNIFIED STAGE-1 SELF-HOSTED VERIFICATION SUITE PASSED")

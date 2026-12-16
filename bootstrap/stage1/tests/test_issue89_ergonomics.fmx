@@ -24,16 +24,16 @@ enum Input {
 // ---- 1. Tagged enum with tuple & struct variants + exhaustive match ----
 fn eval_event(ev: Event) -> i64 {
     return match ev {
-        Event::Key(code) => code as i64,
-        Event::Pair(a, b) => a * 10 + b,
-        Event::None => 0,
+        Event.Key(code) => code as i64,
+        Event.Pair(a, b) => a * 10 + b,
+        Event.None => 0,
     };
 }
 
 fn eval_event_ignore(ev: Event) -> i64 {
     var out: i64 = 0;
     match ev {
-        Event::Pair(first, _) => { out = first; }
+        Event.Pair(first, _) => { out = first; }
         _ => { out = -1; }
     }
     return out;
@@ -41,9 +41,9 @@ fn eval_event_ignore(ev: Event) -> i64 {
 
 fn eval_input(inp: Input) -> i64 {
     return match inp {
-        Input::Mouse { x, y } => (x as i64) * 100 + (y as i64),
-        Input::Scroll { dx: sx, dy: _ } => (sx as i64) * 7,
-        Input::Quit => -99,
+        Input.Mouse { x, y } => (x as i64) * 100 + (y as i64),
+        Input.Scroll { dx: sx, dy: _ } => (sx as i64) * 7,
+        Input.Quit => -99,
     };
 }
 
@@ -116,12 +116,12 @@ fn sum_array_indexed_bce() -> i64 {
 
 // ---- 3. Struct field shorthand & tuple / multi-return destructuring ----
 fn make_point_shorthand(x: i64, y: i64) -> Point {
-    let p1: Point = Point { x, y };
-    let p2: Point = Point { x, y: 20 };
+    let p1: Point = Point.{ x, y };
+    let p2: Point = Point.{ x, y: 20 };
     let p3: Point = Point.{ x: 5, y };
     let val: i64 = p1.x + p2.y + p3.x;
-    let w: Wrap = Wrap { val };
-    return Point { x: w.val, y: p1.y + p2.x + p3.y };
+    let w: Wrap = Wrap.{ val };
+    return Point.{ x: w.val, y: p1.y + p2.x + p3.y };
 }
 
 fn divmod(a: i64, b: i64) -> (i64, i64) {
@@ -134,20 +134,20 @@ fn stats3(a: i32, b: i32) -> (i32, i32, bool) {
 
 fn main() -> i32 {
     // 1. Tagged enums (tuple, struct, unit + shorthand construction)
-    let e_key: Event = Event::Key(65);
-    let e_pair = Event::Pair(4, 2);
-    let e_none: Event = Event::None;
+    let e_key: Event = Event.Key(65);
+    let e_pair = Event.Pair(4, 2);
+    let e_none: Event = Event.None;
     if eval_event(e_key) != 65 { return 1; }
     if eval_event(e_pair) != 42 { return 2; }
     if eval_event(e_none) != 0 { return 3; }
-    if eval_event_ignore(Event::Pair(9, 99)) != 9 { return 4; }
-    if eval_event_ignore(Event::None) != -1 { return 5; }
+    if eval_event_ignore(Event.Pair(9, 99)) != 9 { return 4; }
+    if eval_event_ignore(Event.None) != -1 { return 5; }
 
     let x: i32 = 12;
     let y: i32 = 34;
-    let i_mouse = Input::Mouse { x, y };
-    let i_scroll: Input = Input::Scroll { dx: 5, dy: -2 };
-    let i_quit: Input = Input::Quit;
+    let i_mouse = Input.Mouse.{ x, y };
+    let i_scroll: Input = Input.Scroll.{ dx: 5, dy: -2 };
+    let i_quit: Input = Input.Quit;
     if eval_input(i_mouse) != 1234 { return 6; }
     if eval_input(i_scroll) != 35 { return 7; }
     if eval_input(i_quit) != -99 { return 8; }

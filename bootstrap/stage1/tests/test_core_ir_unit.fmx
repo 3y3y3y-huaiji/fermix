@@ -129,7 +129,7 @@ fn test_loop_bounds_and_fallible_desugar() -> i32 using (FFI) {
     return 0;
 }
 
-fn main() -> i32 {
+fn main() -> i32 using (FFI) {
     let r1: i32 = test_node_kind_orthogonality();
     if r1 != 0 { return r1; }
     let r2: i32 = test_desugar_and_tautology_elimination();

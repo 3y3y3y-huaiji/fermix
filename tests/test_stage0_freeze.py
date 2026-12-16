@@ -40,6 +40,8 @@ class Stage0FreezeTests(unittest.TestCase):
         allowed_cases = (
             "crates/fermix-std/runtime/fermix_std.c",
             "crates/fermix-std/runtime/fermix_std.h",
+            "crates/fermix-std/std/sync.fmx",
+            "crates/fermix-std/std/core.fmx",
             "./crates/fermix-std/runtime/fermix_std.c",
             "crates\\fermix-std\\runtime\\fermix_std.c",
             "bootstrap/stage1/fermix1.fmx",

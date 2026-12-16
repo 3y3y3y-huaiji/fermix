@@ -1,0 +1,34 @@
+module stress_25_c_reserved_keyword_idents;
+
+struct FrameBuffer {
+    short: i32,
+    int: i32,
+    long: i64,
+    double: i32,
+}
+
+fn switch(short: i32, register: i32, default: i32, auto: i32) -> i32 {
+    let volatile: i32 = short + register;
+    let inline: i32 = default + auto;
+    return volatile + inline;
+}
+
+fn compute_frame(in fb: FrameBuffer) -> i64 {
+    let signed: i32 = fb.short + fb.int;
+    let unsigned: i64 = fb.long + (fb.double as i64);
+    return (signed as i64) + unsigned;
+}
+
+fn main() -> i32 {
+    let short: FrameBuffer = FrameBuffer.{ short: 10, int: 20, long: 30, double: 40 };
+    let register: i32 = 1;
+    let default: i32 = 2;
+    let auto: i32 = 3;
+    let double: i32 = switch(4, register, default, auto);
+    let total: i64 = compute_frame(in short) + (double as i64);
+    if total != 110 {
+        return 1;
+    }
+    @print("stress25_c_keywords_ok", total);
+    return 0;
+}

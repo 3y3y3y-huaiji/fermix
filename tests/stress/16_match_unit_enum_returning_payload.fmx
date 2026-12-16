@@ -23,7 +23,7 @@ fn step_state(s: State, v: i64) -> Poll {
         State.Idle => Poll.Pending,
         State.Running => Poll.Ready(v * 2),
         State.Done => Poll.Ready(99),
-        State.Errored => Poll.Failed { code: 5, detail: 17 },
+        State.Errored => Poll.Failed.{ code: 5, detail: 17 },
     };
 }
 
@@ -31,7 +31,7 @@ fn classify_code(code: i32) -> Poll {
     return match code {
         0 => Poll.Pending,
         1 => Poll.Ready(42),
-        _ => Poll.Failed { code: code, detail: -1 },
+        _ => Poll.Failed.{ code: code, detail: -1 },
     };
 }
 
@@ -60,7 +60,7 @@ fn main() -> i32 {
         State.Idle => { out = Poll.Pending; },
         State.Running => { out = Poll.Ready(123); },
         State.Done => { out = Poll.Ready(0); },
-        State.Errored => { out = Poll.Failed { code: 1, detail: 2 }; },
+        State.Errored => { out = Poll.Failed.{ code: 1, detail: 2 }; },
     }
     @assert(eval_poll(out) == 123);
     return 0;

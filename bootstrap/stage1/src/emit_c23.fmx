@@ -332,15 +332,24 @@ fn emit_return_value_expr(
         emit_indent(out, depth + 1);
         fmx_str_push_cstr(out, "auto __fmx_ret = ");
         if is_res {
+            let ok_tp: i64 = fc_res_ok(fc);
+            let is_unit_ok: bool = !is_fail && (tok_kind(toks, ok_tp) == TOK_LPAREN || tok_is_kw(toks, src, ok_tp, "void") || tok_is_kw(toks, src, ok_tp, "unit"));
             fmx_str_push_cstr(out, "(");
-            emit_res_type_name_subst(toks, src, out, fc_res_ok(fc), fc_res_err(fc), fc);
+            emit_res_type_name_subst(toks, src, out, ok_tp, fc_res_err(fc), fc);
             if is_fail {
                 fmx_str_push_cstr(out, "){ .is_ok = 0, .u = { .err = (");
+                p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, ") } };\n");
+            } else if is_unit_ok {
+                fmx_str_push_cstr(out, "){ .is_ok = 1, .u = { ._unit = 0 } };\n");
+                if tok_kind(toks, p) == TOK_LPAREN && tok_kind(toks, p + 1) == TOK_RPAREN {
+                    p += 2;
+                }
             } else {
                 fmx_str_push_cstr(out, "){ .is_ok = 1, .u = { .ok = (");
+                p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, ") } };\n");
             }
-            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
-            fmx_str_push_cstr(out, ") } };\n");
         } else if fc >= 0 && fc_ret_tuple_pos(fc) >= 0 && tok_kind(toks, p) == TOK_LPAREN && is_tuple_literal_expr(toks, p) {
             p = emit_tuple_literal_with_type(toks, src, out, p, fc_ret_tuple_pos(fc), ctx, fc, locals_head, cur_top);
             fmx_str_push_cstr(out, ";\n");
@@ -357,15 +366,24 @@ fn emit_return_value_expr(
         emit_indent(out, depth);
         fmx_str_push_cstr(out, "return ");
         if is_res {
+            let ok_tp: i64 = fc_res_ok(fc);
+            let is_unit_ok: bool = !is_fail && (tok_kind(toks, ok_tp) == TOK_LPAREN || tok_is_kw(toks, src, ok_tp, "void") || tok_is_kw(toks, src, ok_tp, "unit"));
             fmx_str_push_cstr(out, "(");
-            emit_res_type_name_subst(toks, src, out, fc_res_ok(fc), fc_res_err(fc), fc);
+            emit_res_type_name_subst(toks, src, out, ok_tp, fc_res_err(fc), fc);
             if is_fail {
                 fmx_str_push_cstr(out, "){ .is_ok = 0, .u = { .err = (");
+                p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, ") } };\n");
+            } else if is_unit_ok {
+                fmx_str_push_cstr(out, "){ .is_ok = 1, .u = { ._unit = 0 } };\n");
+                if tok_kind(toks, p) == TOK_LPAREN && tok_kind(toks, p + 1) == TOK_RPAREN {
+                    p += 2;
+                }
             } else {
                 fmx_str_push_cstr(out, "){ .is_ok = 1, .u = { .ok = (");
+                p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+                fmx_str_push_cstr(out, ") } };\n");
             }
-            p = emit_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
-            fmx_str_push_cstr(out, ") } };\n");
         } else if fc >= 0 && fc_ret_tuple_pos(fc) >= 0 && tok_kind(toks, p) == TOK_LPAREN && is_tuple_literal_expr(toks, p) {
             p = emit_tuple_literal_with_type(toks, src, out, p, fc_ret_tuple_pos(fc), ctx, fc, locals_head, cur_top);
             fmx_str_push_cstr(out, ";\n");
@@ -2587,7 +2605,7 @@ fn emit_stmt(
                 emit_indent(out, depth);
                 fmx_str_push_handle(out, type_buf);
                 fmx_str_push_cstr(out, " ");
-                emit_tok_text(toks, src, out, name_pos);
+                emit_c_ident(toks, src, out, name_pos);
                 fmx_str_push_cstr(out, " = ");
                 fmx_str_push_handle(out, init_buf);
                 fmx_str_push_cstr(out, ";\n");
@@ -4100,12 +4118,14 @@ fn emit_inout_param(toks: i64, src: i64, out: i64, pos: i64, ctx: i64, fc: i64, 
     p = emit_c_type_subst(toks, src, out, p, fc);
     if is_inout {
         fmx_str_push_cstr(out, " * FMX_RESTRICT __fmx_inout_");
+        emit_tok_text(toks, src, out, name_pos);
     } else if is_const_ptr {
         fmx_str_push_cstr(out, " * FMX_RESTRICT ");
+        emit_c_ident(toks, src, out, name_pos);
     } else {
         fmx_str_push_cstr(out, " ");
+        emit_c_ident(toks, src, out, name_pos);
     }
-    emit_tok_text(toks, src, out, name_pos);
     return p;
 }
 
@@ -4489,8 +4509,12 @@ fn emit_fn_sig_full_2(
     if prefix_pos >= 0 {
         emit_tok_text(toks, src, out, prefix_pos);
         fmx_str_push_cstr(out, "_");
+        emit_tok_text(toks, src, out, name_pos);
+    } else if linkage == LINK_EXTERN || linkage == LINK_EXPORT {
+        emit_tok_text(toks, src, out, name_pos);
+    } else {
+        emit_c_ident(toks, src, out, name_pos);
     }
-    emit_tok_text(toks, src, out, name_pos);
     if suffix_pos >= 0 {
         fmx_str_push_cstr(out, "__");
         emit_tok_text(toks, src, out, suffix_pos);
@@ -5959,7 +5983,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
             if tok_is_kw(toks, src, name_pos, "main") {
                 let locals: i64 = fmx_ast_new();
                 let cleanups: i64 = fmx_ast_new();
-                let fc: i64 = make_fn_ctx(-1, -1, -1, -1, locals, cleanups);
+                let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
                 fmx_str_push_cstr(out, "int main(int argc, char **argv) {\n");
                 fmx_str_push_cstr(out, "    (void)argc;\n");
                 fmx_str_push_cstr(out, "    (void)argv;\n");
@@ -6082,7 +6106,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, emit_os_args: 
                         bp = skip_where_clause(toks, src, bp);
                         let locals: i64 = fmx_ast_new();
                         let cleanups: i64 = fmx_ast_new();
-                        let fc: i64 = make_fn_ctx_2(dtp1, ta1, dtp2, ta2, -1, -1, locals, cleanups);
+                        let fc: i64 = make_fn_ctx_core(dtp1, ta1, dtp2, ta2, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
                         fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static void ");
                         emit_tok_text(toks, src, out, sname);
                         fmx_str_push_cstr(out, "__");

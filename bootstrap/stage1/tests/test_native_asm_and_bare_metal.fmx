@@ -11,7 +11,7 @@ struct CacheLine {
     tail: u64,
 }
 
-@aligned(32)
+@align(32)
 struct AlignedBlock {
     tag: u32,
     payload: u32,

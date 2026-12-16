@@ -84,7 +84,7 @@ fn defer_check() -> i64 {
     return acc;
 }
 
-fn main() -> i32 {
+fn main() -> i32 using (FFI) {
     let pt: Point = Point.{ x: 12, y: 30 };
     if point_manhattan(pt) != 42 {
         return 1;

@@ -1241,7 +1241,7 @@ fn core_eval_const_term(
 }
 
 // Additive precedence (+, -)
-fn core_eval_const_int(
+fn core_eval_const_add(
     toks: i64,
     src: i64,
     pos: i64,
@@ -1270,6 +1270,93 @@ fn core_eval_const_int(
                     acc = acc + rv;
                 } else {
                     acc = acc - rv;
+                }
+                p = fmx_ast_b(scratch, rhs);
+            } else {
+                break;
+            }
+        }
+        return fmx_ast_push(scratch, 1, acc, p, 0);
+    }
+    return 0;
+}
+
+// Shift precedence (<<, >>)
+fn core_eval_const_shift(
+    toks: i64,
+    src: i64,
+    pos: i64,
+    end_pos: i64,
+    env: i64,
+    env_head: i64,
+    scratch: i64
+) -> i64 using (FFI) {
+    while true {
+        let first: i64 = core_eval_const_add(toks, src, pos, end_pos, env, env_head, scratch);
+        if fmx_ast_tag(scratch, first) == 0 {
+            return first;
+        }
+        var acc: i64 = fmx_ast_a(scratch, first);
+        var p: i64 = fmx_ast_b(scratch, first);
+
+        while p < end_pos {
+            let op: i64 = tok_kind(toks, p);
+            if op == TOK_SHL || op == TOK_SHR {
+                let rhs: i64 = core_eval_const_add(toks, src, p + 1, end_pos, env, env_head, scratch);
+                if fmx_ast_tag(scratch, rhs) == 0 {
+                    return fmx_ast_push(scratch, 0, 0, pos, 0);
+                }
+                let rv: i64 = fmx_ast_a(scratch, rhs);
+                if rv < 0 || rv >= 63 {
+                    return fmx_ast_push(scratch, 0, 0, pos, 0);
+                }
+                if op == TOK_SHL {
+                    acc = acc << rv;
+                } else {
+                    acc = acc >> rv;
+                }
+                p = fmx_ast_b(scratch, rhs);
+            } else {
+                break;
+            }
+        }
+        return fmx_ast_push(scratch, 1, acc, p, 0);
+    }
+    return 0;
+}
+
+// Bitwise precedence (&, ^, |)
+fn core_eval_const_int(
+    toks: i64,
+    src: i64,
+    pos: i64,
+    end_pos: i64,
+    env: i64,
+    env_head: i64,
+    scratch: i64
+) -> i64 using (FFI) {
+    while true {
+        let first: i64 = core_eval_const_shift(toks, src, pos, end_pos, env, env_head, scratch);
+        if fmx_ast_tag(scratch, first) == 0 {
+            return first;
+        }
+        var acc: i64 = fmx_ast_a(scratch, first);
+        var p: i64 = fmx_ast_b(scratch, first);
+
+        while p < end_pos {
+            let op: i64 = tok_kind(toks, p);
+            if op == TOK_AMP || op == TOK_CARET || op == TOK_PIPE {
+                let rhs: i64 = core_eval_const_shift(toks, src, p + 1, end_pos, env, env_head, scratch);
+                if fmx_ast_tag(scratch, rhs) == 0 {
+                    return fmx_ast_push(scratch, 0, 0, pos, 0);
+                }
+                let rv: i64 = fmx_ast_a(scratch, rhs);
+                if op == TOK_AMP {
+                    acc = acc & rv;
+                } else if op == TOK_CARET {
+                    acc = acc ^ rv;
+                } else {
+                    acc = acc | rv;
                 }
                 p = fmx_ast_b(scratch, rhs);
             } else {
@@ -2505,6 +2592,18 @@ fn core_eval_bitmask_upper_bound(toks: i64, src: i64, bs: i64, be: i64) -> i64 u
                         best = mv;
                     }
                 }
+            } else {
+                let scratch: i64 = fmx_ast_new();
+                let ev: i64 = core_eval_module_const_int(toks, src, os, oe, -1, scratch);
+                if fmx_ast_tag(scratch, ev) != 0 {
+                    let mv: i64 = fmx_ast_a(scratch, ev);
+                    if mv >= 0 {
+                        if best < 0 || mv < best {
+                            best = mv;
+                        }
+                    }
+                }
+                fmx_ast_free(scratch);
             }
             seg_s = seg_e + 1;
         }

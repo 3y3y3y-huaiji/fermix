@@ -421,6 +421,29 @@ fn emit_tok_text(toks: i64, src: i64, out: i64, pos: i64) using (FFI) {
     fmx_str_free(s);
 }
 
+fn is_c_reserved_keyword(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    if pos < 0 || tok_kind(toks, pos) != TOK_IDENT {
+        return false;
+    }
+    if tok_is_kw(toks, src, pos, "auto") || tok_is_kw(toks, src, pos, "case") || tok_is_kw(toks, src, pos, "char") || tok_is_kw(toks, src, pos, "default") || tok_is_kw(toks, src, pos, "do") || tok_is_kw(toks, src, pos, "double") || tok_is_kw(toks, src, pos, "float") || tok_is_kw(toks, src, pos, "goto") || tok_is_kw(toks, src, pos, "inline") || tok_is_kw(toks, src, pos, "int") || tok_is_kw(toks, src, pos, "long") || tok_is_kw(toks, src, pos, "register") || tok_is_kw(toks, src, pos, "restrict") || tok_is_kw(toks, src, pos, "short") || tok_is_kw(toks, src, pos, "signed") || tok_is_kw(toks, src, pos, "sizeof") || tok_is_kw(toks, src, pos, "switch") || tok_is_kw(toks, src, pos, "typedef") || tok_is_kw(toks, src, pos, "union") || tok_is_kw(toks, src, pos, "unsigned") || tok_is_kw(toks, src, pos, "void") || tok_is_kw(toks, src, pos, "volatile") {
+        return true;
+    }
+    if tok_is_kw(toks, src, pos, "alignas") || tok_is_kw(toks, src, pos, "alignof") || tok_is_kw(toks, src, pos, "constexpr") || tok_is_kw(toks, src, pos, "nullptr") || tok_is_kw(toks, src, pos, "static_assert") || tok_is_kw(toks, src, pos, "thread_local") || tok_is_kw(toks, src, pos, "typeof") || tok_is_kw(toks, src, pos, "typeof_unqual") {
+        return true;
+    }
+    if tok_is_kw(toks, src, pos, "_Alignas") || tok_is_kw(toks, src, pos, "_Alignof") || tok_is_kw(toks, src, pos, "_Atomic") || tok_is_kw(toks, src, pos, "_BitInt") || tok_is_kw(toks, src, pos, "_Bool") || tok_is_kw(toks, src, pos, "_Complex") || tok_is_kw(toks, src, pos, "_Decimal32") || tok_is_kw(toks, src, pos, "_Decimal64") || tok_is_kw(toks, src, pos, "_Decimal128") || tok_is_kw(toks, src, pos, "_Generic") || tok_is_kw(toks, src, pos, "_Imaginary") || tok_is_kw(toks, src, pos, "_Noreturn") || tok_is_kw(toks, src, pos, "_Static_assert") || tok_is_kw(toks, src, pos, "_Thread_local") {
+        return true;
+    }
+    return false;
+}
+
+fn emit_c_ident(toks: i64, src: i64, out: i64, pos: i64) using (FFI) {
+    if is_c_reserved_keyword(toks, src, pos) {
+        fmx_str_push_cstr(out, "_fmx_");
+    }
+    emit_tok_text(toks, src, out, pos);
+}
+
 fn tok_str_content_eq(toks: i64, src: i64, pos: i64, expected: str) -> bool using (FFI) {
     if tok_kind(toks, pos) != TOK_STR {
         return false;

@@ -480,7 +480,6 @@ fn check_raw_cap(
     diag_out: i64,
     cap_pos: i64,
     fn_pos: i64,
-    is_main: bool,
     flags: i64
 ) -> i64 using (FFI) {
     if tok_is_kw(toks, src, cap_pos, "Mem") {
@@ -498,7 +497,7 @@ fn check_raw_cap(
         return 0;
     }
     if tok_is_kw(toks, src, cap_pos, "FFI") {
-        if !is_main && !has_flag_ffi(flags) {
+        if !has_flag_ffi(flags) {
             emit_diag_with_hint(diag_out, src, toks, cap_pos, "E2007", fn_pos, "`raw(FFI)` requires explicit `using (FFI)` capability", "add `using (FFI)` to the enclosing function signature");
             return 1;
         }
@@ -518,7 +517,6 @@ fn check_scoped_raw(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
         }
         if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
             let name_pos: i64 = p + 1;
-            let is_main: bool = tok_is_kw(toks, src, name_pos, "main");
             var lp: i64 = name_pos + 1;
             if tok_kind(toks, lp) == TOK_LBRACKET {
                 lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
@@ -547,7 +545,7 @@ fn check_scoped_raw(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                             while q < paren_end - 1 && tok_kind(toks, q) != TOK_EOF {
                                 if tok_kind(toks, q) == TOK_IDENT {
                                     cap_count += 1;
-                                    errs += check_raw_cap(toks, src, diag_out, q, name_pos, is_main, flags);
+                                    errs += check_raw_cap(toks, src, diag_out, q, name_pos, flags);
                                 }
                                 q += 1;
                             }
@@ -625,7 +623,6 @@ fn check_capability_propagation(toks: i64, src: i64, diag_out: i64) -> i64 using
         }
         if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
             let name_pos: i64 = p + 1;
-            let is_main: bool = tok_is_kw(toks, src, name_pos, "main");
             var lp: i64 = name_pos + 1;
             if tok_kind(toks, lp) == TOK_LBRACKET {
                 lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
@@ -644,7 +641,7 @@ fn check_capability_propagation(toks: i64, src: i64, diag_out: i64) -> i64 using
                     if (is_direct_call || is_generic_call) && (q == 0 || tok_kind(toks, q - 1) != TOK_AT) {
                         let qa: i64 = fmx_ast_a(toks, q);
                         let qb: i64 = fmx_ast_b(toks, q);
-                        if !is_main && !has_flag_ffi(flags) {
+                        if !has_flag_ffi(flags) {
                             let etag: i64 = env_lookup(ext_env, src, ext_head, qa, qb);
                             if etag == 1 {
                                 emit_diag_ident(diag_out, src, toks, q, "E2004", name_pos, "call to `extern \"C\"` function `", q, "` requires `using (FFI)`");
@@ -653,7 +650,7 @@ fn check_capability_propagation(toks: i64, src: i64, diag_out: i64) -> i64 using
                         }
                         let cf: i64 = env_lookup(cap_env, src, cap_head, qa, qb);
                         if cf > 0 {
-                            if has_flag_ffi(cf) && !is_main && !has_flag_ffi(flags) {
+                            if has_flag_ffi(cf) && !has_flag_ffi(flags) {
                                 emit_diag_ident(diag_out, src, toks, q, "E2004", name_pos, "call to `using (FFI)` function `", q, "` requires `using (FFI)`");
                                 errs += 1;
                             }
@@ -2357,7 +2354,7 @@ fn check_one_match(
                             fmx_str_push_cstr(missing_buf, ", ");
                         }
                         emit_tok_text(toks, src, missing_buf, enum_pos);
-                        fmx_str_push_cstr(missing_buf, "::");
+                        fmx_str_push_cstr(missing_buf, ".");
                         emit_tok_text(toks, src, missing_buf, vname);
                         missing_n += 1;
                     }
@@ -3092,7 +3089,10 @@ fn check_p32_decls(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                 bf_bits = unsigned_fixed_bits_at(toks, src, p + 3);
             } else if tok_is_kw(toks, src, p + 1, "mmio") && tok_kind(toks, p + 2) == TOK_LPAREN {
                 mmio_at = p;
-            } else if tok_is_kw(toks, src, p + 1, "align") || tok_is_kw(toks, src, p + 1, "aligned") {
+            } else if tok_is_kw(toks, src, p + 1, "aligned") {
+                emit_diag_with_hint(diag_out, src, toks, p, "E1006", -1, "`@aligned(N)` was removed; use canonical `@align(N)`", "replace `@aligned(N)` with `@align(N)`");
+                errs += 1;
+            } else if tok_is_kw(toks, src, p + 1, "align") {
                 var aok: bool = false;
                 if tok_kind(toks, p + 2) == TOK_LPAREN && tok_kind(toks, p + 3) == TOK_INT && tok_kind(toks, p + 4) == TOK_RPAREN {
                     let av: i64 = fmx_ast_c(toks, p + 3);
@@ -5730,10 +5730,79 @@ fn check_must_use(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 using (FF
 
 // `UninitBuf` CFG dataflow (`E3001` / `E3002`) moved to `hir_cfg.fmx` (Issue #34 G6).
 
+
+fn check_strict_ll2_and_legacy_syntax(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        let k: i64 = tok_kind(toks, p);
+        if k == TOK_COLON && tok_kind(toks, p + 1) == TOK_COLON {
+            emit_diag_with_hint(diag_out, src, toks, p, "E1005", -1, "legacy `::` path separator is forbidden under strict LL(2); use `.`", "replace `Enum::Variant` with `Enum.Variant`");
+            errs += 1;
+            p += 2;
+            continue;
+        }
+        if k == TOK_STAR && tok_is_kw(toks, src, p + 1, "mut") {
+            emit_diag_with_hint(diag_out, src, toks, p, "E1005", -1, "legacy `*mut T` pointer syntax is forbidden; use `*var T`", "replace `*mut T` with `*var T`");
+            errs += 1;
+            p += 2;
+            continue;
+        }
+        if k == TOK_STAR && tok_is_kw(toks, src, p + 1, "const") {
+            emit_diag_with_hint(diag_out, src, toks, p, "E1005", -1, "legacy `*const T` pointer syntax is forbidden; use `*T`", "replace `*const T` with `*T`");
+            errs += 1;
+            p += 2;
+            continue;
+        }
+        if k == TOK_LBRACKET && tok_kind(toks, p + 1) == TOK_RBRACKET {
+            if tok_is_kw(toks, src, p + 2, "mut") {
+                emit_diag_with_hint(diag_out, src, toks, p, "E1005", -1, "legacy `[]mut T` slice syntax is forbidden; use `Slice[var T]`", "replace `[]mut T` with `Slice[var T]`");
+                errs += 1;
+                p += 3;
+                continue;
+            }
+            if tok_kind(toks, p + 2) == TOK_IDENT && !tok_is_kw(toks, src, p + 2, "as") {
+                emit_diag_with_hint(diag_out, src, toks, p, "E1005", -1, "legacy `[]T` slice syntax is forbidden; use `Slice[T]` or `[T]`", "replace `[]T` with `Slice[T]`");
+                errs += 1;
+                p += 2;
+                continue;
+            }
+        }
+        if k == TOK_LBRACKET && tok_is_kw(toks, src, p + 1, "mut") && tok_kind(toks, p + 2) == TOK_RBRACKET {
+            emit_diag_with_hint(diag_out, src, toks, p, "E1005", -1, "legacy `[mut] T` slice syntax is forbidden; use `Slice[var T]`", "replace `[mut] T` with `Slice[var T]`");
+            errs += 1;
+            p += 3;
+            continue;
+        }
+        if k == TOK_IDENT && tok_kind(toks, p + 1) == TOK_LBRACE && core_is_bare_struct_lit_brace(toks, src, p + 1, -1) {
+            let prev_is_decl_kw: bool = p > 0 && (
+                tok_is_kw(toks, src, p - 1, "struct") || tok_is_kw(toks, src, p - 1, "enum")
+                || tok_is_kw(toks, src, p - 1, "interface") || tok_is_kw(toks, src, p - 1, "impl")
+                || tok_is_kw(toks, src, p - 1, "for") || tok_is_kw(toks, src, p - 1, "else")
+            );
+            let after_rb: i64 = skip_balanced(toks, p + 1, TOK_LBRACE, TOK_RBRACE);
+            let is_match_pat: bool = (tok_kind(toks, after_rb) == TOK_EQ && tok_kind(toks, after_rb + 1) == TOK_GT) || tok_kind(toks, after_rb) == TOK_PIPE;
+            let is_enum_variant_decl: bool = p > 0 && (tok_kind(toks, p - 1) == TOK_COMMA || tok_kind(toks, p - 1) == TOK_LBRACE) && (tok_kind(toks, after_rb) == TOK_COMMA || tok_kind(toks, after_rb) == TOK_RBRACE);
+            if !prev_is_decl_kw && !is_match_pat && !is_enum_variant_decl {
+                if p >= 2 && tok_kind(toks, p - 1) == TOK_DOT && tok_kind(toks, p - 2) == TOK_IDENT && ctx_is_enum(ctx, toks, src, p - 2) {
+                    emit_diag_with_hint(diag_out, src, toks, p + 1, "E1005", -1, "dotless struct enum variant `Enum.Variant { ... }` is forbidden under strict LL(2)", "use `Enum.Variant.{ ... }`");
+                    errs += 1;
+                } else if ctx_find_struct_lbrace(ctx, toks, src, p) >= 0 {
+                    emit_diag_with_hint(diag_out, src, toks, p + 1, "E1005", -1, "dotless struct literal `Type { ... }` is forbidden under strict LL(2)", "use `Type.{ ... }`");
+                    errs += 1;
+                }
+            }
+        }
+        p += 1;
+    }
+    return errs;
+}
+
 fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     while true {
         let ctx: i64 = prescan_module(toks, src, false);
         var errs: i64 = 0;
+        errs += check_strict_ll2_and_legacy_syntax(toks, src, diag_out, ctx);
         errs += check_syntax_ergonomics(toks, src, diag_out);
         errs += check_loop_control(toks, src, diag_out);
         errs += check_scoped_raw(toks, src, diag_out);
