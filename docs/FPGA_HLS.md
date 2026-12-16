@@ -81,7 +81,7 @@ gcc -std=c99 -Wall -Wextra -Werror -c build/fpga_dsp_axis_c99.c -o build/fpga_ds
 Running HLS synthesis and place-and-route takes minutes to hours. Fermix lets you verify fixed-point bounds, loop termination, and FIFO/slice index safety **in seconds** before synthesis:
 
 1. Attach `where requires(...)` / `where ensures(...)` contracts and `ghost` / `observe` assertions to your kernel.
-2. Run `fermix emit-lean` to extract pure functions, bounded-loop termination variants, and contract obligations into a standalone Lean 4 file (`fmx-lean-v1`, zero external Lean dependencies).
+2. Run `fermix emit-lean` to extract pure functions, bounded-loop termination variants, and contract obligations into a standalone Lean 4 file (`fmx-lean-v2`, zero external Lean dependencies).
 
 ```bash
 # 1. Static type, MVS borrow, capability, and contract check

@@ -17,13 +17,13 @@ Thanks for helping build Fermix. This repository follows an independent single-m
 
 1. Branch off the latest `main` (`feat/*`, `fix/*`, `agent/*`); never push directly to `main`.
 2. Keep changes focused and reviewable; avoid unrelated refactors.
-3. Run the local verification gates before opening a PR:
+3. Run the default zero-Rust Stage-1 verification gates before opening a PR:
    ```sh
-   cargo fmt --all -- --check
-   cargo clippy --workspace --all-targets -- -D warnings
-   RUSTFLAGS="-D warnings" cargo test --workspace
-   python scripts/verify-governance.py
+   python3 scripts/verify-bootstrap.py
+   python3 scripts/verify-abi-v1-rc.py
+   python3 scripts/verify-governance.py
    ```
+   *(If maintaining the mechanically frozen Rust Stage-0 reference under `crates/` with a `stage0-break-glass` label per [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md), also run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTFLAGS="-D warnings" cargo test --workspace`, and `python3 scripts/verify-bootstrap.py --with-stage0`.)*
 4. Use an English Conventional Commits PR title (e.g. `feat(check): enforce definition-site generic bounds`) place a plain `## 简体中文` section at the top before `## Summary` (do not wrap it in `<details>`, which GitHub Mobile collapses), and check only the verification items you actually ran in `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## Contact

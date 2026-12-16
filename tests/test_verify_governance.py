@@ -323,5 +323,52 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("§2.2" in e and "`observe`" in e for e in errors), errors)
             self.assertTrue(any("§5" in e and "`E6001`" in e for e in errors), errors)
 
+    def test_active_doc_drift_and_schema_sync_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ssot").mkdir(parents=True)
+            (root / "docs").mkdir(parents=True)
+            manifest = {
+                "compiler_version": "1.0.0-beta.1",
+                "abi_version": "1.0.0-beta.1",
+                "abi_protocol": "FMX1",
+                "lean_schema": "fmx-lean-v2",
+                "tv_schema": "fmx-tv-v3",
+                "pins": {
+                    "fermix_formal_sha": "a" * 40,
+                    "org_github_workflow_sha": "b" * 40,
+                },
+                "ecosystem": {"fermix_wheels_count": 42},
+            }
+            (root / "ssot" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (root / "README.md").write_text("# Fermix (v0.2)\n", encoding="utf-8")
+            (root / "SPEC.md").write_text(
+                "# Fermix v0.2 Language Specification\n"
+                "### 3.12 ABI v1.0.0-beta.1 (`1.0.0-beta.1`) Contract Specification\n"
+                "bool is_err;\n"
+                "fmx-lean-v1\n",
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.md").write_text(
+                "fermix1 emit-core and `fermix_trap` C ABI\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "STAGE0_FREEZE.md").write_text("ABI 1.0-rc1\n", encoding="utf-8")
+            (root / "docs" / "FPGA_HLS.md").write_text("schema fmx-lean-v1\n", encoding="utf-8")
+
+            doc_errors = gov.check_doc_ssot_invariants(root)
+            self.assertTrue(any("README.md" in e and "v0.2" in e for e in doc_errors), doc_errors)
+            self.assertTrue(any("SPEC.md" in e and "bool is_err;" in e for e in doc_errors), doc_errors)
+            self.assertTrue(any("CHANGELOG.md" in e and "fermix1 emit-" in e for e in doc_errors), doc_errors)
+            self.assertTrue(any("CHANGELOG.md" in e and "fermix_trap_code" in e for e in doc_errors), doc_errors)
+            self.assertTrue(any("STAGE0_FREEZE.md" in e and "1.0-rc1" in e for e in doc_errors), doc_errors)
+            self.assertTrue(any("FPGA_HLS.md" in e and "fmx-lean-v1" in e for e in doc_errors), doc_errors)
+
+            ssot_errors = gov.check_ssot_manifest_sync(root)
+            self.assertTrue(any("README.md" in e and "compiler_version" in e for e in ssot_errors), ssot_errors)
+            self.assertTrue(any("README.md" in e and "lean_schema" in e for e in ssot_errors), ssot_errors)
+            self.assertTrue(any("README.md" in e and "tv_schema" in e for e in ssot_errors), ssot_errors)
+            self.assertTrue(any("FPGA_HLS.md" in e and "lean_schema" in e for e in ssot_errors), ssot_errors)
+
 if __name__ == "__main__":
     unittest.main()
