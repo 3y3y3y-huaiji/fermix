@@ -34,7 +34,7 @@ fn main() -> i32 {
 }
 ```
 
-- **User Docs**: [Language Spec (`SPEC.md`)](SPEC.md) · [ABI v1.0.0-beta.1 (`docs/abi.md`)](docs/abi.md) · [FPGA & Freestanding HLS](docs/FPGA_HLS.md) ([简体中文](docs/FPGA_HLS.zh-CN.md))
+- **User Docs**: [Quickstart](docs/getting-started/quickstart.md) · [C & Rust Interop Guide](docs/guides/c-rust-interop.md) · [Language Spec (`SPEC.md`)](SPEC.md) · [ABI v1.0.0-beta.1 (`docs/abi.md`)](docs/abi.md) · [FPGA & Freestanding HLS](docs/FPGA_HLS.md) ([简体中文](docs/FPGA_HLS.zh-CN.md))
 - **Roadmap & Benchmarks**: [Discussion #33 — Roadmap](https://github.com/fermix-lang/fermix/discussions/33) · [Discussion #63 — Performance Hub](https://github.com/fermix-lang/fermix/discussions/63)
 - **Ecosystem**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 proofs) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (<!-- SSOT:fermix_wheels_count -->42<!-- /SSOT --> pure-Fermix systems libraries) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
 - **Contributor & Governance**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [Architecture Decisions (ADR)](docs/DECISIONS.en.md) · [Stage-0 Freeze & Bootstrap](docs/STAGE0_FREEZE.md) · [Doc Tavern Audit (#149)](https://github.com/fermix-lang/fermix/discussions/149) · [SECURITY.md](SECURITY.md)
@@ -123,7 +123,7 @@ fermix bindgen-rust calc.fmx -o /tmp/calc.rs
 fermix build <file.fmx> -o <out>
 fermix run <file.fmx>
 fermix test <file.fmx|dir>
-fermix check [--comptime-fuel=N] [--json] <file.fmx>
+fermix check [--comptime-fuel=N] [--format=json] <file.fmx>
 
 # C/Rust interop, C emission (hosted | freestanding | audit | verify), and formal extraction
 fermix emit [--lib] [--profile=hosted|freestanding|audit|verify] [--c-std=c23|c99|c89] <file.fmx> <out_prefix>
@@ -145,19 +145,20 @@ fermix help                                # or: fermix --help | fermix -h
 ### Proven in CI (`1.0.0-beta.1`)
 - **Zero-Rust 3-stage self-hosted compiler**: `bootstrap/stage1/` (`fermix1.fmx`, `stdlib_core.fmx`, `stdlib_generic.fmx`, `src/`, `tests/`) compiles itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c` (stripped binary within the `768 KiB` budget; verify locally with `python3 scripts/verify-bootstrap.py`).
 - **ABI v1.0.0-beta.1 (`1.0.0-beta.1`) golden gate**: C89/C99/C23 freestanding headers, Rust bindings, `.fmxi` interfaces, and `"FMX1"` VWT outputs are verified byte-for-byte across `LP64` and `ILP32` (`python3 scripts/verify-abi-v1-rc.py`), including `E4001` rejection of non-`frozen` structs on `export "C"`.
-- **Memory safety, BCE, and formal extraction**: Bounds checks on arrays and slices by default, bitmask / fixed-array / multi-slice `min(len)` bounds-check elimination, `@flatten` assembly audit, and Lean 4.36 extraction (`fmx-lean-v2`) + translation validation (`fmx-tv-v3`).
+- **Memory safety, BCE, and formal extraction**: Bounds checks on arrays and slices by default, bitmask / fixed-array / multi-slice `min(len)` / fixed-window offset BCE, `@flatten` assembly audit, and Lean 4.36 extraction (`fmx-lean-v2`) + translation validation (`fmx-tv-v3`).
+- **Resilient ABI evolution & adversarial gates**: Monotonic-prefix Protocol Witness Tables (PWT), explicit `@export` resilient generics via `"FMX1"` VWT dictionaries, generic/bidirectional `.so` hot-upgrade demos, and the C/C++/Rust adversarial ABI gate (`scripts/verify-abi-adversarial.py`).
 - **Editor syntax highlighting**: Minimal VS Code `.fmx` TextMate grammar in `editors/vscode-fermix/`.
 
 ### Open Roadmap & Known Limitations (Not Yet Shipped in Stage-1)
 - **Formatter & LSP (`#31`)**: `fmt` and JSON-RPC `lsp` are not yet ported to self-hosted Stage-1 (they exist only in the frozen Stage-0 reference).
 - **C header import (`#84`)**: Stage-1 currently supports unidirectional `export-h`; `import-h` / `.fmxlib` is still in progress.
-- **ABI `v1.0.0-beta.2` & GA (`#138`, `#144`)**: Monotonic-prefix protocol witness tables (PWT), `@export` resilient generics, and expanded CI adversarial ABI stress suites are active open issues; `"FMX1"` VWT is in pre-GA hardening.
-- **Syntax ergonomics & fixed-window BCE (`#139`, `#145`)**: Local type/generic argument inference, UFCS, and fixed-window `pos + K <= buf.len` offset BCE are tracked for upcoming beta waves.
+- **ABI `v1.0.0-beta.2` & GA (`#144`)**: `"FMX1"` VWT/PWT hardening continues toward GA; monotonic-prefix PWT and explicit `@export` resilient generics are already implemented and covered by golden/adversarial gates.
+- **Syntax ergonomics (`#139`)**: Local type/generic argument inference and UFCS remain tracked for an upcoming beta wave.
 - **Long-term backends & features (`#121`, `#98`, `#97`)**: Native machine-code backend, interface polymorphism / escaping closures / async / SIMD, and direct FPGA `emit-verilog` RTL output.
 
 ## Repository Internals & Contributing
 
-Looking to contribute, inspect the frozen Rust Stage-0 reference (`crates/`), or run the full governance and sanitizer gates? Start with [CONTRIBUTING.en.md](CONTRIBUTING.en.md), [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md), and [AGENTS.md](AGENTS.md). Documentation quality and boundary claims are publicly audited via [Doc Tavern](docs/governance/doc-tavern/README.md) ([Session #1 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)).
+Looking to contribute, inspect the frozen Rust Stage-0 reference (`crates/`), or run the full governance and sanitizer gates? Start with [CONTRIBUTING.en.md](CONTRIBUTING.en.md), [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md), and [AGENTS.md](AGENTS.md). Documentation quality and boundary claims are publicly audited via the org-wide [Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) and [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) (repo-local kit: [docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md); [Session #1 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)).
 
 ## License
 

@@ -13,6 +13,13 @@
 7. **分支与范围**：自动化与 AI Agent 仅可在独立分支（`agent/*`、`feat/*`、`exp/*`、`ci/*`）工作，严禁直推或擅自合并 `main`；PR 必须使用英文 Conventional Commits 标题并在顶部（`## Summary` 之前）使用原生 `## 简体中文` 章节（禁止套 `<details>` 折叠标签，避免 GitHub Mobile 强制折叠）。
 8. **双语文档与双协议**：面向用户的顶层文档（`README`、`CONTRIBUTING`、`docs/DECISIONS`、`docs/STAGE0_FREEZE`）保持中英文双语成对互链；仓库严格保留 `LICENSE`（Apache-2.0）与 `LICENSE-MULAN`（MulanPSL-2.0）。
 
+## 1.5 组织级 Doc Tavern SSOT 与 4-Lane 协作入口
+
+- **组织级文档酒馆单一事实来源**：跨 5 仓的提示词治理与对抗评审以 [`fermix-lang/.github/governance/doc-tavern/README.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 为准；本仓 `docs/governance/doc-tavern/` 仅保留仓库本地镜像与 `fermix` 专属领域插件落点，若出现分歧以组织级 SSOT 为准。
+- **双层分治**：语言语义、ABI 契约、跨仓边界、治理红线与路线图取舍由维护者与圆桌裁决，对应 `human:architecture` 标签，执行 Agent 严禁擅自修改其结论或绕过门禁。
+- **4-Lane 认领协议**：云端执行采用 `2 账号 × 2 并发 Agent = 4 条泳道`（`lane:agent-1` ~ `lane:agent-4`）。Agent 认领前必须确认 Issue 带有 `agent:ready` 且未被其他泳道占用；认领时立即挂上本泳道 `lane:agent-N` 与 `status:in-progress` 锁标签，并优先选择与历史 C23 种子解耦的 `track:no-seed` 任务；遇上游依赖、规格歧义或门禁阻塞时改挂 `status:blocked` 并写明阻塞原因，严禁强行绕过门禁。
+- **合并与交付纪律**：Agent 仅在独立分支提交并开启 PR，严禁直推或自行合并 `main`；合并前必须通过 PR 模板要求的中英双语闸门与本地实跑验证。
+
 ## 2. SSOT 索引
 
 | 单一事实来源 | 联动消费者 |
@@ -25,6 +32,7 @@
 | `crates/fermix-abi/src/resilient.rs` | `crates/fermix-codegen/src/c23.rs`、`crates/fermix-ffi-c`、`crates/fermix-ffi-rust` |
 | `crates/fermix-codegen/src/c23.rs` | `crates/fermix-std/src/lib.rs`、`crates/fermix-cli/src/main.rs`（跨平台 C23 编译器探测） |
 | `scripts/verify-governance.py` | `.github/workflows/ci.yml`、`.github/workflows/pr-governance.yml` |
+| [`fermix-lang/.github` Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) + [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) | [docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md)、`README*.md`、`docs/getting-started/`、`docs/guides/`（仓库本地镜像与 Diátaxis 文档入口） |
 
 ## 3. 子系统按需 SOP
 
