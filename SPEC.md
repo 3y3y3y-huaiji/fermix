@@ -27,7 +27,7 @@ Source files are valid UTF-8. Byte offsets (`Span { start, end }`) are 0-based U
 
 ### 2.2 Keywords
 **Reserved keywords:**
-`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `parallel`, `pub`, `raw`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `using`, `var`, `where`, `while`, `with`, `yield`
+`abi`, `as`, `break`, `catch`, `comptime`, `const`, `continue`, `defer`, `else`, `ensures`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `frozen`, `ghost`, `if`, `impl`, `import`, `in`, `inout`, `interface`, `invariant`, `let`, `loop`, `match`, `module`, `observe`, `parallel`, `pub`, `raw`, `requires`, `resilient`, `return`, `sink`, `static`, `struct`, `subscript`, `true`, `type`, `using`, `var`, `where`, `while`, `with`, `yield`
 
 **Primitive type keywords / predeclared identifiers:**
 `bool`, `char`, `str`, `unit`, `Never`, `Type`, `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `u8`, `u16`, `u32`, `u64`, `u128`, `usize`, `f32`, `f64`
@@ -518,6 +518,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | :--- | :--- | :--- |
 | `E00xx` | Lexer (`fermix-syntax`) | Invalid character, unterminated string/comment, or malformed numeric/escape literal |
 | `E01xx` | Parser (`fermix-syntax`) | Syntax error, unexpected token, missing delimiter/semicolon, or malformed declaration/clause |
+| `E0101` | Parser (`fermix-syntax`) | Expected token / syntax error (e.g. missing `;` after statement) *(Stage-0 only)* |
 | `E04xx` | Comptime (`fermix-comptime`) | Compile-time evaluation error (fuel/recursion limit exceeded, invalid comptime operation, or monomorphization failure) |
 | `E0401` | Comptime (`fermix-comptime` / Stage-1) | Compile-time evaluation fuel budget exhausted (configurable via `--comptime-fuel=<N>`) |
 
@@ -535,9 +536,9 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E1008` | MVS / Ownership | Attempt to mutate or `inout`-borrow an immutable binding, write an `RO` MMIO register, or read a `WO` MMIO register |
 | `E1009` | Projection | Invalid `yield` placement or mode mismatch with `subscript` signature |
 | `E1010` | Control Flow | `break` or `continue` used outside an enclosing `while` / `for` / `loop` |
-| `E2001` | Effects | Missing required `using(...)` capability |
+| `E2001` | Effects | Missing required `using(...)` capability *(Stage-0 only)* |
 | `E2002` | Errors | Unhandled fallible value (`! E`) discarded |
-| `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function |
+| `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function *(Stage-0 only)* |
 | `E2004` | Effects | Calling `extern "C"` without `using(FFI)` capability |
 | `E2005` | Resource Safety | Discarded `@must_use` return value |
 | `E2006` | Effects | Unscoped `raw { ... }` block or unknown raw capability in `raw(...)` (ADR-09, ADR-11) |
@@ -547,9 +548,9 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E3003` | Bounds | Invalid buffer operation, static out-of-bounds index, invalid bitfield range/constant, or non-positive `loop(max = N)` bound |
 | `E3004` | Contracts | `where` contract statically proven `Violated` or `@no_recursion` call-graph cycle detected |
 | `E3005` | Exhaustiveness | Non-exhaustive `match` on enum or `bool` |
-| `E3006` | Interfaces | `impl Interface for Type` missing required method or mismatched signature |
-| `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) |
-| `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) |
+| `E3006` | Interfaces | `impl Interface for Type` missing required method or mismatched signature *(Stage-0 only)* |
+| `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) *(Stage-0 only)* |
+| `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) *(Stage-0 only)* |
 | `E4001` | ABI Boundary | Passing or returning a `resilient struct` by value across C ABI |
 | `E4002` | Verification / Purity | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |

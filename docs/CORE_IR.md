@@ -6,7 +6,7 @@
 
 `F-Core` is a minimal, orthogonal intermediate representation for the Stage-1 self-hosting Fermix compiler designed to serve as the **shared Semantic Single Source of Truth (SSOT)** for both the ISO C23 backend (`emit_c23`) and the Lean 4 formal verification backend (`emit_lean`):
 
-- **Zero Breaking Change**: Coexists cleanly alongside existing Stage-1 passes and ABI v1.0 RC snapshots without modifying the frozen Rust Stage-0 (`crates/`, `Cargo.toml`, `Cargo.lock`).
+- **Zero Breaking Change**: Coexists cleanly alongside existing Stage-1 passes and ABI v1.0.0-beta.1 (`"FMX1"`) snapshots without modifying the frozen Rust Stage-0 (`crates/`, `Cargo.toml`, `Cargo.lock`).
 - **ADR-10 Flat Integer-Handle Arenas**: Stored entirely in append-only `fmx_ast_*` 4-word integer arenas (`nodes`, `extras`, `links`, `fns`), eliminating heap pointer graphs and lifetime annotations.
 - **<= 10 Orthogonal Primitives**: Normalizes Fermix's rich surface syntax into **10** orthogonal node kinds, where **9 are 100% pure** and **1 explicitly bounds the Trusted Computing Base (TCB)**.
 - **Optimization IS Proof**: Constant folding and tautological `CORE_ASSERT` elimination run once on `F-Core`, so a statically discharged assertion simultaneously eliminates the runtime trap in C23 and the redundant proof obligation in Lean 4.
@@ -79,4 +79,4 @@ fermix emit-core --no-opt path/to/input.fmx path/to/output.fcore
 
 1. **Phase 1 (Current PR — 0 Breaking Change)**: Land `core_ir.fmx`, `lower_core.fmx`, constant-folding + tautological `CORE_ASSERT` elimination, deterministic `core_ir_dump`, `emit-core` CLI, and unit/integration test suite without altering existing `emit_c23` / `emit_lean` output.
 2. **Phase 2 (Shared Proof & Optimization Passes)**: Extend `lower_core.fmx` with interval/windowed BCE and MVS exclusivity checks operating directly on `CoreModule`, recording discharged `CORE_ASSERT` proofs once for both backends.
-3. **Phase 3 (Dual Backend Cutover)**: Progressively route `emit_lean` proof-obligation generation and `emit_c23` statement lowering through `CoreModule`, achieving a single verified semantic lowering pipeline while keeping ABI v1.0 RC snapshots byte-identical.
+3. **Phase 3 (Dual Backend Cutover)**: Progressively route `emit_lean` proof-obligation generation and `emit_c23` statement lowering through `CoreModule`, achieving a single verified semantic lowering pipeline while keeping ABI v1.0.0-beta.1 (`"FMX1"`) snapshots byte-identical.

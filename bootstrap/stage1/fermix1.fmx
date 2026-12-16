@@ -8,7 +8,7 @@ module fermix1;
 //   fermix emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] [--comptime-fuel=<N>] <in.fmx> <out>
 //                                                          (explicit C23/C99/C89 emit, <prefix>.h + <prefix>.c, or Lean 4 `fmx-lean-v1`)
 //   fermix emit-lean <in.fmx> <out.lean>                  (export standalone Lean 4 `fmx-lean-v1` proof obligations)
-//   fermix emit-tv <in.fmx> [out.json]                    (emit `fmx-tv-v1` JSON translation validation witness)
+//   fermix emit-tv <in.fmx> [out.json]                    (emit `fmx-tv-v1/v2/v3` JSON translation validation witness)
 //   fermix check [--format=text|json] [--comptime-fuel=<N>] <in.fmx> [diag_out.txt]
 //                                                          (semantic checker)
 //   fermix build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache] [--comptime-fuel=<N>]

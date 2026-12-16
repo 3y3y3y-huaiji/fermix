@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -17,6 +18,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "LICENSE-MULAN",
     "AGENTS.md",
     "SPEC.md",
+    "ssot/manifest.json",
     "SECURITY.md",
     "README.md",
     "README.zh-CN.md",
@@ -64,6 +66,27 @@ STALE_STAGE0_TITLE_RE = re.compile(
 SPEC_ABI_VERSION_RE = re.compile(
     r"(?m)^###\s+\d+\.\d+\s+(ABI v[0-9.]+(?:-[0-9A-Za-z.]+)?(?:\s+RC)?)\s+\(`([^`]+)`\)"
 )
+CLI_JSON_VERSION_RE = re.compile(
+    r'\\"version\\":\\"([^"\\]+)\\",\\"abi\\":\\"([^"\\]+)\\"'
+)
+TV_FORMAL_SHA_RE = re.compile(r'(?m)^FERMIX_FORMAL_SHA\s*=\s*"([0-9a-f]{40})"')
+ORG_WORKFLOW_USES_RE = re.compile(
+    r"fermix-lang/\.github/\.github/workflows/[^\s@]+@([0-9a-f]{40}|[0-9a-f]{64})"
+)
+CONTROL_PLANE_REF_RE = re.compile(
+    r"(?m)^\s*control_plane_ref:\s*([0-9a-f]{40}|[0-9a-f]{64})\s*$"
+)
+SSOT_WHEELS_COUNT_RE = re.compile(
+    r"<!--\s*SSOT:fermix_wheels_count\s*-->(\d+)<!--\s*/SSOT\s*-->"
+)
+SPEC_PARAM_MODE_RE = re.compile(r"(?m)^ParamMode\s*=\s*([^;]+);")
+ORG_PINNED_WORKFLOWS: tuple[str, ...] = (
+    ".github/workflows/ci-refresh-open-prs.yml",
+    ".github/workflows/pr-governance.yml",
+    ".github/workflows/sync-issue-checklist.yml",
+)
+SPEC_REQUIRED_PARAM_MODES: tuple[str, ...] = ("let", "in", "inout", "sink", "comptime")
+SPEC_REQUIRED_KEYWORDS: tuple[str, ...] = ("errdefer", "ghost", "observe", "in")
 
 
 def check_required_and_forbidden_files() -> list[str]:
@@ -373,6 +396,7 @@ def check_spec_diagnostic_codes(root: Path = ROOT) -> list[str]:
     sources: tuple[tuple[str, Path], ...] = (
         ("crates/fermix-check/src/diag.rs", diag_rs),
         ("bootstrap/stage1/src/checker.fmx", root / "bootstrap" / "stage1" / "src" / "checker.fmx"),
+        ("bootstrap/stage1/src/hir_cfg.fmx", root / "bootstrap" / "stage1" / "src" / "hir_cfg.fmx"),
         ("scripts/verify-stress.py", root / "scripts" / "verify-stress.py"),
     )
     diag_code_re = re.compile(r"""['"](E\d{4})['"]""")
@@ -499,6 +523,210 @@ def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
     return errors
 
 
+def _extract_markdown_section(text: str, start_heading: str, end_heading_re: str | None) -> str:
+    idx = text.find(start_heading)
+    if idx == -1:
+        return ""
+    rest = text[idx:]
+    if end_heading_re is None:
+        return rest
+    m = re.search(end_heading_re, rest[len(start_heading) :])
+    if not m:
+        return rest
+    return rest[: len(start_heading) + m.start()]
+
+
+def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
+    """Verify ssot/manifest.json stays synchronized with CLI, SPEC, TV pin, org workflows, and READMEs."""
+    errors: list[str] = []
+    manifest_path = root / "ssot" / "manifest.json"
+    if not manifest_path.is_file():
+        return ["Missing canonical SSOT manifest: ssot/manifest.json"]
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"ssot/manifest.json: failed to parse JSON ({exc})"]
+
+    if not isinstance(manifest, dict):
+        return ["ssot/manifest.json: top-level JSON value must be an object"]
+
+    compiler_version = manifest.get("compiler_version")
+    abi_version = manifest.get("abi_version")
+    pins = manifest.get("pins") if isinstance(manifest.get("pins"), dict) else {}
+    ecosystem = manifest.get("ecosystem") if isinstance(manifest.get("ecosystem"), dict) else {}
+    fermix_formal_sha = pins.get("fermix_formal_sha")
+    org_wf_sha = pins.get("org_github_workflow_sha")
+    wheels_count = ecosystem.get("fermix_wheels_count")
+
+    for key, val in (
+        ("compiler_version", compiler_version),
+        ("abi_version", abi_version),
+        ("abi_protocol", manifest.get("abi_protocol")),
+        ("lean_schema", manifest.get("lean_schema")),
+        ("tv_schema", manifest.get("tv_schema")),
+        ("pins.fermix_formal_sha", fermix_formal_sha),
+        ("pins.org_github_workflow_sha", org_wf_sha),
+    ):
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"ssot/manifest.json: missing or invalid string field `{key}`")
+    if not isinstance(wheels_count, int) or isinstance(wheels_count, bool) or wheels_count <= 0:
+        errors.append("ssot/manifest.json: missing or invalid positive integer field `ecosystem.fermix_wheels_count`")
+    if errors:
+        return errors
+
+    # 1. bootstrap/stage1/src/cli.fmx (`compiler_version`, `abi_version`)
+    cli_path = root / "bootstrap" / "stage1" / "src" / "cli.fmx"
+    if not cli_path.is_file():
+        errors.append("Missing bootstrap/stage1/src/cli.fmx for SSOT version check.")
+    else:
+        cli_text = cli_path.read_text(encoding="utf-8")
+        cli_m = CLI_JSON_VERSION_RE.search(cli_text)
+        if not cli_m:
+            errors.append("bootstrap/stage1/src/cli.fmx: could not parse JSON version/abi string")
+        else:
+            cli_ver, cli_abi = cli_m.group(1), cli_m.group(2)
+            if cli_ver != compiler_version:
+                errors.append(
+                    f"bootstrap/stage1/src/cli.fmx: compiler_version `{cli_ver}` != ssot/manifest.json `{compiler_version}`"
+                )
+            if cli_abi != abi_version:
+                errors.append(
+                    f"bootstrap/stage1/src/cli.fmx: abi_version `{cli_abi}` != ssot/manifest.json `{abi_version}`"
+                )
+        expected_text_ver = f"fermix {compiler_version} (ABI {abi_version})"
+        if expected_text_ver not in cli_text:
+            errors.append(
+                f"bootstrap/stage1/src/cli.fmx: missing expected version banner `{expected_text_ver}`"
+            )
+
+    # 2. SPEC.md §3.12 (`abi_version`)
+    spec_path = root / "SPEC.md"
+    if not spec_path.is_file():
+        errors.append("Missing SPEC.md for SSOT ABI version check.")
+    else:
+        spec_m = SPEC_ABI_VERSION_RE.search(spec_path.read_text(encoding="utf-8"))
+        if not spec_m:
+            errors.append("SPEC.md: could not locate §3.12 ABI version heading")
+        else:
+            spec_label, spec_semver = spec_m.group(1), spec_m.group(2)
+            if spec_semver != abi_version or spec_label != f"ABI v{abi_version}":
+                errors.append(
+                    f"SPEC.md: §3.12 ABI version `{spec_label}` (`{spec_semver}`) != "
+                    f"ssot/manifest.json `ABI v{abi_version}` (`{abi_version}`)"
+                )
+
+    # 3. scripts/verify-translation-validation.py (`FERMIX_FORMAL_SHA`)
+    tv_script = root / "scripts" / "verify-translation-validation.py"
+    if not tv_script.is_file():
+        errors.append("Missing scripts/verify-translation-validation.py for SSOT pin check.")
+    else:
+        tv_m = TV_FORMAL_SHA_RE.search(tv_script.read_text(encoding="utf-8"))
+        if not tv_m:
+            errors.append("scripts/verify-translation-validation.py: could not parse `FERMIX_FORMAL_SHA`")
+        elif tv_m.group(1) != fermix_formal_sha:
+            errors.append(
+                f"scripts/verify-translation-validation.py: FERMIX_FORMAL_SHA `{tv_m.group(1)}` != "
+                f"ssot/manifest.json `{fermix_formal_sha}`"
+            )
+
+    # 4. Org reusable workflow pins
+    for rel in ORG_PINNED_WORKFLOWS:
+        wf_path = root / rel
+        if not wf_path.is_file():
+            errors.append(f"Missing workflow file for SSOT org pin check: {rel}")
+            continue
+        wf_text = wf_path.read_text(encoding="utf-8")
+        uses_pins = ORG_WORKFLOW_USES_RE.findall(wf_text)
+        ref_pins = CONTROL_PLANE_REF_RE.findall(wf_text)
+        if not uses_pins:
+            errors.append(f"{rel}: missing `fermix-lang/.github/.github/workflows/...@<sha>` pin")
+        for pin in uses_pins:
+            if pin != org_wf_sha:
+                errors.append(
+                    f"{rel}: reusable workflow pin `{pin}` != ssot/manifest.json `{org_wf_sha}`"
+                )
+        for pin in ref_pins:
+            if pin != org_wf_sha:
+                errors.append(
+                    f"{rel}: `control_plane_ref` `{pin}` != ssot/manifest.json `{org_wf_sha}`"
+                )
+
+    # 5. README.md / README.zh-CN.md ecosystem counts (`fermix_wheels_count`)
+    for rel in ("README.md", "README.zh-CN.md"):
+        doc = root / rel
+        if not doc.is_file():
+            continue
+        doc_text = doc.read_text(encoding="utf-8")
+        m_cnt = SSOT_WHEELS_COUNT_RE.search(doc_text)
+        if not m_cnt:
+            errors.append(
+                f"{rel}: missing `<!-- SSOT:fermix_wheels_count -->N<!-- /SSOT -->` marker"
+            )
+        elif int(m_cnt.group(1)) != wheels_count:
+            errors.append(
+                f"{rel}: fermix_wheels_count `{m_cnt.group(1)}` != ssot/manifest.json `{wheels_count}`"
+            )
+
+    return errors
+
+
+def check_spec_consistency(root: Path = ROOT) -> list[str]:
+    """Verify SPEC.md §2.2 keywords, §4 EBNF ParamMode/keywords, and §5 Stage-1 diagnostics stay in sync."""
+    errors: list[str] = []
+    spec_path = root / "SPEC.md"
+    if not spec_path.is_file():
+        return ["Missing SPEC.md for mechanical SPEC consistency check."]
+
+    spec_text = spec_path.read_text(encoding="utf-8")
+    sec22 = _extract_markdown_section(spec_text, "### 2.2 Keywords", r"(?m)^(?:###\s+2\.3|##\s+3\.)")
+    sec4 = _extract_markdown_section(spec_text, "## 4. Formal Context-Free Grammar", r"(?m)^##\s+5\.")
+    sec5 = _extract_markdown_section(spec_text, "## 5. Diagnostic Format", None)
+
+    if not sec22:
+        errors.append("SPEC.md: missing `### 2.2 Keywords` section")
+    if not sec4:
+        errors.append("SPEC.md: missing `## 4. Formal Context-Free Grammar` section")
+    if not sec5:
+        errors.append("SPEC.md: missing `## 5. Diagnostic Format` section")
+    if errors:
+        return errors
+
+    # 1. ParamMode consistency across §4 EBNF and §2.2 keywords
+    pm_match = SPEC_PARAM_MODE_RE.search(sec4)
+    if not pm_match:
+        errors.append("SPEC.md §4: missing `ParamMode = ...;` EBNF production")
+    else:
+        pm_modes = set(re.findall(r'"([a-z]+)"', pm_match.group(1)))
+        for mode in SPEC_REQUIRED_PARAM_MODES:
+            if mode not in pm_modes:
+                errors.append(f"SPEC.md §4: `ParamMode` is missing required mode `{mode}`")
+            if f"`{mode}`" not in sec22:
+                errors.append(f"SPEC.md §2.2: keyword table is missing `ParamMode` keyword `{mode}`")
+
+    # 2. Required keywords consistency across §2.2 and §4 EBNF
+    for kw in SPEC_REQUIRED_KEYWORDS:
+        if f"`{kw}`" not in sec22:
+            errors.append(f"SPEC.md §2.2: keyword table is missing `{kw}`")
+        if f'"{kw}"' not in sec4:
+            errors.append(f"SPEC.md §4: EBNF grammar is missing `{kw}`")
+
+    # 3. Every Stage-1 `E\d{4}` diagnostic code must appear in SPEC.md §5
+    stage1_src = root / "bootstrap" / "stage1" / "src"
+    if stage1_src.is_dir():
+        diag_code_re = re.compile(r"""['"](E\d{4})['"]""")
+        for fmx in sorted(stage1_src.glob("*.fmx")):
+            rel = fmx.relative_to(root).as_posix()
+            codes = sorted(set(diag_code_re.findall(fmx.read_text(encoding="utf-8"))))
+            for code in codes:
+                if f"`{code}`" not in sec5:
+                    errors.append(
+                        f"SPEC.md §5: Stage-1 diagnostic `{code}` from {rel} is missing from §5 registry"
+                    )
+
+    return errors
+
+
 def check_pr_metadata() -> list[str]:
     errors: list[str] = []
     pr_title = os.environ.get("PR_TITLE", "").strip()
@@ -543,6 +771,8 @@ def main() -> int:
     all_errors.extend(check_spec_diagnostic_codes())
     all_errors.extend(check_doc_ssot_invariants())
     all_errors.extend(check_stage1_runtime_abi_contract())
+    all_errors.extend(check_ssot_manifest_sync())
+    all_errors.extend(check_spec_consistency())
     if "--check-pr" in sys.argv[1:]:
         all_errors.extend(check_pr_metadata())
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -226,6 +227,101 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("E9991" in e and "checker.fmx" in e for e in errors))
             self.assertTrue(any("E9992" in e and "verify-stress.py" in e for e in errors))
 
+
+    def test_ssot_manifest_sync_passes_on_repo_and_catches_drift(self) -> None:
+        self.assertEqual(gov.check_ssot_manifest_sync(ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ssot").mkdir(parents=True)
+            (root / "bootstrap" / "stage1" / "src").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / ".github" / "workflows").mkdir(parents=True)
+
+            formal_sha = "a" * 40
+            org_sha = "b" * 40
+            manifest = {
+                "compiler_version": "1.0.0-beta.1",
+                "abi_version": "1.0.0-beta.1",
+                "abi_protocol": "FMX1",
+                "lean_schema": "fmx-lean-v2",
+                "tv_schema": "fmx-tv-v3",
+                "pins": {
+                    "fermix_formal_sha": formal_sha,
+                    "org_github_workflow_sha": org_sha,
+                },
+                "ecosystem": {"fermix_wheels_count": 42},
+            }
+            (root / "ssot" / "manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            (root / "bootstrap" / "stage1" / "src" / "cli.fmx").write_text(
+                'puts("{\\"compiler\\":\\"fermix\\",\\"version\\":\\"0.9.0\\",\\"abi\\":\\"0.9.0\\"}");\n'
+                'puts("fermix 0.9.0 (ABI 0.9.0)");\n',
+                encoding="utf-8",
+            )
+            (root / "SPEC.md").write_text(
+                "### 3.12 ABI v0.9.0 (`0.9.0`) Contract Specification\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "verify-translation-validation.py").write_text(
+                f'FERMIX_FORMAL_SHA = "{"c" * 40}"\n',
+                encoding="utf-8",
+            )
+            for wf in (
+                "ci-refresh-open-prs.yml",
+                "pr-governance.yml",
+                "sync-issue-checklist.yml",
+            ):
+                (root / ".github" / "workflows" / wf).write_text(
+                    f"uses: fermix-lang/.github/.github/workflows/{wf}@{'d' * 40}\n"
+                    f"  control_plane_ref: {'d' * 40}\n",
+                    encoding="utf-8",
+                )
+            (root / "README.md").write_text(
+                "<!-- SSOT:fermix_wheels_count -->20<!-- /SSOT --> wheels\n",
+                encoding="utf-8",
+            )
+            (root / "README.zh-CN.md").write_text(
+                "20 个轮子\n",
+                encoding="utf-8",
+            )
+
+            errors = gov.check_ssot_manifest_sync(root)
+            self.assertTrue(any("cli.fmx" in e and "compiler_version" in e for e in errors), errors)
+            self.assertTrue(any("cli.fmx" in e and "abi_version" in e for e in errors), errors)
+            self.assertTrue(any("SPEC.md" in e and "§3.12" in e for e in errors), errors)
+            self.assertTrue(any("FERMIX_FORMAL_SHA" in e for e in errors), errors)
+            self.assertTrue(any("pr-governance.yml" in e and "reusable workflow pin" in e for e in errors), errors)
+            self.assertTrue(any("pr-governance.yml" in e and "control_plane_ref" in e for e in errors), errors)
+            self.assertTrue(any("README.md" in e and "fermix_wheels_count" in e for e in errors), errors)
+            self.assertTrue(any("README.zh-CN.md" in e and "SSOT:fermix_wheels_count" in e for e in errors), errors)
+
+    def test_spec_consistency_passes_on_repo_and_catches_drift(self) -> None:
+        self.assertEqual(gov.check_spec_consistency(ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bootstrap" / "stage1" / "src").mkdir(parents=True)
+            (root / "SPEC.md").write_text(
+                "### 2.2 Keywords\n"
+                "`let`, `inout`, `sink`, `comptime`\n"
+                "### 2.3 Literals\n"
+                "## 4. Formal Context-Free Grammar (EBNF)\n"
+                'ParamMode = "let" | "inout" | "sink" | "comptime" ;\n'
+                "## 5. Diagnostic Format & Canonical Code Registry\n"
+                "| `E1001` | MVS | test |\n",
+                encoding="utf-8",
+            )
+            (root / "bootstrap" / "stage1" / "src" / "hir_cfg.fmx").write_text(
+                'emit_diag("E6001");\n',
+                encoding="utf-8",
+            )
+
+            errors = gov.check_spec_consistency(root)
+            self.assertTrue(any("ParamMode" in e and "`in`" in e for e in errors), errors)
+            self.assertTrue(any("§2.2" in e and "`errdefer`" in e for e in errors), errors)
+            self.assertTrue(any("§2.2" in e and "`ghost`" in e for e in errors), errors)
+            self.assertTrue(any("§2.2" in e and "`observe`" in e for e in errors), errors)
+            self.assertTrue(any("§5" in e and "`E6001`" in e for e in errors), errors)
 
 if __name__ == "__main__":
     unittest.main()
