@@ -129,7 +129,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          gcc -std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -Icrates/fermix-std/runtime bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix.exe
+          gcc -std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections "-Wl,--gc-sections" -Wall -Wextra -Werror -Icrates/fermix-std/runtime bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix.exe
           .\fermix.exe version
           .\fermix.exe check examples\enum_match.fmx
           .\fermix.exe check examples\error_handling.fmx
