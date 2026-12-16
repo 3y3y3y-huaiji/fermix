@@ -1,0 +1,104 @@
+export module stress_27_resilient_struct_vwt_layout_move abi("1.0") resilient;
+
+// Contract Stress Case 27: Resilient ABI module layout, VWT/PWT witnesses,
+// and internal value-semantics move/copy behavior.
+// Exercises `export module ... abi("1.0") resilient;`, explicit `pub resilient struct`,
+// frozen transparent layout, monotonic-prefix interface dispatch, and `"FMX1"`
+// witness headers exported via `export-h` / `emit-fmxi`.
+
+pub resilient struct FragileState {
+    pub seq: u64,
+    pub epoch: i64,
+    pub tag: u32,
+    internal_flags: u32,
+}
+
+pub frozen struct FrozenPair {
+    pub lo: i64,
+    pub hi: i64,
+}
+
+pub interface Foldable {
+    fn fold_value(self: Self) -> i64;
+}
+
+impl Foldable for FragileState {
+    fn fold_value(self: FragileState) -> i64 {
+        return self.epoch + (self.seq as i64) * 3 + (self.tag as i64);
+    }
+}
+
+fn make_state(seq: u64, epoch: i64, tag: u32, flags: u32) -> FragileState {
+    return FragileState.{
+        seq: seq,
+        epoch: epoch,
+        tag: tag,
+        internal_flags: flags,
+    };
+}
+
+fn state_value(t: FragileState) -> i64 {
+    return t.fold_value();
+}
+
+fn mutate_state(inout t: FragileState, delta_seq: u64, delta_epoch: i64) -> i64 {
+    t.seq = t.seq + delta_seq;
+    t.epoch = t.epoch + delta_epoch;
+    return state_value(t);
+}
+
+fn measure_foldable(f: Foldable) -> i64 {
+    return f.fold_value();
+}
+
+export "C" fn resilient_roundtrip_pair(p: FrozenPair, bias: i64) -> FrozenPair {
+    return FrozenPair.{ lo: p.lo + bias, hi: p.hi - bias };
+}
+
+export "C" fn resilient_state_step(inout st: FragileState, delta: i64) -> i64 {
+    st.epoch = st.epoch + delta;
+    return state_value(st);
+}
+
+fn main() -> i32 {
+    // Frozen transparent layout must stay 16 bytes / 8-byte aligned on LP64.
+    @assert(sizeof(FrozenPair) == 16);
+    @assert(alignof(FrozenPair) == 8);
+
+    // Resilient handle layout reports canonical VWT size/align (at least 24 bytes).
+    @assert(sizeof(FragileState) >= 24);
+    @assert(alignof(FragileState) >= 8);
+
+    // Construction + internal value semantics (copy/move across call boundary).
+    let s0: FragileState = make_state(4, 10, 2, 77);
+    @assert(state_value(s0) == 10 + 12 + 2);
+
+    var s1: FragileState = make_state(1, 5, 3, 1);
+    s1 = make_state(2, 6, 4, 2);
+    @assert(s1.seq == 2);
+    @assert(s1.epoch == 6);
+    @assert(s1.tag == 4);
+    @assert(state_value(s1) == 6 + 6 + 4);
+
+    // Mutate through inout and observe updated fold value.
+    let after: i64 = mutate_state(inout s1, 3, 1);
+    @assert(after == 7 + 15 + 4);
+    @assert(s1.seq == 5);
+
+    // Trait-object / interface dispatch through PWT provider.
+    @assert(measure_foldable(s0) == 24);
+    @assert(measure_foldable(s1) == 26);
+
+    // Exported C ABI roundtrip on frozen transparent structs.
+    let p0: FrozenPair = FrozenPair.{ lo: 20, hi: 50 };
+    let p1: FrozenPair = resilient_roundtrip_pair(p0, 7);
+    @assert(p1.lo == 27);
+    @assert(p1.hi == 43);
+    @assert(p1.lo + p1.hi == p0.lo + p0.hi);
+
+    let step: i64 = resilient_state_step(inout s1, 5);
+    @assert(step == 12 + 15 + 4);
+
+    @print("stress_27_resilient_ok", step);
+    return 0;
+}

@@ -1,0 +1,105 @@
+module stress_30_flatten_bitwise_bce_hotpath;
+
+// Contract Stress Case 30: `@flatten` pure-compute hot paths with bitwise
+// mixing, byte-rotation, and guarded slice loops that eliminate runtime bounds
+// checks under dominated interval BCE.
+
+@flatten
+fn bitmix_checksum(in buf: [u8], base: usize, n: usize) -> u64 {
+    var acc: u64 = 0x1234_5678;
+    if base <= buf.len && n <= buf.len - base {
+        for i in 0..n {
+            let b: u64 = buf[base + i] as u64;
+            let rot: u64 = ((b << 7) | (b >> 1)) & 0xFF;
+            acc = @wrap_add.[u64](acc, rot);
+            acc = acc ^ (acc >> 13);
+            acc = @wrap_mul.[u64](acc, 0x100000001B3);
+        }
+    }
+    return acc;
+}
+
+@flatten
+fn bitmask_window_fold(in buf: [u8], mask: u8, n: usize) -> u64 {
+    var acc: u64 = 0;
+    if n <= buf.len && n <= 64 {
+        for i in 0..n {
+            let v: u64 = (buf[i] & mask) as u64;
+            let words: u64 = ((v << 24) | (v << 12) | (v << 4)) & 0x0FFF0FFF0F;
+            acc = @wrap_add.[u64](acc, words ^ (words >> 8));
+            // Toggle masks each step while keeping arithmetic wrap-defined.
+            acc = acc ^ ((i as u64) * 0x5555_0001);
+        }
+    }
+    return acc;
+}
+
+@flatten
+export "C" fn flatten_crc_like_scalar(in data: [u8], seed: u32, len: usize) -> u32 {
+    var crc: u32 = seed;
+    if len <= data.len {
+        for i in 0..len {
+            crc = crc ^ (data[i] as u32);
+            crc = @wrap_mul.[u32](crc, 16777619);
+            crc = crc ^ (crc >> 11);
+        }
+    }
+    return crc;
+}
+
+@flatten
+fn bounded_bit_scan(in buf: [u8], start: usize, end: usize) -> i64 {
+    var found: i64 = -1;
+    if start <= end && end <= buf.len {
+        for i in start..end {
+            if (buf[i] & 0x80) != 0 {
+                found = i as i64;
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+fn ref_crc_like_scalar(in data: [u8], seed: u32, len: usize) -> u32 {
+    var crc: u32 = seed;
+    if len <= data.len {
+        for i in 0..len {
+            let x: u32 = crc ^ (data[i] as u32);
+            let y: u32 = @wrap_mul.[u32](x, 16777619);
+            crc = y ^ (y >> 11);
+        }
+    }
+    return crc;
+}
+
+fn main() -> i32 {
+    var data: [u8; 16] = [0; 16];
+    for i in 0..16 {
+        data[i] = (i * 7 + 3) as u8;
+    }
+    data[9] = 0x80;
+
+    let s1: u64 = bitmix_checksum(in data, 0, 16);
+    @assert((s1 as i64) == -7487948590593764167);
+    // Guard failures return the initial seed unchanged.
+    @assert(bitmix_checksum(in data, 0, 0) == 0x1234_5678);
+    @assert(bitmix_checksum(in data, 20, 4) == 0x1234_5678);
+
+    let w1: u64 = bitmask_window_fold(in data, 0x7F, 8);
+    let w2: u64 = bitmask_window_fold(in data, 0x7F, 8);
+    @assert(w1 == w2);
+    @assert(bitmask_window_fold(in data, 0x7F, 100) == 0);
+
+    let crc_direct: u32 = flatten_crc_like_scalar(in data, 2166136261, 16);
+    let crc_ref: u32 = ref_crc_like_scalar(in data, 2166136261, 16);
+    @assert(crc_direct == crc_ref);
+    @assert(flatten_crc_like_scalar(in data, 7, 1000) == 7);
+
+    @assert(bounded_bit_scan(in data, 0, 16) == 9);
+    @assert(bounded_bit_scan(in data, 0, 9) == -1);
+    @assert(bounded_bit_scan(in data, 5, 4) == -1);
+
+    @print("stress_30_flatten_bitwise_ok", s1);
+    return 0;
+}

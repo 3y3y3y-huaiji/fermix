@@ -1,0 +1,140 @@
+module stress_26_control_flow_multibranch_bounds;
+
+// Contract Stress Case 26: Multi-branch control flow and loop boundary coverage.
+// Exercises nested if/else chains, while/for/loop(max=N), break/continue,
+// early returns, block scoping, and boundary-value classification for F-Core v1
+// CORE_BRANCH / CORE_BOUNDED_LOOP lowering.
+
+fn classify_boundary(x: i64) -> i64 {
+    if x < -128 {
+        return -4;
+    } else if x == -128 {
+        return -3;
+    } else if x < 0 {
+        return -2;
+    } else if x == 0 {
+        return -1;
+    } else if x < 255 {
+        return 1;
+    } else if x == 255 {
+        return 2;
+    } else if x <= 65535 {
+        return 3;
+    } else {
+        return 4;
+    }
+}
+
+fn nested_scope_accumulate(seed: i64) -> i64 {
+    var acc: i64 = seed;
+    {
+        let a: i64 = acc + 10;
+        {
+            var b: i64 = a + 20;
+            b = b + 5;
+            acc = acc + b;
+        }
+        acc = acc + a;
+    }
+    return acc;
+}
+
+fn bounded_loop_mix(limit: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    loop(max = 16) {
+        if i >= limit {
+            break;
+        }
+        i += 1;
+        if (i & 3) == 0 {
+            continue;
+        }
+        if i > 12 {
+            break;
+        }
+        acc += i * 2;
+    }
+    return acc;
+}
+
+fn while_conditional_sum(n: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        if (i & 1) == 0 {
+            acc += i;
+        } else {
+            acc -= 1;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+fn for_early_exit(n: i64) -> i64 {
+    var acc: i64 = 0;
+    for i in 0..n {
+        if i == 7 {
+            return acc + 1000;
+        }
+        acc += i;
+    }
+    return acc;
+}
+
+fn branch_score(code: i64) -> i64 {
+    var out: i64 = 0;
+    match code {
+        0 => { out = 10; },
+        1 => { out = 20; },
+        2 => { out = 30; },
+        _ => {
+            if code > 10 {
+                out = 100;
+            } else {
+                out = -5;
+            }
+        },
+    }
+    return out;
+}
+
+fn main() -> i32 {
+    @assert(classify_boundary(-129) == -4);
+    @assert(classify_boundary(-128) == -3);
+    @assert(classify_boundary(-1) == -2);
+    @assert(classify_boundary(0) == -1);
+    @assert(classify_boundary(1) == 1);
+    @assert(classify_boundary(254) == 1);
+    @assert(classify_boundary(255) == 2);
+    @assert(classify_boundary(256) == 3);
+    @assert(classify_boundary(65535) == 3);
+    @assert(classify_boundary(65536) == 4);
+
+    // nested_scope_accumulate(1) => acc=1; inner a=11, then a=11+20=31 -> 36,
+    // acc = 1+36 = 37, outer a=11, acc = 37+11 = 48.
+    @assert(nested_scope_accumulate(1) == 48);
+
+    // bounded_loop_mix(10): i=1..10 skipping multiples of 4 (4,8):
+    // sum = 2*(1+2+3+5+6+7+9+10) = 2*43 = 86.
+    @assert(bounded_loop_mix(10) == 86);
+    // limit larger than max=16: all i=1..16 minus multiples of 4 (4,8,12,16),
+    // and breaks when i>12 (at i=13): i=1..12 minus 4,8,12 => sum 1..12=78-24=54; *2=108.
+    @assert(bounded_loop_mix(100) == 108);
+
+    // while_conditional_sum(8): evens 0+2+4+6=12, odd count 4 => 12-4=8.
+    @assert(while_conditional_sum(8) == 8);
+
+    // for_early_exit(10): i=0..6 sum=21, at i=7 returns 1021.
+    @assert(for_early_exit(10) == 1021);
+    @assert(for_early_exit(5) == 10);
+
+    @assert(branch_score(0) == 10);
+    @assert(branch_score(2) == 30);
+    @assert(branch_score(5) == -5);
+    @assert(branch_score(11) == 100);
+
+    @print("stress_26_control_flow_ok", nested_scope_accumulate(1));
+    return 0;
+}
