@@ -65,10 +65,22 @@ STALE_STAGE0_TITLE_RE = re.compile(
 )
 STALE_V02_H1_RE = re.compile(r"(?m)^#\s+Fermix\b[^\n]*v0\.2\b")
 H1_LINE_RE = re.compile(r"(?m)^#\s+(.+)$")
+# Split Lean schema contract:
+# - `lean_obligation_schema` (`fmx-lean-v1`): emitted by `fermix1 emit-lean`
+#   and verified by `fermix-formal/scripts/verify_emitted_lean.py`.
+# - `lean_bridge_schema` (`fmx-lean-v2`): Lean bridge schema tracked in
+#   `ssot/manifest.json` (`lean_schema` / `lean_bridge_schema`).
+LEAN_OBLIGATION_SCHEMA = "fmx-lean-v1"
+LEAN_BRIDGE_SCHEMA = "fmx-lean-v2"
 STALE_ACTIVE_DOC_TOKENS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("stale ABI tag `1.0-rc1`", re.compile(r"\b1\.0-rc1\b")),
     ("stale CLI binary `fermix1 emit-`", re.compile(r"\bfermix1\s+emit-")),
-    ("stale Lean schema `fmx-lean-v1`", re.compile(r"\bfmx-lean-v1\b")),
+    (
+        "stale Lean bridge schema `fmx-lean-v1` (use `lean_bridge_schema` `fmx-lean-v2`, or qualify `emit-lean` / `lean_obligation_schema`)",
+        re.compile(
+            r"(?im)^(?!.*\b(?:emit-lean|lean_obligation_schema|obligation)\b).*?\bfmx-lean-v1\b"
+        ),
+    ),
 )
 STALE_CHANGELOG_TRAP_RE = re.compile(r"`fermix_trap`\s+C\s+ABI")
 STALE_SPEC_FLAT_RESULT_RE = re.compile(r"bool\s+is_err\s*;")
@@ -565,7 +577,7 @@ def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
             if not (root / candidate).exists() and not (doc.parent / candidate).exists():
                 errors.append(f"{rel}: broken local markdown link `{target}`")
 
-    # 4. Reject stale active-doc tokens (`1.0-rc1`, `fermix1 emit-`, `fmx-lean-v1`, stale H1 v0.2, stale SPEC/CHANGELOG ABI)
+    # 4. Reject stale active-doc tokens (`1.0-rc1`, `fermix1 emit-`, unqualified bridge `fmx-lean-v1`, stale H1 v0.2, stale SPEC/CHANGELOG ABI)
     active_docs = (
         "README.md",
         "README.zh-CN.md",
@@ -740,8 +752,8 @@ def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
                 f"{rel}: fermix_wheels_count `{m_cnt.group(1)}` != ssot/manifest.json `{wheels_count}`"
             )
 
-    # 6. Cross-doc sync for `compiler_version`, `lean_schema`, and `tv_schema`
-    lean_schema = manifest["lean_schema"]
+    # 6. Cross-doc sync for `compiler_version`, `lean_bridge_schema` (`lean_schema`), and `tv_schema`
+    lean_schema = manifest.get("lean_bridge_schema") or manifest["lean_schema"]
     tv_schema = manifest["tv_schema"]
     for rel in ("README.md", "README.zh-CN.md", "SPEC.md"):
         doc = root / rel

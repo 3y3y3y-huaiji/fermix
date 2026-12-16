@@ -1279,6 +1279,77 @@ def verify_json_diagnostics_and_hints(
     for needle in ("var", "inout", "reserved", "raw(Mem)"):
         if needle not in hints_joined:
             raise RuntimeError(f"JSON hints missing expected fragment `{needle}`:\n{hints_joined}")
+
+    # 4. Contract checks: `using(...)` before `-> Ret` and C variadic `...` are rejected with E1006,
+    # while `extern "C"` parameters named `raw` do NOT trigger E2006 false positives.
+    sig_err_fmx = work / "neg_signature_syntax.fmx"
+    sig_err_fmx.write_text(
+        "module neg_signature_syntax;\n"
+        "extern \"C\" fn printf(fmt: str, ...) -> i32;\n"
+        "extern \"C\" fn ok_extern_raw(raw: i64) -> i64;\n"
+        "fn bad_order() using(FFI) -> i64 {\n"
+        "    return 0;\n"
+        "}\n"
+        "fn main() -> i32 using(FFI) {\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    sig_proc = run_cmd(
+        [str(stage1), "check", "--format=json", str(sig_err_fmx)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if sig_proc.returncode == 0:
+        raise RuntimeError("Expected non-zero exit for invalid signature syntax fixture")
+    sig_items = json.loads(sig_proc.stdout)
+    sig_msgs = [(it.get("function"), it.get("code"), it.get("message", "")) for it in sig_items]
+    if not any(fn == "printf" and code == "E1006" and "variadic" in msg for fn, code, msg in sig_msgs):
+        raise RuntimeError(f"Missing E1006 variadic diagnostic for extern C fn: {sig_msgs!r}")
+    if any(fn == "ok_extern_raw" and code == "E2006" for fn, code, _msg in sig_msgs):
+        raise RuntimeError(f"Unexpected E2006 false positive on extern C param `raw`: {sig_msgs!r}")
+    if not any(fn == "bad_order" and code == "E1006" and "using" in msg for fn, code, msg in sig_msgs):
+        raise RuntimeError(f"Missing E1006 using-order diagnostic for bad_order: {sig_msgs!r}")
+
+    # 5. CLI help text reports fmx-lean-v1 (lean_obligation_schema emitted by emit-lean).
+    help_proc = run_cmd([str(stage1), "emit-lean", "--help"], cwd=root, env=env, expect_success=True)
+    if "fmx-lean-v1" not in help_proc.stdout:
+        raise RuntimeError(f"Expected fmx-lean-v1 in emit-lean --help, got: {help_proc.stdout!r}")
+
+    # 6. Experimental native backend CLI fail-closed checks (Gate A).
+    native_ok_fmx = work / "native_cli_ok.fmx"
+    native_ok_fmx.write_text(
+        "module native_cli_ok;\n"
+        "fn main() -> i32 { return 0; }\n",
+        encoding="utf-8",
+    )
+    old_flag = run_cmd(
+        [str(stage1), "build", "--backend=native", str(native_ok_fmx), "-o", str(work / "nat_old")],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if old_flag.returncode != 2:
+        raise RuntimeError(f"Expected exit 2 for legacy --backend=native, got {old_flag.returncode}")
+    for bad_flag in (
+        ["--std"],
+        ["--static"],
+        ["--no-cache"],
+        ["--profile=hosted"],
+        ["--c-std=c23"],
+        ["--comptime-fuel=100"],
+        ["--emit-c"],
+    ):
+        rej = run_cmd(
+            [str(stage1), "build", "--backend=experimental-native", *bad_flag, str(native_ok_fmx), "-o", str(work / "nat_rej")],
+            cwd=root,
+            env=env,
+            expect_success=False,
+        )
+        if rej.returncode != 2:
+            raise RuntimeError(f"Expected exit 2 for --backend=experimental-native with {bad_flag}, got {rej.returncode}")
+
     print(f"[PASS] stage1 --format=json & targeted hint: diagnostics (#52 O4/O5, {len(jitems)} hints verified)")
 
 

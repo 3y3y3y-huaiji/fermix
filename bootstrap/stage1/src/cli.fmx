@@ -10,6 +10,8 @@ import abi_ir;
 import emit_lean;
 import checker;
 import cache;
+import core_ir;
+import lower_core;
 
 // ============================================================================
 // Unified CLI Subcommand Drivers
@@ -35,6 +37,45 @@ fn resolve_static_cc_compiler() -> str using (FFI) {
         }
     }
     return "gcc";
+}
+
+fn resolve_native_backend() -> i64 using (FFI) {
+    let env_bin: str = fermix_os_getenv("FERMIX_NATIVE_BACKEND");
+    if !cstr_eq(env_bin, "") {
+        return fmx_str_from_cstr(env_bin);
+    }
+    if fermix_os_exec("command -v fermix-native >/dev/null 2>&1") == 0 {
+        return fmx_str_from_cstr("fermix-native");
+    }
+    // ADR-05 relative lookup: sibling `fermix-native` next to argv[0]
+    let self_h: i64 = fmx_str_from_cstr(fermix_os_argv(0));
+    let n: i64 = fmx_str_len(self_h);
+    var slash: i64 = -1;
+    var i: i64 = n - 1;
+    while i >= 0 {
+        if fmx_str_byte_at(self_h, i) == 47 {
+            slash = i;
+            break;
+        }
+        i -= 1;
+    }
+    if slash >= 0 {
+        let cand: i64 = fmx_str_slice(self_h, 0, slash + 1);
+        fmx_str_push_cstr(cand, "fermix-native");
+        let chk: i64 = fmx_str_new();
+        fmx_str_push_cstr(chk, "test -x ");
+        shell_push_quoted_handle(chk, cand);
+        let ok: i32 = fermix_os_exec(fmx_str_as_cstr(chk));
+        fmx_str_free(chk);
+        fmx_str_free(self_h);
+        if ok == 0 {
+            return cand;
+        }
+        fmx_str_free(cand);
+        return fmx_str_new();
+    }
+    fmx_str_free(self_h);
+    return fmx_str_new();
 }
 
 // Derive `<stem><ext>` from `<in_path>`, stripping a trailing `.fmx` if present.
@@ -115,6 +156,19 @@ fn parse_c_std_flag_val(val: str) -> i64 using (FFI) {
     return -1;
 }
 
+fn parse_backend_flag_val(val: str) -> i64 using (FFI) {
+    if cstr_eq(val, "c23") {
+        return 0;
+    }
+    if cstr_eq(val, "experimental-native") {
+        return 1;
+    }
+    if cstr_eq(val, "experimental-native-O0") || cstr_eq(val, "experimental-native-o0") {
+        return 2;
+    }
+    return -1;
+}
+
 // ============================================================================
 // Help, Version, and Comptime-Fuel Option Helpers
 // ============================================================================
@@ -142,7 +196,7 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "build") {
-        puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --backend=<name>           Codegen backend: c23|experimental-native|experimental-native-O0 (default: c23)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "run") {
@@ -692,6 +746,107 @@ fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool)
     return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, DEFAULT_COMPTIME_FUEL);
 }
 
+fn build_file_to_native_bin(in_path: str, out_bin: str, opt_o2: bool) -> i32 using (FFI) {
+    let src: i64 = load_source_with_imports(in_path);
+    if src < 0 {
+        return 3;
+    }
+    let toks: i64 = fmx_ast_new();
+    let tok_count: i64 = lex_source(src, toks);
+    if tok_count >= 0 {
+        let diag_out: i64 = fmx_str_new();
+        let chk_errs: i64 = check_module_with_path_and_fuel(toks, src, in_path, diag_out, DEFAULT_COMPTIME_FUEL);
+        if chk_errs > 0 {
+            eprint_str_handle(diag_out);
+            fmx_str_free(diag_out);
+            fmx_ast_free(toks);
+            fmx_str_free(src);
+            return 1;
+        }
+        fmx_str_free(diag_out);
+    }
+
+    let out: i64 = fmx_str_new();
+    if tok_count >= 0 {
+        let raw_mod: CoreModule = core_lower_module(toks, src);
+        let opt_mod: CoreModule = core_optimize_module(raw_mod, toks, src);
+        core_ir_dump(opt_mod, toks, src, out);
+        core_module_free(opt_mod);
+        core_module_free(raw_mod);
+    }
+    fmx_ast_free(toks);
+    fmx_str_free(src);
+
+    let backend_bin_h: i64 = resolve_native_backend();
+    if fmx_str_len(backend_bin_h) == 0 {
+        fmx_str_free(backend_bin_h);
+        fmx_str_free(out);
+        eprint_cli_err("native backend binary 'fermix-native' not found (set FERMIX_NATIVE_BACKEND or add to PATH)", "", "", "build");
+        return 1;
+    }
+
+    var cache_flags: str = "experimental-native --O0";
+    if opt_o2 {
+        cache_flags = "experimental-native --O2";
+    }
+    let hex_h: i64 = cache_hash_content(out, fmx_str_as_cstr(backend_bin_h), cache_flags);
+    let cache_dir: i64 = cache_resolve_dir();
+    let cache_bin: i64 = cache_entry_bin_path(cache_dir, hex_h);
+    fmx_str_free(hex_h);
+
+    if cache_entry_exists(cache_bin) {
+        let hit_rc: i32 = cache_copy_hit(cache_bin, out_bin);
+        fmx_str_free(cache_bin);
+        fmx_str_free(cache_dir);
+        fmx_str_free(backend_bin_h);
+        fmx_str_free(out);
+        return hit_rc;
+    }
+
+    let fcore_path: i64 = fmx_str_new();
+    fmx_str_push_cstr(fcore_path, out_bin);
+    fmx_str_push_cstr(fcore_path, ".fcore");
+
+    let wr: i64 = fmx_file_write(fmx_str_as_cstr(fcore_path), out);
+    fmx_str_free(out);
+    if wr != 0 {
+        fmx_str_free(fcore_path);
+        fmx_str_free(cache_bin);
+        fmx_str_free(cache_dir);
+        fmx_str_free(backend_bin_h);
+        return 4;
+    }
+
+    let cmd: i64 = fmx_str_new();
+    shell_push_quoted_handle(cmd, backend_bin_h);
+    if opt_o2 {
+        fmx_str_push_cstr(cmd, " --O2 ");
+    } else {
+        fmx_str_push_cstr(cmd, " --O0 ");
+    }
+    shell_push_quoted_handle(cmd, fcore_path);
+    fmx_str_push_cstr(cmd, " -o ");
+    shell_push_quoted_cstr(cmd, out_bin);
+
+    let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+    fmx_str_free(cmd);
+    fmx_str_free(backend_bin_h);
+
+    let rm_cmd: i64 = fmx_str_new();
+    fmx_str_push_cstr(rm_cmd, "rm -f ");
+    shell_push_quoted_handle(rm_cmd, fcore_path);
+    fermix_os_exec(fmx_str_as_cstr(rm_cmd));
+    fmx_str_free(rm_cmd);
+    fmx_str_free(fcore_path);
+
+    if rc == 0 {
+        cache_store_entry(cache_dir, cache_bin, out_bin);
+    }
+    fmx_str_free(cache_bin);
+    fmx_str_free(cache_dir);
+    return rc;
+}
+
 fn compile_file_to_lean(in_path: str, out_path: str) -> i32 using (FFI) {
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
@@ -914,8 +1069,12 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     var no_cache: bool = false;
     var emit_c: bool = false;
     var profile: i64 = PROFILE_HOSTED;
+    var has_profile: bool = false;
     var c_std: i64 = C_STD_C23;
+    var has_c_std: bool = false;
+    var backend: i64 = 0;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
+    var has_fuel: bool = false;
 
     var i: i64 = 2;
     while i < argc {
@@ -956,26 +1115,31 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
             profile = PROFILE_FREESTANDING;
+            has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=audit") {
             profile = PROFILE_AUDIT;
+            has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=verify") {
             profile = PROFILE_VERIFY;
+            has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=kernel") || cstr_eq(arg, "--profile=fmx-kernel") {
             profile = PROFILE_KERNEL;
+            has_profile = true;
             i += 1;
             continue;
         }
@@ -990,21 +1154,25 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             profile = pv;
+            has_profile = true;
             i += 2;
             continue;
         }
         if cstr_eq(arg, "--c-std=c23") || cstr_eq(arg, "--c-std=C23") {
             c_std = C_STD_C23;
+            has_c_std = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--c-std=c99") || cstr_eq(arg, "--c-std=C99") {
             c_std = C_STD_C99;
+            has_c_std = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--c-std=c89") || cstr_eq(arg, "--c-std=C89") || cstr_eq(arg, "--c-std=c90") {
             c_std = C_STD_C89;
+            has_c_std = true;
             i += 1;
             continue;
         }
@@ -1019,6 +1187,40 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             c_std = sv;
+            has_c_std = true;
+            i += 2;
+            continue;
+        }
+        if cstr_eq(arg, "--backend=c23") {
+            backend = 0;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--backend=experimental-native") {
+            backend = 1;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--backend=experimental-native-O0") || cstr_eq(arg, "--backend=experimental-native-o0") {
+            backend = 2;
+            i += 1;
+            continue;
+        }
+        if cstr_starts_with(arg, "--backend=") {
+            eprint_cli_err("invalid backend '", arg, "' (expected 'c23', 'experimental-native', or 'experimental-native-O0')", "build");
+            return 2;
+        }
+        if cstr_eq(arg, "--backend") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "build");
+                return 2;
+            }
+            let bv: i64 = parse_backend_flag_val(fermix_os_argv(i + 1));
+            if bv < 0 {
+                eprint_cli_err("invalid backend '", fermix_os_argv(i + 1), "' (expected 'c23', 'experimental-native', or 'experimental-native-O0')", "build");
+                return 2;
+            }
+            backend = bv;
             i += 2;
             continue;
         }
@@ -1029,6 +1231,7 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             fuel_limit = fv;
+            has_fuel = true;
             i += 1;
             continue;
         }
@@ -1043,6 +1246,7 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             fuel_limit = fv;
+            has_fuel = true;
             i += 2;
             continue;
         }
@@ -1064,6 +1268,36 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         eprint_cli_err("missing required input file for 'build'", "", "", "build");
         return 2;
     }
+    if backend != 0 {
+        if emit_c {
+            eprint_cli_err("option '--emit-c' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+        if link_std {
+            eprint_cli_err("option '--std' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+        if static_link {
+            eprint_cli_err("option '--static' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+        if no_cache {
+            eprint_cli_err("option '--no-cache' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+        if has_profile {
+            eprint_cli_err("option '--profile' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+        if has_c_std {
+            eprint_cli_err("option '--c-std' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+        if has_fuel {
+            eprint_cli_err("option '--comptime-fuel' is not supported with '--backend=experimental-native'", "", "", "build");
+            return 2;
+        }
+    }
     if emit_c {
         if has_out {
             return compile_file_to_c_with_fuel(in_path, out_bin, profile, c_std, fuel_limit);
@@ -1078,6 +1312,12 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         return 2;
     }
 
+    if backend == 1 {
+        return build_file_to_native_bin(in_path, out_bin, true);
+    }
+    if backend == 2 {
+        return build_file_to_native_bin(in_path, out_bin, false);
+    }
     return build_file_to_bin_ex(in_path, out_bin, link_std, static_link, no_cache, fuel_limit);
     }
     return 0;

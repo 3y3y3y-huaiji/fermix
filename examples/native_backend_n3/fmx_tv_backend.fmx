@@ -1,0 +1,1699 @@
+module fmx_tv_backend;
+
+// Pure-Fermix N3 Translation Validation Witness Emitter (Issue #121 Milestone N3)
+// Pipeline: CoreIR -> RTL -> LTL (RegAlloc/SpillMap) -> Linear -> Mach -> Asm
+// Reads F-Core text from stdin (fermix1 emit-core) and emits fmx-tv-backend-v1 JSON to stdout.
+
+extern "C" fn getchar() -> i32;
+extern "C" fn putchar(c: i32) -> i32;
+extern "C" fn strlen(s: str) -> i64;
+
+// Token kinds
+const TOK_EOF: i64 = 0;
+const TOK_IDENT: i64 = 1;
+const TOK_INT: i64 = 2;
+const TOK_LPAREN: i64 = 3;
+const TOK_RPAREN: i64 = 4;
+const TOK_LBRACE: i64 = 5;
+const TOK_RBRACE: i64 = 6;
+const TOK_LBRACK: i64 = 7;
+const TOK_RBRACK: i64 = 8;
+const TOK_COMMA: i64 = 9;
+const TOK_EQ: i64 = 10;
+const TOK_PLUS: i64 = 11;
+const TOK_MINUS: i64 = 12;
+const TOK_STAR: i64 = 13;
+const TOK_LT: i64 = 14;
+const TOK_LE: i64 = 15;
+const TOK_GT: i64 = 16;
+const TOK_GE: i64 = 17;
+const TOK_EQEQ: i64 = 18;
+const TOK_NEQ: i64 = 19;
+const TOK_OPEQ: i64 = 20;
+
+// RTL Opcodes
+const RTL_NOP: i64 = 0;
+const RTL_CONST: i64 = 1;
+const RTL_MOV: i64 = 2;
+const RTL_ADD: i64 = 3;
+const RTL_SUB: i64 = 4;
+const RTL_MUL: i64 = 5;
+const RTL_NEG: i64 = 6;
+const RTL_CMP_JMP_FALSE: i64 = 7;
+const RTL_JMP: i64 = 8;
+const RTL_LABEL: i64 = 9;
+const RTL_CALL: i64 = 10;
+const RTL_RET: i64 = 11;
+
+// Comparison ops
+const CMP_LE: i64 = 1;
+const CMP_LT: i64 = 2;
+const CMP_GE: i64 = 3;
+const CMP_GT: i64 = 4;
+const CMP_EQ: i64 = 5;
+const CMP_NE: i64 = 6;
+
+// Mach Opcodes
+const MACH_NOP: i64 = 0;
+const MACH_LABEL: i64 = 1;
+const MACH_MOV_RR: i64 = 2;
+const MACH_MOV_IR: i64 = 3;
+const MACH_MOV_MR: i64 = 4;
+const MACH_MOV_RM: i64 = 5;
+const MACH_ADD_RR: i64 = 6;
+const MACH_SUB_RR: i64 = 7;
+const MACH_IMUL_RR: i64 = 8;
+const MACH_NEG_R: i64 = 9;
+const MACH_CMP_RR: i64 = 10;
+const MACH_JMP: i64 = 11;
+const MACH_JCC: i64 = 12;
+const MACH_CALL: i64 = 13;
+
+// Physical registers
+const PREG_RAX: i64 = 0;
+const PREG_RCX: i64 = 1;
+const PREG_RDX: i64 = 2;
+const PREG_RDI: i64 = 3;
+const PREG_RSI: i64 = 4;
+const PREG_RBX: i64 = 5;
+const PREG_R12: i64 = 6;
+const PREG_R13: i64 = 7;
+
+// RTL Rewrite Certificate Kinds
+const RW_SELF_MOV: i64 = 1;
+const RW_CONST_PROP_MOV: i64 = 2;
+const RW_CONST_FOLD_ADD: i64 = 3;
+const RW_ALG_ADD_ZERO: i64 = 4;
+const RW_CONST_FOLD_SUB: i64 = 5;
+const RW_ALG_SUB_ZERO: i64 = 6;
+const RW_ALG_SUB_SELF: i64 = 7;
+const RW_CONST_FOLD_MUL: i64 = 8;
+const RW_ALG_MUL_ZERO: i64 = 9;
+const RW_ALG_MUL_ONE: i64 = 10;
+const RW_CONST_FOLD_NEG: i64 = 11;
+const RW_DCE_PURE: i64 = 12;
+
+// Mach Rewrite Certificate Kinds
+const MACH_RW_SELF_MOV: i64 = 1;
+const MACH_RW_REDUNDANT_PAIR: i64 = 2;
+
+struct Compiler {
+    src: [u8; 32768],
+    src_len: i64,
+
+    str_buf: [u8; 16384],
+    str_len: i64,
+    id_off: [i64; 512],
+    id_len: [i64; 512],
+    n_ids: i64,
+
+    tok_kind: [i64; 4096],
+    tok_val: [i64; 4096],
+    n_toks: i64,
+    cur_tok: i64,
+
+    sym_name: [i64; 256],
+    sym_vreg: [i64; 256],
+    n_syms: i64,
+
+    param_vreg: [i64; 8],
+    n_params: i64,
+
+    n_vregs: i64,
+    n_labels: i64,
+
+    core_stmts: i64,
+
+    rtl_op: [i64; 1024],
+    rtl_dst: [i64; 1024],
+    rtl_a: [i64; 1024],
+    rtl_b: [i64; 1024],
+    rtl_c: [i64; 1024],
+    rtl_d: [i64; 1024],
+    n_rtl: i64,
+
+    live_start: [i64; 256],
+    live_end: [i64; 256],
+    label_pos: [i64; 256],
+
+    vreg_reg: [i64; 256],
+    vreg_spill: [i64; 256],
+    n_spills: i64,
+    regalloc_ok: bool,
+
+    mach_op: [i64; 2048],
+    mach_a: [i64; 2048],
+    mach_b: [i64; 2048],
+    n_mach: i64,
+
+    cur_fn_idx: i64,
+    cur_fn_name_id: i64,
+
+    rtl_before: i64,
+    rtl_after: i64,
+    rtl_folded: i64,
+    mach_before: i64,
+    mach_after: i64,
+    mach_elim: i64,
+    asm_count: i64,
+
+    // RTL rewrite certificate log
+    rw_kind: [i64; 512],
+    rw_idx: [i64; 512],
+    rw_dst: [i64; 512],
+    rw_lhs: [i64; 512],
+    rw_rhs: [i64; 512],
+    rw_res: [i64; 512],
+    n_rw: i64,
+
+    // Mach rewrite certificate log
+    mrw_kind: [i64; 512],
+    mrw_idx: [i64; 512],
+    mrw_a: [i64; 512],
+    mrw_b: [i64; 512],
+    n_mrw: i64,
+}
+
+// ============================================================================
+// Output Helpers
+// ============================================================================
+
+fn emit_ch(ch: i64) using (FFI) {
+    raw(FFI) {
+        putchar(ch as i32);
+    }
+}
+
+fn emit_cstr(s: str) using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(s);
+    }
+    var i: i64 = 0;
+    while i < n {
+        let b: u8 = s[i];
+        raw(FFI) {
+            putchar(b as i32);
+        }
+        i += 1;
+    }
+}
+
+fn emit_i64(val: i64) using (FFI) {
+    var v: i64 = val;
+    if v < 0 {
+        emit_ch(45);
+        v = 0 - v;
+    }
+    if v == 0 {
+        emit_ch(48);
+        return;
+    }
+    var digits: [i64; 24] = @zeroed();
+    var nd: i64 = 0;
+    while v > 0 {
+        digits[nd] = v % 10;
+        v = v / 10;
+        nd += 1;
+    }
+    var i: i64 = nd - 1;
+    while i >= 0 {
+        emit_ch(48 + digits[i]);
+        i -= 1;
+    }
+}
+
+fn emit_bool(b: bool) using (FFI) {
+    if b {
+        emit_cstr("true");
+    } else {
+        emit_cstr("false");
+    }
+}
+
+fn emit_id_json(inout c: Compiler, id: i64) using (FFI) {
+    emit_ch(34);
+    let off: i64 = c.id_off[id];
+    let len: i64 = c.id_len[id];
+    var i: i64 = 0;
+    while i < len {
+        let b: u8 = c.str_buf[off + i];
+        let ch: i64 = b as i64;
+        if ch == 34 || ch == 92 {
+            emit_ch(92);
+        }
+        raw(FFI) {
+            putchar(b as i32);
+        }
+        i += 1;
+    }
+    emit_ch(34);
+}
+
+fn emit_preg_name(r: i64) using (FFI) {
+    if r == PREG_RAX { emit_cstr("%rax"); }
+    else if r == PREG_RCX { emit_cstr("%rcx"); }
+    else if r == PREG_RDX { emit_cstr("%rdx"); }
+    else if r == PREG_RDI { emit_cstr("%rdi"); }
+    else if r == PREG_RSI { emit_cstr("%rsi"); }
+    else if r == PREG_RBX { emit_cstr("%rbx"); }
+    else if r == PREG_R12 { emit_cstr("%r12"); }
+    else if r == PREG_R13 { emit_cstr("%r13"); }
+    else { emit_cstr("%unknown"); }
+}
+
+// ============================================================================
+// String Interning & Lexer
+// ============================================================================
+
+fn intern_slice(inout c: Compiler, start: i64, len: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_ids {
+        if c.id_len[i] == len {
+            var eq: bool = true;
+            var j: i64 = 0;
+            let off: i64 = c.id_off[i];
+            while j < len {
+                if c.str_buf[off + j] != c.src[start + j] {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    let id: i64 = c.n_ids;
+    let off: i64 = c.str_len;
+    c.id_off[id] = off;
+    c.id_len[id] = len;
+    var j: i64 = 0;
+    while j < len {
+        c.str_buf[off + j] = c.src[start + j];
+        j += 1;
+    }
+    c.str_len += len;
+    c.n_ids += 1;
+    return id;
+}
+
+fn str_matches_id(inout c: Compiler, id: i64, s: str) -> bool using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(s);
+    }
+    if c.id_len[id] != n {
+        return false;
+    }
+    let off: i64 = c.id_off[id];
+    var i: i64 = 0;
+    while i < n {
+        if c.str_buf[off + i] != s[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_alpha(ch: i64) -> bool {
+    return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+}
+
+fn is_digit(ch: i64) -> bool {
+    return ch >= 48 && ch <= 57;
+}
+
+fn is_alnum(ch: i64) -> bool {
+    return is_alpha(ch) || is_digit(ch);
+}
+
+fn push_tok(inout c: Compiler, kind: i64, val: i64) {
+    let idx: i64 = c.n_toks;
+    c.tok_kind[idx] = kind;
+    c.tok_val[idx] = val;
+    c.n_toks += 1;
+}
+
+fn lex_all(inout c: Compiler) {
+    var p: i64 = 0;
+    let n: i64 = c.src_len;
+    while p < n {
+        let ch: i64 = c.src[p] as i64;
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            p += 1;
+            continue;
+        }
+        if ch == 59 {
+            while p < n && (c.src[p] as i64) != 10 {
+                p += 1;
+            }
+            continue;
+        }
+        if ch == 34 {
+            p += 1;
+            while p < n && (c.src[p] as i64) != 34 {
+                if (c.src[p] as i64) == 92 && p + 1 < n {
+                    p += 2;
+                } else {
+                    p += 1;
+                }
+            }
+            if p < n { p += 1; }
+            continue;
+        }
+        if is_alpha(ch) {
+            let start: i64 = p;
+            while p < n && is_alnum(c.src[p] as i64) {
+                p += 1;
+            }
+            if p - start == 2 && (c.src[start] as i64) == 111 && (c.src[start + 1] as i64) == 112 && p < n && (c.src[p] as i64) == 61 {
+                p += 1;
+                push_tok(inout c, TOK_OPEQ, 0);
+            } else {
+                let id: i64 = intern_slice(inout c, start, p - start);
+                push_tok(inout c, TOK_IDENT, id);
+            }
+            continue;
+        }
+        if is_digit(ch) {
+            var val: i64 = 0;
+            while p < n && is_digit(c.src[p] as i64) {
+                val = val * 10 + ((c.src[p] as i64) - 48);
+                p += 1;
+            }
+            push_tok(inout c, TOK_INT, val);
+            continue;
+        }
+        if p + 1 < n {
+            let ch2: i64 = c.src[p + 1] as i64;
+            if ch == 60 && ch2 == 61 { push_tok(inout c, TOK_LE, 0); p += 2; continue; }
+            if ch == 62 && ch2 == 61 { push_tok(inout c, TOK_GE, 0); p += 2; continue; }
+            if ch == 61 && ch2 == 61 { push_tok(inout c, TOK_EQEQ, 0); p += 2; continue; }
+            if ch == 33 && ch2 == 61 { push_tok(inout c, TOK_NEQ, 0); p += 2; continue; }
+        }
+        if ch == 40 { push_tok(inout c, TOK_LPAREN, 0); }
+        else if ch == 41 { push_tok(inout c, TOK_RPAREN, 0); }
+        else if ch == 123 { push_tok(inout c, TOK_LBRACE, 0); }
+        else if ch == 125 { push_tok(inout c, TOK_RBRACE, 0); }
+        else if ch == 91 { push_tok(inout c, TOK_LBRACK, 0); }
+        else if ch == 93 { push_tok(inout c, TOK_RBRACK, 0); }
+        else if ch == 44 { push_tok(inout c, TOK_COMMA, 0); }
+        else if ch == 61 { push_tok(inout c, TOK_EQ, 0); }
+        else if ch == 43 { push_tok(inout c, TOK_PLUS, 0); }
+        else if ch == 45 { push_tok(inout c, TOK_MINUS, 0); }
+        else if ch == 42 { push_tok(inout c, TOK_STAR, 0); }
+        else if ch == 60 { push_tok(inout c, TOK_LT, 0); }
+        else if ch == 62 { push_tok(inout c, TOK_GT, 0); }
+        p += 1;
+    }
+    push_tok(inout c, TOK_EOF, 0);
+}
+
+// ============================================================================
+// RTL Builder Helpers
+// ============================================================================
+
+fn new_vreg(inout c: Compiler) -> i64 {
+    let v: i64 = c.n_vregs;
+    c.n_vregs += 1;
+    return v;
+}
+
+fn new_label(inout c: Compiler) -> i64 {
+    let l: i64 = c.n_labels;
+    c.n_labels += 1;
+    return l;
+}
+
+fn emit_rtl(inout c: Compiler, op: i64, dst: i64, a: i64, b: i64, cc: i64, d: i64) {
+    let idx: i64 = c.n_rtl;
+    c.rtl_op[idx] = op;
+    c.rtl_dst[idx] = dst;
+    c.rtl_a[idx] = a;
+    c.rtl_b[idx] = b;
+    c.rtl_c[idx] = cc;
+    c.rtl_d[idx] = d;
+    c.n_rtl += 1;
+}
+
+fn record_rtl_rw(inout c: Compiler, kind: i64, idx: i64, dst: i64, lhs: i64, rhs: i64, res: i64) {
+    if c.n_rw >= 512 { return; }
+    let w: i64 = c.n_rw;
+    c.rw_kind[w] = kind;
+    c.rw_idx[w] = idx;
+    c.rw_dst[w] = dst;
+    c.rw_lhs[w] = lhs;
+    c.rw_rhs[w] = rhs;
+    c.rw_res[w] = res;
+    c.n_rw += 1;
+}
+
+fn record_mach_rw(inout c: Compiler, kind: i64, idx: i64, a: i64, b: i64) {
+    if c.n_mrw >= 512 { return; }
+    let w: i64 = c.n_mrw;
+    c.mrw_kind[w] = kind;
+    c.mrw_idx[w] = idx;
+    c.mrw_a[w] = a;
+    c.mrw_b[w] = b;
+    c.n_mrw += 1;
+}
+
+fn lookup_or_bind_param(inout c: Compiler, name_id: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_syms {
+        if c.sym_name[i] == name_id {
+            return c.sym_vreg[i];
+        }
+        i += 1;
+    }
+    let v: i64 = new_vreg(inout c);
+    let si: i64 = c.n_syms;
+    c.sym_name[si] = name_id;
+    c.sym_vreg[si] = v;
+    c.n_syms += 1;
+    let pi: i64 = c.n_params;
+    c.param_vreg[pi] = v;
+    c.n_params += 1;
+    return v;
+}
+
+fn bind_local(inout c: Compiler, name_id: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_syms {
+        if c.sym_name[i] == name_id {
+            return c.sym_vreg[i];
+        }
+        i += 1;
+    }
+    let v: i64 = new_vreg(inout c);
+    let si: i64 = c.n_syms;
+    c.sym_name[si] = name_id;
+    c.sym_vreg[si] = v;
+    c.n_syms += 1;
+    return v;
+}
+
+// ============================================================================
+// F-Core Expression & Statement Parser -> RTL
+// ============================================================================
+
+fn cur_k(inout c: Compiler) -> i64 {
+    return c.tok_kind[c.cur_tok];
+}
+
+fn cur_v(inout c: Compiler) -> i64 {
+    return c.tok_val[c.cur_tok];
+}
+
+fn advance_tok(inout c: Compiler) {
+    if c.cur_tok + 1 < c.n_toks {
+        c.cur_tok += 1;
+    }
+}
+
+fn skip_brackets(inout c: Compiler) {
+    if cur_k(inout c) == TOK_LBRACK {
+        var depth: i64 = 0;
+        while cur_k(inout c) != TOK_EOF {
+            if cur_k(inout c) == TOK_LBRACK { depth += 1; }
+            else if cur_k(inout c) == TOK_RBRACK {
+                depth -= 1;
+                if depth == 0 {
+                    advance_tok(inout c);
+                    return;
+                }
+            }
+            advance_tok(inout c);
+        }
+    }
+}
+
+fn skip_parens(inout c: Compiler) {
+    if cur_k(inout c) == TOK_LPAREN {
+        var depth: i64 = 0;
+        while cur_k(inout c) != TOK_EOF {
+            if cur_k(inout c) == TOK_LPAREN { depth += 1; }
+            else if cur_k(inout c) == TOK_RPAREN {
+                depth -= 1;
+                if depth == 0 {
+                    advance_tok(inout c);
+                    return;
+                }
+            }
+            advance_tok(inout c);
+        }
+    }
+}
+
+fn parse_primary(inout c: Compiler) -> i64 using (FFI) {
+    let k: i64 = cur_k(inout c);
+    if k == TOK_INT {
+        let v: i64 = new_vreg(inout c);
+        emit_rtl(inout c, RTL_CONST, v, cur_v(inout c), 0, 0, 0);
+        advance_tok(inout c);
+        return v;
+    }
+    if k == TOK_LPAREN {
+        advance_tok(inout c);
+        let v: i64 = parse_expr(inout c);
+        if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+        return v;
+    }
+    if k == TOK_IDENT {
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "true") {
+            advance_tok(inout c);
+            let v: i64 = new_vreg(inout c);
+            emit_rtl(inout c, RTL_CONST, v, 1, 0, 0, 0);
+            return v;
+        }
+        if str_matches_id(inout c, id, "false") {
+            advance_tok(inout c);
+            let v: i64 = new_vreg(inout c);
+            emit_rtl(inout c, RTL_CONST, v, 0, 0, 0, 0);
+            return v;
+        }
+        advance_tok(inout c);
+        if cur_k(inout c) == TOK_LPAREN {
+            advance_tok(inout c);
+            var args: [i64; 4] = @zeroed();
+            var nargs: i64 = 0;
+            while cur_k(inout c) != TOK_RPAREN && cur_k(inout c) != TOK_EOF {
+                let av: i64 = parse_expr(inout c);
+                if nargs < 4 {
+                    args[nargs] = av;
+                    nargs += 1;
+                }
+                if cur_k(inout c) == TOK_COMMA {
+                    advance_tok(inout c);
+                } else {
+                    break;
+                }
+            }
+            if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+            let dst: i64 = new_vreg(inout c);
+            emit_rtl(inout c, RTL_CALL, dst, id, nargs, args[0], args[1]);
+            return dst;
+        }
+        return lookup_or_bind_param(inout c, id);
+    }
+    advance_tok(inout c);
+    let zv: i64 = new_vreg(inout c);
+    emit_rtl(inout c, RTL_CONST, zv, 0, 0, 0, 0);
+    return zv;
+}
+
+fn parse_postfix(inout c: Compiler) -> i64 using (FFI) {
+    let v: i64 = parse_primary(inout c);
+    while cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "as") {
+        advance_tok(inout c);
+        if cur_k(inout c) == TOK_IDENT {
+            advance_tok(inout c);
+        }
+    }
+    return v;
+}
+
+fn parse_unary(inout c: Compiler) -> i64 using (FFI) {
+    if cur_k(inout c) == TOK_MINUS {
+        advance_tok(inout c);
+        let s: i64 = parse_unary(inout c);
+        let d: i64 = new_vreg(inout c);
+        emit_rtl(inout c, RTL_NEG, d, s, 0, 0, 0);
+        return d;
+    }
+    return parse_postfix(inout c);
+}
+
+fn parse_mul(inout c: Compiler) -> i64 using (FFI) {
+    var lhs: i64 = parse_unary(inout c);
+    while cur_k(inout c) == TOK_STAR {
+        advance_tok(inout c);
+        let rhs: i64 = parse_unary(inout c);
+        let d: i64 = new_vreg(inout c);
+        emit_rtl(inout c, RTL_MUL, d, lhs, rhs, 0, 0);
+        lhs = d;
+    }
+    return lhs;
+}
+
+fn parse_add(inout c: Compiler) -> i64 using (FFI) {
+    var lhs: i64 = parse_mul(inout c);
+    while cur_k(inout c) == TOK_PLUS || cur_k(inout c) == TOK_MINUS {
+        let op: i64 = cur_k(inout c);
+        advance_tok(inout c);
+        let rhs: i64 = parse_mul(inout c);
+        let d: i64 = new_vreg(inout c);
+        if op == TOK_PLUS {
+            emit_rtl(inout c, RTL_ADD, d, lhs, rhs, 0, 0);
+        } else {
+            emit_rtl(inout c, RTL_SUB, d, lhs, rhs, 0, 0);
+        }
+        lhs = d;
+    }
+    return lhs;
+}
+
+fn parse_expr(inout c: Compiler) -> i64 using (FFI) {
+    return parse_add(inout c);
+}
+
+fn parse_cond_branch(inout c: Compiler, false_lbl: i64) using (FFI) {
+    let lhs: i64 = parse_add(inout c);
+    let k: i64 = cur_k(inout c);
+    var cmp: i64 = 0;
+    if k == TOK_LE { cmp = CMP_LE; }
+    else if k == TOK_LT { cmp = CMP_LT; }
+    else if k == TOK_GE { cmp = CMP_GE; }
+    else if k == TOK_GT { cmp = CMP_GT; }
+    else if k == TOK_EQEQ { cmp = CMP_EQ; }
+    else if k == TOK_NEQ { cmp = CMP_NE; }
+    if cmp != 0 {
+        advance_tok(inout c);
+        let rhs: i64 = parse_add(inout c);
+        emit_rtl(inout c, RTL_CMP_JMP_FALSE, 0, lhs, rhs, cmp, false_lbl);
+    } else {
+        let z: i64 = new_vreg(inout c);
+        emit_rtl(inout c, RTL_CONST, z, 0, 0, 0, 0);
+        emit_rtl(inout c, RTL_CMP_JMP_FALSE, 0, lhs, z, CMP_NE, false_lbl);
+    }
+}
+
+fn parse_core_value(inout c: Compiler) -> i64 using (FFI) {
+    if cur_k(inout c) == TOK_IDENT {
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "const_i64") {
+            advance_tok(inout c);
+            if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
+            var neg: bool = false;
+            if cur_k(inout c) == TOK_MINUS {
+                neg = true;
+                advance_tok(inout c);
+            }
+            var imm: i64 = 0;
+            if cur_k(inout c) == TOK_INT {
+                imm = cur_v(inout c);
+                advance_tok(inout c);
+            }
+            if neg { imm = 0 - imm; }
+            if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+            let v: i64 = new_vreg(inout c);
+            emit_rtl(inout c, RTL_CONST, v, imm, 0, 0, 0);
+            return v;
+        }
+        if str_matches_id(inout c, id, "const_bool") {
+            advance_tok(inout c);
+            if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
+            var imm: i64 = 0;
+            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "true") {
+                imm = 1;
+            }
+            if cur_k(inout c) == TOK_IDENT { advance_tok(inout c); }
+            if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+            let v: i64 = new_vreg(inout c);
+            emit_rtl(inout c, RTL_CONST, v, imm, 0, 0, 0);
+            return v;
+        }
+        if str_matches_id(inout c, id, "expr") {
+            advance_tok(inout c);
+            if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
+            let v: i64 = parse_expr(inout c);
+            if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+            return v;
+        }
+        advance_tok(inout c);
+        return lookup_or_bind_param(inout c, id);
+    }
+    return parse_expr(inout c);
+}
+
+fn parse_core_cond(inout c: Compiler, false_lbl: i64) using (FFI) {
+    if cur_k(inout c) == TOK_IDENT && (str_matches_id(inout c, cur_v(inout c), "expr") || str_matches_id(inout c, cur_v(inout c), "cond")) {
+        advance_tok(inout c);
+        if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
+        parse_cond_branch(inout c, false_lbl);
+        if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+        return;
+    }
+    parse_cond_branch(inout c, false_lbl);
+}
+
+fn parse_block(inout c: Compiler) using (FFI) {
+    if cur_k(inout c) == TOK_LBRACE { advance_tok(inout c); }
+    while cur_k(inout c) != TOK_RBRACE && cur_k(inout c) != TOK_EOF {
+        if cur_k(inout c) != TOK_IDENT {
+            advance_tok(inout c);
+            continue;
+        }
+        let kw: i64 = cur_v(inout c);
+        if str_matches_id(inout c, kw, "CORE_LET") {
+            c.core_stmts += 1;
+            advance_tok(inout c);
+            skip_brackets(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                let var_id: i64 = cur_v(inout c);
+                advance_tok(inout c);
+                if cur_k(inout c) == TOK_EQ { advance_tok(inout c); }
+                let rhs_v: i64 = parse_core_value(inout c);
+                let dst_v: i64 = bind_local(inout c, var_id);
+                emit_rtl(inout c, RTL_MOV, dst_v, rhs_v, 0, 0, 0);
+            }
+        } else if str_matches_id(inout c, kw, "CORE_INOUT") {
+            c.core_stmts += 1;
+            advance_tok(inout c);
+            skip_brackets(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                let var_id: i64 = cur_v(inout c);
+                advance_tok(inout c);
+                let dst_v: i64 = lookup_or_bind_param(inout c, var_id);
+                if cur_k(inout c) == TOK_OPEQ {
+                    advance_tok(inout c);
+                    let rhs_v: i64 = parse_core_value(inout c);
+                    let tmp_v: i64 = new_vreg(inout c);
+                    emit_rtl(inout c, RTL_ADD, tmp_v, dst_v, rhs_v, 0, 0);
+                    emit_rtl(inout c, RTL_MOV, dst_v, tmp_v, 0, 0, 0);
+                } else if cur_k(inout c) == TOK_EQ {
+                    advance_tok(inout c);
+                    let rhs_v: i64 = parse_core_value(inout c);
+                    emit_rtl(inout c, RTL_MOV, dst_v, rhs_v, 0, 0, 0);
+                }
+            }
+        } else if str_matches_id(inout c, kw, "CORE_BOUNDED_LOOP") {
+            c.core_stmts += 1;
+            advance_tok(inout c);
+            skip_brackets(inout c);
+            let head_lbl: i64 = new_label(inout c);
+            let exit_lbl: i64 = new_label(inout c);
+            emit_rtl(inout c, RTL_LABEL, head_lbl, 0, 0, 0, 0);
+            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "cond") {
+                parse_core_cond(inout c, exit_lbl);
+            }
+            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "inv") {
+                advance_tok(inout c);
+                skip_parens(inout c);
+            }
+            parse_block(inout c);
+            emit_rtl(inout c, RTL_JMP, head_lbl, 0, 0, 0, 0);
+            emit_rtl(inout c, RTL_LABEL, exit_lbl, 0, 0, 0, 0);
+        } else if str_matches_id(inout c, kw, "CORE_BRANCH") || str_matches_id(inout c, kw, "CORE_IF") {
+            c.core_stmts += 1;
+            advance_tok(inout c);
+            let else_lbl: i64 = new_label(inout c);
+            let end_lbl: i64 = new_label(inout c);
+            parse_core_cond(inout c, else_lbl);
+            parse_block(inout c);
+            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "else") {
+                advance_tok(inout c);
+                emit_rtl(inout c, RTL_JMP, end_lbl, 0, 0, 0, 0);
+                emit_rtl(inout c, RTL_LABEL, else_lbl, 0, 0, 0, 0);
+                parse_block(inout c);
+                emit_rtl(inout c, RTL_LABEL, end_lbl, 0, 0, 0, 0);
+            } else {
+                emit_rtl(inout c, RTL_LABEL, else_lbl, 0, 0, 0, 0);
+            }
+        } else if str_matches_id(inout c, kw, "CORE_TAGGED_RET") {
+            c.core_stmts += 1;
+            advance_tok(inout c);
+            skip_brackets(inout c);
+            let rv: i64 = parse_core_value(inout c);
+            emit_rtl(inout c, RTL_RET, 0, rv, 0, 0, 0);
+        } else if str_matches_id(inout c, kw, "CORE_ASSERT") || str_matches_id(inout c, kw, "CORE_DROP") {
+            c.core_stmts += 1;
+            advance_tok(inout c);
+            skip_brackets(inout c);
+            if cur_k(inout c) == TOK_LPAREN {
+                skip_parens(inout c);
+            } else if cur_k(inout c) == TOK_IDENT {
+                advance_tok(inout c);
+            }
+        } else {
+            advance_tok(inout c);
+        }
+    }
+    if cur_k(inout c) == TOK_RBRACE { advance_tok(inout c); }
+}
+
+// ============================================================================
+// RTL Constant Folding & Algebraic Peephole (with Rewrite Certificates)
+// ============================================================================
+
+fn rtl_peephole(inout c: Compiler) {
+    var before: i64 = 0;
+    var i: i64 = 0;
+    while i < c.n_rtl {
+        if c.rtl_op[i] != RTL_NOP { before += 1; }
+        i += 1;
+    }
+    c.rtl_before = before;
+
+    var is_const: [i64; 256] = @zeroed();
+    var cval: [i64; 256] = @zeroed();
+    var folded: i64 = 0;
+
+    i = 0;
+    while i < c.n_rtl {
+        let op: i64 = c.rtl_op[i];
+        let d: i64 = c.rtl_dst[i];
+        let a: i64 = c.rtl_a[i];
+        let b: i64 = c.rtl_b[i];
+
+        if op == RTL_LABEL || op == RTL_JMP || op == RTL_CMP_JMP_FALSE || op == RTL_CALL {
+            var k: i64 = 0;
+            while k < c.n_vregs {
+                is_const[k] = 0;
+                k += 1;
+            }
+            if op == RTL_CALL {
+                is_const[d] = 0;
+            }
+        } else if op == RTL_CONST {
+            is_const[d] = 1;
+            cval[d] = a;
+        } else if op == RTL_MOV {
+            if d == a {
+                c.rtl_op[i] = RTL_NOP;
+                record_rtl_rw(inout c, RW_SELF_MOV, i, d, a, 0, a);
+                folded += 1;
+            } else if is_const[a] != 0 {
+                let cv: i64 = cval[a];
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = cv;
+                is_const[d] = 1;
+                cval[d] = cv;
+                record_rtl_rw(inout c, RW_CONST_PROP_MOV, i, d, a, cv, cv);
+                folded += 1;
+            } else {
+                is_const[d] = 0;
+            }
+        } else if op == RTL_ADD {
+            if is_const[a] != 0 && is_const[b] != 0 {
+                let res: i64 = cval[a] + cval[b];
+                record_rtl_rw(inout c, RW_CONST_FOLD_ADD, i, d, cval[a], cval[b], res);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = res;
+                c.rtl_b[i] = 0;
+                is_const[d] = 1;
+                cval[d] = res;
+                folded += 1;
+            } else if is_const[b] != 0 && cval[b] == 0 {
+                record_rtl_rw(inout c, RW_ALG_ADD_ZERO, i, d, a, 0, a);
+                c.rtl_op[i] = RTL_MOV;
+                c.rtl_b[i] = 0;
+                is_const[d] = 0;
+                folded += 1;
+            } else if is_const[a] != 0 && cval[a] == 0 {
+                record_rtl_rw(inout c, RW_ALG_ADD_ZERO, i, d, b, 0, b);
+                c.rtl_op[i] = RTL_MOV;
+                c.rtl_a[i] = b;
+                c.rtl_b[i] = 0;
+                is_const[d] = 0;
+                folded += 1;
+            } else {
+                is_const[d] = 0;
+            }
+        } else if op == RTL_SUB {
+            if is_const[a] != 0 && is_const[b] != 0 {
+                let res: i64 = cval[a] - cval[b];
+                record_rtl_rw(inout c, RW_CONST_FOLD_SUB, i, d, cval[a], cval[b], res);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = res;
+                c.rtl_b[i] = 0;
+                is_const[d] = 1;
+                cval[d] = res;
+                folded += 1;
+            } else if is_const[b] != 0 && cval[b] == 0 {
+                record_rtl_rw(inout c, RW_ALG_SUB_ZERO, i, d, a, 0, a);
+                c.rtl_op[i] = RTL_MOV;
+                c.rtl_b[i] = 0;
+                is_const[d] = 0;
+                folded += 1;
+            } else if a == b {
+                record_rtl_rw(inout c, RW_ALG_SUB_SELF, i, d, a, b, 0);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = 0;
+                c.rtl_b[i] = 0;
+                is_const[d] = 1;
+                cval[d] = 0;
+                folded += 1;
+            } else {
+                is_const[d] = 0;
+            }
+        } else if op == RTL_MUL {
+            if is_const[a] != 0 && is_const[b] != 0 {
+                let res: i64 = cval[a] * cval[b];
+                record_rtl_rw(inout c, RW_CONST_FOLD_MUL, i, d, cval[a], cval[b], res);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = res;
+                c.rtl_b[i] = 0;
+                is_const[d] = 1;
+                cval[d] = res;
+                folded += 1;
+            } else if is_const[a] != 0 && cval[a] == 0 {
+                record_rtl_rw(inout c, RW_ALG_MUL_ZERO, i, d, b, 0, 0);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = 0;
+                c.rtl_b[i] = 0;
+                is_const[d] = 1;
+                cval[d] = 0;
+                folded += 1;
+            } else if is_const[b] != 0 && cval[b] == 0 {
+                record_rtl_rw(inout c, RW_ALG_MUL_ZERO, i, d, a, 0, 0);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = 0;
+                c.rtl_b[i] = 0;
+                is_const[d] = 1;
+                cval[d] = 0;
+                folded += 1;
+            } else if is_const[b] != 0 && cval[b] == 1 {
+                record_rtl_rw(inout c, RW_ALG_MUL_ONE, i, d, a, 1, a);
+                c.rtl_op[i] = RTL_MOV;
+                c.rtl_b[i] = 0;
+                is_const[d] = 0;
+                folded += 1;
+            } else if is_const[a] != 0 && cval[a] == 1 {
+                record_rtl_rw(inout c, RW_ALG_MUL_ONE, i, d, b, 1, b);
+                c.rtl_op[i] = RTL_MOV;
+                c.rtl_a[i] = b;
+                c.rtl_b[i] = 0;
+                is_const[d] = 0;
+                folded += 1;
+            } else {
+                is_const[d] = 0;
+            }
+        } else if op == RTL_NEG {
+            if is_const[a] != 0 {
+                let res: i64 = 0 - cval[a];
+                record_rtl_rw(inout c, RW_CONST_FOLD_NEG, i, d, cval[a], 0, res);
+                c.rtl_op[i] = RTL_CONST;
+                c.rtl_a[i] = res;
+                is_const[d] = 1;
+                cval[d] = res;
+                folded += 1;
+            } else {
+                is_const[d] = 0;
+            }
+        }
+        i += 1;
+    }
+
+    var dce_changed: bool = true;
+    while dce_changed {
+        dce_changed = false;
+        var used: [i64; 256] = @zeroed();
+        i = 0;
+        while i < c.n_rtl {
+            let op: i64 = c.rtl_op[i];
+            if op == RTL_MOV || op == RTL_NEG || op == RTL_RET {
+                if c.rtl_a[i] >= 0 && c.rtl_a[i] < 256 { used[c.rtl_a[i]] = 1; }
+            } else if op == RTL_ADD || op == RTL_SUB || op == RTL_MUL || op == RTL_CMP_JMP_FALSE {
+                if c.rtl_a[i] >= 0 && c.rtl_a[i] < 256 { used[c.rtl_a[i]] = 1; }
+                if c.rtl_b[i] >= 0 && c.rtl_b[i] < 256 { used[c.rtl_b[i]] = 1; }
+            } else if op == RTL_CALL {
+                if c.rtl_b[i] >= 1 && c.rtl_c[i] >= 0 && c.rtl_c[i] < 256 { used[c.rtl_c[i]] = 1; }
+                if c.rtl_b[i] >= 2 && c.rtl_d[i] >= 0 && c.rtl_d[i] < 256 { used[c.rtl_d[i]] = 1; }
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < c.n_rtl {
+            let op: i64 = c.rtl_op[i];
+            let d: i64 = c.rtl_dst[i];
+            if op == RTL_CONST || op == RTL_MOV || op == RTL_ADD || op == RTL_SUB || op == RTL_MUL || op == RTL_NEG {
+                if d >= 0 && d < 256 && used[d] == 0 {
+                    record_rtl_rw(inout c, RW_DCE_PURE, i, d, op, 0, 0);
+                    c.rtl_op[i] = RTL_NOP;
+                    folded += 1;
+                    dce_changed = true;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    var w: i64 = 0;
+    i = 0;
+    while i < c.n_rtl {
+        if c.rtl_op[i] != RTL_NOP {
+            c.rtl_op[w] = c.rtl_op[i];
+            c.rtl_dst[w] = c.rtl_dst[i];
+            c.rtl_a[w] = c.rtl_a[i];
+            c.rtl_b[w] = c.rtl_b[i];
+            c.rtl_c[w] = c.rtl_c[i];
+            c.rtl_d[w] = c.rtl_d[i];
+            w += 1;
+        }
+        i += 1;
+    }
+    c.n_rtl = w;
+    c.rtl_after = w;
+    c.rtl_folded = folded;
+}
+
+// ============================================================================
+// Liveness Analysis & Linear Scan Register Allocation (LTL)
+// ============================================================================
+
+fn mark_live(inout c: Compiler, v: i64, idx: i64) {
+    if v < 0 || v >= c.n_vregs { return; }
+    if idx < c.live_start[v] { c.live_start[v] = idx; }
+    if idx > c.live_end[v] { c.live_end[v] = idx; }
+}
+
+fn compute_liveness(inout c: Compiler) {
+    var v: i64 = 0;
+    while v < c.n_vregs {
+        c.live_start[v] = 999999;
+        c.live_end[v] = -1;
+        v += 1;
+    }
+    var l: i64 = 0;
+    while l < c.n_labels {
+        c.label_pos[l] = -1;
+        l += 1;
+    }
+
+    var p: i64 = 0;
+    while p < c.n_params {
+        mark_live(inout c, c.param_vreg[p], 0);
+        p += 1;
+    }
+
+    var i: i64 = 0;
+    while i < c.n_rtl {
+        let op: i64 = c.rtl_op[i];
+        let d: i64 = c.rtl_dst[i];
+        let a: i64 = c.rtl_a[i];
+        let b: i64 = c.rtl_b[i];
+        let cc: i64 = c.rtl_c[i];
+        let dd: i64 = c.rtl_d[i];
+
+        if op == RTL_LABEL {
+            c.label_pos[d] = i;
+        } else if op == RTL_CONST {
+            mark_live(inout c, d, i);
+        } else if op == RTL_MOV || op == RTL_NEG {
+            mark_live(inout c, d, i);
+            mark_live(inout c, a, i);
+        } else if op == RTL_ADD || op == RTL_SUB || op == RTL_MUL {
+            mark_live(inout c, d, i);
+            mark_live(inout c, a, i);
+            mark_live(inout c, b, i);
+        } else if op == RTL_CMP_JMP_FALSE {
+            mark_live(inout c, a, i);
+            mark_live(inout c, b, i);
+        } else if op == RTL_CALL {
+            mark_live(inout c, d, i);
+            if b >= 1 { mark_live(inout c, cc, i); }
+            if b >= 2 { mark_live(inout c, dd, i); }
+        } else if op == RTL_RET {
+            mark_live(inout c, a, i);
+        }
+        i += 1;
+    }
+
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        i = 0;
+        while i < c.n_rtl {
+            let op: i64 = c.rtl_op[i];
+            var target_lbl: i64 = -1;
+            if op == RTL_JMP { target_lbl = c.rtl_dst[i]; }
+            else if op == RTL_CMP_JMP_FALSE { target_lbl = c.rtl_d[i]; }
+            if target_lbl >= 0 {
+                let head: i64 = c.label_pos[target_lbl];
+                if head >= 0 && head < i {
+                    v = 0;
+                    while v < c.n_vregs {
+                        if c.live_start[v] <= head && c.live_end[v] >= head && c.live_end[v] < i {
+                            c.live_end[v] = i;
+                            changed = true;
+                        }
+                        v += 1;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
+fn linear_scan_alloc(inout c: Compiler) {
+    var v: i64 = 0;
+    while v < c.n_vregs {
+        c.vreg_reg[v] = -1;
+        c.vreg_spill[v] = -1;
+        v += 1;
+    }
+    c.n_spills = 0;
+
+    var order: [i64; 256] = @zeroed();
+    var count: i64 = 0;
+    v = 0;
+    while v < c.n_vregs {
+        if c.live_end[v] >= 0 {
+            order[count] = v;
+            count += 1;
+        }
+        v += 1;
+    }
+
+    var i: i64 = 1;
+    while i < count {
+        let key: i64 = order[i];
+        var j: i64 = i - 1;
+        while j >= 0 && c.live_start[order[j]] > c.live_start[key] {
+            order[j + 1] = order[j];
+            j -= 1;
+        }
+        order[j + 1] = key;
+        i += 1;
+    }
+
+    var reg_free: [i64; 3] = [1, 1, 1];
+    var active: [i64; 3] = [-1, -1, -1];
+    var n_active: i64 = 0;
+
+    i = 0;
+    while i < count {
+        let cur: i64 = order[i];
+        let cur_start: i64 = c.live_start[cur];
+
+        var k: i64 = 0;
+        var nw: i64 = 0;
+        while k < n_active {
+            let av: i64 = active[k];
+            if c.live_end[av] < cur_start {
+                reg_free[c.vreg_reg[av]] = 1;
+            } else {
+                active[nw] = av;
+                nw += 1;
+            }
+            k += 1;
+        }
+        n_active = nw;
+
+        var found_reg: i64 = -1;
+        var r: i64 = 0;
+        while r < 3 {
+            if reg_free[r] != 0 {
+                found_reg = r;
+                break;
+            }
+            r += 1;
+        }
+
+        if found_reg >= 0 {
+            c.vreg_reg[cur] = found_reg;
+            reg_free[found_reg] = 0;
+            active[n_active] = cur;
+            n_active += 1;
+        } else {
+            var max_idx: i64 = 0;
+            k = 1;
+            while k < n_active {
+                if c.live_end[active[k]] > c.live_end[active[max_idx]] {
+                    max_idx = k;
+                }
+                k += 1;
+            }
+            let cand: i64 = active[max_idx];
+            if c.live_end[cand] > c.live_end[cur] {
+                let slot: i64 = c.n_spills;
+                c.n_spills += 1;
+                let stolen_reg: i64 = c.vreg_reg[cand];
+                c.vreg_reg[cand] = -1;
+                c.vreg_spill[cand] = slot;
+                c.vreg_reg[cur] = stolen_reg;
+                active[max_idx] = cur;
+            } else {
+                let slot: i64 = c.n_spills;
+                c.n_spills += 1;
+                c.vreg_spill[cur] = slot;
+            }
+        }
+        i += 1;
+    }
+
+    // Verify regalloc injection invariant:
+    // No two simultaneously live vregs share a preg or spill slot.
+    var ok: bool = true;
+    var u: i64 = 0;
+    while u < c.n_vregs {
+        if c.live_end[u] >= 0 {
+            let has_r: bool = c.vreg_reg[u] >= 0;
+            let has_s: bool = c.vreg_spill[u] >= 0;
+            if has_r == has_s {
+                ok = false;
+            }
+            var w: i64 = u + 1;
+            while w < c.n_vregs {
+                if c.live_end[w] >= 0 {
+                    let overlap: bool = c.live_start[u] <= c.live_end[w] && c.live_start[w] <= c.live_end[u];
+                    if overlap {
+                        if c.vreg_reg[u] >= 0 && c.vreg_reg[w] >= 0 && c.vreg_reg[u] == c.vreg_reg[w] {
+                            ok = false;
+                        }
+                        if c.vreg_spill[u] >= 0 && c.vreg_spill[w] >= 0 && c.vreg_spill[u] == c.vreg_spill[w] {
+                            ok = false;
+                        }
+                    }
+                }
+                w += 1;
+            }
+        }
+        u += 1;
+    }
+    c.regalloc_ok = ok;
+}
+
+// ============================================================================
+// Linear -> Mach Lowering & Mach Peephole
+// ============================================================================
+
+fn alloc_preg(r_idx: i64) -> i64 {
+    if r_idx == 0 { return PREG_RBX; }
+    if r_idx == 1 { return PREG_R12; }
+    return PREG_R13;
+}
+
+fn spill_off(slot: i64) -> i64 {
+    return -32 - slot * 8;
+}
+
+fn emit_mach(inout c: Compiler, op: i64, a: i64, b: i64) {
+    let idx: i64 = c.n_mach;
+    c.mach_op[idx] = op;
+    c.mach_a[idx] = a;
+    c.mach_b[idx] = b;
+    c.n_mach += 1;
+}
+
+fn emit_load_vreg(inout c: Compiler, v: i64, scratch: i64) {
+    if c.vreg_reg[v] >= 0 {
+        emit_mach(inout c, MACH_MOV_RR, alloc_preg(c.vreg_reg[v]), scratch);
+    } else if c.vreg_spill[v] >= 0 {
+        emit_mach(inout c, MACH_MOV_MR, spill_off(c.vreg_spill[v]), scratch);
+    } else {
+        emit_mach(inout c, MACH_MOV_IR, 0, scratch);
+    }
+}
+
+fn emit_store_vreg(inout c: Compiler, v: i64, src: i64) {
+    if c.vreg_reg[v] >= 0 {
+        emit_mach(inout c, MACH_MOV_RR, src, alloc_preg(c.vreg_reg[v]));
+    } else if c.vreg_spill[v] >= 0 {
+        emit_mach(inout c, MACH_MOV_RM, src, spill_off(c.vreg_spill[v]));
+    }
+}
+
+fn lower_rtl_to_mach(inout c: Compiler) {
+    c.n_mach = 0;
+
+    var p: i64 = 0;
+    while p < c.n_params {
+        var arg_preg: i64 = PREG_RDI;
+        if p == 1 { arg_preg = PREG_RSI; }
+        else if p == 2 { arg_preg = PREG_RDX; }
+        else if p == 3 { arg_preg = PREG_RCX; }
+        emit_store_vreg(inout c, c.param_vreg[p], arg_preg);
+        p += 1;
+    }
+
+    var i: i64 = 0;
+    while i < c.n_rtl {
+        let op: i64 = c.rtl_op[i];
+        let d: i64 = c.rtl_dst[i];
+        let a: i64 = c.rtl_a[i];
+        let b: i64 = c.rtl_b[i];
+        let cc: i64 = c.rtl_c[i];
+        let dd: i64 = c.rtl_d[i];
+
+        if op == RTL_LABEL {
+            emit_mach(inout c, MACH_LABEL, d, 0);
+        } else if op == RTL_CONST {
+            if c.vreg_reg[d] >= 0 {
+                emit_mach(inout c, MACH_MOV_IR, a, alloc_preg(c.vreg_reg[d]));
+            } else {
+                emit_mach(inout c, MACH_MOV_IR, a, PREG_RAX);
+                emit_store_vreg(inout c, d, PREG_RAX);
+            }
+        } else if op == RTL_MOV {
+            if c.vreg_reg[a] >= 0 && c.vreg_reg[d] >= 0 {
+                emit_mach(inout c, MACH_MOV_RR, alloc_preg(c.vreg_reg[a]), alloc_preg(c.vreg_reg[d]));
+            } else {
+                emit_load_vreg(inout c, a, PREG_RAX);
+                emit_store_vreg(inout c, d, PREG_RAX);
+            }
+        } else if op == RTL_ADD {
+            emit_load_vreg(inout c, a, PREG_RAX);
+            emit_load_vreg(inout c, b, PREG_RCX);
+            emit_mach(inout c, MACH_ADD_RR, PREG_RCX, PREG_RAX);
+            emit_store_vreg(inout c, d, PREG_RAX);
+        } else if op == RTL_SUB {
+            emit_load_vreg(inout c, a, PREG_RAX);
+            emit_load_vreg(inout c, b, PREG_RCX);
+            emit_mach(inout c, MACH_SUB_RR, PREG_RCX, PREG_RAX);
+            emit_store_vreg(inout c, d, PREG_RAX);
+        } else if op == RTL_MUL {
+            emit_load_vreg(inout c, a, PREG_RAX);
+            emit_load_vreg(inout c, b, PREG_RCX);
+            emit_mach(inout c, MACH_IMUL_RR, PREG_RCX, PREG_RAX);
+            emit_store_vreg(inout c, d, PREG_RAX);
+        } else if op == RTL_NEG {
+            emit_load_vreg(inout c, a, PREG_RAX);
+            emit_mach(inout c, MACH_NEG_R, PREG_RAX, 0);
+            emit_store_vreg(inout c, d, PREG_RAX);
+        } else if op == RTL_CMP_JMP_FALSE {
+            emit_load_vreg(inout c, a, PREG_RAX);
+            emit_load_vreg(inout c, b, PREG_RCX);
+            emit_mach(inout c, MACH_CMP_RR, PREG_RCX, PREG_RAX);
+            emit_mach(inout c, MACH_JCC, cc, dd);
+        } else if op == RTL_JMP {
+            emit_mach(inout c, MACH_JMP, d, 0);
+        } else if op == RTL_CALL {
+            if b >= 1 { emit_load_vreg(inout c, cc, PREG_RDI); }
+            if b >= 2 { emit_load_vreg(inout c, dd, PREG_RSI); }
+            emit_mach(inout c, MACH_CALL, a, 0);
+            emit_store_vreg(inout c, d, PREG_RAX);
+        } else if op == RTL_RET {
+            emit_load_vreg(inout c, a, PREG_RAX);
+            emit_mach(inout c, MACH_JMP, -1, 0);
+        }
+        i += 1;
+    }
+}
+
+fn mach_peephole(inout c: Compiler) {
+    c.mach_before = c.n_mach;
+    var elim: i64 = 0;
+
+    var i: i64 = 0;
+    while i < c.n_mach {
+        if c.mach_op[i] == MACH_MOV_RR && c.mach_a[i] == c.mach_b[i] {
+            record_mach_rw(inout c, MACH_RW_SELF_MOV, i, c.mach_a[i], c.mach_b[i]);
+            c.mach_op[i] = MACH_NOP;
+            elim += 1;
+        }
+        i += 1;
+    }
+
+    i = 0;
+    while i + 1 < c.n_mach {
+        if c.mach_op[i] == MACH_MOV_RR && c.mach_op[i + 1] == MACH_MOV_RR {
+            if c.mach_a[i] == c.mach_b[i + 1] && c.mach_b[i] == c.mach_a[i + 1] {
+                record_mach_rw(inout c, MACH_RW_REDUNDANT_PAIR, i, c.mach_a[i], c.mach_b[i]);
+                c.mach_op[i + 1] = MACH_NOP;
+                elim += 1;
+            }
+        }
+        i += 1;
+    }
+
+    var w: i64 = 0;
+    i = 0;
+    while i < c.n_mach {
+        if c.mach_op[i] != MACH_NOP {
+            c.mach_op[w] = c.mach_op[i];
+            c.mach_a[w] = c.mach_a[i];
+            c.mach_b[w] = c.mach_b[i];
+            w += 1;
+        }
+        i += 1;
+    }
+    c.n_mach = w;
+    c.mach_after = w;
+    c.mach_elim = elim;
+
+    // Count emitted x86_64 instructions: 6 prologue + non-label Mach ops + 6 epilogue
+    var body_insts: i64 = 0;
+    i = 0;
+    while i < c.n_mach {
+        if c.mach_op[i] != MACH_LABEL && c.mach_op[i] != MACH_NOP {
+            body_insts += 1;
+        }
+        i += 1;
+    }
+    c.asm_count = 6 + body_insts + 6;
+}
+
+// ============================================================================
+// JSON Witness Emission (fmx-tv-backend-v1)
+// ============================================================================
+
+fn emit_rtl_rw_json(inout c: Compiler, w: i64) using (FFI) {
+    let kind: i64 = c.rw_kind[w];
+    let idx: i64 = c.rw_idx[w];
+    let dst: i64 = c.rw_dst[w];
+    let lhs: i64 = c.rw_lhs[w];
+    let rhs: i64 = c.rw_rhs[w];
+    let res: i64 = c.rw_res[w];
+
+    emit_cstr("{\"pass\":\"RTL_Peephole\",\"rule\":\"");
+    if kind == RW_SELF_MOV { emit_cstr("self_mov_elim"); }
+    else if kind == RW_CONST_PROP_MOV { emit_cstr("const_prop_mov"); }
+    else if kind == RW_CONST_FOLD_ADD { emit_cstr("const_fold_add"); }
+    else if kind == RW_ALG_ADD_ZERO { emit_cstr("alg_add_zero"); }
+    else if kind == RW_CONST_FOLD_SUB { emit_cstr("const_fold_sub"); }
+    else if kind == RW_ALG_SUB_ZERO { emit_cstr("alg_sub_zero"); }
+    else if kind == RW_ALG_SUB_SELF { emit_cstr("alg_sub_self"); }
+    else if kind == RW_CONST_FOLD_MUL { emit_cstr("const_fold_mul"); }
+    else if kind == RW_ALG_MUL_ZERO { emit_cstr("alg_mul_zero"); }
+    else if kind == RW_ALG_MUL_ONE { emit_cstr("alg_mul_one"); }
+    else if kind == RW_CONST_FOLD_NEG { emit_cstr("const_fold_neg"); }
+    else { emit_cstr("dce_pure_def"); }
+    emit_cstr("\",\"inst_idx\":");
+    emit_i64(idx);
+    emit_cstr(",\"dst_vreg\":");
+    emit_i64(dst);
+    emit_cstr(",\"lhs\":");
+    emit_i64(lhs);
+    emit_cstr(",\"rhs\":");
+    emit_i64(rhs);
+    emit_cstr(",\"result\":");
+    emit_i64(res);
+    emit_cstr(",\"cert\":\"");
+    if kind == RW_CONST_FOLD_ADD {
+        emit_i64(lhs); emit_cstr(" + "); emit_i64(rhs); emit_cstr(" = "); emit_i64(res);
+    } else if kind == RW_CONST_FOLD_SUB {
+        emit_i64(lhs); emit_cstr(" - "); emit_i64(rhs); emit_cstr(" = "); emit_i64(res);
+    } else if kind == RW_CONST_FOLD_MUL {
+        emit_i64(lhs); emit_cstr(" * "); emit_i64(rhs); emit_cstr(" = "); emit_i64(res);
+    } else if kind == RW_CONST_FOLD_NEG {
+        emit_cstr("-"); emit_i64(lhs); emit_cstr(" = "); emit_i64(res);
+    } else if kind == RW_ALG_ADD_ZERO {
+        emit_cstr("v"); emit_i64(lhs); emit_cstr(" + 0 = v"); emit_i64(lhs);
+    } else if kind == RW_ALG_SUB_ZERO {
+        emit_cstr("v"); emit_i64(lhs); emit_cstr(" - 0 = v"); emit_i64(lhs);
+    } else if kind == RW_ALG_SUB_SELF {
+        emit_cstr("v"); emit_i64(lhs); emit_cstr(" - v"); emit_i64(lhs); emit_cstr(" = 0");
+    } else if kind == RW_ALG_MUL_ONE {
+        emit_cstr("v"); emit_i64(lhs); emit_cstr(" * 1 = v"); emit_i64(lhs);
+    } else if kind == RW_ALG_MUL_ZERO {
+        emit_cstr("v"); emit_i64(lhs); emit_cstr(" * 0 = 0");
+    } else if kind == RW_SELF_MOV {
+        emit_cstr("v"); emit_i64(dst); emit_cstr(" = v"); emit_i64(dst); emit_cstr(" -> nop");
+    } else if kind == RW_CONST_PROP_MOV {
+        emit_cstr("v"); emit_i64(dst); emit_cstr(" = v"); emit_i64(lhs); emit_cstr(" -> const("); emit_i64(res); emit_cstr(")");
+    } else {
+        emit_cstr("unused v"); emit_i64(dst); emit_cstr(" -> nop");
+    }
+    emit_cstr("\"}");
+}
+
+fn emit_mach_rw_json(inout c: Compiler, w: i64) using (FFI) {
+    let kind: i64 = c.mrw_kind[w];
+    let idx: i64 = c.mrw_idx[w];
+    let a: i64 = c.mrw_a[w];
+    let b: i64 = c.mrw_b[w];
+    emit_cstr("{\"pass\":\"Mach_Peephole\",\"rule\":\"");
+    if kind == MACH_RW_SELF_MOV { emit_cstr("mach_self_mov_elim"); }
+    else { emit_cstr("mach_redundant_pair_elim"); }
+    emit_cstr("\",\"inst_idx\":");
+    emit_i64(idx);
+    emit_cstr(",\"cert\":\"");
+    if kind == MACH_RW_SELF_MOV {
+        emit_cstr("movq "); emit_preg_name(a); emit_cstr(", "); emit_preg_name(b); emit_cstr(" -> nop");
+    } else {
+        emit_cstr("movq "); emit_preg_name(a); emit_cstr(", "); emit_preg_name(b);
+        emit_cstr("; movq "); emit_preg_name(b); emit_cstr(", "); emit_preg_name(a);
+        emit_cstr(" -> movq "); emit_preg_name(a); emit_cstr(", "); emit_preg_name(b);
+    }
+    emit_cstr("\"}");
+}
+
+fn emit_fn_witness(inout c: Compiler) using (FFI) {
+    if c.cur_fn_idx > 0 {
+        emit_cstr(",");
+    }
+    emit_cstr("\n    {\"name\":");
+    emit_id_json(inout c, c.cur_fn_name_id);
+    emit_cstr(",\"passes\":[");
+
+    // 1. CoreIR -> RTL
+    emit_cstr("{\"pass\":\"CoreIR->RTL\",\"from\":\"CoreIR\",\"to\":\"RTL\",\"before_count\":");
+    emit_i64(c.core_stmts);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.rtl_before);
+    emit_cstr(",\"rewrites\":[]},");
+
+    // 2. RTL -> RTL (Peephole & Constant Folding)
+    emit_cstr("{\"pass\":\"RTL->RTL_Opt\",\"from\":\"RTL\",\"to\":\"RTL_Opt\",\"before_count\":");
+    emit_i64(c.rtl_before);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.rtl_after);
+    emit_cstr(",\"rewrites\":[");
+    var i: i64 = 0;
+    while i < c.n_rw {
+        if i > 0 { emit_cstr(","); }
+        emit_rtl_rw_json(inout c, i);
+        i += 1;
+    }
+    emit_cstr("]},");
+
+    // 3. RTL -> LTL (RegAlloc / SpillMap)
+    emit_cstr("{\"pass\":\"RTL->LTL\",\"from\":\"RTL\",\"to\":\"LTL\",\"before_count\":");
+    emit_i64(c.rtl_after);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.rtl_after);
+    emit_cstr(",\"rewrites\":[],\"regalloc\":{\"k_regs\":3,\"n_vregs\":");
+    emit_i64(c.n_vregs);
+    emit_cstr(",\"n_spills\":");
+    emit_i64(c.n_spills);
+    emit_cstr(",\"injection_verified\":");
+    emit_bool(c.regalloc_ok);
+    emit_cstr(",\"alloc_map\":[");
+    var first_v: bool = true;
+    var v: i64 = 0;
+    while v < c.n_vregs {
+        if !first_v { emit_cstr(","); }
+        first_v = false;
+        emit_cstr("{\"vreg\":");
+        emit_i64(v);
+        if c.live_end[v] >= 0 {
+            emit_cstr(",\"live_start\":");
+            emit_i64(c.live_start[v]);
+            emit_cstr(",\"live_end\":");
+            emit_i64(c.live_end[v]);
+        } else {
+            emit_cstr(",\"live_start\":-1,\"live_end\":-1");
+        }
+        if c.vreg_reg[v] >= 0 {
+            emit_cstr(",\"kind\":\"preg\",\"loc\":\"");
+            emit_preg_name(alloc_preg(c.vreg_reg[v]));
+            emit_cstr("\",\"preg_idx\":");
+            emit_i64(c.vreg_reg[v]);
+            emit_cstr(",\"spill_slot\":-1");
+        } else if c.vreg_spill[v] >= 0 {
+            emit_cstr(",\"kind\":\"spill_slot\",\"loc\":\"spill_");
+            emit_i64(c.vreg_spill[v]);
+            emit_cstr("\",\"preg_idx\":-1,\"spill_slot\":");
+            emit_i64(c.vreg_spill[v]);
+            emit_cstr(",\"rbp_offset\":");
+            emit_i64(spill_off(c.vreg_spill[v]));
+        } else {
+            emit_cstr(",\"kind\":\"unused\",\"loc\":\"none\",\"preg_idx\":-1,\"spill_slot\":-1");
+        }
+        emit_cstr("}");
+        v += 1;
+    }
+    emit_cstr("]}},");
+
+    // 4. LTL -> Linear
+    emit_cstr("{\"pass\":\"LTL->Linear\",\"from\":\"LTL\",\"to\":\"Linear\",\"before_count\":");
+    emit_i64(c.rtl_after);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.rtl_after);
+    emit_cstr(",\"rewrites\":[]},");
+
+    // 5. Linear -> Mach
+    emit_cstr("{\"pass\":\"Linear->Mach\",\"from\":\"Linear\",\"to\":\"Mach\",\"before_count\":");
+    emit_i64(c.rtl_after);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.mach_before);
+    emit_cstr(",\"rewrites\":[]},");
+
+    // 6. Mach -> Mach_Opt (Peephole)
+    emit_cstr("{\"pass\":\"Mach->Mach_Opt\",\"from\":\"Mach\",\"to\":\"Mach_Opt\",\"before_count\":");
+    emit_i64(c.mach_before);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.mach_after);
+    emit_cstr(",\"rewrites\":[");
+    i = 0;
+    while i < c.n_mrw {
+        if i > 0 { emit_cstr(","); }
+        emit_mach_rw_json(inout c, i);
+        i += 1;
+    }
+    emit_cstr("]},");
+
+    // 7. Mach -> Asm
+    emit_cstr("{\"pass\":\"Mach->Asm\",\"from\":\"Mach\",\"to\":\"Asm\",\"before_count\":");
+    emit_i64(c.mach_after);
+    emit_cstr(",\"after_count\":");
+    emit_i64(c.asm_count);
+    emit_cstr(",\"rewrites\":[]}");
+
+    emit_cstr("]}");
+}
+
+fn compile_and_emit_tv(inout c: Compiler) using (FFI) {
+    emit_cstr("{\"schema\":\"fmx-tv-backend-v1\",\"pipeline\":[\"CoreIR\",\"RTL\",\"LTL\",\"Linear\",\"Mach\",\"Asm\"],\"functions\":[");
+
+    c.cur_fn_idx = 0;
+    while cur_k(inout c) != TOK_EOF {
+        if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "fn") {
+            advance_tok(inout c);
+            if cur_k(inout c) != TOK_IDENT { continue; }
+            c.cur_fn_name_id = cur_v(inout c);
+            advance_tok(inout c);
+            skip_parens(inout c);
+
+            c.n_syms = 0;
+            c.n_params = 0;
+            c.n_vregs = 0;
+            c.n_labels = 0;
+            c.core_stmts = 0;
+            c.n_rtl = 0;
+            c.n_rw = 0;
+            c.n_mrw = 0;
+
+            parse_block(inout c);
+            rtl_peephole(inout c);
+            compute_liveness(inout c);
+            linear_scan_alloc(inout c);
+            lower_rtl_to_mach(inout c);
+            mach_peephole(inout c);
+            emit_fn_witness(inout c);
+
+            c.cur_fn_idx += 1;
+        } else {
+            advance_tok(inout c);
+        }
+    }
+
+    emit_cstr("\n]}\n");
+}
+
+fn main() -> i32 using (FFI) {
+    var c: Compiler = @zeroed();
+    var ch: i32 = 0;
+    while c.src_len < 32767 {
+        raw(FFI) {
+            ch = getchar();
+        }
+        if ch < 0 {
+            break;
+        }
+        c.src[c.src_len] = ch as u8;
+        c.src_len += 1;
+    }
+
+    lex_all(inout c);
+    compile_and_emit_tv(inout c);
+    return 0;
+}

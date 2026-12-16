@@ -1,0 +1,422 @@
+module elf64_direct;
+
+// Issue #121 N4: Zero-dependency native ELF64 static executable emitter in pure Fermix.
+// Emits x86_64 machine code + Elf64_Ehdr (64B) + Elf64_Phdr (56B) directly to disk
+// without invoking gcc, gas (as), or ld.
+
+extern "C" fn open(path: str, flags: i32, mode: u32) -> i32;
+extern "C" fn write(fd: i32, buf: *u8, count: u64) -> i64;
+extern "C" fn close(fd: i32) -> i32;
+extern "C" fn chmod(path: str, mode: u32) -> i32;
+
+const BUF_CAP: i64 = 4096;
+const ELF_HDR_SIZE: i64 = 120; // 64 (Elf64_Ehdr) + 56 (Elf64_Phdr)
+const VADDR_BASE: u64 = 4194304; // 0x400000
+const ENTRY_VADDR: u64 = 4194424; // 0x400078
+
+// x86_64 general-purpose register indices (0..15)
+const RAX: u8 = 0;
+const RCX: u8 = 1;
+const RDX: u8 = 2;
+const RBX: u8 = 3;
+const RSP: u8 = 4;
+const RBP: u8 = 5;
+const RSI: u8 = 6;
+const RDI: u8 = 7;
+
+// Condition codes for jcc (0x70 + cc / 0x0F 0x80 + cc)
+const CC_E: u8 = 4;   // JE / JZ
+const CC_NE: u8 = 5;  // JNE / JNZ
+const CC_L: u8 = 12;  // JL
+const CC_GE: u8 = 13; // JGE
+const CC_LE: u8 = 14; // JLE
+const CC_G: u8 = 15;  // JG
+
+struct CodeBuf {
+    data: [u8; 4096],
+    len: i64,
+}
+
+fn buf_new() -> CodeBuf {
+    let empty: [u8; 4096] = @zeroed();
+    return CodeBuf.{
+        data: empty,
+        len: 0,
+    };
+}
+
+fn emit_u8(inout b: CodeBuf, v: u8) {
+    if b.len < BUF_CAP {
+        b.data[b.len] = v;
+        b.len += 1;
+    }
+}
+
+fn emit_u16_le(inout b: CodeBuf, v: u16) {
+    emit_u8(inout b, (v & 255) as u8);
+    emit_u8(inout b, ((v >> 8) & 255) as u8);
+}
+
+fn emit_u32_le(inout b: CodeBuf, v: u32) {
+    emit_u8(inout b, (v & 255) as u8);
+    emit_u8(inout b, ((v >> 8) & 255) as u8);
+    emit_u8(inout b, ((v >> 16) & 255) as u8);
+    emit_u8(inout b, ((v >> 24) & 255) as u8);
+}
+
+fn emit_i32_le(inout b: CodeBuf, v: i32) {
+    let u: u32 = v as u32;
+    emit_u32_le(inout b, u);
+}
+
+fn emit_u64_le(inout b: CodeBuf, v: u64) {
+    emit_u32_le(inout b, (v & 4294967295) as u32);
+    emit_u32_le(inout b, ((v >> 32) & 4294967295) as u32);
+}
+
+fn emit_i64_le(inout b: CodeBuf, v: i64) {
+    emit_u64_le(inout b, v as u64);
+}
+
+fn patch_u64_le(inout b: CodeBuf, offset: i64, v: u64) {
+    if offset >= 0 && offset + 8 <= b.len {
+        b.data[offset] = (v & 255) as u8;
+        b.data[offset + 1] = ((v >> 8) & 255) as u8;
+        b.data[offset + 2] = ((v >> 16) & 255) as u8;
+        b.data[offset + 3] = ((v >> 24) & 255) as u8;
+        b.data[offset + 4] = ((v >> 32) & 255) as u8;
+        b.data[offset + 5] = ((v >> 40) & 255) as u8;
+        b.data[offset + 6] = ((v >> 48) & 255) as u8;
+        b.data[offset + 7] = ((v >> 56) & 255) as u8;
+    }
+}
+
+fn patch_rel8(inout b: CodeBuf, disp_offset: i64, target_offset: i64) {
+    let rel: i64 = target_offset - (disp_offset + 1);
+    if disp_offset >= 0 && disp_offset < b.len {
+        b.data[disp_offset] = (rel & 255) as u8;
+    }
+}
+
+fn patch_rel32(inout b: CodeBuf, disp_offset: i64, target_offset: i64) {
+    let rel: i64 = target_offset - (disp_offset + 4);
+    let u: u32 = (rel as i32) as u32;
+    if disp_offset >= 0 && disp_offset + 4 <= b.len {
+        b.data[disp_offset] = (u & 255) as u8;
+        b.data[disp_offset + 1] = ((u >> 8) & 255) as u8;
+        b.data[disp_offset + 2] = ((u >> 16) & 255) as u8;
+        b.data[disp_offset + 3] = ((u >> 24) & 255) as u8;
+    }
+}
+
+// --- x86_64 Machine-Code Encoder ---
+
+fn rex(w: u8, r: u8, b_reg: u8) -> u8 {
+    let r_bit: u8 = (r >> 3) & 1;
+    let b_bit: u8 = (b_reg >> 3) & 1;
+    return 64 + (w << 3) + (r_bit << 2) + b_bit;
+}
+
+fn modrm_reg(reg: u8, rm: u8) -> u8 {
+    return 192 + ((reg & 7) << 3) + (rm & 7); // 0xC0 | (reg << 3) | rm
+}
+
+// mov r64, imm64
+fn x64_mov_r64_imm64(inout b: CodeBuf, dst: u8, imm: i64) {
+    emit_u8(inout b, rex(1, 0, dst));
+    emit_u8(inout b, 184 + (dst & 7)); // 0xB8 + reg
+    emit_i64_le(inout b, imm);
+}
+
+// mov r32, imm32 (zero-extends to 64-bit)
+fn x64_mov_r32_imm32(inout b: CodeBuf, dst: u8, imm: i32) {
+    if dst >= 8 {
+        emit_u8(inout b, 65); // REX.B = 0x41
+    }
+    emit_u8(inout b, 184 + (dst & 7)); // 0xB8 + reg
+    emit_i32_le(inout b, imm);
+}
+
+// mov r64, imm32 (sign-extended)
+fn x64_mov_r64_imm32(inout b: CodeBuf, dst: u8, imm: i32) {
+    emit_u8(inout b, rex(1, 0, dst));
+    emit_u8(inout b, 199); // 0xC7
+    emit_u8(inout b, modrm_reg(0, dst));
+    emit_i32_le(inout b, imm);
+}
+
+// mov r64, r64
+fn x64_mov_r64_r64(inout b: CodeBuf, dst: u8, src: u8) {
+    emit_u8(inout b, rex(1, src, dst));
+    emit_u8(inout b, 137); // 0x89
+    emit_u8(inout b, modrm_reg(src, dst));
+}
+
+// add r64, r64
+fn x64_add_r64_r64(inout b: CodeBuf, dst: u8, src: u8) {
+    emit_u8(inout b, rex(1, src, dst));
+    emit_u8(inout b, 1); // 0x01
+    emit_u8(inout b, modrm_reg(src, dst));
+}
+
+// add r64, imm32
+fn x64_add_r64_imm32(inout b: CodeBuf, dst: u8, imm: i32) {
+    emit_u8(inout b, rex(1, 0, dst));
+    if imm >= -128 && imm <= 127 {
+        emit_u8(inout b, 131); // 0x83
+        emit_u8(inout b, modrm_reg(0, dst));
+        emit_u8(inout b, (imm & 255) as u8);
+    } else {
+        emit_u8(inout b, 129); // 0x81
+        emit_u8(inout b, modrm_reg(0, dst));
+        emit_i32_le(inout b, imm);
+    }
+}
+
+// sub r64, r64
+fn x64_sub_r64_r64(inout b: CodeBuf, dst: u8, src: u8) {
+    emit_u8(inout b, rex(1, src, dst));
+    emit_u8(inout b, 41); // 0x29
+    emit_u8(inout b, modrm_reg(src, dst));
+}
+
+// sub r64, imm32
+fn x64_sub_r64_imm32(inout b: CodeBuf, dst: u8, imm: i32) {
+    emit_u8(inout b, rex(1, 0, dst));
+    if imm >= -128 && imm <= 127 {
+        emit_u8(inout b, 131); // 0x83
+        emit_u8(inout b, modrm_reg(5, dst)); // /5
+        emit_u8(inout b, (imm & 255) as u8);
+    } else {
+        emit_u8(inout b, 129); // 0x81
+        emit_u8(inout b, modrm_reg(5, dst)); // /5
+        emit_i32_le(inout b, imm);
+    }
+}
+
+// imul r64, r64
+fn x64_imul_r64_r64(inout b: CodeBuf, dst: u8, src: u8) {
+    emit_u8(inout b, rex(1, dst, src));
+    emit_u8(inout b, 15);  // 0x0F
+    emit_u8(inout b, 175); // 0xAF
+    emit_u8(inout b, modrm_reg(dst, src));
+}
+
+// imul r64, r64, imm32
+fn x64_imul_r64_r64_imm32(inout b: CodeBuf, dst: u8, src: u8, imm: i32) {
+    emit_u8(inout b, rex(1, dst, src));
+    emit_u8(inout b, 105); // 0x69
+    emit_u8(inout b, modrm_reg(dst, src));
+    emit_i32_le(inout b, imm);
+}
+
+// cmp r64, r64
+fn x64_cmp_r64_r64(inout b: CodeBuf, lhs: u8, rhs: u8) {
+    emit_u8(inout b, rex(1, rhs, lhs));
+    emit_u8(inout b, 57); // 0x39
+    emit_u8(inout b, modrm_reg(rhs, lhs));
+}
+
+// cmp r64, imm32
+fn x64_cmp_r64_imm32(inout b: CodeBuf, lhs: u8, imm: i32) {
+    emit_u8(inout b, rex(1, 0, lhs));
+    if imm >= -128 && imm <= 127 {
+        emit_u8(inout b, 131); // 0x83
+        emit_u8(inout b, modrm_reg(7, lhs)); // /7
+        emit_u8(inout b, (imm & 255) as u8);
+    } else {
+        emit_u8(inout b, 129); // 0x81
+        emit_u8(inout b, modrm_reg(7, lhs)); // /7
+        emit_i32_le(inout b, imm);
+    }
+}
+
+// jcc rel8 (returns displacement offset for backpatching)
+fn x64_jcc_rel8(inout b: CodeBuf, cc: u8) -> i64 {
+    emit_u8(inout b, 112 + (cc & 15)); // 0x70 + cc
+    let disp_pos: i64 = b.len;
+    emit_u8(inout b, 0);
+    return disp_pos;
+}
+
+// jcc rel32 (returns displacement offset for backpatching)
+fn x64_jcc_rel32(inout b: CodeBuf, cc: u8) -> i64 {
+    emit_u8(inout b, 15); // 0x0F
+    emit_u8(inout b, 128 + (cc & 15)); // 0x80 + cc
+    let disp_pos: i64 = b.len;
+    emit_i32_le(inout b, 0);
+    return disp_pos;
+}
+
+// jmp rel8 (returns displacement offset for backpatching)
+fn x64_jmp_rel8(inout b: CodeBuf) -> i64 {
+    emit_u8(inout b, 235); // 0xEB
+    let disp_pos: i64 = b.len;
+    emit_u8(inout b, 0);
+    return disp_pos;
+}
+
+// jmp rel32 (returns displacement offset for backpatching)
+fn x64_jmp_rel32(inout b: CodeBuf) -> i64 {
+    emit_u8(inout b, 233); // 0xE9
+    let disp_pos: i64 = b.len;
+    emit_i32_le(inout b, 0);
+    return disp_pos;
+}
+
+// call rel32 (returns displacement offset for backpatching)
+fn x64_call_rel32(inout b: CodeBuf) -> i64 {
+    emit_u8(inout b, 232); // 0xE8
+    let disp_pos: i64 = b.len;
+    emit_i32_le(inout b, 0);
+    return disp_pos;
+}
+
+// ret
+fn x64_ret(inout b: CodeBuf) {
+    emit_u8(inout b, 195); // 0xC3
+}
+
+// syscall
+fn x64_syscall(inout b: CodeBuf) {
+    emit_u8(inout b, 15); // 0x0F
+    emit_u8(inout b, 5);  // 0x05
+}
+
+// Linux x86_64 sys_exit(reg_code): mov rdi, reg_code; mov eax, 60; syscall
+fn x64_sys_exit_reg(inout b: CodeBuf, reg_code: u8) {
+    if reg_code != RDI {
+        x64_mov_r64_r64(inout b, RDI, reg_code);
+    }
+    x64_mov_r32_imm32(inout b, RAX, 60);
+    x64_syscall(inout b);
+}
+
+// --- ELF64 Static Executable Emitter ---
+
+fn emit_elf64_headers(inout b: CodeBuf) {
+    // Elf64_Ehdr (64 bytes)
+    emit_u8(inout b, 127); // 0x7F
+    emit_u8(inout b, 69);  // 'E'
+    emit_u8(inout b, 76);  // 'L'
+    emit_u8(inout b, 70);  // 'F'
+    emit_u8(inout b, 2);   // EI_CLASS = ELFCLASS64
+    emit_u8(inout b, 1);   // EI_DATA = ELFDATA2LSB
+    emit_u8(inout b, 1);   // EI_VERSION = EV_CURRENT
+    emit_u8(inout b, 0);   // EI_OSABI = System V
+    for _i in 0..8 {
+        emit_u8(inout b, 0); // EI_ABIVERSION + padding
+    }
+    emit_u16_le(inout b, 2);           // e_type = ET_EXEC
+    emit_u16_le(inout b, 62);          // e_machine = EM_X86_64 (0x3E)
+    emit_u32_le(inout b, 1);           // e_version = 1
+    emit_u64_le(inout b, ENTRY_VADDR); // e_entry = 0x400078
+    emit_u64_le(inout b, 64);          // e_phoff = 64
+    emit_u64_le(inout b, 0);           // e_shoff = 0
+    emit_u32_le(inout b, 0);           // e_flags = 0
+    emit_u16_le(inout b, 64);          // e_ehsize = 64
+    emit_u16_le(inout b, 56);          // e_phentsize = 56
+    emit_u16_le(inout b, 1);           // e_phnum = 1
+    emit_u16_le(inout b, 0);           // e_shentsize = 0
+    emit_u16_le(inout b, 0);           // e_shnum = 0
+    emit_u16_le(inout b, 0);           // e_shstrndx = 0
+
+    // Elf64_Phdr (56 bytes, offset 64..120)
+    emit_u32_le(inout b, 1);          // p_type = PT_LOAD
+    emit_u32_le(inout b, 5);          // p_flags = PF_R | PF_X (4 | 1)
+    emit_u64_le(inout b, 0);          // p_offset = 0
+    emit_u64_le(inout b, VADDR_BASE); // p_vaddr = 0x400000
+    emit_u64_le(inout b, VADDR_BASE); // p_paddr = 0x400000
+    emit_u64_le(inout b, 0);          // p_filesz (patched at offset 64 + 32 = 96)
+    emit_u64_le(inout b, 0);          // p_memsz  (patched at offset 64 + 40 = 104)
+    emit_u64_le(inout b, 4096);       // p_align = 0x1000
+}
+
+fn finalize_elf64_sizes(inout b: CodeBuf) {
+    let total: u64 = b.len as u64;
+    patch_u64_le(inout b, 96, total);  // p_filesz
+    patch_u64_le(inout b, 104, total); // p_memsz
+}
+
+fn write_elf64_file(path: str, in b: CodeBuf) -> i32 using (FFI) {
+    var rc: i32 = -1;
+    raw(FFI) {
+        let fd: i32 = open(path, 577, 493); // O_WRONLY|O_CREAT|O_TRUNC, 0755
+        if fd >= 0 {
+            let written: i64 = write(fd, b.data, b.len as u64);
+            let _c: i32 = close(fd);
+            let _m: i32 = chmod(path, 493); // 0755
+            if written == b.len {
+                rc = 0;
+            }
+        }
+    }
+    return rc;
+}
+
+// Sample 1: Loop sum 1..9 = 45 (exercises call rel32, ret, mov, cmp, jcc rel8, add, jmp rel8, sys_exit)
+fn build_loop_sum_elf() -> CodeBuf {
+    var b: CodeBuf = buf_new();
+    emit_elf64_headers(inout b);
+
+    // _start at 0x400078 (offset 120):
+    let call_disp: i64 = x64_call_rel32(inout b);
+    x64_sys_exit_reg(inout b, RAX);
+
+    // sum_1_to_9():
+    let fn_start: i64 = b.len;
+    patch_rel32(inout b, call_disp, fn_start);
+
+    x64_mov_r64_imm64(inout b, RAX, 0); // acc = 0
+    x64_mov_r64_imm32(inout b, RCX, 1); // i = 1
+    let loop_head: i64 = b.len;
+    x64_cmp_r64_imm32(inout b, RCX, 10);
+    let jge_disp: i64 = x64_jcc_rel8(inout b, CC_GE);
+    x64_add_r64_r64(inout b, RAX, RCX);
+    x64_add_r64_imm32(inout b, RCX, 1);
+    let jmp_disp: i64 = x64_jmp_rel8(inout b);
+    patch_rel8(inout b, jmp_disp, loop_head);
+    let loop_end: i64 = b.len;
+    patch_rel8(inout b, jge_disp, loop_end);
+    x64_ret(inout b);
+
+    finalize_elf64_sizes(inout b);
+    return b;
+}
+
+// Sample 2: Arithmetic (10 + 32) * 2 - 42 = 42 (exercises mov, add, imul, sub, jcc rel32, sys_exit)
+fn build_arith_elf() -> CodeBuf {
+    var b: CodeBuf = buf_new();
+    emit_elf64_headers(inout b);
+
+    x64_mov_r64_imm64(inout b, RAX, 10);
+    x64_add_r64_imm32(inout b, RAX, 32);
+    x64_mov_r64_imm32(inout b, RCX, 2);
+    x64_imul_r64_r64(inout b, RAX, RCX);
+    x64_sub_r64_imm32(inout b, RAX, 42);
+    x64_cmp_r64_imm32(inout b, RAX, 42);
+    let je_disp: i64 = x64_jcc_rel32(inout b, CC_E);
+    // Fallback if mismatch (unreachable)
+    x64_mov_r64_imm32(inout b, RAX, 1);
+    let ok_lbl: i64 = b.len;
+    patch_rel32(inout b, je_disp, ok_lbl);
+    x64_sys_exit_reg(inout b, RAX);
+
+    finalize_elf64_sizes(inout b);
+    return b;
+}
+
+fn main() -> i32 using (FFI) {
+    let elf_sum: CodeBuf = build_loop_sum_elf();
+    let elf_arith: CodeBuf = build_arith_elf();
+
+    let rc1: i32 = write_elf64_file("/tmp/fermix-verify/out_sum45", in elf_sum);
+    let rc2: i32 = write_elf64_file("/tmp/fermix-verify/out_arith42", in elf_arith);
+
+    @print("out_sum45_bytes", elf_sum.len);
+    @print("out_arith42_bytes", elf_arith.len);
+    if rc1 != 0 || rc2 != 0 {
+        return 1;
+    }
+    return 0;
+}
