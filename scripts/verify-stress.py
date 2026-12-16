@@ -285,6 +285,66 @@ STRESS_CASES: tuple[StressCase, ...] = (
         category="generics_structs",
         mode="asan_ubsan",
     ),
+    StressCase(
+        name="26_control_flow_multibranch_bounds",
+        file="26_control_flow_multibranch_bounds.fmx",
+        category="control_flow_defer",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="27_resilient_struct_vwt_layout_move",
+        file="27_resilient_struct_vwt_layout_move.fmx",
+        category="generics_structs",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="28_defer_errdefer_catch_unwind_stack",
+        file="28_defer_errdefer_catch_unwind_stack.fmx",
+        category="control_flow_defer",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="29_comptime_fold_and_fuel_oracle",
+        file="29_comptime_fold_and_fuel_oracle.fmx",
+        category="kernel_freestanding",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="30_flatten_bitwise_bce_hotpath",
+        file="30_flatten_bitwise_bce_hotpath.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="31_scalar_channel_golden_baselines",
+        file="31_scalar_channel_golden_baselines.fmx",
+        category="kernel_freestanding",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="32_nested_generic_monomorph_stream",
+        file="32_nested_generic_monomorph_stream.fmx",
+        category="generics_structs",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="33_slice_projection_in_inout_pipeline",
+        file="33_slice_projection_in_inout_pipeline.fmx",
+        category="slice_bulk_bce",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="34_enum_payload_exhaustive_dispatch",
+        file="34_enum_payload_exhaustive_dispatch.fmx",
+        category="enums_match",
+        mode="asan_ubsan",
+    ),
+    StressCase(
+        name="35_export_c_abi_roundtrip",
+        file="35_export_c_abi_roundtrip.fmx",
+        category="generics_structs",
+        mode="asan_ubsan",
+    ),
 )
 
 
