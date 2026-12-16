@@ -48,7 +48,7 @@ class Stage0FreezeTests(unittest.TestCase):
             "bootstrap/seed/fermix1.c",
             "scripts/check_stage0_freeze.py",
             "README.md",
-            ".github/workflows/stage0-freeze.yml",
+            ".github/workflows/pr-governance.yml",
         )
         for path in allowed_cases:
             self.assertFalse(freeze.is_frozen_stage0_path(path), f"expected allowed: {path}")

@@ -145,16 +145,39 @@ def check_zero_external_deps() -> list[str]:
     return errors
 
 
-def check_crates_hygiene() -> list[str]:
+ACTIVE_HARDCODED_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("hardcoded sandbox gcc15 path", re.compile(r"/tmp/tools/gcc15")),
+    ("hardcoded /usr/local/cargo/bin path", re.compile(r"/usr/local/cargo/bin/")),
+    ("hardcoded /usr/bin/gcc path", re.compile(r'"/usr/bin/gcc"')),
+    ("hardcoded /usr/bin/as path", re.compile(r'"/usr/bin/as"')),
+)
+
+
+def check_crates_hygiene(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    crates_dir = ROOT / "crates"
-    for rs_file in sorted(crates_dir.rglob("*.rs")):
-        text = rs_file.read_text(encoding="utf-8")
-        rel = rs_file.relative_to(ROOT).as_posix()
-        for label, pattern in FORBIDDEN_HARDCODED_PATTERNS:
-            for match in pattern.finditer(text):
-                lineno = text.count("\n", 0, match.start()) + 1
-                errors.append(f"{rel}:{lineno}: forbidden {label}")
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for rs_file in sorted(crates_dir.rglob("*.rs")):
+            text = rs_file.read_text(encoding="utf-8")
+            rel = rs_file.relative_to(root).as_posix()
+            for label, pattern in FORBIDDEN_HARDCODED_PATTERNS:
+                for match in pattern.finditer(text):
+                    lineno = text.count("\n", 0, match.start()) + 1
+                    errors.append(f"{rel}:{lineno}: forbidden {label}")
+    skip_self = {"scripts/verify-governance.py", "tests/test_verify_governance.py"}
+    for sub in ("scripts", "tests"):
+        sub_dir = root / sub
+        if not sub_dir.is_dir():
+            continue
+        for py_file in sorted(sub_dir.glob("*.py")):
+            rel = py_file.relative_to(root).as_posix()
+            if rel in skip_self:
+                continue
+            text = py_file.read_text(encoding="utf-8")
+            for label, pattern in ACTIVE_HARDCODED_PATH_PATTERNS:
+                for match in pattern.finditer(text):
+                    lineno = text.count("\n", 0, match.start()) + 1
+                    errors.append(f"{rel}:{lineno}: forbidden {label}")
     return errors
 
 
@@ -822,6 +845,16 @@ def check_pr_metadata() -> list[str]:
 
 
 def main() -> int:
+    if "--pr-only" in sys.argv[1:]:
+        pr_errors = check_pr_metadata()
+        if pr_errors:
+            print("PR governance check FAILED:", file=sys.stderr)
+            for err in pr_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 1
+        print("PR governance check PASSED: Conventional Commits title, bilingual summary, verification checklist.")
+        return 0
+
     all_errors: list[str] = []
     all_errors.extend(check_required_and_forbidden_files())
     all_errors.extend(check_stage0_freeze_artifacts())

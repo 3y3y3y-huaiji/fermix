@@ -25,7 +25,7 @@ def _find_c_compiler() -> str:
 
 
 def _find_rustc() -> str | None:
-    for candidate in (os.environ.get("RUSTC"), "rustc", "/usr/local/cargo/bin/rustc"):
+    for candidate in (os.environ.get("RUSTC"), "rustc"):
         if candidate and (shutil.which(candidate) or Path(candidate).is_file()):
             return shutil.which(candidate) or candidate
     return None
@@ -46,6 +46,11 @@ class TestAbiBindgenRustExportH142(unittest.TestCase):
         cls.work_dir = Path(cls._tmp_ctx.name)
         cls.cc = _find_c_compiler()
         cls.rustc = _find_rustc()
+
+        prebuilt = os.environ.get("FERMIX_STAGE1_BIN")
+        if prebuilt and Path(prebuilt).is_file():
+            cls.stage1 = Path(prebuilt).resolve()
+            return
 
         seed = ROOT / "bootstrap" / "seed" / "fermix1.c"
         std_c = ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"

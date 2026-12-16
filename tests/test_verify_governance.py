@@ -370,5 +370,22 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("README.md" in e and "tv_schema" in e for e in ssot_errors), ssot_errors)
             self.assertTrue(any("FPGA_HLS.md" in e and "lean_schema" in e for e in ssot_errors), ssot_errors)
 
+    def test_crates_hygiene_rejects_hardcoded_host_paths_in_scripts_and_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "scripts").mkdir(parents=True)
+            (root / "tests").mkdir(parents=True)
+            (root / "scripts" / "sample_gate.py").write_text(
+                'CC = "/tmp/tools/gcc15/bin/gcc"\n',
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_sample.py").write_text(
+                'RUSTC = "/usr/local/cargo/bin/rustc"\n',
+                encoding="utf-8",
+            )
+            errors = gov.check_crates_hygiene(root)
+            self.assertTrue(any("scripts/sample_gate.py" in e and "sandbox gcc15" in e for e in errors), errors)
+            self.assertTrue(any("tests/test_sample.py" in e and "/usr/local/cargo/bin" in e for e in errors), errors)
+
 if __name__ == "__main__":
     unittest.main()

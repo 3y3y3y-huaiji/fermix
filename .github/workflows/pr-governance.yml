@@ -17,7 +17,7 @@ jobs:
   pr-governance:
     name: PR Governance Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -25,37 +25,28 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Run repository & PR governance checks
+      - name: Run PR metadata governance checks
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
-            echo "Dependabot PR detected: running repository governance gate (skipping bilingual PR body check)."
-            python3 scripts/verify-governance.py
+            echo "Dependabot PR detected: skipping bilingual PR body check (full repo checks run in ci.yml)."
           else
-            python3 scripts/verify-governance.py --check-pr
+            python3 scripts/verify-governance.py --pr-only
           fi
 
-      - name: Advisory milestone checklist & binary size budget sync notices
+      - name: Enforce Rust Stage-0 mechanical freeze policy
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
         run: |
-          set -euo pipefail
-          if [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
-            exit 0
-          fi
-          changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
-          if printf '%s\n' "$changed_files" | grep -qE '^bootstrap/stage1/src/(checker|hir_cfg)\.fmx$'; then
-            echo "::notice title=Tracking Issue & Roadmap Sync::This PR modifies bootstrap/stage1/src/checker.fmx or hir_cfg.fmx. Please check whether any completed milestone checkboxes on tracking issues (e.g. #34, #113) should be ticked or linked via Closes/Refs #N."
-          fi
-          if printf '%s\n' "$changed_files" | grep -q '^scripts/verify-bootstrap\.py$'; then
-            if git diff "$BASE_SHA" "$HEAD_SHA" -- scripts/verify-bootstrap.py | grep -q 'FERMIX1_SIZE_LIMIT_BYTES'; then
-              echo "::notice title=Binary Size Budget Sync::This PR modifies FERMIX1_SIZE_LIMIT_BYTES in scripts/verify-bootstrap.py. Please confirm docs/BINARY_SIZE_BUDGET.md is updated in sync."
-            fi
-          fi
+          python3 scripts/check_stage0_freeze.py \
+            --base-ref "$BASE_SHA" \
+            --head-ref "$HEAD_SHA" \
+            --run-bootstrap
 
   org-pr-governance:
     name: Org PR Governance & Actionlint

@@ -12,7 +12,7 @@ Verifies (single pass, no duplicate compilation across runners):
          and emits all 6 required diagnostic codes: E1010, E2006, E2007, E2004, E1008, E1002.
        - `stage1 check examples/safety_fail.fmx` exits non-zero.
   d) `stage1 emit` + `cc -std=c23 -O2 -Wall -Wextra -Werror` compiles and executes (exit 0):
-       - All 12 executable official examples under `examples/`
+       - All 13 executable official examples under `examples/`
        - Stage-1 contract tests (`stdlib_core.fmx`, `test_stdlib_core.fmx`,
          `stage1_e2e_suite.fmx`, `test_bitwise_pack_and_result.fmx`,
          `test_exhaustive_match_and_catch.fmx`)
@@ -77,6 +77,7 @@ CLEAN_CHECK_FILES: tuple[str, ...] = (
     "examples/hello.fmx",
     "examples/scoped_unsafe.fmx",
     "examples/self_host_primitives.fmx",
+    "examples/fpga_dsp_axis.fmx",
 )
 
 EXPECTED_DIAG_CODES: tuple[str, ...] = (
@@ -102,6 +103,7 @@ EMIT_TARGETS: tuple[EmitTarget, ...] = (
     EmitTarget("examples/drop_raii.fmx"),
     EmitTarget("examples/generic_bounds.fmx"),
     EmitTarget("examples/interface_dispatch.fmx"),
+    EmitTarget("examples/fpga_dsp_axis.fmx"),
     # Stage-1 contract tests & multi-file import
     EmitTarget("bootstrap/stage1/stdlib_core.fmx"),
     EmitTarget("bootstrap/stage1/tests/test_stdlib_core.fmx"),
@@ -161,6 +163,7 @@ def run_cmd(
     cwd: Path,
     env: dict[str, str] | None = None,
     expect_success: bool = True,
+    timeout: int = 120,
 ) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         list(cmd),
@@ -169,6 +172,7 @@ def run_cmd(
         env=env,
         capture_output=True,
         text=True,
+        timeout=timeout,
     )
     if expect_success and proc.returncode != 0:
         details = [f"Command failed with exit code {proc.returncode}: {' '.join(cmd)}"]
