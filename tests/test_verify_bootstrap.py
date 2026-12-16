@@ -72,6 +72,27 @@ class VerifyBootstrapTests(unittest.TestCase):
                 self.assertEqual(bootstrap.check_binary_size(ok_bin, work), 0)
                 self.assertEqual(bootstrap.check_binary_size(big_bin, work), 1)
 
+    def test_stage1_build_flags_include_size_efficient_o2_flags(self) -> None:
+        linux_flags = bootstrap.stage1_build_flags(platform="linux", os_name="posix")
+        self.assertIn("-O2", linux_flags)
+        self.assertNotIn("-Os", linux_flags)
+        self.assertIn("-fno-asynchronous-unwind-tables", linux_flags)
+        self.assertIn("-ffunction-sections", linux_flags)
+        self.assertIn("-fdata-sections", linux_flags)
+        self.assertIn("-Wl,--gc-sections", linux_flags)
+
+        macos_flags = bootstrap.stage1_build_flags(platform="darwin", os_name="posix")
+        self.assertIn("-fno-asynchronous-unwind-tables", macos_flags)
+        self.assertIn("-Wl,-dead_strip", macos_flags)
+        self.assertNotIn("-Wl,--gc-sections", macos_flags)
+
+        win_flags = bootstrap.stage1_build_flags(platform="win32", os_name="nt")
+        self.assertIn("-fno-asynchronous-unwind-tables", win_flags)
+        self.assertIn("-ffunction-sections", win_flags)
+        self.assertIn("-fdata-sections", win_flags)
+        self.assertNotIn("-Wl,--gc-sections", win_flags)
+        self.assertNotIn("-Wl,-dead_strip", win_flags)
+
 
 if __name__ == "__main__":
     unittest.main()

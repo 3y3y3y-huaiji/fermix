@@ -4,7 +4,7 @@
 Modes:
   default (and backward-compatible `--from-seed`):
     1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` directly with the C23 compiler
-       (`-std=c23 -O2 -Wall -Wextra -Werror`, zero Rust required) -> `stage1_seed`.
+       (`-std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror`, zero Rust required) -> `stage1_seed`.
     2. Assert stripped `stage1_seed` binary size <= 768 KiB (`786,432` bytes).
     3. `stage1_seed` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`.
     4. Assert SHA-256(`bootstrap/seed/fermix1.c`) == SHA-256(`stage2.c`) (byte-for-byte fixed point).
@@ -34,6 +34,24 @@ import tempfile
 from pathlib import Path
 
 FERMIX1_SIZE_LIMIT_BYTES: int = 786_432  # 768 KiB (approved for #34 G6 Typed HIR + CFG)
+
+STAGE1_SIZE_COMPILE_FLAGS: tuple[str, ...] = (
+    "-fno-asynchronous-unwind-tables",
+    "-ffunction-sections",
+    "-fdata-sections",
+)
+
+
+def stage1_build_flags(platform: str | None = None, os_name: str | None = None) -> list[str]:
+    """Return size-efficient, zero-speed-loss C23 build flags for Stage-1 `fermix1`."""
+    plat = sys.platform if platform is None else platform
+    os_nm = os.name if os_name is None else os_name
+    flags: list[str] = ["-std=c23", "-O2", *STAGE1_SIZE_COMPILE_FLAGS, "-Wall", "-Wextra", "-Werror"]
+    if plat == "darwin":
+        flags.append("-Wl,-dead_strip")
+    elif os_nm != "nt":
+        flags.append("-Wl,--gc-sections")
+    return flags
 
 
 def sha256_file(path: Path) -> str:
@@ -148,11 +166,7 @@ def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: b
         subprocess.run(
             [
                 cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
+                *stage1_build_flags(),
                 str(seed),
                 str(std_c),
                 f"-I{std_inc}",
@@ -214,11 +228,7 @@ def verify_with_stage0(root: Path, src: Path, cc: str, exe: str) -> int:
         subprocess.run(
             [
                 cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
+                *stage1_build_flags(),
                 str(stage2_c),
                 str(std_lib),
                 "-o",

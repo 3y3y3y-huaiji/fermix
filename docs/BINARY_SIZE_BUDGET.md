@@ -14,6 +14,12 @@
    - 确认无明显异常膨胀（如无意复制大静态表或死代码）。
 4. **更新方式**：获维护者同意后，同步更新 `scripts/verify-bootstrap.py` 与 `scripts/verify-quality.py` 中的 `FERMIX1_SIZE_LIMIT_BYTES` 与本文档的「预算变更记录」。
 
+### 零降速 C23 构建标志
+为了在不牺牲 `-O2` 自举编译速度、不修改编译器源码的前提下移除未使用的节区与冗余异常展开表，`scripts/verify-bootstrap.py`、`scripts/verify-quality.py` 与 CI/Release 工作流统一使用以下构建标志编译 Stage-1 `fermix1`（保持 `-O2`，不切换至 `-Os`）：
+- 编译标志：`-fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections`
+- 链接节区回收：Linux/ELF（及 MinGW GNU ld）使用 `-Wl,--gc-sections`，macOS 使用 `-Wl,-dead_strip`
+- 实测收益（x86_64 Linux GCC 15.2.0，strip 后）：由 `776,688` bytes（`758.48 KiB`）降至 `706,928` bytes（`690.36 KiB`），净减 `69,760` bytes（`68.12 KiB` / `-8.98%`），预算上限保持 `768 KiB` 不变。
+
 ### 预算变更记录
 - **v1**：`600 KiB`（`614,400` bytes）— 覆盖 Stage-1 零 Rust 自举、G1–G5 安全检查、`emit-lean`、`emit-tv`（v1/v2）与对抗性压测修复（`6be74c32` 实测 `574.45 KiB`）。
 - **v2（当前，2026-12-15 批准）**：`768 KiB`（`786,432` bytes）— 为 `#34` G6 Stage-1 Typed HIR 词法符号表 + 显式 CFG 基本块工作表数据流检查器（`hir_cfg.fmx`）预留合理余量；G6 落地后实测 strip 体积为 `612,848` bytes（`598.48 KiB`），无冗余膨胀。
@@ -31,6 +37,12 @@ The stripped `fermix1` binary size cap enforced by `scripts/verify-bootstrap.py`
    - Proposed new ceiling with sensible headroom (e.g., `768 KiB` or `1 MiB`);
    - Confirmation that the growth reflects real features rather than accidental bloat.
 4. **How to update**: Once approved by the maintainer, update `FERMIX1_SIZE_LIMIT_BYTES` in `scripts/verify-bootstrap.py` and `scripts/verify-quality.py` together with the history log in this document.
+
+### Zero-Speed-Loss C23 Build Flags
+To strip redundant asynchronous unwind tables and dead sections without touching compiler source or giving up `-O2` self-hosting throughput, `scripts/verify-bootstrap.py`, `scripts/verify-quality.py`, and the CI/Release workflows compile Stage-1 `fermix1` with `-O2` (never `-Os`) plus:
+- Compile flags: `-fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections`
+- Linker section GC: `-Wl,--gc-sections` on Linux/ELF (and MinGW GNU ld), `-Wl,-dead_strip` on macOS
+- Measured impact (x86_64 Linux GCC 15.2.0, stripped): `776,688` bytes (`758.48 KiB`) -> `706,928` bytes (`690.36 KiB`), saving `69,760` bytes (`68.12 KiB` / `-8.98%`) while keeping the `768 KiB` budget unchanged.
 
 ### Budget History
 - **v1**: `600 KiB` (`614,400` bytes) — covers zero-Rust Stage-1 bootstrap, G1–G5 safety diagnostics, `emit-lean`, `emit-tv` (v1/v2), and adversarial stress-bug fixes (`574.45 KiB` measured at `6be74c32`).
