@@ -1,0 +1,16 @@
+module test_loop_sum;
+
+fn sum_to(n: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 1;
+    while i <= n {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    let ans: i64 = sum_to(9);
+    return ans as i32;
+}

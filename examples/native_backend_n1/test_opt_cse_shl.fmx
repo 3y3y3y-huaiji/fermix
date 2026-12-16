@@ -1,0 +1,29 @@
+module test_opt_cse_shl;
+
+fn cse_kernel(a: i64, b: i64) -> i64 {
+    let s1: i64 = a + b;
+    let s2: i64 = a + b;
+    let dbl: i64 = s1 * 2;
+    let zero: i64 = a - a;
+    let same: i64 = s2 + zero;
+    return dbl + same;
+}
+
+fn loop_imm(n: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        acc += 3;
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() -> i32 {
+    // cse_kernel(4, 5): s1=9, dbl=18, same=9 -> 27
+    // loop_imm(6): 6 * 3 = 18
+    // total = 45
+    let r1: i64 = cse_kernel(4, 5);
+    let r2: i64 = loop_imm(6);
+    return (r1 + r2) as i32;
+}

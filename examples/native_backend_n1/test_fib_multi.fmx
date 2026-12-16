@@ -1,0 +1,22 @@
+module test_fib_multi;
+
+fn weighted_add(a: i64, b: i64) -> i64 {
+    return a * 2 + b;
+}
+
+fn fib(n: i64) -> i64 {
+    if n <= 1 {
+        return n;
+    } else {
+        let f1: i64 = fib(n - 1);
+        let f2: i64 = fib(n - 2);
+        return f1 + f2;
+    }
+}
+
+fn main() -> i32 {
+    let x: i64 = fib(8);
+    let y: i64 = weighted_add(10, 5);
+    let res: i64 = x + y;
+    return res as i32;
+}

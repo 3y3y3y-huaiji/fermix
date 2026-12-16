@@ -355,6 +355,10 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             )
             (root / "docs" / "STAGE0_FREEZE.md").write_text("ABI 1.0-rc1\n", encoding="utf-8")
             (root / "docs" / "FPGA_HLS.md").write_text("schema fmx-lean-v1\n", encoding="utf-8")
+            (root / "docs" / "FPGA_HLS.zh-CN.md").write_text(
+                "fermix1 emit-lean lean_obligation_schema fmx-lean-v1 and lean_bridge_schema fmx-lean-v2\n",
+                encoding="utf-8",
+            )
 
             doc_errors = gov.check_doc_ssot_invariants(root)
             self.assertTrue(any("README.md" in e and "v0.2" in e for e in doc_errors), doc_errors)
@@ -363,6 +367,7 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("CHANGELOG.md" in e and "fermix_trap_code" in e for e in doc_errors), doc_errors)
             self.assertTrue(any("STAGE0_FREEZE.md" in e and "1.0-rc1" in e for e in doc_errors), doc_errors)
             self.assertTrue(any("FPGA_HLS.md" in e and "fmx-lean-v1" in e for e in doc_errors), doc_errors)
+            self.assertFalse(any("FPGA_HLS.zh-CN.md" in e and "fmx-lean-v1" in e for e in doc_errors), doc_errors)
 
             ssot_errors = gov.check_ssot_manifest_sync(root)
             self.assertTrue(any("README.md" in e and "compiler_version" in e for e in ssot_errors), ssot_errors)

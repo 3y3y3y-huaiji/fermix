@@ -144,11 +144,35 @@ fn cache_entry_bin_path(cache_dir: i64, hex_h: i64) -> i64 using (FFI) {
     return p;
 }
 
+fn shell_push_quoted_handle(dst: i64, src_h: i64) using (FFI) {
+    fmx_str_push_byte(dst, 39);
+    let n: i64 = fmx_str_len(src_h);
+    var i: i64 = 0;
+    while i < n {
+        let b: i64 = fmx_str_byte_at(src_h, i);
+        if b == 39 {
+            fmx_str_push_byte(dst, 39);
+            fmx_str_push_byte(dst, 92);
+            fmx_str_push_byte(dst, 39);
+            fmx_str_push_byte(dst, 39);
+        } else {
+            fmx_str_push_byte(dst, b);
+        }
+        i += 1;
+    }
+    fmx_str_push_byte(dst, 39);
+}
+
+fn shell_push_quoted_cstr(dst: i64, s: str) using (FFI) {
+    let h: i64 = fmx_str_from_cstr(s);
+    shell_push_quoted_handle(dst, h);
+    fmx_str_free(h);
+}
+
 fn cache_entry_exists(bin_path: i64) -> bool using (FFI) {
     let cmd: i64 = fmx_str_new();
-    fmx_str_push_cstr(cmd, "test -f '");
-    fmx_str_push_handle(cmd, bin_path);
-    fmx_str_push_cstr(cmd, "'");
+    fmx_str_push_cstr(cmd, "test -f ");
+    shell_push_quoted_handle(cmd, bin_path);
     let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
     fmx_str_free(cmd);
     return rc == 0;
@@ -156,13 +180,12 @@ fn cache_entry_exists(bin_path: i64) -> bool using (FFI) {
 
 fn cache_copy_hit(cache_bin: i64, out_bin: str) -> i32 using (FFI) {
     let cmd: i64 = fmx_str_new();
-    fmx_str_push_cstr(cmd, "cp '");
-    fmx_str_push_handle(cmd, cache_bin);
-    fmx_str_push_cstr(cmd, "' '");
-    fmx_str_push_cstr(cmd, out_bin);
-    fmx_str_push_cstr(cmd, "' && chmod +x '");
-    fmx_str_push_cstr(cmd, out_bin);
-    fmx_str_push_cstr(cmd, "'");
+    fmx_str_push_cstr(cmd, "cp ");
+    shell_push_quoted_handle(cmd, cache_bin);
+    fmx_str_push_cstr(cmd, " ");
+    shell_push_quoted_cstr(cmd, out_bin);
+    fmx_str_push_cstr(cmd, " && chmod +x ");
+    shell_push_quoted_cstr(cmd, out_bin);
     let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
     fmx_str_free(cmd);
     return rc;
@@ -170,15 +193,14 @@ fn cache_copy_hit(cache_bin: i64, out_bin: str) -> i32 using (FFI) {
 
 fn cache_store_entry(cache_dir: i64, cache_bin: i64, out_bin: str) -> i32 using (FFI) {
     let cmd: i64 = fmx_str_new();
-    fmx_str_push_cstr(cmd, "mkdir -p '");
-    fmx_str_push_handle(cmd, cache_dir);
-    fmx_str_push_cstr(cmd, "' && cp '");
-    fmx_str_push_cstr(cmd, out_bin);
-    fmx_str_push_cstr(cmd, "' '");
-    fmx_str_push_handle(cmd, cache_bin);
-    fmx_str_push_cstr(cmd, "' && chmod +x '");
-    fmx_str_push_handle(cmd, cache_bin);
-    fmx_str_push_cstr(cmd, "'");
+    fmx_str_push_cstr(cmd, "mkdir -p ");
+    shell_push_quoted_handle(cmd, cache_dir);
+    fmx_str_push_cstr(cmd, " && cp ");
+    shell_push_quoted_cstr(cmd, out_bin);
+    fmx_str_push_cstr(cmd, " ");
+    shell_push_quoted_handle(cmd, cache_bin);
+    fmx_str_push_cstr(cmd, " && chmod +x ");
+    shell_push_quoted_handle(cmd, cache_bin);
     let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
     fmx_str_free(cmd);
     return rc;
