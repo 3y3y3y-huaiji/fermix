@@ -1,4 +1,4 @@
-module test_issue77_p2b_p3;
+module test_bare_metal_errdefer_abi;
 
 // Comprehensive Stage-1 regression test for #77 remaining primitives:
 // 1. `errdefer { ... }` and single-stmt `errdefer stmt;` (LIFO only on `fail` / `?`)

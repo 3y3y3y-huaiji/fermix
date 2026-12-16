@@ -1,4 +1,4 @@
-module test_issue93_slice_bulk_bce;
+module test_slice_bulk_dominated_bce;
 
 // ---- 1. Safe bulk slice intrinsics (@copy_slice, @move_slice, @fill_slice) ----
 

@@ -24,15 +24,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build shared Stage-1 binary for unittest suite
-        run: |
-          gcc -std=c23 -O2 -Wall -Wextra -Werror \
-            -Icrates/fermix-std/runtime \
-            bootstrap/seed/fermix1.c \
-            crates/fermix-std/runtime/fermix_std.c \
-            -o /tmp/fermix1_unit
-          echo "FERMIX_STAGE1_BIN=/tmp/fermix1_unit" >> "$GITHUB_ENV"
-
       - name: Repository governance & SPEC sync gate
         run: |
           python3 scripts/verify-governance.py

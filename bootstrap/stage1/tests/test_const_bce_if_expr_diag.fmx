@@ -1,4 +1,4 @@
-module test_issue96_polish;
+module test_const_bce_if_expr_diag;
 
 const MAX_ENTITIES: i64 = 16;
 const USIZE_SLOTS: usize = 8;
