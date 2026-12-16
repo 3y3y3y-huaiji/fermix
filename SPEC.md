@@ -313,6 +313,11 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
     - **Caller-Side `table_bytes` / `slot_count` Fallback Dispatch (Zero Runtime):** Before dispatching slot `i`, callers verify `abi_magic`, `abi_major`, `interface_hash`, `i < pwt->slot_count`, and `40 + (i + 1) * sizeof(void (*)(void)) <= pwt->table_bytes`; if in-bounds and non-NULL, the provider slot is invoked directly, otherwise the caller's statically linked default-implementation fallback thunk is invoked — with zero heap allocation, zero global metadata cache, and full `--profile=freestanding` / `--profile=kernel` compatibility.
     - **Interface Projections (`.fmxi`, `export-h`, `bindgen-rust`):** `.fmxi` records `pwt fmx_pwt_<module>_<Interface> abi_minor=<N> slots=<K> hash=0x<16-hex>` with ordered `slot[i]` signatures; `export-h` emits C23/C99/C89-compatible `FmxPwtHeader`, concrete `.rodata` witness declarations (`fmx_pwt_<module>_<Interface>_for_<Type>`), and `static FMX_INLINE` fallback dispatchers; `bindgen-rust` emits matching `#[repr(C)]` FFI structs and safe inline dispatch wrappers (see [docs/abi.md](docs/abi.md)).
 
+12. **Explicit `@export` Resilient Generics via VWT Dictionaries (`FmxGenericBufHandle`, `v1.0.0-beta.2` / `#138`):**
+    - **3-Word Fixed Handle Layout (`FmxGenericBufHandle`):** Cross-boundary resilient generic buffers pass a fixed 3-word C-compatible handle `typedef struct FmxGenericBufHandle { void *ptr; uint64_t len; uint64_t cap; } FmxGenericBufHandle;` (`24` bytes on `LP64`, offsets `0`/`8`/`16`, zero implicit padding), strictly layout-invariant across `ResilientT` minor upgrades (e.g., `v1.0` `size=12, align=4 -> stride=12` to `v1.1` `size=20, align=8 -> stride=24`).
+    - **Implicit VWT Dictionary Passing:** Explicit `@export` resilient generic functions receive an implicit `const fermix_vwt_t *T_vwt` dictionary parameter per resilient type parameter `T`, driving element stride (`stride = ((size + align - 1) / align) * align`), aligned element offset (`i * stride`), move/copy, and drop directly via `T_vwt` with zero global metadata cache and 100% `--profile=freestanding` / `--profile=kernel` compatibility.
+    - **Dual-Path Monomorphization & `@flatten` Prohibition (`E6001`):** Intra-module, static-link, and `@flatten` calls remain 100% monomorphized (zero indirection, zero VWT lookup); combining `@flatten` with cross-boundary ABI-erased resilient generics is rejected at compile time with `E6001` (see [docs/abi.md](docs/abi.md)).
+
 ---
 
 
@@ -565,4 +570,4 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E4002` | Verification / Purity | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |
-| `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, non-pure effect / residual runtime assert, or >64B pass-by-value parameter) |
+| `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, non-pure effect / residual runtime assert, >64B pass-by-value parameter, or mixing `@flatten` with cross-boundary ABI-erased resilient generics) |

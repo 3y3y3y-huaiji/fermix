@@ -96,3 +96,33 @@ For dynamically dispatched resilient interfaces across shared-library boundaries
   - **`.fmxi`**: Emits `pwt fmx_pwt_<module>_<Interface> abi_minor=<N> slots=<K> hash=0x<16-hex>` followed by ordered `slot[i]: <method>(<params>) -> <ret> [default];` entries so mechanical ABI checks verify monotonic-prefix compatibility and reject slot reordering, deletion, or signature drift.
   - **`export-h` (C23/C99/C89)**: Emits the `FERMIX_PWT_T_DEFINED` guard, `FmxPwtHeader` / `fermix_pwt_t`, C11/C23-guarded `_Static_assert(sizeof(FmxPwtHeader) == 40, ...)`, concrete `FmxPwt_<module>_<Interface>` structs, `FMX_EXPORT extern const` witness declarations, and `static FMX_INLINE` caller-side dispatch helpers implementing the `slot_count` + `table_bytes` check and static default fallback thunk.
   - **`bindgen-rust`**: Emits `#[repr(C)] pub struct FmxPwtHeader` (40 bytes, matching field order and types), `#[repr(C)]` concrete PWT structs with `Option<unsafe extern "C" fn(...)>` slot pointers, and safe inline Rust dispatch helpers enforcing the identical `slot_count` + `table_bytes` bounds check and default fallback contract.
+
+## Explicit `@export` Resilient Generics via VWT Dictionaries (`FmxGenericBufHandle`, `"FMX1"`, `v1.0.0-beta.2` / `#138`)
+
+For cross-library generic APIs whose type parameters may be instantiated with `resilient struct` types across shared-library (`.so` / `.dylib` / `.dll`) boundaries, Fermix defines an **explicit opt-in ABI-erased generic calling convention** driven by static `"FMX1"` Value Witness Table (`fermix_vwt_t`) dictionaries — with zero global metadata cache, zero runtime type registry, and full `--profile=freestanding` / `--profile=kernel` compatibility.
+
+- **3-Word Fixed Handle Layout (`FmxGenericBufHandle`, 24 bytes on `LP64`, 0 bytes implicit padding)**:
+  ```c
+  #ifndef FERMIX_GENERIC_BUF_HANDLE_DEFINED
+  #define FERMIX_GENERIC_BUF_HANDLE_DEFINED
+  #define FERMIX_GENERIC_BUF_HANDLE_LP64_BYTES 24U
+
+  typedef struct FmxGenericBufHandle {
+      void *ptr;        /* offset  0..8  on LP64 (8 B): backing element buffer (NULL when cap == 0) */
+      uint64_t len;     /* offset  8..16 on LP64 (8 B): initialized element count (len <= cap) */
+      uint64_t cap;     /* offset 16..24 on LP64 (8 B): allocated element capacity */
+  } FmxGenericBufHandle;
+  #endif
+  ```
+  - **Layout Invariance Across `ResilientT` Evolution**: `FmxGenericBufHandle` is a fixed 3-word handle (`24` bytes on `LP64`, `alignof(FmxGenericBufHandle) == 8`, offsets `0`, `8`, `16` with zero implicit internal or tail padding). Its size, alignment, and field offsets are **strictly invariant** when an underlying resilient element type `ResilientT` grows or changes alignment across minor ABI upgrades (e.g., `v1.0`: `size = 12, align = 4 -> stride = 12` to `v1.1`: `size = 20, align = 8 -> stride = 24`), so compiled callers and generic container libraries remain binary-compatible without recompilation.
+- **Implicit VWT Dictionary Passing**:
+  - Every explicit `@export` resilient generic function receives one implicit `const fermix_vwt_t *T_vwt` dictionary parameter per resilient type parameter `T` (in declaration order, paired with any `const FmxPwtHeader *` interface witness pointers for `where T: Interface` bounds).
+  - **Stride & Element Addressing**: The callee reads `size = T_vwt->size`, `align = T_vwt->align`, and `stride = T_vwt->stride` (`((size + align - 1) / align) * align`, satisfying `align | stride` and `size <= stride < size + align`). Element `i` (`0 <= i < len <= cap`) resides at byte offset `i * stride` from `(uint8_t *)handle->ptr`, guaranteeing natural `align`-byte alignment (`align | (i * stride)`), pairwise disjoint element slots `[i * stride, i * stride + size)` for `i != j`, and capacity-bounded allocation safety (`i * stride + size <= cap * stride`).
+  - **Lifecycle Dispatch (Zero Global Cache, 100% Freestanding)**: Element default-initialization, copy, move/take, and destruction dispatch directly through `T_vwt->init_default`, `T_vwt->init_with_copy`, `T_vwt->assign_with_copy`, `T_vwt->init_with_take`, `T_vwt->assign_with_take`, and `T_vwt->destroy` (or bitwise `memcpy`/`memmove` fast-paths when `FERMIX_VWT_FLAG_TRIVIAL` / `FERMIX_VWT_FLAG_BITWISE_TAKABLE` is set). No global metadata cache, TLS, or hosted libc runtime is required.
+- **Dual-Path Compilation & `@flatten` Prohibition (`E6001`)**:
+  - **Monomorphized Fast Path (Default)**: All intra-module generic calls, static-link generic calls, and `@flatten` functions remain **100% monomorphized** at compile time with zero indirection, zero `FmxGenericBufHandle` erasure, and zero VWT dictionary lookups.
+  - **Compile-Time Prohibition (`E6001`)**: Mixing `@flatten` with cross-boundary ABI-erased resilient generics (annotating an `@export` ABI-erased generic function with `@flatten`, or calling an ABI-erased VWT-dictionary generic from inside a `@flatten` function) is a hard compile-time error (`E6001`), because dynamic VWT function-pointer dispatch violates `@flatten`'s zero-indirect-call and zero-overhead flattening contract.
+- **`.fmxi`, `export-h`, and `bindgen-rust` Emission Rules**:
+  - **`.fmxi`**: Records explicit `@export` resilient generic declarations with their type parameters and `vwt_dict(T: const fermix_vwt_t *)` contract while continuing to exclude all internal monomorphizations.
+  - **`export-h` (C23/C99/C89)**: Emits the `FERMIX_GENERIC_BUF_HANDLE_DEFINED` guard, `FmxGenericBufHandle` struct, C11/C23-guarded LP64 `_Static_assert(sizeof(FmxGenericBufHandle) == 24, ...)` and `offsetof` assertions, and `const fermix_vwt_t *T_vwt` parameters on exported resilient generic prototypes.
+  - **`bindgen-rust`**: Emits `#[repr(C)] pub struct FmxGenericBufHandle { pub ptr: *mut core::ffi::c_void, pub len: u64, pub cap: u64 }` and matching `extern "C"` prototypes passing `*const fermix_vwt_t`.
