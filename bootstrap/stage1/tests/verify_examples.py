@@ -3866,7 +3866,6 @@ def verify_core_ir_lowering(
         "CORE_DROP[defer]",
         "CORE_DROP[auto]",
         "CORE_ASSERT[contract,unknown] (x >= 0)",
-        "CORE_ASSERT[bounds,unknown]",
         "CORE_ASSERT[overflow,unknown]",
         "CORE_TAGGED_RET[plain]",
         "CORE_TAGGED_RET[ok]",
@@ -3877,13 +3876,18 @@ def verify_core_ir_lowering(
         if token not in opt_text:
             raise RuntimeError(f"Missing expected F-Core IR primitive `{token}` in emit-core output")
 
-    # Verify tautological CORE_ASSERT(2 + 3 == 5) existed pre-opt and was eliminated post-opt
+    # Verify tautological CORE_ASSERT(2 + 3 == 5) and proven fixed-array CORE_ASSERT[bounds,unknown] (1)
+    # existed pre-opt and were eliminated post-opt
     if "CORE_ASSERT[contract,unknown] (2 + 3 == 5)" not in raw_text:
         raise RuntimeError("Expected pre-opt raw F-Core IR to contain tautological contract assert")
     if "CORE_ASSERT[contract,unknown] (2 + 3 == 5)" in opt_text:
         raise RuntimeError("Tautological CORE_ASSERT (2 + 3 == 5) was not eliminated by optimizer pass")
-    if "eliminated_asserts=1" not in opt_text:
-        raise RuntimeError("Expected `eliminated_asserts=1` in optimized F-Core IR stats")
+    if "CORE_ASSERT[bounds,unknown] (1)" not in raw_text:
+        raise RuntimeError("Expected pre-opt raw F-Core IR to contain fixed-array bounds assert (1)")
+    if "CORE_ASSERT[bounds,unknown] (1)" in opt_text:
+        raise RuntimeError("Proven fixed-array CORE_ASSERT[bounds,unknown] (1) was not eliminated by optimizer pass")
+    if "eliminated_asserts=2" not in opt_text:
+        raise RuntimeError("Expected `eliminated_asserts=2` in optimized F-Core IR stats")
     if "CORE_LET folded = const_i64(14)" not in opt_text:
         raise RuntimeError("Expected constant-folded `folded = const_i64(14)` in optimized F-Core IR")
 
