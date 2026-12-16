@@ -420,6 +420,13 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
             emit_payload_enum_ctors(toks, src, c_out, fmx_ast_a(pe_arr, pei), fmx_ast_b(pe_arr, pei));
             pei += 1;
         }
+        let if_arr: i64 = fmx_ast_tag(ctx, CTX_INTERFACES);
+        let if_n: i64 = fmx_ast_a(ctx, CTX_INTERFACES);
+        var ifi: i64 = 0;
+        while ifi < if_n {
+            emit_interface_decl(toks, src, c_out, fmx_ast_a(if_arr, ifi) - 1);
+            ifi += 1;
+        }
         emit_protos_pass(toks, src, c_out, ctx, true, false);
         emit_lifted_closures_pass(toks, src, c_out, ctx);
         emit_definitions_pass(toks, src, c_out, ctx, emit_os_args, true);
@@ -1687,9 +1694,9 @@ fn run_bindgen_rust_cmd(argc: i64) -> i32 using (FFI) {
     let rs_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
-        let ctx: i64 = prescan_module(toks, src, true);
+        let ctx: i64 = prescan_module_with_path(toks, src, true, PROFILE_HOSTED, C_STD_C23, in_path);
         let amod: AbiModule = extract_abi_module(toks, src, ctx);
-        abi_emit_rust_bindings(amod, toks, src, rs_out);
+        abi_emit_rust_bindings(amod, toks, src, ctx, rs_out);
         free_abi_module(amod);
         free_ctx(ctx);
     }

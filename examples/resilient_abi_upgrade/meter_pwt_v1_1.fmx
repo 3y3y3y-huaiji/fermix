@@ -1,0 +1,36 @@
+export module meter abi("1.1") resilient;
+
+// Fermix Resilient Interface PWT v1.1 Provider (Monotonic-Prefix Upgrade)
+// Appends a 3rd method slot (`bonus`) with a static default-implementation fallback
+// and grows `Gauge` from 8 B to 16 B without breaking un-recompiled v1.0 or v1.1 callers.
+
+pub resilient struct Gauge {
+    pub reading: i64,
+    pub offset: i64,
+}
+
+pub interface Meter {
+    fn value(self: Self) -> i64;
+    fn scaled(self: Self, factor: i64) -> i64;
+    fn bonus(self: Self, extra: i64) -> i64 {
+        return extra + 100;
+    }
+}
+
+impl Meter for Gauge {
+    fn value(self: Gauge) -> i64 {
+        return self.reading;
+    }
+
+    fn scaled(self: Gauge, factor: i64) -> i64 {
+        return self.reading * factor;
+    }
+
+    fn bonus(self: Gauge, extra: i64) -> i64 {
+        return self.reading + self.offset + extra + 1000;
+    }
+}
+
+export "C" fn gauge_init(inout g: Gauge, v: i64) {
+    g = Gauge.{ reading: v, offset: 5 };
+}

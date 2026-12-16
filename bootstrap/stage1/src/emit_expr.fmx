@@ -908,7 +908,9 @@ fn emit_interface_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FF
             p = skip_fn_ret(toks, src, rp);
             p = skip_using_clause(toks, src, p);
             p = skip_where_clause(toks, src, p);
-            if tok_kind(toks, p) == TOK_SEMI {
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            } else if tok_kind(toks, p) == TOK_SEMI {
                 p += 1;
             }
             continue;
