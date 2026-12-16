@@ -1,4 +1,4 @@
-module test_issue89_ergonomics;
+module test_match_tuples_for_bce;
 
 struct Point {
     x: i64,

@@ -387,5 +387,20 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("scripts/sample_gate.py" in e and "sandbox gcc15" in e for e in errors), errors)
             self.assertTrue(any("tests/test_sample.py" in e and "/usr/local/cargo/bin" in e for e in errors), errors)
 
+    def test_crates_hygiene_rejects_issue_or_wave_numbered_test_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "tests").mkdir(parents=True)
+            (root / "bootstrap" / "stage1" / "tests").mkdir(parents=True)
+            (root / "tests" / "test_abi_fix_142.py").write_text("# dummy\n", encoding="utf-8")
+            (root / "bootstrap" / "stage1" / "tests" / "test_issue999_patch.fmx").write_text(
+                "module m;\n", encoding="utf-8"
+            )
+            (root / "tests" / "test_contract_clean.py").write_text("# clean\n", encoding="utf-8")
+            errors = gov.check_crates_hygiene(root)
+            self.assertTrue(any("tests/test_abi_fix_142.py" in e for e in errors), errors)
+            self.assertTrue(any("test_issue999_patch.fmx" in e for e in errors), errors)
+            self.assertFalse(any("test_contract_clean.py" in e for e in errors), errors)
+
 if __name__ == "__main__":
     unittest.main()

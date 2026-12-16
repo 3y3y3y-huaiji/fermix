@@ -165,11 +165,11 @@ def check_crates_hygiene(root: Path = ROOT) -> list[str]:
                     lineno = text.count("\n", 0, match.start()) + 1
                     errors.append(f"{rel}:{lineno}: forbidden {label}")
     skip_self = {"scripts/verify-governance.py", "tests/test_verify_governance.py"}
-    for sub in ("scripts", "tests"):
+    for sub in ("scripts", "tests", "bootstrap/stage1/tests"):
         sub_dir = root / sub
         if not sub_dir.is_dir():
             continue
-        for py_file in sorted(sub_dir.glob("*.py")):
+        for py_file in sorted(sub_dir.rglob("*.py")):
             rel = py_file.relative_to(root).as_posix()
             if rel in skip_self:
                 continue
@@ -178,6 +178,19 @@ def check_crates_hygiene(root: Path = ROOT) -> list[str]:
                 for match in pattern.finditer(text):
                     lineno = text.count("\n", 0, match.start()) + 1
                     errors.append(f"{rel}:{lineno}: forbidden {label}")
+    patch_test_name_re = re.compile(r"^(?:test_)?(?:issue|wave)\d+|_\d{2,4}\.(?:py|fmx)$", re.IGNORECASE)
+    for test_root in ("tests", "bootstrap/stage1/tests"):
+        tdir = root / test_root
+        if not tdir.is_dir():
+            continue
+        for tfile in sorted(tdir.rglob("*")):
+            if not tfile.is_file() or tfile.suffix not in {".py", ".fmx"}:
+                continue
+            if patch_test_name_re.search(tfile.name):
+                rel = tfile.relative_to(root).as_posix()
+                errors.append(
+                    f"{rel}: Issue/Wave-numbered test filename forbidden; use a contract-scoped name"
+                )
     return errors
 
 
