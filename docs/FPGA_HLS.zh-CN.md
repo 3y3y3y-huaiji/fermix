@@ -16,7 +16,7 @@ Fermix 提供了一套零未定义行为（zero-UB）、无指针别名的系统
 
 ```bash
 # 生成独立（freestanding）C23 代码（若使用旧版嵌入式工具链可追加 --c-std=c99）
-fermix1 emit --lib --profile=freestanding examples/fpga_dsp_axis.fmx build/fpga_dsp_axis
+fermix emit --lib --profile=freestanding examples/fpga_dsp_axis.fmx build/fpga_dsp_axis
 ```
 
 独立固件模式的核心保证：
@@ -63,7 +63,7 @@ HLS 工具依赖可预测的静态循环边界、无别名的存储接口以及�
 使用以下命令生成 Vitis HLS / Bambu 广泛支持的严格 C99（或 C23）代码：
 
 ```bash
-fermix1 emit --lib --profile=freestanding --c-std=c99 examples/fpga_dsp_axis.fmx build/fpga_dsp_axis_c99
+fermix emit --lib --profile=freestanding --c-std=c99 examples/fpga_dsp_axis.fmx build/fpga_dsp_axis_c99
 gcc -std=c99 -Wall -Wextra -Werror -c build/fpga_dsp_axis_c99.c -o build/fpga_dsp_axis_c99.o
 ```
 
@@ -81,17 +81,17 @@ gcc -std=c99 -Wall -Wextra -Werror -c build/fpga_dsp_axis_c99.c -o build/fpga_ds
 FPGA 综合与布局布线通常耗时数十分钟至数小时。Fermix 支持在综合前**数秒内**完成定点溢出自由度、循环终止性与 FIFO/切片边界的形式化证明：
 
 1. 在算子上标注 `where requires(...)` / `where ensures(...)` 契约以及 `ghost` / `observe` 断言。
-2. 运行 `fermix1 emit-lean`，将纯函数定义、有界循环终止变体与契约证明义务导出为零外部依赖的独立 Lean 4 文件（`fmx-lean-v1`）。
+2. 运行 `fermix emit-lean`，将纯函数定义、有界循环终止变体与契约证明义务导出为零外部依赖的独立 Lean 4 文件（`fmx-lean-v1`）。
 
 ```bash
 # 1. 静态类型、MVS 独占借用、能力与契约检查
-fermix1 check examples/fpga_dsp_axis.fmx
+fermix check examples/fpga_dsp_axis.fmx
 
 # 2. 宿主机自测试运行
-fermix1 run examples/fpga_dsp_axis.fmx
+fermix run examples/fpga_dsp_axis.fmx
 
 # 3. 导出 Lean 4 证明义务，执行综合前形式化验证
-fermix1 emit-lean examples/fpga_dsp_axis.fmx /tmp/fpga_dsp_axis.lean
+fermix emit-lean examples/fpga_dsp_axis.fmx /tmp/fpga_dsp_axis.lean
 ```
 
 针对 `examples/fpga_dsp_axis.fmx`，`emit-lean` 会自动生成：
@@ -105,7 +105,7 @@ fermix1 emit-lean examples/fpga_dsp_axis.fmx /tmp/fpga_dsp_axis.lean
 
 Route 1（本文档与 `examples/fpga_dsp_axis.fmx`）提供了当前即可使用的 C99/C23 HLS 与 SoC 固件工作流。[`fermix-lang/fermix#97`](https://github.com/fermix-lang/fermix/issues/97) 中规划的 Route 2 后续演进包括：
 
-- **`fermix1 emit-verilog`**：直接消费 `CoreModule` IR 的 Verilog-2001 / SystemVerilog RTL 后端（`CORE_BOUNDED_LOOP` → FSM/展开流水线、`@sat_*` → DSP48 饱和单元、`@packed frozen struct` → AXI-Stream 总线、纯函数 vs `using (Mem)` → 组合逻辑 vs BRAM 模块）。
+- **`fermix emit-verilog`**：直接消费 `CoreModule` IR 的 Verilog-2001 / SystemVerilog RTL 后端（`CORE_BOUNDED_LOOP` → FSM/展开流水线、`@sat_*` → DSP48 饱和单元、`@packed frozen struct` → AXI-Stream 总线、纯函数 vs `using (Mem)` → 组合逻辑 vs BRAM 模块）。
 - **任意窄位宽整数（`u1..u12`、`i1..i12`）**：按实际位宽精确分配 LUT/DSP 资源，避免对齐到 16/32 位造成面积浪费。
 - **`pipeline(II = 1)`**：显式启动间隔（Initiation Interval）指令，直接映射为 HLS pragma 与原生 RTL 流水线级。
 - **`@clock` 与 `using (CDC)`**：类型系统级跨时钟域隔离，在编译期拦截异步时钟域交叉导致的亚稳态风险。

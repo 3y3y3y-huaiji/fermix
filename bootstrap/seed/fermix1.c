@@ -2047,7 +2047,7 @@ FMX_MAYBE_UNUSED static void eprintln_cstr(const char * s) {
 FMX_MAYBE_UNUSED static void eprint_usage_hint(const char * subcmd) {
     while (true) {
         int64_t h = fmx_str_new();
-        fmx_str_push_cstr(h, "Run 'fermix1 ");
+        fmx_str_push_cstr(h, "Run 'fermix ");
         if ((!cstr_eq(subcmd, ""))) {
             fmx_str_push_cstr(h, subcmd);
             fmx_str_push_cstr(h, " ");
@@ -2270,7 +2270,7 @@ FMX_MAYBE_UNUSED static int32_t cache_store_entry(int64_t cache_dir, int64_t cac
 }
 
 FMX_MAYBE_UNUSED static void print_cache_help(void) {
-    puts("Usage: fermix1 cache [status|gc|clean] [--format=text|json]\n\nManage the ADR-08 content-addressed Stage-1 build cache.\n\nSubcommands:\n  status           Show cache directory, entry count, and size (default)\n  gc               Remove stale temporary files and entries older than 7 days\n  clean            Remove all cached build artifacts\n\nOptions:\n  --format=<fmt>   Output format for 'status': text or json (default: text)\n  -h, --help       Show this help message");
+    puts("Usage: fermix cache [status|gc|clean] [--format=text|json]\n\nManage the ADR-08 content-addressed Stage-1 build cache.\n\nSubcommands:\n  status           Show cache directory, entry count, and size (default)\n  gc               Remove stale temporary files and entries older than 7 days\n  clean            Remove all cached build artifacts\n\nOptions:\n  --format=<fmt>   Output format for 'status': text or json (default: text)\n  -h, --help       Show this help message");
 }
 
 FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
@@ -2333,7 +2333,7 @@ FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
             if (json_mode) {
                 fmx_str_push_cstr(cmd, "'; dj=$(printf '%s' \"$d\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf '{\"dir\":\"%s\",\"entries\":%s,\"size\":\"%s\",\"exists\":true}\\n' \"$dj\" \"$n\" \"$s\"; else printf '{\"dir\":\"%s\",\"entries\":0,\"size\":\"0B\",\"exists\":false}\\n' \"$dj\"; fi");
             } else {
-                fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix1 cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix1 cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
+                fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
             }
             int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
             fmx_str_free(cmd);
@@ -2344,7 +2344,7 @@ FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
             int64_t cmd = fmx_str_new();
             fmx_str_push_cstr(cmd, "d='");
             fmx_str_push_handle(cmd, cache_dir);
-            fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix1 cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix1 cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
+            fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
             int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
             fmx_str_free(cmd);
             fmx_str_free(cache_dir);
@@ -2354,7 +2354,7 @@ FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
             int64_t cmd = fmx_str_new();
             fmx_str_push_cstr(cmd, "d='");
             fmx_str_push_handle(cmd, cache_dir);
-            fmx_str_push_cstr(cmd, "'; rm -rf \"$d\" && printf 'fermix1 cache clean: cleared %s\\n' \"$d\"");
+            fmx_str_push_cstr(cmd, "'; rm -rf \"$d\" && printf 'fermix cache clean: cleared %s\\n' \"$d\"");
             int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
             fmx_str_free(cmd);
             fmx_str_free(cache_dir);
@@ -36258,49 +36258,49 @@ FMX_MAYBE_UNUSED static int64_t parse_c_std_flag_val(const char * val) {
 }
 
 FMX_MAYBE_UNUSED static void print_global_help(void) {
-    puts("Fermix Stage-1 Self-Hosting Compiler (fermix1 0.2.0, ABI 1.0.1-rc1)\n\nUsage:\n  fermix1 <command> [options] [args]\n  fermix1 <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1/v2/v3 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  emit-fmxi      Emit stable plain-text .fmxi module interface (ABI v1.0 B26)\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix1 <command> --help' for more information on a command.");
+    puts("Fermix Self-Hosting Compiler (fermix 1.0.0-beta.1, ABI 1.0.1-rc1)\n\nUsage:\n  fermix <command> [options] [args]\n  fermix <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1/v2/v3 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  emit-fmxi      Emit stable plain-text .fmxi module interface (ABI v1.0 B26)\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix <command> --help' for more information on a command.");
 }
 
 FMX_MAYBE_UNUSED static bool print_subcmd_help(const char * sub) {
     while (true) {
         if (cstr_eq(sub, "check")) {
-            puts("Usage: fermix1 check [options] <in.fmx> [diag_out.txt]\n\nRun static semantic, safety, and comptime-fuel checks.\n\nOptions:\n  --format=<text|json>       Diagnostic output format (default: text)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix check [options] <in.fmx> [diag_out.txt]\n\nRun static semantic, safety, and comptime-fuel checks.\n\nOptions:\n  --format=<text|json>       Diagnostic output format (default: text)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "emit")) {
-            puts("Usage: fermix1 emit [options] <in.fmx> <out>\n\nEmit ISO C23/C99/C89 source, library (.h + .c), or Lean 4 proof obligations.\n\nOptions:\n  --lib                      Emit <out>.h and <out>.c library pair\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix emit [options] <in.fmx> <out>\n\nEmit ISO C23/C99/C89 source, library (.h + .c), or Lean 4 proof obligations.\n\nOptions:\n  --lib                      Emit <out>.h and <out>.c library pair\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "emit-lean")) {
-            puts("Usage: fermix1 emit-lean <in.fmx> <out.lean>\n\nExport standalone Lean 4 fmx-lean-v1 proof obligations.\n\nOptions:\n  -h, --help                 Show this help message");
+            puts("Usage: fermix emit-lean <in.fmx> <out.lean>\n\nExport standalone Lean 4 fmx-lean-v1 proof obligations.\n\nOptions:\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "emit-tv")) {
-            puts("Usage: fermix1 emit-tv [--mode=defer|drop|bce|cursor-bce|cfg|core-ir|c23-refinement|flatten-audit] <in.fmx> [out.json]\n\nEmit fmx-tv-v1 (default/defer), fmx-tv-v2 (drop, bce, cursor-bce), or fmx-tv-v3 (cfg, core-ir, c23-refinement, flatten-audit) JSON translation validation witness.\n\nOptions:\n  --mode=<kind>              Witness mode: defer (default, fmx-tv-v1), drop/bce/cursor-bce (fmx-tv-v2), cfg/core-ir/c23-refinement/flatten-audit (fmx-tv-v3)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix emit-tv [--mode=defer|drop|bce|cursor-bce|cfg|core-ir|c23-refinement|flatten-audit] <in.fmx> [out.json]\n\nEmit fmx-tv-v1 (default/defer), fmx-tv-v2 (drop, bce, cursor-bce), or fmx-tv-v3 (cfg, core-ir, c23-refinement, flatten-audit) JSON translation validation witness.\n\nOptions:\n  --mode=<kind>              Witness mode: defer (default, fmx-tv-v1), drop/bce/cursor-bce (fmx-tv-v2), cfg/core-ir/c23-refinement/flatten-audit (fmx-tv-v3)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "build")) {
-            puts("Usage: fermix1 build [options] <in.fmx> -o <out_bin>\n       fermix1 build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "run")) {
-            puts("Usage: fermix1 run [options] <in.fmx>\n\nBuild and execute a Fermix program.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --no-cache                 Bypass the ADR-08 build cache\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix run [options] <in.fmx>\n\nBuild and execute a Fermix program.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --no-cache                 Bypass the ADR-08 build cache\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "test")) {
-            puts("Usage: fermix1 test [options] <in.fmx>\n\nDiscover and execute top-level fn test_*() functions.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix test [options] <in.fmx>\n\nDiscover and execute top-level fn test_*() functions.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "export-h")) {
-            puts("Usage: fermix1 export-h [options] <in.fmx> [-o <out.h>]\n\nEmit C23/C99/C89 public ABI header.\n\nOptions:\n  -o <out.h>                 Output header path (default: <stem>.h)\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix export-h [options] <in.fmx> [-o <out.h>]\n\nEmit C23/C99/C89 public ABI header.\n\nOptions:\n  -o <out.h>                 Output header path (default: <stem>.h)\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "bindgen-rust")) {
-            puts("Usage: fermix1 bindgen-rust [options] <in.fmx> [-o <out.rs>]\n\nEmit zero-unsafe Rust FFI bindings from the canonical AbiModule IR.\n\nOptions:\n  -o <out.rs>                Output Rust file path (default: <stem>.rs)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix bindgen-rust [options] <in.fmx> [-o <out.rs>]\n\nEmit zero-unsafe Rust FFI bindings from the canonical AbiModule IR.\n\nOptions:\n  -o <out.rs>                Output Rust file path (default: <stem>.rs)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "emit-fmxi")) {
-            puts("Usage: fermix1 emit-fmxi [options] <in.fmx> [out.fmxi | -o <out.fmxi>]\n\nEmit a deterministic, human-readable .fmxi stable module interface from AbiModule IR (ABI v1.0 B26).\n\nOptions:\n  -o <out.fmxi>              Output .fmxi file path (default: <stem>.fmxi)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix emit-fmxi [options] <in.fmx> [out.fmxi | -o <out.fmxi>]\n\nEmit a deterministic, human-readable .fmxi stable module interface from AbiModule IR (ABI v1.0 B26).\n\nOptions:\n  -o <out.fmxi>              Output .fmxi file path (default: <stem>.fmxi)\n  -h, --help                 Show this help message");
             return true;
         }
         if (cstr_eq(sub, "cache")) {
@@ -36308,7 +36308,7 @@ FMX_MAYBE_UNUSED static bool print_subcmd_help(const char * sub) {
             return true;
         }
         if (cstr_eq(sub, "version")) {
-            puts("Usage: fermix1 version [--format=text|json]\n\nPrint Fermix Stage-1 compiler version and ABI identifier.\n\nOptions:\n  --format=<text|json>       Output format: text or json (default: text)\n  -h, --help                 Show this help message");
+            puts("Usage: fermix version [--format=text|json]\n\nPrint Fermix Stage-1 compiler version and ABI identifier.\n\nOptions:\n  --format=<text|json>       Output format: text or json (default: text)\n  -h, --help                 Show this help message");
             return true;
         }
         break;
@@ -36361,9 +36361,9 @@ FMX_MAYBE_UNUSED static int32_t run_version_cmd(int64_t argc) {
             return 2;
         }
         if (json_mode) {
-            puts("{\"compiler\":\"fermix1\",\"version\":\"0.2.0\",\"abi\":\"1.0.1-rc1\"}");
+            puts("{\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.1\",\"abi\":\"1.0.1-rc1\"}");
         } else {
-            puts("fermix1 0.2.0 (ABI 1.0.1-rc1)");
+            puts("fermix 1.0.0-beta.1 (ABI 1.0.1-rc1)");
         }
         return 0;
     }
@@ -37251,7 +37251,7 @@ FMX_MAYBE_UNUSED static int32_t run_run_cmd(int64_t argc) {
         }
         int64_t base_h = path_basename(in_path);
         int64_t tmp_bin = fmx_str_new();
-        fmx_str_push_cstr(tmp_bin, "/tmp/fermix1_run_");
+        fmx_str_push_cstr(tmp_bin, "/tmp/fermix_run_");
         fmx_str_push_handle(tmp_bin, base_h);
         fmx_str_free(base_h);
         int32_t build_rc = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, no_cache, fuel_limit);
@@ -37420,7 +37420,7 @@ FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc) {
             fmx_str_free(src);
             int64_t base_h = path_basename(in_path);
             int64_t tmp_bin = fmx_str_new();
-            fmx_str_push_cstr(tmp_bin, "/tmp/fermix1_test_");
+            fmx_str_push_cstr(tmp_bin, "/tmp/fermix_test_");
             fmx_str_push_handle(tmp_bin, base_h);
             fmx_str_free(base_h);
             int32_t brc = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, false, fuel_limit);
@@ -37489,7 +37489,7 @@ FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc) {
             }
             ti += 1;
         }
-        fmx_str_push_cstr(c_out, "    printf(\"fermix1 test: %d passed, %d failed\\n\", __fmx_passed, __fmx_failed);\n");
+        fmx_str_push_cstr(c_out, "    printf(\"fermix test: %d passed, %d failed\\n\", __fmx_passed, __fmx_failed);\n");
         fmx_str_push_cstr(c_out, "    return __fmx_failed != 0 ? 1 : 0;\n");
         fmx_str_push_cstr(c_out, "}\n");
         fmx_ast_free(tests);
@@ -37497,7 +37497,7 @@ FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc) {
         fmx_str_free(src);
         int64_t base_h = path_basename(in_path);
         int64_t tmp_bin = fmx_str_new();
-        fmx_str_push_cstr(tmp_bin, "/tmp/fermix1_test_");
+        fmx_str_push_cstr(tmp_bin, "/tmp/fermix_test_");
         fmx_str_push_handle(tmp_bin, base_h);
         fmx_str_free(base_h);
         int64_t c_path = fmx_str_new();

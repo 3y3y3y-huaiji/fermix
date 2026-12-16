@@ -645,7 +645,7 @@ fn eprintln_cstr(s: str) using (FFI) {
 fn eprint_usage_hint(subcmd: str) using (FFI) {
     while true {
         let h: i64 = fmx_str_new();
-        fmx_str_push_cstr(h, "Run 'fermix1 ");
+        fmx_str_push_cstr(h, "Run 'fermix ");
         if !cstr_eq(subcmd, "") {
             fmx_str_push_cstr(h, subcmd);
             fmx_str_push_cstr(h, " ");

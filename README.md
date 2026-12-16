@@ -31,14 +31,14 @@
 - `bootstrap/` — Self-hosting Stage-1 compiler (`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,stdlib_generic.fmx,src/,tests/}` (including native generic `Vec[T]`, `HashMap[K, V]`, and `RingBuf[T]`)) and auditable plain-text ISO C23 seed (`bootstrap/seed/fermix1.c`).
 - `examples/` — Runnable `.fmx` examples (`enum_match`, `error_handling`, `interface_dispatch`, `drop_raii`, `subscript_yield`, `static_contracts`, `generic_bounds`, `resilient_export`, `c_ffi_math`) plus the cross-version resilient ABI hot-upgrade showcase (`examples/resilient_abi_upgrade/`).
 - `editors/vscode-fermix/` — Minimal VS Code `.fmx` syntax highlighting extension.
-- `install.sh` — Zero-Rust POSIX installer building `fermix1` directly from the ISO C23 seed.
+- `install.sh` — Zero-Rust POSIX installer building `fermix` directly from the ISO C23 seed.
 
 ## Self-Hosting, ABI v1.0.1 RC Freeze & Zero-Rust Bootstrap
 
 - **ABI v1.0.1 RC (`1.0.1-rc1`) Golden Snapshot Gate**: All ABI v1.0.1 RC C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI by `scripts/verify-abi-v1-rc.py` (`tests/abi_v1_rc_golden/`).
 - **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py --with-stage0`). All subsequent `#52`, `#32` remaining items, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`, where `#30` native generic containers `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` now live in `stdlib_generic.fmx`).
 
-You can install `fermix1` or verify the entire self-hosting fixed-point chain and ABI v1.0.1 RC golden snapshots with **zero Rust installed** (only a C23 compiler):
+You can install `fermix` or verify the entire self-hosting fixed-point chain and ABI v1.0.1 RC golden snapshots with **zero Rust installed** (only a C23 compiler):
 
 ```bash
 # Zero-Rust one-line install (remote)
@@ -52,31 +52,31 @@ python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 ```
 
-### Stage-1 CLI Usage (`fermix1 build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|emit-fmxi|cache|version`)
+### Stage-1 CLI Usage (`fermix build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|emit-fmxi|cache|version`)
 
 ```bash
 # Build and run with the ADR-08 content-addressed build cache
-fermix1 build examples/enum_match.fmx -o /tmp/enum_match
-fermix1 run examples/enum_match.fmx
-fermix1 test bootstrap/stage1/tests/test_stdlib_core.fmx
-fermix1 check bootstrap/stage1/fermix1.fmx
+fermix build examples/enum_match.fmx -o /tmp/enum_match
+fermix run examples/enum_match.fmx
+fermix test bootstrap/stage1/tests/test_stdlib_core.fmx
+fermix check bootstrap/stage1/fermix1.fmx
 
 # Export C23 headers, zero-unsafe Rust bindings, and standalone Lean 4 (`fmx-lean-v1`) proofs
-fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
-fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
-fermix1 emit-fmxi examples/resilient_export.fmx /tmp/resilient_export.fmxi
-fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
-fermix1 emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
-fermix1 emit-tv bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/tv_witness.json
+fermix export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
+fermix bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
+fermix emit-fmxi examples/resilient_export.fmx /tmp/resilient_export.fmxi
+fermix emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
+fermix emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
+fermix emit-tv bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/tv_witness.json
 
 # Emit ISO C23/C99/C89 (`hosted`, bare-metal `--profile=freestanding`, `--profile=audit`, or `--profile=verify`)
-fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
-fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
-fermix1 emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
-fermix1 cache status --format=json   # also: cache status | cache gc | cache clean
-fermix1 version --format=json        # also: fermix1 --version | -V
-fermix1 help                         # also: fermix1 --help | -h | fermix1 <cmd> --help
-fermix1 check --comptime-fuel=1000000 examples/hello.fmx
+fermix emit --lib examples/resilient_export.fmx /tmp/resilient_export
+fermix emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
+fermix emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
+fermix cache status --format=json   # also: cache status | cache gc | cache clean
+fermix version --format=json        # also: fermix --version | -V
+fermix help                         # also: fermix --help | -h | fermix <cmd> --help
+fermix check --comptime-fuel=1000000 examples/hello.fmx
 ```
 
 ### Resilient ABI Hot-Upgrade Showcase (Zero-`unsafe` Rust Caller)

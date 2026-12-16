@@ -109,15 +109,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          gcc -std=c23 -O2 -Wall -Wextra -Werror -Icrates/fermix-std/runtime bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix1.exe
-          .\fermix1.exe version
-          .\fermix1.exe check examples\enum_match.fmx
-          .\fermix1.exe check examples\error_handling.fmx
-          .\fermix1.exe check examples\interface_dispatch.fmx
-          .\fermix1.exe check examples\drop_raii.fmx
-          .\fermix1.exe check examples\subscript_yield.fmx
-          .\fermix1.exe check examples\static_contracts.fmx
-          .\fermix1.exe check examples\generic_bounds.fmx
+          gcc -std=c23 -O2 -Wall -Wextra -Werror -Icrates/fermix-std/runtime bootstrap/seed/fermix1.c crates/fermix-std/runtime/fermix_std.c -o fermix.exe
+          .\fermix.exe version
+          .\fermix.exe check examples\enum_match.fmx
+          .\fermix.exe check examples\error_handling.fmx
+          .\fermix.exe check examples\interface_dispatch.fmx
+          .\fermix.exe check examples\drop_raii.fmx
+          .\fermix.exe check examples\subscript_yield.fmx
+          .\fermix.exe check examples\static_contracts.fmx
+          .\fermix.exe check examples\generic_bounds.fmx
 
       - name: Run zero-Rust Stage-1 bootstrap, quality & showcase gates (Linux)
         if: runner.os == 'Linux'

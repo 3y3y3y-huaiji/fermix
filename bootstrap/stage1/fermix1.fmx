@@ -4,24 +4,24 @@ module fermix1;
 // Fermix Stage-1 Self-Hosting Compiler (Pure Fermix -> ISO C23)
 //
 // Unified CLI Subcommands:
-//   fermix1 <in.fmx> <out.c>                               (legacy/bootstrap emit)
-//   fermix1 emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] [--comptime-fuel=<N>] <in.fmx> <out>
+//   fermix <in.fmx> <out.c>                               (legacy/bootstrap emit)
+//   fermix emit [--lib] [--profile=hosted|freestanding|verify|audit] [--freestanding] [--c-std=c23|c99|c89] [--comptime-fuel=<N>] <in.fmx> <out>
 //                                                          (explicit C23/C99/C89 emit, <prefix>.h + <prefix>.c, or Lean 4 `fmx-lean-v1`)
-//   fermix1 emit-lean <in.fmx> <out.lean>                  (export standalone Lean 4 `fmx-lean-v1` proof obligations)
-//   fermix1 emit-tv <in.fmx> [out.json]                    (emit `fmx-tv-v1` JSON translation validation witness)
-//   fermix1 check [--format=text|json] [--comptime-fuel=<N>] <in.fmx> [diag_out.txt]
+//   fermix emit-lean <in.fmx> <out.lean>                  (export standalone Lean 4 `fmx-lean-v1` proof obligations)
+//   fermix emit-tv <in.fmx> [out.json]                    (emit `fmx-tv-v1` JSON translation validation witness)
+//   fermix check [--format=text|json] [--comptime-fuel=<N>] <in.fmx> [diag_out.txt]
 //                                                          (semantic checker)
-//   fermix1 build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache] [--comptime-fuel=<N>]
+//   fermix build <in.fmx> [-o <out_bin>] [--emit-c] [--profile=hosted|freestanding|audit] [--freestanding] [--c-std=c23|c99|c89] [--std] [--no-cache] [--comptime-fuel=<N>]
 //                                                          (ADR-08 cached C23 build or C emit)
-//   fermix1 run <in.fmx> [--std] [--no-cache] [--comptime-fuel=<N>]
+//   fermix run <in.fmx> [--std] [--no-cache] [--comptime-fuel=<N>]
 //                                                          (build & execute)
-//   fermix1 test <in.fmx> [--std] [--comptime-fuel=<N>]    (discover & run test_*())
-//   fermix1 export-h <in.fmx> [-o <out.h>] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89]
+//   fermix test <in.fmx> [--std] [--comptime-fuel=<N>]    (discover & run test_*())
+//   fermix export-h <in.fmx> [-o <out.h>] [--profile=hosted|freestanding] [--freestanding] [--c-std=c23|c99|c89]
 //                                                          (emit C23/C99/C89 public ABI header)
-//   fermix1 bindgen-rust <in.fmx> [-o <out.rs>]            (emit Rust FFI bindings)
-//   fermix1 cache [status|gc|clean] [--format=text|json]   (manage ADR-08 build cache)
-//   fermix1 version [--format=text|json]                   (print compiler & ABI version)
-//   fermix1 help [subcommand]                              (print usage help)
+//   fermix bindgen-rust <in.fmx> [-o <out.rs>]            (emit Rust FFI bindings)
+//   fermix cache [status|gc|clean] [--format=text|json]   (manage ADR-08 build cache)
+//   fermix version [--format=text|json]                   (print compiler & ABI version)
+//   fermix help [subcommand]                              (print usage help)
 //
 // Self-hosting fixed-point chain:
 //   Seed (`bootstrap/seed/fermix1.c`) compiles `fermix1.fmx` -> `s1.c` -> `s1`

@@ -1,7 +1,7 @@
 {
   "name": "fermix",
   "displayName": "Fermix Language Support",
-  "description": "Zero-dependency syntax highlighting, language configuration, and live fermix1 --format=json diagnostics (with fermix lsp fallback) for the Fermix (.fmx) programming language.",
+  "description": "Zero-dependency syntax highlighting, language configuration, and live fermix check --format=json diagnostics (with fermix lsp fallback) for the Fermix (.fmx) programming language.",
   "version": "0.2.0",
   "publisher": "fermix-lang",
   "license": "MIT",
@@ -65,18 +65,18 @@
       "properties": {
         "fermix.compilerPath": {
           "type": "string",
-          "default": "fermix1",
-          "description": "Path to the Stage-1 `fermix1` compiler executable used for `fermix1 check --format=json` diagnostics."
+          "default": "fermix",
+          "description": "Path to the `fermix` compiler executable used for `fermix check --format=json` diagnostics."
         },
         "fermix.useStage1Diagnostics": {
           "type": "boolean",
           "default": true,
-          "description": "Use native `fermix1 check --format=json` diagnostics on open, save, and change. Disable to use the `fermix lsp` fallback server directly."
+          "description": "Use native `fermix check --format=json` diagnostics on open, save, and change. Disable to use the `fermix lsp` fallback server directly."
         },
         "fermix.diagnosticsOnChange": {
           "type": "boolean",
           "default": true,
-          "description": "Run `fermix1 check --format=json` automatically as you type (debounced)."
+          "description": "Run `fermix check --format=json` automatically as you type (debounced)."
         },
         "fermix.diagnosticsDebounceMs": {
           "type": "number",

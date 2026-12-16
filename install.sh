@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fermix Stage-1 Zero-Rust Installer
-# Builds and installs `fermix1` directly from the C23 seed and runtime.
+# Builds and installs `fermix` directly from the C23 seed and runtime.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
@@ -201,8 +201,8 @@ fi
 
 # --- 3. Compile, strip, install, and verify ---
 
-BUILD_BIN="${TMP_DIR}/fermix1"
-printf 'Compiling fermix1 (-std=c23 -O2) ...\n'
+BUILD_BIN="${TMP_DIR}/fermix"
+printf 'Compiling fermix (-std=c23 -O2) ...\n'
 if [ -n "$CC_SUB" ]; then
     "$CC_BIN" "$CC_SUB" -std=c23 -O2 -I"$RUNTIME_DIR" "$SEED_C" "$STD_C" -o "$BUILD_BIN"
 else
@@ -217,7 +217,7 @@ if command -v strip >/dev/null 2>&1; then
 fi
 
 INSTALL_DIR="${PREFIX}/bin"
-INSTALL_BIN="${INSTALL_DIR}/fermix1"
+INSTALL_BIN="${INSTALL_DIR}/fermix"
 mkdir -p "$INSTALL_DIR"
 cp "$BUILD_BIN" "$INSTALL_BIN"
 chmod 755 "$INSTALL_BIN"
@@ -236,6 +236,6 @@ case ":${PATH:-}:" in
     *":${INSTALL_DIR}:"*)
         ;;
     *)
-        printf 'Note: add %s to your PATH to run `fermix1` directly.\n' "$INSTALL_DIR"
+        printf 'Note: add %s to your PATH to run `fermix` directly.\n' "$INSTALL_DIR"
         ;;
 esac

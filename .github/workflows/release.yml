@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build-linux:
-    name: Build Linux x86_64 fermix1, Seed Tarball & VS Code VSIX
+    name: Build Linux x86_64 fermix, Seed Tarball & VS Code VSIX
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -33,7 +33,7 @@ jobs:
       - name: Verify zero-Rust Stage-1 fixed-point bootstrap
         run: python3 scripts/verify-bootstrap.py --from-seed
 
-      - name: Build fermix1 (Linux x86_64) & package seed tarball
+      - name: Build fermix (Linux x86_64) & package seed tarball
         run: |
           set -euo pipefail
           rm -rf dist stage-linux stage-seed
@@ -43,10 +43,10 @@ jobs:
             bootstrap/seed/fermix1.c \
             crates/fermix-std/runtime/fermix_std.c \
             -Icrates/fermix-std/runtime \
-            -o stage-linux/fermix1
-          chmod +x stage-linux/fermix1
+            -o stage-linux/fermix
+          chmod +x stage-linux/fermix
           cp LICENSE LICENSE-MULAN stage-linux/
-          tar -czf dist/fermix1-linux-x86_64.tar.gz -C stage-linux fermix1 LICENSE LICENSE-MULAN
+          tar -czf dist/fermix-linux-x86_64.tar.gz -C stage-linux fermix LICENSE LICENSE-MULAN
 
           cp bootstrap/seed/fermix1.c stage-seed/bootstrap/seed/
           cp crates/fermix-std/runtime/fermix_std.c crates/fermix-std/runtime/fermix_std.h stage-seed/crates/fermix-std/runtime/
@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Build Windows x86_64 fermix1
+    name: Build Windows x86_64 fermix
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -86,7 +86,7 @@ jobs:
         shell: pwsh
         run: gcc --version
 
-      - name: Build fermix1.exe (Windows x86_64) & package ZIP
+      - name: Build fermix.exe (Windows x86_64) & package ZIP
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -98,12 +98,12 @@ jobs:
             bootstrap/seed/fermix1.c `
             crates/fermix-std/runtime/fermix_std.c `
             -Icrates/fermix-std/runtime `
-            -o stage-windows/fermix1.exe
+            -o stage-windows/fermix.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item LICENSE, LICENSE-MULAN -Destination stage-windows/
-          Compress-Archive -Path stage-windows/fermix1.exe, stage-windows/LICENSE, stage-windows/LICENSE-MULAN `
-            -DestinationPath dist/fermix1-windows-x86_64.zip -Force
+          Compress-Archive -Path stage-windows/fermix.exe, stage-windows/LICENSE, stage-windows/LICENSE-MULAN `
+            -DestinationPath dist/fermix-windows-x86_64.zip -Force
 
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -186,7 +186,7 @@ jobs:
             {
               echo "## Fermix Nightly (${short_sha})"
               echo ""
-              echo "Rolling Stage-1 \`fermix1\` compiler binaries (Linux x86_64, Windows x86_64), zero-Rust C23 seed tarball (\`bootstrap/seed/fermix1.c\`), and VS Code extension (\`.vsix\`) built from commit \`${short_sha}\` (\`${GH_SHA}\`)."
+              echo "Rolling Stage-1 \`fermix\` compiler binaries (Linux x86_64, Windows x86_64), zero-Rust C23 seed tarball (\`bootstrap/seed/fermix1.c\`), and VS Code extension (\`.vsix\`) built from commit \`${short_sha}\` (\`${GH_SHA}\`)."
               echo ""
               echo "- Workflow run: https://github.com/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
               echo "- Checksums: \`SHA256SUMS\` (SHA-256)"
