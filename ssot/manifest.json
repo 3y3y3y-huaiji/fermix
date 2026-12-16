@@ -5,10 +5,12 @@
   "lean_schema": "fmx-lean-v2",
   "tv_schema": "fmx-tv-v3",
   "pins": {
-    "fermix_formal_sha": "668ecb836db627a4a1652a47d80687df992f734c",
-    "org_github_workflow_sha": "fb7c5560a403f23f1f82c1bf2488f8099eb71b26"
+    "fermix_formal_sha": "1e80682da258e7821843fd55f4359bb153edbd7f",
+    "org_github_workflow_sha": "51edbe13ba7e9895a205a1bbf25884a59c2e7745"
   },
   "ecosystem": {
-    "fermix_wheels_count": 42
-  }
+    "fermix_wheels_count": 45
+  },
+  "lean_obligation_schema": "fmx-lean-v1",
+  "lean_bridge_schema": "fmx-lean-v2"
 }

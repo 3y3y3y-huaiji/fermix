@@ -36,7 +36,7 @@ fn main() -> i32 {
 
 - **用户文档**：[新手快速上手](docs/getting-started/quickstart.md) · [C / Rust 互操作指南](docs/guides/c-rust-interop.md) · [语言规范（`SPEC.md`）](SPEC.md) · [ABI v1.0.0-beta.1 契约（`docs/abi.md`）](docs/abi.md) · [FPGA 与裸机 HLS 指南](docs/FPGA_HLS.zh-CN.md)（[English](docs/FPGA_HLS.md)）
 - **路线图与性能基准**：[Discussion #33 — 路线图](https://github.com/fermix-lang/fermix/discussions/33) · [Discussion #63 — 性能基准中心](https://github.com/fermix-lang/fermix/discussions/63)
-- **生态仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化验证） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（<!-- SSOT:fermix_wheels_count -->42<!-- /SSOT --> 个纯 Fermix 系统库） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织治理控制面）
+- **生态仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化验证） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（<!-- SSOT:fermix_wheels_count -->45<!-- /SSOT --> 个纯 Fermix 系统库） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织治理控制面）
 - **贡献与治理**：[CONTRIBUTING.md](CONTRIBUTING.md) · [架构决策记录（ADR）](docs/DECISIONS.md) · [Stage-0 冻结与自举指南](docs/STAGE0_FREEZE.zh-CN.md) · [文档酒馆审查记录（#149）](https://github.com/fermix-lang/fermix/discussions/149) · [SECURITY.md](SECURITY.md)
 
 ## 3 分钟快速上手（零 Rust 依赖）
