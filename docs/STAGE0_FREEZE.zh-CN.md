@@ -12,7 +12,7 @@
 
 - **冻结范围（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）**：`crates/` 中的 11 个 Rust crate 仅作为只读参考实现与历史基线保留。仅允许合入**安全补丁**、**CI/工具链兼容性修复**，以及共享 C23 运行时（`crates/fermix-std/runtime/fermix_std.c`）的关键缺陷修复。
 - **默认 CI 退役（`.github/workflows/ci.yml`）**：已冻结的 Stage-0 Rust 命令（`cargo fmt`、`cargo clippy`、`cargo test --workspace`、`cargo build --release --bin fermix`）已从默认 CI 中退役。默认 CI 全面采用零 Rust 的 Stage-1（`bootstrap/seed/fermix1.c` + `bootstrap/stage1/`）、治理与脚本单测、ABI v1.0.0-beta.1 黄金快照、Lean 4.36 三重校验、定量质量门禁以及 FFI/电机控制示例验证。
-- **CI 机械冻结门禁（`.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py`）**：
+- **CI 机械冻结门禁（`.github/workflows/pr-governance.yml` + `scripts/check_stage0_freeze.py`）**：
   - 未触碰 `Cargo.toml`、`Cargo.lock` 或 `crates/`（`crates/fermix-std/runtime/` 除外）的 PR 走快速通道立即通过。
   - 任何修改冻结 Rust Stage-0 路径且未附加 `stage0-break-glass` 标签的 PR 将自动标红拦截，并输出中英双语诊断提示。
   - 如确需紧急维护，维护者可为 PR 添加 `stage0-break-glass` 标签以放行，门禁将同时**强制执行**完整 Stage-0 → Stage-1 → Stage-1 自举等价性校验（`python3 scripts/verify-bootstrap.py --with-stage0`）。
@@ -156,7 +156,7 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | **零 Rust C23 引导种子** | `bootstrap/seed/fermix1.c` | 确定性生成、可读可审计的纯文本 ISO C23 引导种子，仅需标准 C23 编译器即可完成零 Rust 自举验证。 |
 | **零 Rust 安装脚本** | `install.sh` | POSIX Shell 安装脚本，无需 Rust 工具链即可直接从 ISO C23 种子构建并安装 `fermix`（支持远程或 `--from-local` 本地安装）。 |
 | **ABI v1.0.0-beta.1 黄金快照门禁** | `scripts/verify-abi-v1-rc.py` + `tests/abi_v1_rc_golden/` | 已接入 CI 的零 Rust 逐字节黄金快照门禁，锁定 ABI v1.0.0-beta.1（`1.0.0-beta.1`）的 C89/C99/C23 独立头文件、Rust 绑定、`.fmxi` 接口与 `"FMX1"` 弹性 ABI 产物。 |
-| **Stage-0 机械冻结门禁** | `.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py` | 已接入 CI 的 PR 机械冻结门禁，拦截未经批准对 `Cargo.toml`、`Cargo.lock` 与 `crates/`（`crates/fermix-std/runtime/` 除外）的改动；附加 `stage0-break-glass` 标签时强制运行完整自举校验。 |
+| **Stage-0 机械冻结门禁** | `.github/workflows/pr-governance.yml` + `scripts/check_stage0_freeze.py` | 已接入 CI 的 PR 机械冻结门禁，拦截未经批准对 `Cargo.toml`、`Cargo.lock` 与 `crates/`（`crates/fermix-std/runtime/` 除外）的改动；附加 `stage0-break-glass` 标签时强制运行完整自举校验。 |
 | **跨版本弹性 ABI 热升级演示** | `examples/resilient_abi_upgrade/` | 端到端跨版本 `.so` 热升级示例，结合 Stage-1 `resilient` Value Witness Table（`emit --lib`、`bindgen-rust`）与零 `unsafe` Rust 调用方，在不重新编译调用方的前提下平滑替换动态库版本。 |
 | **零数据竞争并发演示** | `examples/concurrency_safe.fmx` | 端到端 [ADR-12](DECISIONS.md#adr-12) 并发示例，演示显式 `using(Spawn)`、跨线程 `sink` 所有权移交与受审计共享状态原语，并由 ThreadSanitizer（TSan Check 4）机械验证零数据竞争。 |
 | **VS Code 语法高亮扩展** | `editors/vscode-fermix/` | 轻量级 TextMate 语法与语言配置扩展，为 VS Code 提供 `.fmx` 源码语法高亮与基础编辑支持。 |

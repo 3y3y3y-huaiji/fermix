@@ -673,6 +673,7 @@ def verify_runtime_vwt_contract(
     host_c = example_dir / "host_c_asan.c"
     host_bin = work_dir / "vwt_runtime_host"
     dl_flags = ["-ldl"] if sys.platform.startswith("linux") else []
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
     build_host = subprocess.run(
         [
             cc,
@@ -681,6 +682,7 @@ def verify_runtime_vwt_contract(
             "-Wall",
             "-Wextra",
             "-Werror",
+            *san_flags,
             str(host_c),
             *dl_flags,
             "-o",
@@ -690,6 +692,7 @@ def verify_runtime_vwt_contract(
         capture_output=True,
         text=True,
         check=False,
+        timeout=180,
     )
     if build_host.returncode != 0:
         errors.append(f"runtime VWT host compile FAILED:\n{build_host.stderr}")

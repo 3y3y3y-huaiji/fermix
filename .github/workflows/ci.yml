@@ -24,23 +24,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Build shared Stage-1 binary for unittest suite
+        run: |
+          gcc -std=c23 -O2 -Wall -Wextra -Werror \
+            -Icrates/fermix-std/runtime \
+            bootstrap/seed/fermix1.c \
+            crates/fermix-std/runtime/fermix_std.c \
+            -o /tmp/fermix1_unit
+          echo "FERMIX_STAGE1_BIN=/tmp/fermix1_unit" >> "$GITHUB_ENV"
+
       - name: Repository governance & SPEC sync gate
         run: |
           python3 scripts/verify-governance.py
           python3 -m unittest discover -s tests -v
-
-  abi-v1-rc-snapshot:
-    name: ABI v1.0 RC Golden Snapshot Gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Verify ABI v1.0 RC golden snapshots (zero-Rust Stage-1)
-        run: python3 scripts/verify-abi-v1-rc.py
 
   lean-triple-check:
     name: Lean 4.36 Triple-Check Gate
@@ -50,15 +46,37 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: Check whether Lean formal verification is needed
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(bootstrap/|crates/|scripts/verify-(lean-triple-check|translation-validation)\.py|SPEC\.md|\.github/workflows/ci\.yml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No compiler/formal/SPEC files modified; skipping Lean 4.36 job on this PR."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Cache Lean 4.36.0 toolchain
+        if: steps.filter.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.elan
           key: elan-lean-${{ runner.os }}-v4.36.0
 
       - name: Install Lean 4.36.0 via elan
+        if: steps.filter.outputs.run == 'true'
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.elan/bin/lean" ]; then
@@ -68,15 +86,26 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
+      - name: Build shared Stage-1 binary for Lean & TV gates
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          gcc -std=c23 -O2 -Wall -Wextra -Werror \
+            -Icrates/fermix-std/runtime \
+            bootstrap/seed/fermix1.c \
+            crates/fermix-std/runtime/fermix_std.c \
+            -o /tmp/fermix1_lean
+
       - name: Run Lean 4.36.0 Triple-Check Gate (zero-Rust Stage-1)
-        run: python3 scripts/verify-lean-triple-check.py --require-lean
+        if: steps.filter.outputs.run == 'true'
+        run: python3 scripts/verify-lean-triple-check.py --compiler /tmp/fermix1_lean --require-lean
 
       - name: Run Lean 4.36.0 Translation Validation Gate (`fmx-tv-v1` & `fmx-tv-v2`, Issue #106)
-        run: python3 scripts/verify-translation-validation.py --check-v2
+        if: steps.filter.outputs.run == 'true'
+        run: python3 scripts/verify-translation-validation.py --check-v2 --stage1 /tmp/fermix1_lean
 
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
-    needs: [governance-and-lint, abi-v1-rc-snapshot]
+    needs: [governance-and-lint]
     strategy:
       fail-fast: false
       matrix:
@@ -119,17 +148,17 @@ jobs:
           .\fermix.exe check examples\static_contracts.fmx
           .\fermix.exe check examples\generic_bounds.fmx
 
-      - name: Run zero-Rust Stage-1 bootstrap, quality & showcase gates (Linux)
+      - name: Run zero-Rust Stage-1 bootstrap, ABI, quality & showcase gates (Linux)
         if: runner.os == 'Linux'
         run: |
-          python3 scripts/verify-bootstrap.py
-          python3 scripts/verify-abi-v1-rc.py
-          python3 scripts/verify-quality.py
-          python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py
-          python3 examples/fmx_motor_ctrl/verify_motor_ctrl.py
+          python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci
+          python3 scripts/verify-abi-v1-rc.py --compiler /tmp/fermix1_ci
+          python3 scripts/verify-quality.py --stage1 /tmp/fermix1_ci
+          python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py --stage1 /tmp/fermix1_ci
+          python3 examples/fmx_motor_ctrl/verify_motor_ctrl.py --compiler /tmp/fermix1_ci
 
-      - name: Run Stage-1 adversarial stress suite (ASan + UBSan, Linux)
+      - name: Run Stage-1 adversarial stress suite & @flatten asm gate (Linux)
         if: runner.os == 'Linux'
         run: |
-          python3 scripts/verify-stress.py
-          python3 scripts/verify-flatten-asm.py
+          python3 scripts/verify-stress.py --stage1 /tmp/fermix1_ci
+          python3 scripts/verify-flatten-asm.py --stage1 /tmp/fermix1_ci

@@ -134,7 +134,7 @@ def verify_stage1_suite(root: Path, compiler: Path, cc: str, exe: str, work: Pat
         )
 
 
-def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: bool = True) -> int:
+def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: bool = True, out_stage1: Path | None = None) -> int:
     seed = root / "bootstrap" / "seed" / "fermix1.c"
     std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
     std_inc = root / "crates" / "fermix-std" / "runtime"
@@ -174,6 +174,10 @@ def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: b
             )
             return 1
         print(f"ZERO-RUST SEED BOOTSTRAP PASSED ({stage2_c.stat().st_size} bytes, SHA-256: {h2})")
+        if out_stage1 is not None:
+            out_stage1.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(stage1, out_stage1)
+            print(f"Exported verified Stage-1 binary to {out_stage1}")
         if run_full_suite:
             verify_stage1_suite(root, stage1, cc, exe, work)
         return 0
@@ -263,6 +267,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run legacy Stage-0 Rust -> Stage-1 -> Stage-2 fixed-point parity verification.",
     )
+    parser.add_argument(
+        "--out-stage1",
+        type=Path,
+        default=None,
+        help="Copy the verified seed-built Stage-1 binary to this path for downstream CI reuse.",
+    )
     return parser.parse_args(argv)
 
 
@@ -278,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     exe = ".exe" if os.name == "nt" else ""
     if args.with_stage0:
         return verify_with_stage0(root, src, cc, exe)
-    return verify_from_seed(root, src, cc, exe, run_full_suite=True)
+    return verify_from_seed(root, src, cc, exe, run_full_suite=True, out_stage1=args.out_stage1)
 
 
 if __name__ == "__main__":

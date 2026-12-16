@@ -38,6 +38,10 @@ class FCoreBoundsAssertEliminationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory(prefix="fcore_bce_test_")
+        prebuilt = os.environ.get("FERMIX_STAGE1_BIN")
+        if prebuilt and Path(prebuilt).is_file():
+            cls._compiler = Path(prebuilt).resolve()
+            return
         work = Path(cls._tmp.name)
         exe = ".exe" if os.name == "nt" else ""
         cls._compiler = work / f"fermix_stage1{exe}"

@@ -36,6 +36,9 @@ def _find_cc() -> str:
 
 
 def _build_stage1_compiler(work: Path, cc: str) -> Path:
+    prebuilt = os.environ.get("FERMIX_STAGE1_BIN")
+    if prebuilt and Path(prebuilt).is_file():
+        return Path(prebuilt).resolve()
     exe = ".exe" if os.name == "nt" else ""
     compiler = work / f"fermix_stage1_143{exe}"
     seed = ROOT / "bootstrap" / "seed" / "fermix1.c"

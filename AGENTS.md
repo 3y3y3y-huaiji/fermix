@@ -4,7 +4,7 @@
 
 ## 1. 八条绝对红线
 
-1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/stage0-freeze.yml` 在 **CI 中机械冻结**；所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py --with-stage0` 自举校验。
+1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/pr-governance.yml` 在 **CI 中机械冻结**；所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py --with-stage0` 自举校验。
 2. **规范、ABI 快照与实现单一事实来源**：凡新增或修改语言语法、诊断码、ABI 规则或 CLI 契约，必须**同批**更新 [SPEC.md](SPEC.md) 与对应单测，禁止“代码漂移、文档滞后”或残留 Rust 术语（如 `let mut`）；**ABI v1.0.0-beta.1（`1.0.0-beta.1` / `"FMX1"`）** 已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py` / `tests/abi_v1_rc_golden/`）逐字节锁定，禁止无授权破坏性漂移。
 3. **跨平台工具链中性**：严禁在源码、测试或脚本中硬编码宿主机绝对路径（如 `/tmp/tools/gcc15`、`/usr/bin/as`）；C23 后端必须通过环境变量与 `PATH` 跨平台探测 `CC` / `gcc` / `clang` / `zig cc`。
 4. **编译管线语义顺序**：必须坚持**定义点泛型检查在单态化之前**（ADR-02）；禁止退回“先单态化再做类型检查”的 C++ 模板式延迟报错路径。
@@ -21,7 +21,7 @@
 | [docs/DECISIONS.md](docs/DECISIONS.md) | [docs/DECISIONS.en.md](docs/DECISIONS.en.md)、全仓编译器架构与后端策略 |
 | [ssot/manifest.json](ssot/manifest.json) | `bootstrap/stage1/src/cli.fmx`、`SPEC.md`、`scripts/verify-translation-validation.py`、`.github/workflows/`、`README*.md`（编译器/ABI 版本、协议/schema、外部 SHA pin 与生态计数单一事实来源） |
 | `tests/abi_v1_rc_golden/` + `scripts/verify-abi-v1-rc.py` | `.github/workflows/ci.yml`（ABI v1.0.0-beta.1 `1.0.0-beta.1` C89/C99/C23 头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 逐字节快照门禁） |
-| `scripts/check_stage0_freeze.py` + `.github/workflows/stage0-freeze.yml` | [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)、[docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md)（Rust Stage-0 机械冻结与 `stage0-break-glass` 强制自举门禁） |
+| `scripts/check_stage0_freeze.py` + `.github/workflows/pr-governance.yml` | [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)、[docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md)（Rust Stage-0 机械冻结与 `stage0-break-glass` 强制自举门禁） |
 | `crates/fermix-abi/src/resilient.rs` | `crates/fermix-codegen/src/c23.rs`、`crates/fermix-ffi-c`、`crates/fermix-ffi-rust` |
 | `crates/fermix-codegen/src/c23.rs` | `crates/fermix-std/src/lib.rs`、`crates/fermix-cli/src/main.rs`（跨平台 C23 编译器探测） |
 | `scripts/verify-governance.py` | `.github/workflows/ci.yml`、`.github/workflows/pr-governance.yml` |
