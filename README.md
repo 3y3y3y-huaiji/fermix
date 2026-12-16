@@ -1,121 +1,163 @@
 <h3>English | <a href="README.zh-CN.md">简体中文</a></h3>
 
-# Fermix (v0.2 Self-Hosted Compiler)
+# Fermix (`1.0.0-beta.1`)
 
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
 [![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE)
 
-**Fermix** (named after *Fermions* and the Pauli exclusion principle — mirroring its core Mutable Value Semantics guarantee that no two exclusive `inout` references may overlap) is a clean-slate systems programming language designed for both humans and AI: zero-UB defaults, `'a`-free local Mutable Value Semantics (`let` / `inout` / `sink`), deterministic automatic `Drop` + `defer` + `@must_use`, non-escaping `subscript`/`yield` borrowed projections, definition-site generic checking, explicit capabilities (`using`), register-carried errors (`! E`), dual-track `where` contracts (`requires` vs `static requires`), fuel-bounded `comptime` metaprogramming, dual-track `frozen` / `resilient` stable ABI, and bidirectional C23 & Rust FFI.
+**Fermix** is a systems programming language for kernels, embedded firmware, and cross-language core libraries that want memory safety without garbage collection or `'a` lifetime annotations. It compiles to readable ISO C23/C99/C89 with a zero-Rust self-hosted compiler (`fermix`), and drops cleanly into existing C/C++ and Rust/Cargo codebases with explicit C headers and safe Rust bindings.
 
-- **Language Specification**: [SPEC.md](SPEC.md)
-- **Roadmap & Public TODO**: [Discussion #33 — Roadmap & Public TODO](https://github.com/fermix-lang/fermix/discussions/33)
-- **Architecture Decisions (ADR)**: [docs/DECISIONS.en.md](docs/DECISIONS.en.md) ([简体中文](docs/DECISIONS.md))
-- **Stage-0 Freeze & Zero-Rust Self-Hosting**: [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md))
-- **FPGA SoC Firmware & C99/C23 HLS**: [docs/FPGA_HLS.md](docs/FPGA_HLS.md) ([简体中文](docs/FPGA_HLS.zh-CN.md)) · [`examples/fpga_dsp_axis.fmx`](examples/fpga_dsp_axis.fmx)
-- **Ecosystem Repositories**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 metatheory) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (<!-- SSOT:fermix_wheels_count -->42<!-- /SSOT --> pure-Fermix systems wheels) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` OS kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
-- **Contributor & Agent Guides**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
+```fermix
+module packet;
 
-## Workspace Layout (11 Zero-External-Dependency Crates)
+enum ParseErr { TooShort }
 
-- `crates/fermix-syntax` — Strict CFG UTF-8 lexer, recursive-descent + Pratt parser (`subscript`/`yield`, `static requires`, `@must_use`), human & JSON diagnostics.
-- `crates/fermix-comptime` — Fuel-bounded `comptime` evaluator, `SoA` expansion, generic monomorphization.
-- `crates/fermix-check` — Definition-site generic bound checker, local MVS borrow/aliasing checker, deterministic `Drop` & `@must_use` analyzer, non-escaping `subscript`/`yield` projection verifier, capability (`Alloc`/`IO`/`FFI`) checker, dual-track `where` interval contract verifier, exhaustive `match` (`E3005`) & interface (`E3006`) checks.
-- `crates/fermix-abi` — Deterministic `frozen` layout engine, `resilient` `"FMX1"` (`0x464D_5831`) Value Witness Tables (with `HAS_DESTRUCTOR` wired to `Drop`), SHA-256 `fermix_v1__` symbol mangler.
-- `crates/fermix-codegen` — Structured MIR and cross-platform strict ISO C23 first-class backend (auto-detecting `CC` / `gcc` / `clang` / `zig cc`).
-- `crates/fermix-codegen-x86` — **Experimental** `x86_64-linux-sysv` assembly backend with DWARF `.debug_line` directives.
-- `crates/fermix-ffi-c` — Bidirectional C11/C23 header importer and C23/C++23 header exporter.
-- `crates/fermix-ffi-rust` — Zero-`unsafe` Fermix-to-Rust binding generator and declarative `fermix_export!` macro.
-- `crates/fermix-std` — Minimal standard library (`Vec`, `Str`, `HashMap`, generational `Arena` + `compact()`, `UninitBuf`, `IO`/`OS`) with cross-platform C23 static runtime builder.
-- `crates/fermix-pkg` — `fermix.toml` manifest parser, multi-file `import` resolver, idempotent `fmt`, and JSON-RPC LSP core.
-- `crates/fermix-cli` — Unified `fermix` CLI (`check`, `build`, `run`, `test`, `fmt`, `import-c`, `export-h`, `bindgen-rust`, `lsp`).
-- `bootstrap/` — Self-hosting Stage-1 compiler (`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,stdlib_generic.fmx,src/,tests/}` (including native generic `Vec[T]`, `HashMap[K, V]`, and `RingBuf[T]`)) and auditable plain-text ISO C23 seed (`bootstrap/seed/fermix1.c`).
-- `examples/` — Runnable `.fmx` examples (`enum_match`, `error_handling`, `interface_dispatch`, `drop_raii`, `subscript_yield`, `static_contracts`, `generic_bounds`, `resilient_export`, `c_ffi_math`) plus the cross-version resilient ABI hot-upgrade showcase (`examples/resilient_abi_upgrade/`).
-- `editors/vscode-fermix/` — Minimal VS Code `.fmx` syntax highlighting extension.
-- `install.sh` — Zero-Rust POSIX installer building `fermix` directly from the ISO C23 seed.
+fn sum_payload(buf: [u8], inout checksum: u64) -> usize ! ParseErr
+    where requires buf.len <= 65536
+{
+    if buf.len < 2 { fail ParseErr.TooShort; }
+    var i: usize = 0;
+    while i < buf.len {
+        checksum += buf[i] as u64;
+        i += 1;
+    }
+    return buf.len;
+}
 
-## Self-Hosting, ABI v1.0.0-beta.1 Freeze & Zero-Rust Bootstrap
+fn main() -> i32 {
+    let frame: [u8; 4] = [10, 20, 30, 40];
+    var sum: u64 = 0;
+    let n: usize = sum_payload(frame, inout sum) catch e => 0;
+    @print("bytes", n);
+    @print("checksum", sum);
+    return 0;
+}
+```
 
-- **ABI v1.0.0-beta.1 (`1.0.0-beta.1`) Golden Snapshot Gate**: All ABI v1.0.0-beta.1 C89/C99/C23 freestanding headers, Rust bindings, and `"FMX1"` resilient ABI outputs are locked byte-for-byte in CI by `scripts/verify-abi-v1-rc.py` (`tests/abi_v1_rc_golden/`).
-- **Stage-0 Mechanical Freeze Gate**: Per [ADR-10](docs/DECISIONS.en.md#adr-10), Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding the shared C23 runtime `crates/fermix-std/runtime/`) is now **mechanically frozen in CI** (`.github/workflows/stage0-freeze.yml`, emergency override via the `stage0-break-glass` label + mandatory full bootstrap parity via `python3 scripts/verify-bootstrap.py --with-stage0`). All subsequent `#52`, `#32` remaining items, `#31`, `#34`, and `#35` work proceeds strictly in self-hosted Stage-1 (`bootstrap/stage1/`, where `#30` native generic containers `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` now live in `stdlib_generic.fmx`).
+- **User Docs**: [Language Spec (`SPEC.md`)](SPEC.md) · [ABI v1.0.0-beta.1 (`docs/abi.md`)](docs/abi.md) · [FPGA & Freestanding HLS](docs/FPGA_HLS.md) ([简体中文](docs/FPGA_HLS.zh-CN.md))
+- **Roadmap & Benchmarks**: [Discussion #33 — Roadmap](https://github.com/fermix-lang/fermix/discussions/33) · [Discussion #63 — Performance Hub](https://github.com/fermix-lang/fermix/discussions/63)
+- **Ecosystem**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 proofs) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (<!-- SSOT:fermix_wheels_count -->42<!-- /SSOT --> pure-Fermix systems libraries) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
+- **Contributor & Governance**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [Architecture Decisions (ADR)](docs/DECISIONS.en.md) · [Stage-0 Freeze & Bootstrap](docs/STAGE0_FREEZE.md) · [Doc Tavern Audit (#149)](https://github.com/fermix-lang/fermix/discussions/149) · [SECURITY.md](SECURITY.md)
 
-You can install `fermix` or verify the entire self-hosting fixed-point chain and ABI v1.0.0-beta.1 golden snapshots with **zero Rust installed** (only a C23 compiler):
+## Quick Start (3 Minutes, Zero Rust)
+
+You only need a C23-capable host compiler (`gcc`, `clang`, or `zig cc`). No Rust toolchain is required.
+
+1. **Install `fermix`** from the auditable plain-text C23 seed (inspect `install.sh` before running, or clone and install locally):
 
 ```bash
-# Zero-Rust one-line install (remote)
-curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
-
-# Or install directly from a local checkout
+# Inspect before running, or install from a local git clone:
+git clone https://github.com/fermix-lang/fermix.git && cd fermix
 sh install.sh --from-local
 
-# One-command zero-Rust seed-first bootstrap & ABI v1.0.0-beta.1 golden snapshot verification (requires Python 3)
-python3 scripts/verify-bootstrap.py
-python3 scripts/verify-abi-v1-rc.py
+# Or remote one-liner (builds from the plain-text C23 seed):
+curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh | sh
 ```
 
-### Stage-1 CLI Usage (`fermix build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|emit-fmxi|cache|version`)
+2. **Create `hello.fmx`**:
+
+```fermix
+module hello;
+
+fn main() -> i32 {
+    @print("hello_fermix", 42);
+    return 0;
+}
+```
+
+3. **Run it**:
 
 ```bash
-# Build and run with the ADR-08 content-addressed build cache
-fermix build examples/enum_match.fmx -o /tmp/enum_match
-fermix run examples/enum_match.fmx
-fermix test bootstrap/stage1/tests/test_stdlib_core.fmx
-fermix check bootstrap/stage1/fermix1.fmx
-
-# Export C23 headers, zero-unsafe Rust bindings, and standalone Lean 4 (`fmx-lean-v1`) proofs
-fermix export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
-fermix bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
-fermix emit-fmxi examples/resilient_export.fmx /tmp/resilient_export.fmxi
-fermix emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
-fermix emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
-fermix emit-tv bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/tv_witness.json
-
-# Emit ISO C23/C99/C89 (`hosted`, bare-metal `--profile=freestanding`, `--profile=audit`, or `--profile=verify`)
-fermix emit --lib examples/resilient_export.fmx /tmp/resilient_export
-fermix emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
-fermix emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
-fermix cache status --format=json   # also: cache status | cache gc | cache clean
-fermix version --format=json        # also: fermix --version | -V
-fermix help                         # also: fermix --help | -h | fermix <cmd> --help
-fermix check --comptime-fuel=1000000 examples/hello.fmx
+fermix run hello.fmx
+# hello_fermix = 42
 ```
 
-### Resilient ABI Hot-Upgrade Showcase (Zero-`unsafe` Rust Caller)
+## Why Fermix — and the Honest Tradeoffs
 
-Verify cross-version `resilient` `.so` hot-upgrading — swapping an updated Fermix shared library underneath an unchanged, zero-`unsafe` Rust caller binary without recompiling the caller:
+Fermix uses **local Mutable Value Semantics (MVS)**: values have a single owner, functions borrow mutably only via non-escaping `inout` parameters (checked against aliasing at compile time), and resources clean up deterministically via `Drop` and `defer`. You never write lifetime parameters (`'a`).
+
+| Dimension | Fermix (`1.0.0-beta.1`) | C23 | Rust | Zig |
+| --- | --- | --- | --- | --- |
+| **Memory safety** | Default bounds checks + local MVS (`inout` non-aliasing, `sink` moves); no `'a` | Manual | Borrow checker + `'a` lifetimes | Manual + runtime safety checks in Debug/ReleaseSafe |
+| **Error handling** | Value-returned `T ! E` (`fail` / `?` / `catch`), no unwinding | Return codes / `errno` | `Result<T, E>` | Error unions (`!T`) |
+| **Backend & portability** | First-class ISO C23/C99/C89 transpiler; zero LLVM dependency | Native C compilers | LLVM / Cranelift | Self-hosted / LLVM |
+| **Main tradeoff** | Graph/cyclic structures require explicit indices or generational arenas; codegen relies on the host C compiler's optimizer | Undefined behavior by default | Steeper lifetime/borrow-checker learning curve | No compile-time aliasing or lifetime enforcement |
+
+### C & Rust Integration (`export-h`, `bindgen-rust`, Freestanding)
+
+Fermix modules export clean C headers and Cargo-ready Rust bindings from a single `AbiModule` source of truth (see [docs/abi.md](docs/abi.md)):
+
+```fermix
+module calc;
+
+pub enum CalcErr { DivZero }
+
+frozen struct Ratio {
+    pub num: i64,
+    pub den: i64,
+}
+
+export "C" fn safe_div(r: Ratio) -> i64 ! CalcErr {
+    if r.den == 0 { fail CalcErr.DivZero; }
+    return r.num / r.den;
+}
+```
 
 ```bash
-python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py
+# Generate freestanding ISO C source + C header, standalone header, and Cargo-ready Rust bindings
+fermix emit --lib --profile=freestanding calc.fmx /tmp/calc
+fermix export-h calc.fmx -o /tmp/calc.h
+fermix bindgen-rust calc.fmx -o /tmp/calc.rs
 ```
 
-### Editor Support (VS Code)
+- **Rust bindings (`bindgen-rust`)**: Uses `core::ffi` (`#![no_std]` compatible), emits no top-level `#![allow(...)]` so it works directly with `include!(concat!(env!("OUT_DIR"), "/calc.rs"))`, maps `T ! E` to `core::result::Result<T, E>`, preserves `#[repr(C, align(N))]`, and marks functions taking raw pointers as `pub unsafe fn`.
+- **Escape hatches & bare-metal traps**: Low-level code opts into explicit `raw(Mem)` / `raw(Asm)` blocks (`@asm`, `@mmio`, `@naked`, `@section`, `@packed`, `@align(N)`). Under `--profile=freestanding`, unrecoverable traps call the pluggable C ABI symbol `void fermix_trap_code(uint32_t trap_code)` (overridable via `FMX_TRAP(code)`), avoiding symbol clashes with hosted `fermix_std.h`.
+- **Resilient `.so` hot-upgrade**: `resilient struct` exports opaque handles backed by `.rodata` `"FMX1"` Value Witness Tables (`fmx_vwt_<module>_<Type>`). Inside a repo clone, run `python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py` to test swapping a `.so` under an unchanged Rust caller.
 
-A minimal `.fmx` syntax highlighting extension is available in `editors/vscode-fermix/`. Copy or symlink it into `~/.vscode/extensions/` (or open it in VS Code Extension Development Host) for immediate `.fmx` syntax highlighting.
+## Stage-1 CLI Reference
 
-See [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md)) for the formal freeze policy, CI enforcement rules, seed refresh steps, and Stage-1 architecture summary.
-
-## Quick Start
-
-Requires Rust (Edition 2024) and a C23-capable compiler (`gcc`, `clang`, or `zig cc`) on `PATH` (or `CC`).
+`fermix` ships as a standalone zero-Rust binary with content-addressed caching:
 
 ```bash
-# Run formatting, clippy, workspace tests, ABI snapshot, and governance gates
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-RUSTFLAGS="-D warnings" cargo test --workspace
-python3 scripts/verify-abi-v1-rc.py
-python3 scripts/verify-governance.py
+# Build, run, test, and static-check
+fermix build <file.fmx> -o <out>
+fermix run <file.fmx>
+fermix test <file.fmx|dir>
+fermix check [--comptime-fuel=N] [--json] <file.fmx>
 
-# Build the release `fermix` CLI
-cargo build --release --bin fermix
+# C/Rust interop, C emission (hosted | freestanding | audit | verify), and formal extraction
+fermix emit [--lib] [--profile=hosted|freestanding|audit|verify] [--c-std=c23|c99|c89] <file.fmx> <out_prefix>
+fermix export-h <file.fmx> -o <out.h>
+fermix bindgen-rust <file.fmx> -o <out.rs>
+fermix emit-fmxi <file.fmx> <out.fmxi>
+fermix emit-lean <file.fmx> <out.lean>     # Lean 4 schema: fmx-lean-v2
+fermix emit-core <file.fmx> <out.fcore>    # F-Core IR
+fermix emit-tv <file.fmx> <out.json>       # Translation-validation witness: fmx-tv-v3
 
-# Check and run examples
-./target/release/fermix check examples/drop_raii.fmx
-./target/release/fermix check examples/subscript_yield.fmx
-./target/release/fermix check examples/static_contracts.fmx
-./target/release/fermix check examples/generic_bounds.fmx
-./target/release/fermix test examples/enum_match.fmx
-./target/release/fermix test bootstrap
+# Cache, version, and help
+fermix cache status|gc|clean [--format=json]
+fermix version [--format=json]             # or: fermix --version
+fermix help                                # or: fermix --help | fermix -h
 ```
+
+## Current Proven Boundary vs. Open Roadmap
+
+### Proven in CI (`1.0.0-beta.1`)
+- **Zero-Rust 3-stage self-hosted compiler**: `bootstrap/stage1/` (`fermix1.fmx`, `stdlib_core.fmx`, `stdlib_generic.fmx`, `src/`, `tests/`) compiles itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c` (stripped binary within the `768 KiB` budget; verify locally with `python3 scripts/verify-bootstrap.py`).
+- **ABI v1.0.0-beta.1 (`1.0.0-beta.1`) golden gate**: C89/C99/C23 freestanding headers, Rust bindings, `.fmxi` interfaces, and `"FMX1"` VWT outputs are verified byte-for-byte across `LP64` and `ILP32` (`python3 scripts/verify-abi-v1-rc.py`), including `E4001` rejection of non-`frozen` structs on `export "C"`.
+- **Memory safety, BCE, and formal extraction**: Bounds checks on arrays and slices by default, bitmask / fixed-array / multi-slice `min(len)` bounds-check elimination, `@flatten` assembly audit, and Lean 4.36 extraction (`fmx-lean-v2`) + translation validation (`fmx-tv-v3`).
+- **Editor syntax highlighting**: Minimal VS Code `.fmx` TextMate grammar in `editors/vscode-fermix/`.
+
+### Open Roadmap & Known Limitations (Not Yet Shipped in Stage-1)
+- **Formatter & LSP (`#31`)**: `fmt` and JSON-RPC `lsp` are not yet ported to self-hosted Stage-1 (they exist only in the frozen Stage-0 reference).
+- **C header import (`#84`)**: Stage-1 currently supports unidirectional `export-h`; `import-h` / `.fmxlib` is still in progress.
+- **ABI `v1.0.0-beta.2` & GA (`#138`, `#144`)**: Monotonic-prefix protocol witness tables (PWT), `@export` resilient generics, and expanded CI adversarial ABI stress suites are active open issues; `"FMX1"` VWT is in pre-GA hardening.
+- **Syntax ergonomics & fixed-window BCE (`#139`, `#145`)**: Local type/generic argument inference, UFCS, and fixed-window `pos + K <= buf.len` offset BCE are tracked for upcoming beta waves.
+- **Long-term backends & features (`#121`, `#98`, `#97`)**: Native machine-code backend, interface polymorphism / escaping closures / async / SIMD, and direct FPGA `emit-verilog` RTL output.
+
+## Repository Internals & Contributing
+
+Looking to contribute, inspect the frozen Rust Stage-0 reference (`crates/`), or run the full governance and sanitizer gates? Start with [CONTRIBUTING.en.md](CONTRIBUTING.en.md), [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md), and [AGENTS.md](AGENTS.md). Documentation quality and boundary claims are publicly audited via [Doc Tavern](docs/governance/doc-tavern/README.md) ([Session #1 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)).
 
 ## License
 

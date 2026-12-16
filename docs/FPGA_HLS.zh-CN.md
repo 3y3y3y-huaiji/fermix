@@ -81,7 +81,7 @@ gcc -std=c99 -Wall -Wextra -Werror -c build/fpga_dsp_axis_c99.c -o build/fpga_ds
 FPGA 综合与布局布线通常耗时数十分钟至数小时。Fermix 支持在综合前**数秒内**完成定点溢出自由度、循环终止性与 FIFO/切片边界的形式化证明：
 
 1. 在算子上标注 `where requires(...)` / `where ensures(...)` 契约以及 `ghost` / `observe` 断言。
-2. 运行 `fermix emit-lean`，将纯函数定义、有界循环终止变体与契约证明义务导出为零外部依赖的独立 Lean 4 文件（`fmx-lean-v1`）。
+2. 运行 `fermix emit-lean`，将纯函数定义、有界循环终止变体与契约证明义务导出为零外部依赖的独立 Lean 4 文件（`fmx-lean-v2`）。
 
 ```bash
 # 1. 静态类型、MVS 独占借用、能力与契约检查

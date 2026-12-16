@@ -1,6 +1,6 @@
-# Fermix v0.2 Language Specification
+# Fermix Language Specification (`1.0.0-beta.1`)
 
-**Status:** Active Specification (v0.2.0 — Supersedes v0.1.0 Draft; see [docs/DECISIONS.md](docs/DECISIONS.md))  
+**Status:** Active Specification (`1.0.0-beta.1` — Supersedes v0.1/v0.2 Drafts; see [docs/DECISIONS.md](docs/DECISIONS.md))  
 **Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, memory & zero-data-race concurrency safety (ADR-12), three-state explicit arithmetic, embedded bitfield/MMIO/bounded-loop primitives, compilation profiles (`--profile`, `--c-std`), and canonical diagnostic codes.
 
 ---
@@ -224,7 +224,7 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - `--profile=hosted` (default) emits standard hosted C with diagnostic trap messages.
   - `--profile=freestanding` omits `<stdio.h>`/`<stdlib.h>`/`<string.h>`, exposes the pluggable C ABI symbol `void fermix_trap_code(uint32_t trap_code)` (distinct from hosted `fermix_std.h` `void fermix_trap(const char *msg)`) (with compile-time `FMX_TRAP(code)` macro override support), and defines canonical trap codes `FMX_TRAP_OOB = 1`, `FMX_TRAP_CONTRACT = 2`, `FMX_TRAP_UNREACHABLE = 3`, `FMX_TRAP_AUDIT = 4`, and `FMX_TRAP_ARITH = 5`.
   - `--profile=audit` injects non-elidable boundary checks (null pointers/slices, unsigned enum discriminant bounds, and `where requires`/`static requires` assertions trapping with `FMX_TRAP_AUDIT = 4`) at every `export "C"` entry point.
-  - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v1`.
+  - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v2`.
   - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
 
 ### 3.12 ABI v1.0.0-beta.1 (`1.0.0-beta.1`) Contract Specification
@@ -251,7 +251,7 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
    - Structs containing pointer-width fields (`usize`, `isize`, `*T`, `*var T`, or slice views) scale deterministically with `sizeof(void *)` (`4` bytes on `ILP32`, `8` bytes on `LP64`).
 
 3. **Unit `enum`:**
-   - Unit enums without payloads emit standard C `typedef enum Name { Name_Variant = 0, ... } Name;` (`#[repr(C)] pub enum` in Rust) with sequential `0`-based discriminants.
+   - Unit enums without payloads emit explicit fixed-width `typedef uint32_t Name;` paired with an anonymous `enum { Name_Variant = 0, ... };` (`#[repr(u32)] pub enum` in Rust) to guarantee deterministic 4-byte layout (`-fshort-enums` safe; see [docs/abi.md](docs/abi.md)).
 
 4. **Zero-Copy Slice Parameters (`[T]` / `inout [T]`):**
    - Read-only slice parameter `buf: [T]` lowers to two consecutive C ABI parameters: `const C_T * FMX_RESTRICT buf_ptr, size_t buf_len` (Rust FFI: `buf_ptr: *const T, buf_len: usize`).
@@ -286,17 +286,19 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
    - **Pointer-width invariants:** `sizeof(size_t) == sizeof(ptrdiff_t) == sizeof(void *)` (`4` on `ILP32`, `8` on `LP64`); fat slice struct `(ptr, len)` has size `2 * sizeof(void *)` (`8` on `ILP32`, `16` on `LP64`) and alignment `alignof(void *)`.
 
 9. **Fallible Return ABI (`-> T ! E`):**
-   - Across `export "C"`, `export-h`, `emit --lib`, and `bindgen-rust`, a fallible function returning `T ! E` lowers to a C-layout tagged result struct:
+   - Across `export "C"`, `export-h`, `emit --lib`, and `bindgen-rust`, a fallible function returning `T ! E` lowers to the compact union result struct specified in [docs/abi.md](docs/abi.md) (the single source of truth for ABI B1–B26 layout details):
      ```c
      typedef struct __fmx_res_<T>_<E> {
-         bool is_err;
-         C_T ok;
-         C_E err;
+         uint8_t is_ok;
+         union {
+             C_T ok;      /* uint8_t _unit; when T is () or void */
+             C_E err;
+         } u;
      } __fmx_res_<T>_<E>;
      ```
-     (and matching `#[repr(C)] pub struct __fmx_res_<T>_<E> { pub is_err: bool, pub ok: T, pub err: E }` in Rust FFI).
-   - `is_err == false` (`0`) indicates `ok` holds the valid return value; `is_err == true` (`1`) indicates `err` holds the error value.
-   - Values are returned by value under the target platform's native C ABI calling convention (multi-register return for small structs per System V AMD64 / AAPCS64, or hidden `sret` pointer for larger aggregates), preserving deterministic `ILP32` and `LP64` layout.
+     (with a matching `#[repr(C)]` FFI struct/union in `bindgen-rust`, wrapped in `core::result::Result<T, E>` for callers).
+   - `is_ok != 0` (`1`) indicates `u.ok` holds the valid return value; `is_ok == 0` indicates `u.err` holds the error value.
+   - Values are returned by value under the target platform's native C ABI calling convention (16-byte dual-register return on System V AMD64 / AAPCS64 for scalar/small payloads, or hidden `sret` pointer for larger aggregates), preserving deterministic `ILP32` and `LP64` layout.
 
 10. **Versioned Symbol Mangling Contract (`export abi("1.0")` vs. `export "C"`):**
     - `export "C"` functions emit unmangled C linker symbols matching their declared identifier.

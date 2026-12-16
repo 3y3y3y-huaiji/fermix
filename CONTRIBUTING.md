@@ -17,13 +17,13 @@
 
 1. 从最新 `main` 拉取特性分支（如 `feat/*`、`fix/*`、`agent/*`），禁止直推 `main`。
 2. 保持改动范围聚焦、可审阅，不顺手混入无关重构。
-3. 提交前在本地运行完整门禁：
+3. 提交前在本地运行默认零 Rust Stage-1 门禁：
    ```sh
-   cargo fmt --all -- --check
-   cargo clippy --workspace --all-targets -- -D warnings
-   RUSTFLAGS="-D warnings" cargo test --workspace
-   python scripts/verify-governance.py
+   python3 scripts/verify-bootstrap.py
+   python3 scripts/verify-abi-v1-rc.py
+   python3 scripts/verify-governance.py
    ```
+   *（仅当按 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 附加 `stage0-break-glass` 标签维护已机械冻结的 Rust Stage-0 `crates/` 时，才需要额外运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`RUSTFLAGS="-D warnings" cargo test --workspace` 及 `python3 scripts/verify-bootstrap.py --with-stage0`。）*
 4. 使用英文 Conventional Commits 填写 PR 标题（如 `feat(check): enforce definition-site generic bounds`），按 `.github/PULL_REQUEST_TEMPLATE.md` 在顶部（`## Summary` 之前）直接使用 `## 简体中文` 章节填写中文摘要（勿套 `<details>`）并如实勾选实跑验证项。
 
 ## 联系方式

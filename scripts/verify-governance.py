@@ -63,6 +63,15 @@ STALE_SHA40_ZH_RE = re.compile(r"40\s*位(?![^\n]*64\s*位)")
 STALE_STAGE0_TITLE_RE = re.compile(
     r"(?m)^#\s+Fermix\b[^\n]*Stage-0\s*(?:Compiler|编译器)"
 )
+STALE_V02_H1_RE = re.compile(r"(?m)^#\s+Fermix\b[^\n]*v0\.2\b")
+H1_LINE_RE = re.compile(r"(?m)^#\s+(.+)$")
+STALE_ACTIVE_DOC_TOKENS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("stale ABI tag `1.0-rc1`", re.compile(r"\b1\.0-rc1\b")),
+    ("stale CLI binary `fermix1 emit-`", re.compile(r"\bfermix1\s+emit-")),
+    ("stale Lean schema `fmx-lean-v1`", re.compile(r"\bfmx-lean-v1\b")),
+)
+STALE_CHANGELOG_TRAP_RE = re.compile(r"`fermix_trap`\s+C\s+ABI")
+STALE_SPEC_FLAT_RESULT_RE = re.compile(r"bool\s+is_err\s*;")
 SPEC_ABI_VERSION_RE = re.compile(
     r"(?m)^###\s+\d+\.\d+\s+(ABI v[0-9.]+(?:-[0-9A-Za-z.]+)?(?:\s+RC)?)\s+\(`([^`]+)`\)"
 )
@@ -520,6 +529,33 @@ def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
             if not (root / candidate).exists() and not (doc.parent / candidate).exists():
                 errors.append(f"{rel}: broken local markdown link `{target}`")
 
+    # 4. Reject stale active-doc tokens (`1.0-rc1`, `fermix1 emit-`, `fmx-lean-v1`, stale H1 v0.2, stale SPEC/CHANGELOG ABI)
+    active_docs = (
+        "README.md",
+        "README.zh-CN.md",
+        "SPEC.md",
+        "CHANGELOG.md",
+        "docs/STAGE0_FREEZE.md",
+        "docs/STAGE0_FREEZE.zh-CN.md",
+        "docs/FPGA_HLS.md",
+        "docs/FPGA_HLS.zh-CN.md",
+    )
+    for rel in active_docs:
+        doc = root / rel
+        if not doc.is_file():
+            continue
+        text = doc.read_text(encoding="utf-8")
+        if rel in ("README.md", "README.zh-CN.md", "SPEC.md") and STALE_V02_H1_RE.search(text):
+            errors.append(f"{rel}: stale `v0.2` version in H1 heading (sync with ssot/manifest.json)")
+        for label, pat in STALE_ACTIVE_DOC_TOKENS:
+            for match in pat.finditer(text):
+                lineno = text.count("\n", 0, match.start()) + 1
+                errors.append(f"{rel}:{lineno}: {label}")
+        if rel == "CHANGELOG.md" and STALE_CHANGELOG_TRAP_RE.search(text):
+            errors.append("CHANGELOG.md: stale `` `fermix_trap` C ABI `` (use `fermix_trap_code` for freestanding trap C ABI)")
+        if rel == "SPEC.md" and STALE_SPEC_FLAT_RESULT_RE.search(text):
+            errors.append("SPEC.md: stale flat `bool is_err;` fallible return struct (must match `uint8_t is_ok` union in docs/abi.md)")
+
     return errors
 
 
@@ -667,6 +703,31 @@ def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
             errors.append(
                 f"{rel}: fermix_wheels_count `{m_cnt.group(1)}` != ssot/manifest.json `{wheels_count}`"
             )
+
+    # 6. Cross-doc sync for `compiler_version`, `lean_schema`, and `tv_schema`
+    lean_schema = manifest["lean_schema"]
+    tv_schema = manifest["tv_schema"]
+    for rel in ("README.md", "README.zh-CN.md", "SPEC.md"):
+        doc = root / rel
+        if not doc.is_file():
+            continue
+        doc_text = doc.read_text(encoding="utf-8")
+        h1_m = H1_LINE_RE.search(doc_text)
+        if h1_m and compiler_version not in h1_m.group(1):
+            errors.append(
+                f"{rel}: H1 title `{h1_m.group(1)}` missing ssot/manifest.json compiler_version `{compiler_version}`"
+            )
+        if lean_schema not in doc_text:
+            errors.append(f"{rel}: missing ssot/manifest.json lean_schema `{lean_schema}`")
+        if tv_schema not in doc_text:
+            errors.append(f"{rel}: missing ssot/manifest.json tv_schema `{tv_schema}`")
+    for rel in ("docs/FPGA_HLS.md", "docs/FPGA_HLS.zh-CN.md"):
+        doc = root / rel
+        if not doc.is_file():
+            continue
+        doc_text = doc.read_text(encoding="utf-8")
+        if lean_schema not in doc_text:
+            errors.append(f"{rel}: missing ssot/manifest.json lean_schema `{lean_schema}`")
 
     return errors
 
