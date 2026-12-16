@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import re
 import sys
 import unittest
@@ -34,7 +35,8 @@ class TestVerifyTranslationValidation(unittest.TestCase):
     def test_pinned_formal_sha_format(self) -> None:
         sha = self.mod.FERMIX_FORMAL_SHA
         self.assertRegex(sha, re.compile(r"^[0-9a-f]{40}$"))
-        self.assertEqual(sha, "1e80682da258e7821843fd55f4359bb153edbd7f")
+        manifest = json.loads((Path(__file__).resolve().parent.parent / "ssot" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(sha, manifest["pins"]["fermix_formal_sha"])
 
     def test_corpus_covers_six_required_scenarios(self) -> None:
         names = [case.name for case in self.mod.CORPUS]
