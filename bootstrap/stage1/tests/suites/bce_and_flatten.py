@@ -221,6 +221,201 @@ int main(void) {
                 f"got rc={proc.returncode}, diag={diag_text!r}"
             )
     print(f"[PASS] stage1 read-only slice E1008 checks ({len(neg_cases)} negative cases verified)")
+    _verify_fixed_window_packet_header_bce(stage1, cc, root, work, env, exe_suffix)
+
+
+def _verify_fixed_window_packet_header_bce(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify fixed-window `buf[pos + c]` BCE under `pos + K <= n` (`n <= buf.len`),
+    remaining-length subtraction guards, negative soundness controls, and `-O3 -S` disassembly."""
+    wdir = work / "fixed_window_bce"
+    wdir.mkdir(parents=True, exist_ok=True)
+    fmx_path = wdir / "fixed_window_pkt.fmx"
+    c_path = wdir / "fixed_window_pkt.c"
+    asm_path = wdir / "fixed_window_pkt.s"
+    exe_path = wdir / f"fixed_window_pkt{exe_suffix}"
+
+    fmx_path.write_text(
+        """module fixed_window_pkt;
+
+export "C" fn parse_pkt_header12(buf: [u8]) -> u64 {
+    let n: u64 = buf.len;
+    var pos: u64 = 0;
+    var acc: u64 = 0;
+    while pos + 12 <= n {
+        let b0: u64 = buf[pos] as u64;
+        let b1: u64 = buf[pos + 1] as u64;
+        let b2: u64 = buf[pos + 2] as u64;
+        let b3: u64 = buf[pos + 3] as u64;
+        let b4: u64 = buf[pos + 4] as u64;
+        let b5: u64 = buf[pos + 5] as u64;
+        let b6: u64 = buf[pos + 6] as u64;
+        let b7: u64 = buf[pos + 7] as u64;
+        let b8: u64 = buf[pos + 8] as u64;
+        let b9: u64 = buf[pos + 9] as u64;
+        let b10: u64 = buf[pos + 10] as u64;
+        let b11: u64 = buf[11 + pos] as u64;
+        acc = acc ^ (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) ^ (b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11);
+        pos += 12;
+    }
+    return acc;
+}
+
+export "C" fn fixed_window_commutative_and_sub(buf: [u8], pos: u64) -> u64 {
+    let n: u64 = buf.len;
+    var acc: u64 = 0;
+    if 4 + pos <= n {
+        acc = acc + (buf[pos] as u64) + (buf[3 + pos] as u64);
+    }
+    if n >= (pos + 4) {
+        acc = acc + (buf[pos + 2] as u64);
+    }
+    if (pos + 4) <= n {
+        acc = acc + (buf[pos + 1] as u64);
+    }
+    if pos <= n && n - pos >= 4 {
+        acc = acc + (buf[pos + 1] as u64);
+    }
+    if pos <= n && 4 <= n - pos {
+        acc = acc + (buf[pos + 2] as u64);
+    }
+    if pos <= buf.len && 4 <= buf.len - pos {
+        acc = acc + (buf[pos + 3] as u64);
+    }
+    if pos <= buf.len && buf.len - pos >= 4 {
+        acc = acc + (buf[pos] as u64);
+    }
+    return acc;
+}
+
+export "C" fn fixed_window_oob_keeps_check(buf: [u8]) -> u8 {
+    let n: u64 = buf.len;
+    var pos: u64 = 0;
+    while pos + 12 <= n {
+        return buf[pos + 12];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_mut_before_access_keeps_check(buf: [u8]) -> u8 {
+    let n: u64 = buf.len;
+    var pos: u64 = 0;
+    while pos + 12 <= n {
+        pos += 1;
+        return buf[pos + 11];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_unproven_n_keeps_check(buf: [u8], n: u64) -> u8 {
+    var pos: u64 = 0;
+    while pos + 12 <= n {
+        return buf[pos];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_mutated_n_keeps_check(buf: [u8]) -> u8 {
+    var n: u64 = buf.len;
+    var pos: u64 = 0;
+    while pos + 12 <= n {
+        n = n + 1;
+        return buf[pos];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_sub_underflow_buf_keeps_check(buf: [u8], pos: u64) -> u8 {
+    if buf.len - pos >= 12 {
+        return buf[pos];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_sub_underflow_n_keeps_check(buf: [u8], pos: u64) -> u8 {
+    let n: u64 = buf.len;
+    if n - pos >= 12 {
+        return buf[pos];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_wrap_add_keeps_check(buf: [u8], pos: u64) -> u8 {
+    let n: u64 = buf.len;
+    if @wrap_add.[u64](pos, 12) <= n {
+        return buf[pos];
+    }
+    return 0;
+}
+
+export "C" fn fixed_window_signed_unguarded_keeps_check(buf: [u8], pos: i64) -> u8 {
+    let n: i64 = buf.len as i64;
+    if pos + 12 <= n {
+        return buf[pos];
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    var pkt: [u8; 24] = [0; 24];
+    for i in 0..24 {
+        pkt[i] = (i + 1) as u8;
+    }
+    let h: u64 = parse_pkt_header12(pkt);
+    let c: u64 = fixed_window_commutative_and_sub(pkt, 0);
+    if h == 0 || c == 0 {
+        return 1;
+    }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    run_cmd([str(stage1), "emit", str(fmx_path), str(c_path)], cwd=root, env=env)
+    c_text = c_path.read_text(encoding="utf-8")
+
+    for fn_name in ("parse_pkt_header12", "fixed_window_commutative_and_sub"):
+        body = _extract_c_fn_body(c_text, fn_name)
+        if "fmx_idx_check" in body:
+            raise RuntimeError(f"Fixed-window proven function `{fn_name}` retained fmx_idx_check:\n{body}")
+
+    for neg_fn in (
+        "fixed_window_oob_keeps_check",
+        "fixed_window_mut_before_access_keeps_check",
+        "fixed_window_unproven_n_keeps_check",
+        "fixed_window_mutated_n_keeps_check",
+        "fixed_window_sub_underflow_buf_keeps_check",
+        "fixed_window_sub_underflow_n_keeps_check",
+        "fixed_window_wrap_add_keeps_check",
+        "fixed_window_signed_unguarded_keeps_check",
+    ):
+        neg_body = _extract_c_fn_body(c_text, neg_fn)
+        if neg_body.count("fmx_idx_check(") != 1:
+            raise RuntimeError(
+                f"Fixed-window negative control `{neg_fn}` expected 1 fmx_idx_check, got:\n{neg_body}"
+            )
+
+    run_cmd([cc, "-std=c23", "-O3", "-S", str(c_path), "-o", str(asm_path)], cwd=root, env=env)
+    asm_text = asm_path.read_text(encoding="utf-8")
+    m = re.search(r"parse_pkt_header12:\n(.*?)(?:\.size\s+parse_pkt_header12|\n[A-Za-z_][A-Za-z0-9_]*:\n|\Z)", asm_text, re.S)
+    if not m:
+        raise RuntimeError("Missing `parse_pkt_header12` symbol in `-O3 -S` disassembly")
+    hdr_asm = m.group(1)
+    for forbidden in ("fermix_trap", "fmx_idx_check"):
+        if forbidden in hdr_asm:
+            raise RuntimeError(f"`parse_pkt_header12` `-O3 -S` disassembly retained `{forbidden}`:\n{hdr_asm}")
+
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.name != "nt" else []
+    run_cmd([cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", *san_flags, str(c_path), "-o", str(exe_path)], cwd=root, env=env)
+    run_cmd([str(exe_path)], cwd=root, env=env)
+    print("[PASS] stage1 fixed-window packet-header BCE & -O3 -S disassembly audit (12 reads zero-check, 8 negative controls retained)")
 
 
 def verify_cli_ux_bitmask_bce_and_comptime_fuel(

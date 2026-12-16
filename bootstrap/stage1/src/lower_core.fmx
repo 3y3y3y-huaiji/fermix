@@ -1660,9 +1660,11 @@ fn core_opt_links(
             cur_env = fmx_ast_push(env, na, -1, 4, cur_env);
             cur_env = fmx_ast_push(env, na, -1, 6, cur_env);
             cur_env = fmx_ast_push(env, na, -1, 7, cur_env);
-            cur_env = fmx_ast_push(env, na, -1, 9, cur_env);
             cur_env = fmx_ast_push(env, na, -1, 8, cur_env);
             cur_env = fmx_ast_push(env, na, -1, 9, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 10, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 11, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 12, cur_env);
             // Propagate fixed-length array `[T; N]` length and unsigned type non-negativity (both `let` and `var`)
             var arr_len: i64 = -1;
             if tok_kind(toks, na + 1) == TOK_COLON {
@@ -1684,6 +1686,15 @@ fn core_opt_links(
             }
             if arr_len > 0 {
                 cur_env = fmx_ast_push(env, na, arr_len, 4, cur_env);
+            }
+            if opt_v >= 0 && fmx_ast_a(dst.nodes, opt_v) == CORE_VAL_EXPR {
+                let init_sl: i64 = core_match_slice_len_tok(toks, src, fmx_ast_b(dst.nodes, opt_v), fmx_ast_c(dst.nodes, opt_v));
+                if init_sl >= 0 {
+                    cur_env = fmx_ast_push(env, na, init_sl, 10, cur_env);
+                    cur_env = fmx_ast_push(env, na, 0, 6, cur_env);
+                }
+            } else if opt_v >= 0 && fmx_ast_a(dst.nodes, opt_v) == CORE_VAL_IDENT {
+                cur_env = core_propagate_var_le_slice(env, cur_env, toks, src, na, fmx_ast_b(dst.nodes, opt_v));
             }
             // Record immutable folded constant or bitmask upper bound into lexical env
             if nc == CORE_LET_IMMUT && opt_v >= 0 {
@@ -1791,6 +1802,10 @@ fn core_opt_links(
             cur_env = fmx_ast_push(env, na, -1, 3, cur_env);
             cur_env = fmx_ast_push(env, na, -1, 6, cur_env);
             cur_env = fmx_ast_push(env, na, -1, 7, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 9, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 10, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 11, cur_env);
+            cur_env = fmx_ast_push(env, na, -1, 12, cur_env);
         } else if tag == CORE_DROP {
             let sc: i64 = fmx_ast_tag(src_mod.extras, nc);
             let en: i64 = fmx_ast_a(src_mod.extras, nc);
@@ -2849,6 +2864,280 @@ fn core_env_has_idx_lt_arr(env: i64, env_head: i64, toks: i64, src: i64, idx_pos
     return false;
 }
 
+fn core_match_slice_len_tok(toks: i64, src: i64, raw_s: i64, raw_e: i64) -> i64 using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && core_skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    let n: i64 = e - s;
+    if (n != 3 && n != 5) || tok_kind(toks, s) != TOK_IDENT || tok_kind(toks, s + 1) != TOK_DOT || !tok_is_kw(toks, src, s + 2, "len") {
+        return -1;
+    }
+    if n == 3 || (tok_is_kw(toks, src, s + 3, "as") && (tok_is_kw(toks, src, s + 4, "i64") || tok_is_kw(toks, src, s + 4, "usize") || tok_is_kw(toks, src, s + 4, "u64"))) {
+        return s;
+    }
+    return -1;
+}
+
+fn core_match_var_or_cast_tok(toks: i64, src: i64, raw_s: i64, raw_e: i64) -> i64 using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && core_skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    let n: i64 = e - s;
+    if n == 1 && tok_kind(toks, s) == TOK_IDENT {
+        return s;
+    }
+    if n == 3 && tok_kind(toks, s) == TOK_IDENT && tok_is_kw(toks, src, s + 1, "as")
+        && (tok_is_kw(toks, src, s + 2, "i64") || tok_is_kw(toks, src, s + 2, "usize") || tok_is_kw(toks, src, s + 2, "u64")) {
+        return s;
+    }
+    return -1;
+}
+
+fn core_match_add_const_pos(toks: i64, raw_s: i64, raw_e: i64) -> i64 using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && core_skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if e - s == 3 && tok_kind(toks, s + 1) == TOK_PLUS {
+        if tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 2) == TOK_INT {
+            return s;
+        }
+        if tok_kind(toks, s) == TOK_INT && tok_kind(toks, s + 2) == TOK_IDENT {
+            return s + 2;
+        }
+    }
+    return -1;
+}
+
+fn core_match_add_const_val(toks: i64, raw_s: i64, raw_e: i64) -> i64 using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && core_skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if e - s == 3 && tok_kind(toks, s + 1) == TOK_PLUS {
+        if tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 2) == TOK_INT {
+            return fmx_ast_c(toks, s + 2);
+        }
+        if tok_kind(toks, s) == TOK_INT && tok_kind(toks, s + 2) == TOK_IDENT {
+            return fmx_ast_c(toks, s);
+        }
+    }
+    return -1;
+}
+
+fn core_match_int_tok_val(toks: i64, raw_s: i64, raw_e: i64) -> i64 using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && core_skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if e - s == 1 && tok_kind(toks, s) == TOK_INT {
+        return fmx_ast_c(toks, s);
+    }
+    return -1;
+}
+
+fn core_find_top_cmp_op(toks: i64, cs: i64, ce: i64) -> i64 using (FFI) {
+    var p: i64 = cs;
+    while p < ce {
+        let k: i64 = tok_kind(toks, p);
+        if k == TOK_LPAREN {
+            p = core_skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+        } else if k == TOK_LBRACKET {
+            p = core_skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
+        } else if k == TOK_LE || k == TOK_LT || k == TOK_GE || k == TOK_GT || k == TOK_EQEQ {
+            return p;
+        } else {
+            p += 1;
+        }
+    }
+    return -1;
+}
+
+fn core_env_is_var_le_slice(env: i64, env_head: i64, toks: i64, src: i64, var_pos: i64, sl_pos: i64) -> bool using (FFI) {
+    if core_env_has_idx_lt_arr(env, env_head, toks, src, var_pos, sl_pos) {
+        return true;
+    }
+    var cur: i64 = env_head;
+    while cur >= 0 {
+        let name_pos: i64 = fmx_ast_tag(env, cur);
+        let kind: i64 = fmx_ast_b(env, cur);
+        if kind == 10 && tok_eq_tok(toks, src, name_pos, var_pos) {
+            let target_sl: i64 = fmx_ast_a(env, cur);
+            if target_sl < 0 {
+                return false;
+            }
+            if tok_eq_tok(toks, src, target_sl, sl_pos) {
+                return true;
+            }
+        }
+        if (kind == 3 || kind == 4) && tok_eq_tok(toks, src, name_pos, sl_pos) && fmx_ast_a(env, cur) < 0 {
+            return false;
+        }
+        cur = fmx_ast_c(env, cur);
+    }
+    return false;
+}
+
+fn core_env_has_var_le_var(env: i64, env_head: i64, toks: i64, src: i64, lo_pos: i64, hi_pos: i64) -> bool using (FFI) {
+    if tok_eq_tok(toks, src, lo_pos, hi_pos) {
+        return true;
+    }
+    var cur: i64 = env_head;
+    while cur >= 0 {
+        let name_pos: i64 = fmx_ast_tag(env, cur);
+        let kind: i64 = fmx_ast_b(env, cur);
+        if kind == 11 && tok_eq_tok(toks, src, name_pos, lo_pos) {
+            let target_hi: i64 = fmx_ast_a(env, cur);
+            if target_hi < 0 {
+                return false;
+            }
+            if tok_eq_tok(toks, src, target_hi, hi_pos) {
+                return true;
+            }
+        }
+        if kind == 10 && tok_eq_tok(toks, src, name_pos, hi_pos) && fmx_ast_a(env, cur) < 0 {
+            return false;
+        }
+        cur = fmx_ast_c(env, cur);
+    }
+    return false;
+}
+
+fn core_env_lookup_window(env: i64, env_head: i64, toks: i64, src: i64, pos_tok: i64, arr_pos: i64) -> i64 using (FFI) {
+    var cur: i64 = env_head;
+    var best: i64 = 0;
+    while cur >= 0 {
+        let name_pos: i64 = fmx_ast_tag(env, cur);
+        let kind: i64 = fmx_ast_b(env, cur);
+        if kind == 12 && tok_eq_tok(toks, src, name_pos, pos_tok) {
+            let enc: i64 = fmx_ast_a(env, cur);
+            if enc < 0 {
+                return best;
+            }
+            let bound_sl: i64 = enc / 1024;
+            let win_n: i64 = enc % 1024;
+            if tok_eq_tok(toks, src, bound_sl, arr_pos) && win_n > best {
+                best = win_n;
+            }
+        }
+        if (kind == 3 || kind == 4) && tok_eq_tok(toks, src, name_pos, arr_pos) && fmx_ast_a(env, cur) < 0 {
+            return best;
+        }
+        cur = fmx_ast_c(env, cur);
+    }
+    return best;
+}
+
+fn core_propagate_var_le_slice(env: i64, head: i64, toks: i64, src: i64, lo_tok: i64, hi_tok: i64) -> i64 using (FFI) {
+    var new_head: i64 = head;
+    var cur: i64 = head;
+    while cur >= 0 {
+        let name_pos: i64 = fmx_ast_tag(env, cur);
+        let kind: i64 = fmx_ast_b(env, cur);
+        if kind == 10 && tok_eq_tok(toks, src, name_pos, hi_tok) {
+            let sl_tok: i64 = fmx_ast_a(env, cur);
+            if sl_tok < 0 {
+                break;
+            }
+            new_head = fmx_ast_push(env, lo_tok, sl_tok, 10, new_head);
+        }
+        cur = fmx_ast_c(env, cur);
+    }
+    return new_head;
+}
+
+fn core_push_idx_lt_for_var(env: i64, head: i64, toks: i64, src: i64, idx_tok: i64, n_tok: i64) -> i64 using (FFI) {
+    var new_head: i64 = head;
+    var cur: i64 = head;
+    while cur >= 0 {
+        let name_pos: i64 = fmx_ast_tag(env, cur);
+        let kind: i64 = fmx_ast_b(env, cur);
+        if kind == 10 && tok_eq_tok(toks, src, name_pos, n_tok) {
+            let sl_tok: i64 = fmx_ast_a(env, cur);
+            if sl_tok < 0 {
+                break;
+            }
+            new_head = fmx_ast_push(env, idx_tok, sl_tok, 7, new_head);
+        }
+        cur = fmx_ast_c(env, cur);
+    }
+    return new_head;
+}
+
+fn core_push_window_for_limit(env: i64, head: i64, toks: i64, src: i64, pos_tok: i64, win_n: i64, lim_s: i64, lim_e: i64) -> i64 using (FFI) {
+    if pos_tok < 0 || win_n <= 0 || win_n >= 1024 {
+        return head;
+    }
+    let sl_tok: i64 = core_match_slice_len_tok(toks, src, lim_s, lim_e);
+    if sl_tok >= 0 {
+        return fmx_ast_push(env, pos_tok, sl_tok * 1024 + win_n, 12, head);
+    }
+    let n_tok: i64 = core_match_var_or_cast_tok(toks, src, lim_s, lim_e);
+    if n_tok < 0 {
+        return head;
+    }
+    var new_head: i64 = head;
+    var cur: i64 = head;
+    while cur >= 0 {
+        let name_pos: i64 = fmx_ast_tag(env, cur);
+        let kind: i64 = fmx_ast_b(env, cur);
+        if kind == 10 && tok_eq_tok(toks, src, name_pos, n_tok) {
+            let bound_sl: i64 = fmx_ast_a(env, cur);
+            if bound_sl < 0 {
+                break;
+            }
+            new_head = fmx_ast_push(env, pos_tok, bound_sl * 1024 + win_n, 12, new_head);
+        }
+        cur = fmx_ast_c(env, cur);
+    }
+    return new_head;
+}
+
+fn core_collect_sub_window(env: i64, head: i64, toks: i64, src: i64, sub_s: i64, sub_e: i64, win_n: i64) -> i64 using (FFI) {
+    if win_n <= 0 || win_n >= 1024 {
+        return head;
+    }
+    var s: i64 = sub_s;
+    var e: i64 = sub_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && core_skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if e - s < 3 || tok_kind(toks, e - 2) != TOK_MINUS || tok_kind(toks, e - 1) != TOK_IDENT {
+        return head;
+    }
+    let pos_t: i64 = e - 1;
+    if !core_env_is_nonneg(env, head, toks, src, pos_t) {
+        return head;
+    }
+    let sl_tok: i64 = core_match_slice_len_tok(toks, src, s, e - 2);
+    if sl_tok >= 0 {
+        if core_env_is_var_le_slice(env, head, toks, src, pos_t, sl_tok) {
+            return fmx_ast_push(env, pos_t, sl_tok * 1024 + win_n, 12, head);
+        }
+        return head;
+    }
+    let n_tok: i64 = core_match_var_or_cast_tok(toks, src, s, e - 2);
+    if n_tok >= 0 {
+        if core_env_has_var_le_var(env, head, toks, src, pos_t, n_tok) {
+            return core_push_window_for_limit(env, head, toks, src, pos_t, win_n, s, e - 2);
+        }
+    }
+    return head;
+}
+
 fn core_collect_guard_facts(toks: i64, src: i64, raw_s: i64, raw_e: i64, env: i64, env_head: i64) -> i64 using (FFI) {
     while true {
         var head: i64 = core_collect_contract_slice_facts(toks, src, raw_s, raw_e, env, env_head);
@@ -2869,7 +3158,8 @@ fn core_collect_guard_facts(toks: i64, src: i64, raw_s: i64, raw_e: i64, env: i6
                 scan += 1;
             }
         }
-        // Two passes: pass 0 collects nonneg (`x >= 0`), pass 1 collects upper bounds (`x < N`, `x <= N`, `x < arr.len`)
+        // Two passes: pass 0 collects nonneg (`x >= 0`), `v <= slice.len`, and `lo <= hi`;
+        // pass 1 collects upper bounds (`x < N`, `x <= N`, `x < arr.len`, `x < n`) and fixed-window guards.
         var pass: i64 = 0;
         while pass < 2 {
             var seg_s: i64 = s;
@@ -2904,6 +3194,35 @@ fn core_collect_guard_facts(toks: i64, src: i64, raw_s: i64, raw_e: i64, env: i6
                         if (op == TOK_LE && n >= 0) || (op == TOK_LT && n >= -1) {
                             head = fmx_ast_push(env, cs + 2, 0, 6, head);
                         }
+                    } else if ce - cs == 3 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 2) == TOK_IDENT {
+                        let op: i64 = tok_kind(toks, cs + 1);
+                        if op == TOK_LE || op == TOK_LT || op == TOK_EQEQ {
+                            head = fmx_ast_push(env, cs, cs + 2, 11, head);
+                            head = core_propagate_var_le_slice(env, head, toks, src, cs, cs + 2);
+                        }
+                        if op == TOK_GE || op == TOK_GT || op == TOK_EQEQ {
+                            head = fmx_ast_push(env, cs + 2, cs, 11, head);
+                            head = core_propagate_var_le_slice(env, head, toks, src, cs + 2, cs);
+                        }
+                    } else {
+                        let cmp0: i64 = core_find_top_cmp_op(toks, cs, ce);
+                        if cmp0 > cs && cmp0 + 1 < ce {
+                            let op0: i64 = tok_kind(toks, cmp0);
+                            if op0 == TOK_LE || op0 == TOK_LT || op0 == TOK_EQEQ {
+                                let v0: i64 = core_match_var_or_cast_tok(toks, src, cs, cmp0);
+                                let sl0: i64 = core_match_slice_len_tok(toks, src, cmp0 + 1, ce);
+                                if v0 >= 0 && sl0 >= 0 {
+                                    head = fmx_ast_push(env, v0, sl0, 10, head);
+                                }
+                            }
+                            if op0 == TOK_GE || op0 == TOK_GT || op0 == TOK_EQEQ {
+                                let sl0r: i64 = core_match_slice_len_tok(toks, src, cs, cmp0);
+                                let v0r: i64 = core_match_var_or_cast_tok(toks, src, cmp0 + 1, ce);
+                                if sl0r >= 0 && v0r >= 0 {
+                                    head = fmx_ast_push(env, v0r, sl0r, 10, head);
+                                }
+                            }
+                        }
                     }
                 } else {
                     if ce - cs == 3 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 2) == TOK_INT {
@@ -2926,6 +3245,13 @@ fn core_collect_guard_facts(toks: i64, src: i64, raw_s: i64, raw_e: i64, env: i6
                                 head = fmx_ast_push(env, cs + 2, n, 2, head);
                             }
                         }
+                    } else if ce - cs == 3 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 2) == TOK_IDENT {
+                        let op: i64 = tok_kind(toks, cs + 1);
+                        if op == TOK_LT && core_env_is_nonneg(env, head, toks, src, cs) {
+                            head = core_push_idx_lt_for_var(env, head, toks, src, cs, cs + 2);
+                        } else if op == TOK_GT && core_env_is_nonneg(env, head, toks, src, cs + 2) {
+                            head = core_push_idx_lt_for_var(env, head, toks, src, cs + 2, cs);
+                        }
                     } else if ce - cs == 5 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_LT && tok_kind(toks, cs + 2) == TOK_IDENT && tok_kind(toks, cs + 3) == TOK_DOT && tok_is_kw(toks, src, cs + 4, "len") {
                         if core_env_is_nonneg(env, head, toks, src, cs) {
                             head = fmx_ast_push(env, cs, cs + 2, 7, head);
@@ -2933,6 +3259,44 @@ fn core_collect_guard_facts(toks: i64, src: i64, raw_s: i64, raw_e: i64, env: i6
                     } else if ce - cs == 5 && tok_kind(toks, cs) == TOK_IDENT && tok_kind(toks, cs + 1) == TOK_DOT && tok_is_kw(toks, src, cs + 2, "len") && tok_kind(toks, cs + 3) == TOK_GT && tok_kind(toks, cs + 4) == TOK_IDENT {
                         if core_env_is_nonneg(env, head, toks, src, cs + 4) {
                             head = fmx_ast_push(env, cs + 4, cs, 7, head);
+                        }
+                    } else {
+                        let wcmp: i64 = core_find_top_cmp_op(toks, cs, ce);
+                        if wcmp > cs && wcmp + 1 < ce {
+                            let wop: i64 = tok_kind(toks, wcmp);
+                            if wop == TOK_LE || wop == TOK_LT {
+                                let pos_l: i64 = core_match_add_const_pos(toks, cs, wcmp);
+                                if pos_l >= 0 {
+                                    var win_n: i64 = core_match_add_const_val(toks, cs, wcmp);
+                                    if wop == TOK_LT { win_n += 1; }
+                                    if win_n > 0 && core_env_is_nonneg(env, head, toks, src, pos_l) {
+                                        head = core_push_window_for_limit(env, head, toks, src, pos_l, win_n, wcmp + 1, ce);
+                                    }
+                                } else {
+                                    let kv_l: i64 = core_match_int_tok_val(toks, cs, wcmp);
+                                    if kv_l >= 0 {
+                                        var win_n: i64 = kv_l;
+                                        if wop == TOK_LT { win_n += 1; }
+                                        head = core_collect_sub_window(env, head, toks, src, wcmp + 1, ce, win_n);
+                                    }
+                                }
+                            } else if wop == TOK_GE || wop == TOK_GT {
+                                let pos_r: i64 = core_match_add_const_pos(toks, wcmp + 1, ce);
+                                if pos_r >= 0 {
+                                    var win_n: i64 = core_match_add_const_val(toks, wcmp + 1, ce);
+                                    if wop == TOK_GT { win_n += 1; }
+                                    if win_n > 0 && core_env_is_nonneg(env, head, toks, src, pos_r) {
+                                        head = core_push_window_for_limit(env, head, toks, src, pos_r, win_n, cs, wcmp);
+                                    }
+                                } else {
+                                    let kv_r: i64 = core_match_int_tok_val(toks, wcmp + 1, ce);
+                                    if kv_r >= 0 {
+                                        var win_n: i64 = kv_r;
+                                        if wop == TOK_GT { win_n += 1; }
+                                        head = core_collect_sub_window(env, head, toks, src, cs, wcmp, win_n);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2960,6 +3324,9 @@ fn core_invalidate_mutated_in_links(src_mod: CoreModule, head_link: i64, env: i6
             head = fmx_ast_push(env, na, -1, 6, head);
             head = fmx_ast_push(env, na, -1, 7, head);
             head = fmx_ast_push(env, na, -1, 9, head);
+            head = fmx_ast_push(env, na, -1, 10, head);
+            head = fmx_ast_push(env, na, -1, 11, head);
+            head = fmx_ast_push(env, na, -1, 12, head);
         } else if tag == CORE_BRANCH {
             head = core_invalidate_mutated_in_links(src_mod, nb, env, head);
             head = core_invalidate_mutated_in_links(src_mod, nc, env, head);
@@ -3170,6 +3537,21 @@ fn core_prove_bounds_assert(
         }
         if s + 1 == e && tok_kind(toks, s) == TOK_IDENT {
             if core_env_has_idx_lt_arr(env, cur_env, toks, src, s, arr_pos) {
+                return CORE_PROOF_PROVEN;
+            }
+            if core_env_lookup_window(env, cur_env, toks, src, s, arr_pos) >= 1 {
+                return CORE_PROOF_PROVEN;
+            }
+        } else if e - s == 3 && tok_kind(toks, s) == TOK_IDENT && tok_kind(toks, s + 1) == TOK_PLUS && tok_kind(toks, s + 2) == TOK_INT {
+            let off_k: i64 = fmx_ast_c(toks, s + 2);
+            let win_n: i64 = core_env_lookup_window(env, cur_env, toks, src, s, arr_pos);
+            if off_k >= 0 && off_k < win_n {
+                return CORE_PROOF_PROVEN;
+            }
+        } else if e - s == 3 && tok_kind(toks, s) == TOK_INT && tok_kind(toks, s + 1) == TOK_PLUS && tok_kind(toks, s + 2) == TOK_IDENT {
+            let off_k: i64 = fmx_ast_c(toks, s);
+            let win_n: i64 = core_env_lookup_window(env, cur_env, toks, src, s + 2, arr_pos);
+            if off_k >= 0 && off_k < win_n {
                 return CORE_PROOF_PROVEN;
             }
         }
