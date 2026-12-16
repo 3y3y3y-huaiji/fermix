@@ -1,6 +1,6 @@
 module test_narrow_int_layout;
 
-pub struct UartFrame {
+pub frozen struct UartFrame {
     pub magic: u8,
     pub flags: u8,
     pub payload: [u8; 4],

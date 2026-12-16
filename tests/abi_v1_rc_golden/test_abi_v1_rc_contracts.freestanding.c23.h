@@ -79,7 +79,7 @@ typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;
 #endif
 #ifndef FMX_TRAP_DECLARED
 #define FMX_TRAP_DECLARED
-FMX_NORETURN void fermix_trap(uint32_t trap_code);
+FMX_NORETURN void fermix_trap_code(uint32_t trap_code);
 #endif
 
 typedef uint32_t AbiStatus;

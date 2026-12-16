@@ -8,7 +8,7 @@ module test_abi_v1_rc_contracts;
 // - Unit `enum` (`typedef enum`)
 // - Zero-copy slice `(const T * FMX_RESTRICT, size_t)` / `(T * FMX_RESTRICT, size_t)`
 // - `inout T` -> `T * FMX_RESTRICT`
-// - Pluggable freestanding `void fermix_trap(uint32_t trap_code)` triggers
+// - Pluggable freestanding `void fermix_trap_code(uint32_t trap_code)` triggers
 
 pub enum AbiStatus {
     Ok,

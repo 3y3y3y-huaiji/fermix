@@ -110,6 +110,10 @@ fn emit_c_type(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) {
     if is_tuple_type_pos(toks, pos) {
         return emit_tuple_type_name_subst(toks, src, out, pos, -1);
     }
+    if tok_kind(toks, pos) == TOK_LPAREN && tok_kind(toks, pos + 1) == TOK_RPAREN {
+        fmx_str_push_cstr(out, "void");
+        return pos + 2;
+    }
     if tok_is_kw(toks, src, pos, "fn") && tok_kind(toks, pos + 1) == TOK_LPAREN {
         fmx_str_push_cstr(out, "FmxClosure");
         return skip_c_type_tokens(toks, src, pos);
@@ -210,6 +214,10 @@ fn emit_c_type(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FFI) {
 fn emit_c_type_subst(toks: i64, src: i64, out: i64, pos: i64, fc: i64) -> i64 using (FFI) {
     if is_tuple_type_pos(toks, pos) {
         return emit_tuple_type_name_subst(toks, src, out, pos, fc);
+    }
+    if tok_kind(toks, pos) == TOK_LPAREN && tok_kind(toks, pos + 1) == TOK_RPAREN {
+        fmx_str_push_cstr(out, "void");
+        return pos + 2;
     }
     if tok_is_kw(toks, src, pos, "fn") && tok_kind(toks, pos + 1) == TOK_LPAREN {
         return emit_c_type(toks, src, out, pos);
@@ -1007,10 +1015,10 @@ fn emit_portable_macros(out: i64, ctx: i64) using (FFI) {
     if ctx_is_freestanding(ctx) {
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP_DECLARED\n");
         fmx_str_push_cstr(out, "#define FMX_TRAP_DECLARED\n");
-        fmx_str_push_cstr(out, "FMX_NORETURN extern void fermix_trap(uint32_t trap_code);\n");
+        fmx_str_push_cstr(out, "FMX_NORETURN extern void fermix_trap_code(uint32_t trap_code);\n");
         fmx_str_push_cstr(out, "#endif\n");
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP\n");
-        fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n");
+        fmx_str_push_cstr(out, "#define FMX_TRAP(code) do { fermix_trap_code((uint32_t)(code)); for (;;) {} } while (0)\n");
         fmx_str_push_cstr(out, "#endif\n");
         fmx_str_push_cstr(out, "#ifndef FMX_TRAP_MSG\n");
         fmx_str_push_cstr(out, "#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n");

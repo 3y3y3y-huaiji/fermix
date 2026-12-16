@@ -4555,20 +4555,20 @@ fn check_unhandled_fallible_calls(toks: i64, src: i64, diag_out: i64, ctx: i64) 
 }
 
 // ============================================================================
-// Check 14: `export \"C\"` By-Value `resilient struct` ABI Guard (`E4001`)
+// Check 14: `export \"C\"` By-Value Non-`frozen` / `resilient struct` ABI Guard (`E4001`)
 // ============================================================================
-fn resilient_list_contains(res_arr: i64, res_n: i64, toks: i64, src: i64, ty_pos: i64) -> bool using (FFI) {
+fn non_frozen_struct_kind(res_arr: i64, res_n: i64, toks: i64, src: i64, ty_pos: i64) -> i64 using (FFI) {
     if ty_pos < 0 || tok_kind(toks, ty_pos) != TOK_IDENT {
-        return false;
+        return 0;
     }
     var i: i64 = 0;
     while i < res_n {
         if tok_eq_tok(toks, src, fmx_ast_a(res_arr, i), ty_pos) {
-            return true;
+            return fmx_ast_tag(res_arr, i);
         }
         i += 1;
     }
-    return false;
+    return 0;
 }
 
 fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
@@ -4606,12 +4606,16 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
             continue;
         }
         if (tok_is_kw(toks, src, p, "resilient") && tok_is_kw(toks, src, p + 1, "struct") && tok_kind(toks, p + 2) == TOK_IDENT)
-            || (mod_resilient && is_pub_or_exp && tok_is_kw(toks, src, p, "struct") && tok_kind(toks, p + 1) == TOK_IDENT) {
+            || (tok_is_kw(toks, src, p, "struct") && tok_kind(toks, p + 1) == TOK_IDENT) {
             var sname_p: i64 = p + 1;
+            var skind: i64 = 2;
             if tok_is_kw(toks, src, p, "resilient") {
                 sname_p = p + 2;
+                skind = 1;
+            } else if mod_resilient && is_pub_or_exp {
+                skind = 1;
             }
-            fmx_ast_push(res_arr, 1, sname_p, 0, 0);
+            fmx_ast_push(res_arr, skind, sname_p, 0, 0);
             res_n += 1;
             p = sname_p + 1;
             while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
@@ -4664,11 +4668,19 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
                     }
                     if pp < rp_end - 1 && tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
                         let ty_pos: i64 = pp + 2;
-                        if !is_inout && resilient_list_contains(res_arr, res_n, toks, src, ty_pos) {
+                        let pkind: i64 = non_frozen_struct_kind(res_arr, res_n, toks, src, ty_pos);
+                        if !is_inout && pkind == 1 {
                             emit_diag_ident_with_hint(
                                 diag_out, src, toks, ty_pos, "E4001", fn_pos,
                                 "cannot pass `resilient struct` `", ty_pos, "` by value across `export \"C\"` ABI boundary",
                                 "pass the resilient struct as an `inout` parameter or opaque pointer handle instead"
+                            );
+                            errs += 1;
+                        } else if !is_inout && pkind == 2 {
+                            emit_diag_ident_with_hint(
+                                diag_out, src, toks, ty_pos, "E4001", fn_pos,
+                                "cannot pass non-`frozen` `struct` `", ty_pos, "` by value across `export \"C\"` ABI boundary",
+                                "mark the struct `frozen struct` for a fixed C ABI layout, or pass via `inout` / opaque pointer"
                             );
                             errs += 1;
                         }
@@ -4689,22 +4701,40 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
                 // Check return type (including fallible `T ! E`)
                 if tok_kind(toks, rp_end) == TOK_ARROW {
                     let ret_ty: i64 = rp_end + 1;
-                    if resilient_list_contains(res_arr, res_n, toks, src, ret_ty) {
+                    let rkind: i64 = non_frozen_struct_kind(res_arr, res_n, toks, src, ret_ty);
+                    if rkind == 1 {
                         emit_diag_ident_with_hint(
                             diag_out, src, toks, ret_ty, "E4001", fn_pos,
                             "cannot return `resilient struct` `", ret_ty, "` by value across `export \"C\"` ABI boundary",
                             "write into an `inout` out-parameter or return an opaque pointer handle instead"
                         );
                         errs += 1;
-                    }
-                    let after_ok: i64 = skip_type_simple(toks, ret_ty);
-                    if tok_kind(toks, after_ok) == TOK_BANG && resilient_list_contains(res_arr, res_n, toks, src, after_ok + 1) {
+                    } else if rkind == 2 {
                         emit_diag_ident_with_hint(
-                            diag_out, src, toks, after_ok + 1, "E4001", fn_pos,
-                            "cannot return `resilient struct` `", after_ok + 1, "` by value across `export \"C\"` ABI boundary",
-                            "use a `frozen struct` or integer/enum error type in `export \"C\"` fallible signatures"
+                            diag_out, src, toks, ret_ty, "E4001", fn_pos,
+                            "cannot return non-`frozen` `struct` `", ret_ty, "` by value across `export \"C\"` ABI boundary",
+                            "mark the struct `frozen struct` for a fixed C ABI layout, or write into an `inout` out-parameter"
                         );
                         errs += 1;
+                    }
+                    let after_ok: i64 = skip_type_simple(toks, ret_ty);
+                    if tok_kind(toks, after_ok) == TOK_BANG {
+                        let ekind: i64 = non_frozen_struct_kind(res_arr, res_n, toks, src, after_ok + 1);
+                        if ekind == 1 {
+                            emit_diag_ident_with_hint(
+                                diag_out, src, toks, after_ok + 1, "E4001", fn_pos,
+                                "cannot return `resilient struct` `", after_ok + 1, "` by value across `export \"C\"` ABI boundary",
+                                "use a `frozen struct` or integer/enum error type in `export \"C\"` fallible signatures"
+                            );
+                            errs += 1;
+                        } else if ekind == 2 {
+                            emit_diag_ident_with_hint(
+                                diag_out, src, toks, after_ok + 1, "E4001", fn_pos,
+                                "cannot return non-`frozen` `struct` `", after_ok + 1, "` by value across `export \"C\"` ABI boundary",
+                                "use a `frozen struct` or integer/enum error type in `export \"C\"` fallible signatures"
+                            );
+                            errs += 1;
+                        }
                     }
                 }
                 var cur: i64 = skip_fn_ret(toks, src, rp_end);

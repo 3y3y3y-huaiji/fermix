@@ -222,7 +222,7 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - Exported C headers (`export-h` / `emit --lib`) emit machine-readable `FMX_STATIC_BUDGET(<fn>)`, `#define FMX_MAX_LOOP_ITERS_<fn>`, and `#define FMX_EST_STACK_BYTES_<fn>` macros for bounded and `@no_recursion` `export "C"` functions.
 - **First-Class Compilation Profiles & C Standards (`--profile` & `--c-std`):**
   - `--profile=hosted` (default) emits standard hosted C with diagnostic trap messages.
-  - `--profile=freestanding` omits `<stdio.h>`/`<stdlib.h>`/`<string.h>`, exposes the pluggable C ABI symbol `void fermix_trap(uint32_t trap_code)` (with compile-time `FMX_TRAP(code)` macro override support), and defines canonical trap codes `FMX_TRAP_OOB = 1`, `FMX_TRAP_CONTRACT = 2`, `FMX_TRAP_UNREACHABLE = 3`, `FMX_TRAP_AUDIT = 4`, and `FMX_TRAP_ARITH = 5`.
+  - `--profile=freestanding` omits `<stdio.h>`/`<stdlib.h>`/`<string.h>`, exposes the pluggable C ABI symbol `void fermix_trap_code(uint32_t trap_code)` (distinct from hosted `fermix_std.h` `void fermix_trap(const char *msg)`) (with compile-time `FMX_TRAP(code)` macro override support), and defines canonical trap codes `FMX_TRAP_OOB = 1`, `FMX_TRAP_CONTRACT = 2`, `FMX_TRAP_UNREACHABLE = 3`, `FMX_TRAP_AUDIT = 4`, and `FMX_TRAP_ARITH = 5`.
   - `--profile=audit` injects non-elidable boundary checks (null pointers/slices, unsigned enum discriminant bounds, and `where requires`/`static requires` assertions trapping with `FMX_TRAP_AUDIT = 4`) at every `export "C"` entry point.
   - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v1`.
   - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
@@ -270,10 +270,10 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
      #define FMX_TRAP_AUDIT       4
      #define FMX_TRAP_ARITH       5
 
-     void fermix_trap(uint32_t trap_code);
+     void fermix_trap_code(uint32_t trap_code);
      ```
-   - Default freestanding `FMX_TRAP(code)` invokes `fermix_trap((uint32_t)(code))` followed by a non-returning `for (;;) {}` halt guard if `fermix_trap` ever returns.
-   - Integrators may either link a platform implementation of `void fermix_trap(uint32_t trap_code)` (e.g. MCU fault handler, watchdog reset, or host `longjmp` harness) or override `#define FMX_TRAP(code)` at compile time before including the generated `.c` translation unit.
+   - Default freestanding `FMX_TRAP(code)` invokes `fermix_trap_code((uint32_t)(code))` followed by a non-returning `for (;;) {}` halt guard if `fermix_trap_code` ever returns.
+   - Integrators may either link a platform implementation of `void fermix_trap_code(uint32_t trap_code)` (e.g. MCU fault handler, watchdog reset, or host `longjmp` harness) or override `#define FMX_TRAP(code)` at compile time before including the generated `.c` translation unit.
 
 7. **`"FMX1"` Value Witness Table (`pub resilient struct`):**
    - Resilient structs remain strictly opaque across public ABI boundaries (`export-h` emits `typedef struct Foo Foo;` without leaking private fields; `bindgen-rust` emits `#[repr(C)] pub struct Foo { _private: [u8; 0] }`).
@@ -553,7 +553,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E3006` | Interfaces | `impl Interface for Type` missing required method or mismatched signature *(Stage-0 only)* |
 | `E3007` | Contracts | `where static requires` / `static ensures` could not be statically proven (`Unknown`) *(Stage-0 only)* |
 | `E3008` | Generics | Definition-site generic bound violation (method/interface not guaranteed by `where T: ...`) *(Stage-0 only)* |
-| `E4001` | ABI Boundary | Passing or returning a `resilient struct` by value across C ABI |
+| `E4001` | ABI Boundary | Passing or returning a `resilient struct` or non-`frozen` `struct` by value across C ABI |
 | `E4002` | Verification / Purity | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |

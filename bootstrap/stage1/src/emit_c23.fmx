@@ -1787,6 +1787,85 @@ fn is_var_monotonic_nonneg_in_block(toks: i64, src: i64, lb: i64, rb: i64, var_t
     return true;
 }
 
+fn apply_min_slice_len_clamp(locals: i64, toks: i64, src: i64, old_head: i64, var_tok: i64, sl_tok: i64) -> i64 using (FFI) {
+    let va: i64 = fmx_ast_a(toks, var_tok);
+    let vb: i64 = fmx_ast_b(toks, var_tok);
+    let was_nonneg: bool = bounds_is_nonneg(locals, src, old_head, va, vb);
+    var new_head: i64 = push_bound_invalidate(locals, old_head, va, vb);
+    if was_nonneg {
+        new_head = push_bound_nonneg(locals, new_head, va, vb);
+    }
+    var cur: i64 = old_head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), va, vb) {
+                break;
+            }
+        } else if tag <= BOUND_VAR_LE_SLICE_BASE && tag > BOUND_VAR_LE_VAR_BASE {
+            let bound_var_pos: i64 = BOUND_VAR_LE_SLICE_BASE - tag;
+            if tok_eq_tok(toks, src, bound_var_pos, var_tok) {
+                let sa: i64 = fmx_ast_a(locals, cur);
+                let sb: i64 = fmx_ast_b(locals, cur);
+                if !bounds_var_invalidated_before(locals, src, old_head, cur, sa, sb) {
+                    new_head = push_bound_var_le_slice(locals, new_head, var_tok, sa, sb);
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    new_head = push_bound_var_le_slice(locals, new_head, var_tok, fmx_ast_a(toks, sl_tok), fmx_ast_b(toks, sl_tok));
+    return new_head;
+}
+
+fn match_min_slice_len_if_slice(toks: i64, src: i64, cond_start: i64, if_lb: i64, if_rb: i64) -> i64 using (FFI) {
+    // Match `if s.len < n { n = s.len; }` / `if s.len <= n { n = s.len; }`
+    // or `if n > s.len { n = s.len; }` / `if n >= s.len { n = s.len; }`.
+    let body_s: i64 = if_lb + 1;
+    var body_e: i64 = if_rb - 1;
+    if body_e <= body_s {
+        return -1;
+    }
+    if tok_kind(toks, body_e - 1) == TOK_SEMI {
+        body_e -= 1;
+    }
+    if body_e - body_s < 5 || tok_kind(toks, body_s) != TOK_IDENT || tok_kind(toks, body_s + 1) != TOK_EQ {
+        return -1;
+    }
+    let body_var: i64 = body_s;
+    let body_sl: i64 = match_slice_len_tok(toks, src, body_s + 2, body_e);
+    if body_sl < 0 {
+        return -1;
+    }
+    var cs: i64 = cond_start;
+    var ce: i64 = if_lb;
+    while cs < ce && tok_kind(toks, cs) == TOK_LPAREN && skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN) == ce {
+        cs += 1;
+        ce -= 1;
+    }
+    // Form A: `s.len < n` or `s.len <= n`
+    if ce - cs >= 5 && tok_kind(toks, ce - 1) == TOK_IDENT && tok_eq_tok(toks, src, ce - 1, body_var) {
+        let op_a: i64 = tok_kind(toks, ce - 2);
+        if op_a == TOK_LT || op_a == TOK_LE {
+            let cond_sl_a: i64 = match_slice_len_tok(toks, src, cs, ce - 2);
+            if cond_sl_a >= 0 && tok_eq_tok(toks, src, cond_sl_a, body_sl) {
+                return body_sl;
+            }
+        }
+    }
+    // Form B: `n > s.len` or `n >= s.len`
+    if ce - cs >= 5 && tok_kind(toks, cs) == TOK_IDENT && tok_eq_tok(toks, src, cs, body_var) {
+        let op_b: i64 = tok_kind(toks, cs + 1);
+        if op_b == TOK_GT || op_b == TOK_GE {
+            let cond_sl_b: i64 = match_slice_len_tok(toks, src, cs + 2, ce);
+            if cond_sl_b >= 0 && tok_eq_tok(toks, src, cond_sl_b, body_sl) {
+                return body_sl;
+            }
+        }
+    }
+    return -1;
+}
+
 fn advance_cursor_window_bounds(locals: i64, toks: i64, src: i64, old_head: i64, var_tok: i64, delta: i64) -> i64 using (FFI) {
     let va: i64 = fmx_ast_a(toks, var_tok);
     let vb: i64 = fmx_ast_b(toks, var_tok);
@@ -3407,6 +3486,11 @@ fn emit_block_body(
                         if rhs_e - rhs_s == 1 && tok_kind(toks, rhs_s) == TOK_INT && fmx_ast_c(toks, rhs_s) >= 0 {
                             locals_head = push_bound_nonneg(locals, locals_head, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos));
                         }
+                        let init_sl_tok: i64 = match_slice_len_tok(toks, src, rhs_s, rhs_e);
+                        if init_sl_tok >= 0 {
+                            locals_head = push_bound_var_le_slice(locals, locals_head, name_pos, fmx_ast_a(toks, init_sl_tok), fmx_ast_b(toks, init_sl_tok));
+                            locals_head = push_bound_nonneg(locals, locals_head, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos));
+                        }
                     }
                 }
             }
@@ -3459,6 +3543,9 @@ fn emit_block_body(
             }
         } else if is_if_stmt && if_lb >= 0 && if_rb > if_lb && !tok_is_kw(toks, src, if_rb, "else") && block_always_exits(toks, src, if_lb, if_rb) {
             locals_head = collect_slice_bounds(toks, src, if_cond_start, if_lb, fc, locals_head, true);
+        } else if is_if_stmt && if_lb >= 0 && if_rb > if_lb && !tok_is_kw(toks, src, if_rb, "else") && match_min_slice_len_if_slice(toks, src, if_cond_start, if_lb, if_rb) >= 0 {
+            let min_sl_tok: i64 = match_min_slice_len_if_slice(toks, src, if_cond_start, if_lb, if_rb);
+            locals_head = apply_min_slice_len_clamp(locals, toks, src, locals_head, if_lb + 1, min_sl_tok);
         } else if p > stmt_ident && (is_if_stmt || tok_is_kw(toks, src, stmt_ident, "while") || tok_is_kw(toks, src, stmt_ident, "for") || tok_is_kw(toks, src, stmt_ident, "loop") || tok_is_kw(toks, src, stmt_ident, "match") || tok_kind(toks, stmt_ident) == TOK_LBRACE) {
             locals_head = invalidate_mutated_vars_in_block(toks, src, stmt_ident, p, locals, locals_head);
         }

@@ -11,7 +11,7 @@ This document specifies the canonical **Fermix ABI v1.0.0-beta.1** (`FMX1`) C/FF
   - `fmx_str_t`: `typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;` — non-NUL-terminated UTF-8 byte slice view.
   - `CStr`: `const char *` — NUL-terminated C string pointer for legacy libc/POSIX interop.
 - **Closures (B15)**: `FmxClosure` is a 16-byte (LP64) / 8-byte (ILP32) fat pair `{ FmxClosureFn fn; void *env; }`.
-- **No-Unwind Contract (B21)**: Fermix never unwinds stacks across FFI boundaries (no C++ exceptions, no DWARF unwinding). Recoverable errors return 16-byte dual-register `T ! E` structs; unrecoverable faults call `FMX_NORETURN void fermix_trap(uint32_t trap_code);`.
+- **No-Unwind Contract (B21)**: Fermix never unwinds stacks across FFI boundaries (no C++ exceptions, no DWARF unwinding). Recoverable errors return 16-byte dual-register `T ! E` structs; unrecoverable faults call `FMX_NORETURN void fermix_trap_code(uint32_t trap_code);`.
 
 ## Calling Convention, Parameters & Tagged Types (B1–B2, B5, B7–B8, B19, B22)
 
@@ -41,7 +41,7 @@ This document specifies the canonical **Fermix ABI v1.0.0-beta.1** (`FMX1`) C/FF
 
 - **Unique C89-Safe Header Guards (B6)**: Every generated header emits `#ifndef FERMIX_ABI_<MODULE_UPPER>_H` / `#define FERMIX_ABI_<MODULE_UPPER>_H` (plus `#pragma once` on C99/C23) and compiles cleanly under `gcc -std=c89 -pedantic -ffreestanding`.
 - **Lock-Free Atomics Guard (B16)**: `<stdatomic.h>` and `_Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, ...)` are guarded by `#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)` so C89/C99 consumers never fail.
-- **Noreturn Trap Contract (B7)**: `fermix_trap(uint32_t trap_code)` is annotated with `FMX_NORETURN` (`[[noreturn]]` in C23, `_Noreturn` in C11, `__attribute__((noreturn))` on GCC/Clang, empty in portable C89).
+- **Noreturn Trap Contract (B7)**: `fermix_trap_code(uint32_t trap_code)` is annotated with `FMX_NORETURN` (`[[noreturn]]` in C23, `_Noreturn` in C11, `__attribute__((noreturn))` on GCC/Clang, empty in portable C89).
 - **Kernel Profile (`--profile=kernel` / `--profile=fmx-kernel`, B20)**: Enables freestanding codegen with zero hosted libc dependencies and documents the required x86_64 kernel C flags (`-ffreestanding -fno-builtin -mno-red-zone -mno-sse -mno-avx`).
 
 ## Resilient ABI & Value Witness Table `"FMX1"` (B4, B13–B14, B17–B18, B24)

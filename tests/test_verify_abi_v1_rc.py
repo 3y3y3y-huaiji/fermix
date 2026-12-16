@@ -31,9 +31,9 @@ class VerifyAbiV1RcTests(unittest.TestCase):
             golden_name="sample.h",
             subcommand="export-h",
             source_rel="examples/resilient_export.fmx",
-            required_substrings=("void fermix_trap(uint32_t trap_code);",),
+            required_substrings=("void fermix_trap_code(uint32_t trap_code);",),
         )
-        content = b"/* header */\nvoid fermix_trap(uint32_t trap_code);\n"
+        content = b"/* header */\nvoid fermix_trap_code(uint32_t trap_code);\n"
         with tempfile.TemporaryDirectory() as td:
             golden_dir = Path(td)
             (golden_dir / "sample.h").write_bytes(content)
@@ -45,10 +45,10 @@ class VerifyAbiV1RcTests(unittest.TestCase):
             golden_name="sample.h",
             subcommand="export-h",
             source_rel="examples/resilient_export.fmx",
-            required_substrings=("void fermix_trap(uint32_t trap_code);",),
+            required_substrings=("void fermix_trap_code(uint32_t trap_code);",),
         )
-        expected = b"/* header */\nvoid fermix_trap(uint32_t trap_code);\nint32_t foo(void);\n"
-        drifted = b"/* header */\nvoid fermix_trap(uint32_t trap_code);\nint64_t foo(void);\n"
+        expected = b"/* header */\nvoid fermix_trap_code(uint32_t trap_code);\nint32_t foo(void);\n"
+        drifted = b"/* header */\nvoid fermix_trap_code(uint32_t trap_code);\nint64_t foo(void);\n"
         with tempfile.TemporaryDirectory() as td:
             golden_dir = Path(td)
             (golden_dir / "sample.h").write_bytes(expected)
