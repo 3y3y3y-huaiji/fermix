@@ -416,7 +416,7 @@ def verify_dynamic_subslice_flatten_audit(
             raise RuntimeError(f"Function {fname} not found in emitted C23")
         fn_end = c_text.find("\n}\n", idx)
         body_c = c_text[idx:fn_end]
-        for forbidden in ("fmx_idx_check(", "fmx_subslice_off(", "fermix_trap("):
+        for forbidden in ("fmx_idx_check(", "fmx_subslice_off(", "fermix_trap(", "fermix_trap_code("):
             if forbidden in body_c:
                 raise RuntimeError(f"Forbidden trap/check {forbidden} emitted in @flatten {fname}")
     run_cmd(
@@ -2370,7 +2370,7 @@ def verify_abi_v1_rc_contracts(
 
     banned = ("<stdio.h>", "<stdlib.h>", "<string.h>", "fprintf", "abort")
     required_hdr = (
-        "void fermix_trap(uint32_t trap_code);",
+        "void fermix_trap_code(uint32_t trap_code);",
         "#define FMX_TRAP_OOB 1",
         "#define FMX_TRAP_CONTRACT 2",
         "#define FMX_TRAP_UNREACHABLE 3",
@@ -2460,7 +2460,7 @@ def verify_abi_v1_rc_contracts(
 static jmp_buf g_env;
 static uint32_t g_trap_code = 0u;
 
-void fermix_trap(uint32_t trap_code) {
+void fermix_trap_code(uint32_t trap_code) {
     g_trap_code = trap_code;
     longjmp(g_env, 1);
 }
@@ -2627,7 +2627,7 @@ FMX_SA(
         raise RuntimeError(f"Stage-1 ILP32 (-m32) ABI width gate failed:\n{m32_res.stderr}")
 
     print(
-        f"[PASS] stage1 ABI v1.0 RC (export-h C89/C99/C23, link-time fermix_trap(uint32_t), bindgen-rust, LP64 + ILP32={m32_status})"
+        f"[PASS] stage1 ABI v1.0 RC (export-h C89/C99/C23, link-time fermix_trap_code(uint32_t), bindgen-rust, LP64 + ILP32={m32_status})"
     )
 
 
@@ -6258,7 +6258,7 @@ def verify_wave12_early_exit_const_idx_and_fcore_funnel(
             raise RuntimeError(f"Function {fname} not found in emitted C23")
         fn_end = c_text.find("\n}\n", idx)
         body_c = c_text[idx:fn_end]
-        for forbidden in ("fmx_idx_check(", "fermix_trap("):
+        for forbidden in ("fmx_idx_check(", "fermix_trap(", "fermix_trap_code("):
             if forbidden in body_c:
                 raise RuntimeError(f"Forbidden trap/check {forbidden} emitted in @flatten {fname}")
     run_cmd(

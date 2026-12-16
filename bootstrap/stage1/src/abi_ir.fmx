@@ -1298,7 +1298,7 @@ fn abi_emit_c_header(
         fmx_str_push_cstr(h_out, "#endif\n");
         fmx_str_push_cstr(h_out, "#ifndef FMX_TRAP_DECLARED\n");
         fmx_str_push_cstr(h_out, "#define FMX_TRAP_DECLARED\n");
-        fmx_str_push_cstr(h_out, "FMX_NORETURN void fermix_trap(uint32_t trap_code);\n");
+        fmx_str_push_cstr(h_out, "FMX_NORETURN void fermix_trap_code(uint32_t trap_code);\n");
         fmx_str_push_cstr(h_out, "#endif\n\n");
     }
 
@@ -1436,7 +1436,7 @@ fn abi_emit_c_header(
         let is_pub: bool = (sflags & (ABI_FLAG_PUB | ABI_FLAG_FROZEN | ABI_FLAG_RESILIENT)) != 0;
         if include_internal || is_pub {
             let sname_pos: i64 = fmx_ast_a(amod.structs, si);
-            if !include_internal && is_resilient {
+            if is_resilient {
                 fmx_str_push_cstr(h_out, "/* Opaque ABI-resilient handle (query layout via const fermix_vwt_t) */\n");
                 fmx_str_push_cstr(h_out, "typedef struct ");
                 emit_tok_text(toks, src, h_out, sname_pos);
@@ -1572,6 +1572,41 @@ fn abi_emit_c_header(
     fmx_str_push_cstr(h_out, "#endif /* ");
     abi_emit_module_guard_ident(toks, src, ctx, h_out);
     fmx_str_push_cstr(h_out, " */\n");
+}
+
+fn abi_emit_resilient_struct_defs(
+    amod: AbiModule,
+    toks: i64,
+    src: i64,
+    c_out: i64
+) using (FFI) {
+    var si: i64 = 0;
+    while si < amod.n_structs {
+        let sflags: i64 = fmx_ast_tag(amod.structs, si);
+        if (sflags & ABI_FLAG_RESILIENT) != 0 {
+            let sname_pos: i64 = fmx_ast_a(amod.structs, si);
+            let first_f: i64 = fmx_ast_b(amod.structs, si);
+            let fcount: i64 = fmx_ast_c(amod.structs, si);
+            let sstart: i64 = sname_pos - 1;
+            fmx_str_push_cstr(c_out, "struct ");
+            emit_decl_attrs(toks, src, c_out, sstart, true);
+            emit_tok_text(toks, src, c_out, sname_pos);
+            fmx_str_push_cstr(c_out, " {\n");
+            if fcount == 0 {
+                fmx_str_push_cstr(c_out, "    uint8_t _empty;\n");
+            } else {
+                var fi: i64 = 0;
+                while fi < fcount {
+                    let fname_pos: i64 = fmx_ast_a(amod.fields, first_f + fi);
+                    let ftid: i64 = fmx_ast_b(amod.fields, first_f + fi);
+                    abi_project_c_field(amod, toks, src, c_out, fname_pos, ftid);
+                    fi += 1;
+                }
+            }
+            fmx_str_push_cstr(c_out, "};\n\n");
+        }
+        si += 1;
+    }
 }
 
 fn abi_type_stack_size(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {

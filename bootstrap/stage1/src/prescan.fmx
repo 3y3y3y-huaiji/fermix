@@ -2016,6 +2016,45 @@ fn bounds_lookup_min_len(locals: i64, src: i64, head: i64, slice_start: i64, sli
     return best;
 }
 
+fn bounds_var_invalidated_before(locals: i64, src: i64, head: i64, stop_cur: i64, var_start: i64, var_end: i64) -> bool using (FFI) {
+    var cur: i64 = head;
+    while cur >= 0 && cur != stop_cur {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), var_start, var_end) {
+                return true;
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
+fn bounds_is_var_le_slice_range(locals: i64, toks: i64, src: i64, head: i64, var_start: i64, var_end: i64, slice_start: i64, slice_end: i64) -> bool using (FFI) {
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, var_start, var_end) || str_eq_range(src, va, vb, slice_start, slice_end) {
+                return false;
+            }
+        } else if tag <= BOUND_VAR_LE_SLICE_BASE && tag > BOUND_VAR_LE_VAR_BASE {
+            let bound_var_pos: i64 = BOUND_VAR_LE_SLICE_BASE - tag;
+            if str_eq_range(src, fmx_ast_a(toks, bound_var_pos), fmx_ast_b(toks, bound_var_pos), var_start, var_end) {
+                let ba: i64 = fmx_ast_a(locals, cur);
+                let bb: i64 = fmx_ast_b(locals, cur);
+                if str_eq_range(src, ba, bb, slice_start, slice_end) || bounds_is_slice_le(locals, toks, src, head, ba, bb, slice_start, slice_end) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
 fn bounds_is_idx_lt_slice(locals: i64, toks: i64, src: i64, head: i64, idx_pos: i64, slice_start: i64, slice_end: i64) -> bool using (FFI) {
     let idx_start: i64 = fmx_ast_a(toks, idx_pos);
     let idx_end: i64 = fmx_ast_b(toks, idx_pos);
@@ -2034,6 +2073,16 @@ fn bounds_is_idx_lt_slice(locals: i64, toks: i64, src: i64, head: i64, idx_pos: 
                 let ba: i64 = fmx_ast_a(locals, cur);
                 let bb: i64 = fmx_ast_b(locals, cur);
                 if str_eq_range(src, ba, bb, slice_start, slice_end) || bounds_is_slice_le(locals, toks, src, head, ba, bb, slice_start, slice_end) {
+                    return true;
+                }
+            }
+        } else if tag <= BOUND_VAR_LT_BASE && tag > BOUND_ARR_ELEM_BASE {
+            let bound_idx_pos: i64 = BOUND_VAR_LT_BASE - tag;
+            if tok_eq_tok(toks, src, bound_idx_pos, idx_pos) {
+                let na: i64 = fmx_ast_a(locals, cur);
+                let nb: i64 = fmx_ast_b(locals, cur);
+                if !bounds_var_invalidated_before(locals, src, head, cur, na, nb)
+                    && bounds_is_var_le_slice_range(locals, toks, src, head, na, nb, slice_start, slice_end) {
                     return true;
                 }
             }

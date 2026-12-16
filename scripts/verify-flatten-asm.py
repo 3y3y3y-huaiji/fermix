@@ -43,7 +43,7 @@ INDIRECT_BRANCH_RE = re.compile(
     r"(?m)^\s*(?:(?:call|jmp)[bwlq]?\s+\*|(?:blr|br)\s+x\d+)"
 )
 TRAP_CALL_RE = re.compile(
-    r"(?m)^\s*(?:(?:call|jmp)[bwlq]?|bl|b)\s+[^\n#;]*\b(?:fermix_trap|fmx_idx_check|abort)\b"
+    r"(?m)^\s*(?:(?:call|jmp)[bwlq]?|bl|b)\s+[^\n#;]*\b(?:fermix_trap|fermix_trap_code|fmx_idx_check|abort)\b"
 )
 UNBOUNDED_STACK_RE = re.compile(
     r"(?m)^\s*(?:"
