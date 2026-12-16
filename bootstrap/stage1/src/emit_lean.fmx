@@ -1751,8 +1751,7 @@ fn lean_emit_struct_field_bounds(
                             fmx_str_push_handle(out, expr_prefix);
                             fmx_str_push_cstr(out, ".");
                             lean_emit_ident(toks, src, out, fname_pos);
-                            fmx_str_push_cstr(out, ")\n");
-                            fmx_str_push_cstr(out, "    (_h_");
+                            fmx_str_push_cstr(out, ")\n    (_h_");
                             fmx_str_push_handle(out, hyp_prefix);
                             fmx_str_push_cstr(out, "_");
                             lean_emit_ident(toks, src, out, fname_pos);
@@ -1873,8 +1872,7 @@ fn lean_emit_theorem_header(
                 lean_emit_type_lo(out, icode);
                 fmx_str_push_cstr(out, " : Int) <= ");
                 lean_emit_ident(toks, src, out, ppos);
-                fmx_str_push_cstr(out, ".toInt)\n");
-                fmx_str_push_cstr(out, "    (_h_");
+                fmx_str_push_cstr(out, ".toInt)\n    (_h_");
                 lean_emit_ident(toks, src, out, ppos);
                 fmx_str_push_cstr(out, "_hi : ");
                 lean_emit_ident(toks, src, out, ppos);
@@ -1951,10 +1949,7 @@ fn lean_emit_def_proof_tactic(
     if bv_mode {
         fmx_str_push_cstr(out, "  all_goals bv_decide\n");
     } else {
-        fmx_str_push_cstr(out, "  all_goals try rw [decide_eq_true_eq]\n");
-        fmx_str_push_cstr(out, "  all_goals try rw [decide_eq_false_iff_not]\n");
-        fmx_str_push_cstr(out, "  all_goals repeat split\n");
-        fmx_str_push_cstr(out, "  all_goals first | omega | decide\n");
+        fmx_str_push_cstr(out, "  all_goals try rw [decide_eq_true_eq]\n  all_goals try rw [decide_eq_false_iff_not]\n  all_goals repeat split\n  all_goals first | omega | decide\n");
     }
     fmx_str_push_cstr(out, "\n#print axioms obligation_");
     fmx_str_push_i64(out, ob_id);
