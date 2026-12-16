@@ -45,7 +45,7 @@ function readConfig() {
     const debounceRaw = cfg.get("diagnosticsDebounceMs", 350);
     const lspArgsRaw = cfg.get("lspArgs", ["lsp"]);
     return {
-        compilerPath: cfg.get("compilerPath", "fermix1").trim() || "fermix1",
+        compilerPath: cfg.get("compilerPath", "fermix").trim() || "fermix",
         useStage1Diagnostics: cfg.get("useStage1Diagnostics", true),
         diagnosticsOnChange: cfg.get("diagnosticsOnChange", true),
         diagnosticsDebounceMs: Number.isFinite(debounceRaw) ? Math.max(50, Math.trunc(debounceRaw)) : 350,
@@ -96,7 +96,7 @@ function computeRange(doc, lineOneBased, colOneBased) {
 function toVsCodeDiagnostic(doc, item) {
     const range = computeRange(doc, item.line, item.column);
     const diag = new vscode.Diagnostic(range, (0, diagnostics_1.formatDiagnosticMessage)(item), mapSeverity(item.severity));
-    diag.source = "fermix1";
+    diag.source = "fermix";
     if (item.code.length > 0) {
         diag.code = item.code;
     }
@@ -234,7 +234,7 @@ class FermixDiagnosticController {
         if (result.spawnErrorCode === "ENOENT") {
             if (!this.warnedMissingCompiler) {
                 this.warnedMissingCompiler = true;
-                this.output.appendLine(`[fermix1] executable not found at "${this.config.compilerPath}".`);
+                this.output.appendLine(`[fermix] executable not found at "${this.config.compilerPath}".`);
             }
             if (this.config.enableLspFallback) {
                 this.startLspFallback(`"${this.config.compilerPath}" was not found on PATH`);
@@ -242,11 +242,11 @@ class FermixDiagnosticController {
             return;
         }
         if (result.spawnErrorCode) {
-            this.output.appendLine(`[fermix1] failed to run "${this.config.compilerPath}": ${result.spawnErrorCode}`);
+            this.output.appendLine(`[fermix] failed to run "${this.config.compilerPath}": ${result.spawnErrorCode}`);
             return;
         }
         if (result.parseError) {
-            this.output.appendLine(`[fermix1] JSON diagnostic parse warning (${filePath}): ${result.parseError}`);
+            this.output.appendLine(`[fermix] JSON diagnostic parse warning (${filePath}): ${result.parseError}`);
         }
         const diagnostics = result.diagnostics.map((item) => toVsCodeDiagnostic(doc, item));
         this.collection.set(doc.uri, diagnostics);

@@ -16,7 +16,7 @@ When targeting bare-metal RISC-V soft-cores or Zynq ARM processors without an OS
 
 ```bash
 # Emit standalone C23 (or add --c-std=c99 for older embedded toolchains)
-fermix1 emit --lib --profile=freestanding examples/fpga_dsp_axis.fmx build/fpga_dsp_axis
+fermix emit --lib --profile=freestanding examples/fpga_dsp_axis.fmx build/fpga_dsp_axis
 ```
 
 Key guarantees for freestanding firmware:
@@ -63,7 +63,7 @@ HLS tools require predictable static bounds, alias-free memory interfaces, and s
 Emit strict C99 (widely supported by Vitis HLS and Bambu) or C23 with:
 
 ```bash
-fermix1 emit --lib --profile=freestanding --c-std=c99 examples/fpga_dsp_axis.fmx build/fpga_dsp_axis_c99
+fermix emit --lib --profile=freestanding --c-std=c99 examples/fpga_dsp_axis.fmx build/fpga_dsp_axis_c99
 gcc -std=c99 -Wall -Wextra -Werror -c build/fpga_dsp_axis_c99.c -o build/fpga_dsp_axis_c99.o
 ```
 
@@ -81,17 +81,17 @@ gcc -std=c99 -Wall -Wextra -Werror -c build/fpga_dsp_axis_c99.c -o build/fpga_ds
 Running HLS synthesis and place-and-route takes minutes to hours. Fermix lets you verify fixed-point bounds, loop termination, and FIFO/slice index safety **in seconds** before synthesis:
 
 1. Attach `where requires(...)` / `where ensures(...)` contracts and `ghost` / `observe` assertions to your kernel.
-2. Run `fermix1 emit-lean` to extract pure functions, bounded-loop termination variants, and contract obligations into a standalone Lean 4 file (`fmx-lean-v1`, zero external Lean dependencies).
+2. Run `fermix emit-lean` to extract pure functions, bounded-loop termination variants, and contract obligations into a standalone Lean 4 file (`fmx-lean-v1`, zero external Lean dependencies).
 
 ```bash
 # 1. Static type, MVS borrow, capability, and contract check
-fermix1 check examples/fpga_dsp_axis.fmx
+fermix check examples/fpga_dsp_axis.fmx
 
 # 2. Host self-test execution
-fermix1 run examples/fpga_dsp_axis.fmx
+fermix run examples/fpga_dsp_axis.fmx
 
 # 3. Extract Lean 4 proof obligations for pre-synthesis verification
-fermix1 emit-lean examples/fpga_dsp_axis.fmx /tmp/fpga_dsp_axis.lean
+fermix emit-lean examples/fpga_dsp_axis.fmx /tmp/fpga_dsp_axis.lean
 ```
 
 In `examples/fpga_dsp_axis.fmx`, `emit-lean` generates:
@@ -105,7 +105,7 @@ In `examples/fpga_dsp_axis.fmx`, `emit-lean` generates:
 
 Route 1 (this guide + `examples/fpga_dsp_axis.fmx`) establishes the verified C99/C23 HLS and SoC firmware workflow today. Planned Route 2 milestones tracked in [`fermix-lang/fermix#97`](https://github.com/fermix-lang/fermix/issues/97) include:
 
-- **`fermix1 emit-verilog`**: Direct Verilog-2001 / SystemVerilog RTL backend consuming `CoreModule` IR (`CORE_BOUNDED_LOOP` → FSM/unrolled pipelines, `@sat_*` → DSP48 saturation units, `@packed frozen struct` → AXI-Stream interfaces, pure vs `using (Mem)` → combinational vs BRAM modules).
+- **`fermix emit-verilog`**: Direct Verilog-2001 / SystemVerilog RTL backend consuming `CoreModule` IR (`CORE_BOUNDED_LOOP` → FSM/unrolled pipelines, `@sat_*` → DSP48 saturation units, `@packed frozen struct` → AXI-Stream interfaces, pure vs `using (Mem)` → combinational vs BRAM modules).
 - **Arbitrary-width narrow integers (`u1..u12`, `i1..i12`)**: Native bit-accurate LUT/DSP sizing without padding to 16/32 bits.
 - **`pipeline(II = 1)`**: Explicit Initiation Interval directives lowered to HLS pragmas and native RTL pipeline stages.
 - **`@clock` & `using (CDC)`**: Type-checked clock-domain crossing isolation to prevent metastability across asynchronous FPGA clock domains.

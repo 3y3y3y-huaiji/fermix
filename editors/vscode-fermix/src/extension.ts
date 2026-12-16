@@ -25,7 +25,7 @@ function readConfig(): FermixExtensionConfig {
   const debounceRaw = cfg.get<number>("diagnosticsDebounceMs", 350);
   const lspArgsRaw = cfg.get<string[]>("lspArgs", ["lsp"]);
   return {
-    compilerPath: cfg.get<string>("compilerPath", "fermix1").trim() || "fermix1",
+    compilerPath: cfg.get<string>("compilerPath", "fermix").trim() || "fermix",
     useStage1Diagnostics: cfg.get<boolean>("useStage1Diagnostics", true),
     diagnosticsOnChange: cfg.get<boolean>("diagnosticsOnChange", true),
     diagnosticsDebounceMs: Number.isFinite(debounceRaw) ? Math.max(50, Math.trunc(debounceRaw)) : 350,
@@ -93,7 +93,7 @@ function toVsCodeDiagnostic(
     formatDiagnosticMessage(item),
     mapSeverity(item.severity)
   );
-  diag.source = "fermix1";
+  diag.source = "fermix";
   if (item.code.length > 0) {
     diag.code = item.code;
   }
@@ -265,7 +265,7 @@ class FermixDiagnosticController implements vscode.Disposable {
       if (!this.warnedMissingCompiler) {
         this.warnedMissingCompiler = true;
         this.output.appendLine(
-          `[fermix1] executable not found at "${this.config.compilerPath}".`
+          `[fermix] executable not found at "${this.config.compilerPath}".`
         );
       }
       if (this.config.enableLspFallback) {
@@ -276,14 +276,14 @@ class FermixDiagnosticController implements vscode.Disposable {
 
     if (result.spawnErrorCode) {
       this.output.appendLine(
-        `[fermix1] failed to run "${this.config.compilerPath}": ${result.spawnErrorCode}`
+        `[fermix] failed to run "${this.config.compilerPath}": ${result.spawnErrorCode}`
       );
       return;
     }
 
     if (result.parseError) {
       this.output.appendLine(
-        `[fermix1] JSON diagnostic parse warning (${filePath}): ${result.parseError}`
+        `[fermix] JSON diagnostic parse warning (${filePath}): ${result.parseError}`
       );
     }
 

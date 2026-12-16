@@ -1,6 +1,6 @@
 # Fermix Core IR (`F-Core`) Design
 
-**Single Source of Truth**: Implementation lives in `bootstrap/stage1/src/core_ir.fmx` (flat integer-handle arenas, ADR-10) and `bootstrap/stage1/src/lower_core.fmx` (surface desugaring, constant-folding & tautological `CORE_ASSERT` elimination pass, deterministic `core_ir_dump`, and `fermix1 emit-core` CLI).
+**Single Source of Truth**: Implementation lives in `bootstrap/stage1/src/core_ir.fmx` (flat integer-handle arenas, ADR-10) and `bootstrap/stage1/src/lower_core.fmx` (surface desugaring, constant-folding & tautological `CORE_ASSERT` elimination pass, deterministic `core_ir_dump`, and `fermix emit-core` CLI).
 
 ## 1. Design Goals
 
@@ -69,10 +69,10 @@
 
 ```sh
 # Emit optimized F-Core IR (with constant folding & tautological CORE_ASSERT elimination)
-fermix1 emit-core path/to/input.fmx path/to/output.fcore
+fermix emit-core path/to/input.fmx path/to/output.fcore
 
 # Emit raw pre-optimization F-Core IR for pass diffing / golden comparison
-fermix1 emit-core --no-opt path/to/input.fmx path/to/output.fcore
+fermix emit-core --no-opt path/to/input.fmx path/to/output.fcore
 ```
 
 ## 7. Progressive Migration Roadmap (C23 & Lean 4 Semantic SSOT)

@@ -29,7 +29,7 @@
 
 ### 零 Rust 一键安装
 
-无需 Rust 环境，直接基于可审计的 ISO C23 引导种子安装 `fermix1`：
+无需 Rust 环境，直接基于可审计的 ISO C23 引导种子安装 `fermix`：
 
 ```bash
 # 远程零 Rust 一键安装
@@ -48,25 +48,25 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
   -Icrates/fermix-std/runtime \
   bootstrap/seed/fermix1.c \
   crates/fermix-std/runtime/fermix_std.c \
-  -o fermix1
+  -o fermix
 ```
 
 ### 独立 Stage-1 CLI 完整能力对齐
 
-`fermix1` 现已具备完整的独立 CLI 能力，无需回退调用 Rust Stage-0：
+`fermix` 现已具备完整的独立 CLI 能力，无需回退调用 Rust Stage-0：
 
 | 子命令 | 说明 |
 | --- | --- |
-| `fermix1 build <file.fmx> [-o <out>]` | 编译并链接原生可执行文件，内置 [ADR-08](DECISIONS.md#adr-08) 内容寻址构建缓存。 |
-| `fermix1 run <file.fmx> [-- args...]` | 基于 ADR-08 缓存构建并直接运行 Fermix 程序。 |
-| `fermix1 test <file.fmx\|dir>` | 自动发现、编译并执行 Fermix 测试目标。 |
-| `fermix1 check <file.fmx>` | 执行 Stage-1 静态与语义检查，不生成二进制产物。 |
-| `fermix1 export-h <file.fmx> [-o <out.h>]` | 为 `frozen` 与 `resilient` 声明导出 C23/C++23 FFI 头文件。 |
-| `fermix1 bindgen-rust <file.fmx> [-o <out.rs>]` | 为 Fermix 库生成调用侧零 `unsafe` 的 Rust 绑定代码。 |
-| `fermix1 emit <file.fmx> [out.c]` | 将可执行目标发射为严格 ISO C23 源码。 |
-| `fermix1 emit --lib <file.fmx> [out.c]` | 将动态/静态库目标发射为严格 ISO C23 源码（不含 `main` 包装入口）。 |
-| `fermix1 cache status\|gc\|clean` | 查看、按 LRU 回收或清空 [ADR-08](DECISIONS.md#adr-08) 全局内容寻址构建缓存。 |
-| `fermix1 version` | 输出 Stage-1 编译器版本与构建信息。 |
+| `fermix build <file.fmx> [-o <out>]` | 编译并链接原生可执行文件，内置 [ADR-08](DECISIONS.md#adr-08) 内容寻址构建缓存。 |
+| `fermix run <file.fmx> [-- args...]` | 基于 ADR-08 缓存构建并直接运行 Fermix 程序。 |
+| `fermix test <file.fmx\|dir>` | 自动发现、编译并执行 Fermix 测试目标。 |
+| `fermix check <file.fmx>` | 执行 Stage-1 静态与语义检查，不生成二进制产物。 |
+| `fermix export-h <file.fmx> [-o <out.h>]` | 为 `frozen` 与 `resilient` 声明导出 C23/C++23 FFI 头文件。 |
+| `fermix bindgen-rust <file.fmx> [-o <out.rs>]` | 为 Fermix 库生成调用侧零 `unsafe` 的 Rust 绑定代码。 |
+| `fermix emit <file.fmx> [out.c]` | 将可执行目标发射为严格 ISO C23 源码。 |
+| `fermix emit --lib <file.fmx> [out.c]` | 将动态/静态库目标发射为严格 ISO C23 源码（不含 `main` 包装入口）。 |
+| `fermix cache status\|gc\|clean` | 查看、按 LRU 回收或清空 [ADR-08](DECISIONS.md#adr-08) 全局内容寻址构建缓存。 |
+| `fermix version` | 输出 Stage-1 编译器版本与构建信息。 |
 
 ### 一键自动化校验
 
@@ -82,7 +82,7 @@ python3 scripts/verify-abi-v1-rc.py
 2. 使用 `stage1_seed` 编译薄编排入口 `bootstrap/stage1/fermix1.fmx`（导入 `bootstrap/stage1/src/` 下的内聚编译器模块），生成 `stage2.c`。
 3. 断言 `bootstrap/seed/fermix1.c` 与 `stage2.c` 的 **SHA-256 逐字节完全一致**。
 4. 默认同步检查剥离后 `stage1_seed` 二进制体积（`<= 600 KiB`）并执行统一的 `bootstrap/stage1/tests/verify_examples.py` 与 `examples/prod_packet_kernel` 双宿主端到端校验（`--from-seed` 与 `--full` 保留向后兼容；如需审计历史 Rust Stage-0 等价性可显式传入 `--with-stage0`）。
-5. `python3 scripts/verify-abi-v1-rc.py` 基于零 Rust `fermix1` 重新生成 ABI v1.0 RC（`1.0-rc1`）的 C89/C99/C23 独立头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 产物，并与 `tests/abi_v1_rc_golden/` 逐字节比对。
+5. `python3 scripts/verify-abi-v1-rc.py` 基于零 Rust `fermix` 重新生成 ABI v1.0 RC（`1.0-rc1`）的 C89/C99/C23 独立头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 产物，并与 `tests/abi_v1_rc_golden/` 逐字节比对。
 
 ### 定量质量门禁（已接入 CI）
 
@@ -94,7 +94,7 @@ python3 scripts/verify-quality.py
 
 该门禁包含以下四项检查（构成 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器门禁）：
 1. **ASan + UBSan 运行时验证**：在 AddressSanitizer 与 UndefinedBehaviorSanitizer 保护下编译并运行示例、测试与内核目标。
-2. **剥离后二进制体积上限**：强制校验剥离符号后的二进制体积不超过预算上限：`hello`（`<= 24 KiB`）与 `fermix1`（`<= 320 KiB`）。
+2. **剥离后二进制体积上限**：强制校验剥离符号后的二进制体积不超过预算上限：`hello`（`<= 24 KiB`）与 `fermix`（`<= 320 KiB`）。
 3. **严格 C23 洁净度校验**：使用 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror`（依据 [ADR-12](DECISIONS.md#adr-12)）编译生成的 ISO C23 代码，确保确定性二补码回绕、零告警与严格标准合规。
 4. **TSan 并发安全验证（Check 4，[ADR-12](DECISIONS.md#adr-12)）**：在 ThreadSanitizer（`-fsanitize=thread`）保护下编译并运行并发目标（含 `examples/concurrency_safe.fmx`），与 ASan + UBSan 构成 CI 零数据竞争三合一门禁。
 
@@ -146,13 +146,13 @@ Stage-1 完全使用纯 Fermix 编写，建立在精简的**扁平整数句柄 H
 | **扁平整数句柄 HIR** | `fmx_ast_*` / `fmx_str_*` | 基于统一扁平节点池（`tag`、`a`、`b`、`c` 整数槽位），在无需指针图与 `'a` 生命周期标注的前提下解耦词法/语法分析、语义检查、降级与 C23 代码发射。 |
 | **Stage-1 薄编排入口** | `bootstrap/stage1/fermix1.fmx` | 精简的纯 Fermix 顶层入口，提供完整独立 CLI（`build`、`run`、`test`、`check`、`export-h`、`bindgen-rust`、`emit`、`emit --lib`、`cache status\|gc\|clean`、`version`），并可自我编译在 `bootstrap/seed/fermix1.c` 中收敛至 SHA-256 逐字节固定点。 |
 | **模块化编译器源码** | `bootstrap/stage1/src/` | 内聚的纯 Fermix 编译器模块（共享词法分析器、语法/HIR 辅助模块、依据 [ADR-12](DECISIONS.md#adr-12) 默认启用 `-fwrapv` 与数组越界 `fermix_trap` 检查的双遍 ISO C23 发射器、ADR-08 构建缓存与 CLI 驱动），由 `fermix1.fmx` 导入并供各子系统复用。 |
-| **Stage-1 契约测试与统一运行器** | `bootstrap/stage1/tests/` | 按语言契约边界组织的 Stage-1 测试夹具（`stage1_e2e_suite.fmx`、`test_checker.fmx`、`test_stack_array_struct.fmx`、`test_stdlib_core.fmx`、`test_bitwise_pack_and_result.fmx`、`test_exhaustive_match_and_catch.fmx`、`test_memory_safety_and_concurrency.fmx`、`test_abi_v1_rc_contracts.fmx`、`multi_file/`），由统一的 `verify_examples.py` 针对真实 `fermix1` 编译器端到端验证。 |
+| **Stage-1 契约测试与统一运行器** | `bootstrap/stage1/tests/` | 按语言契约边界组织的 Stage-1 测试夹具（`stage1_e2e_suite.fmx`、`test_checker.fmx`、`test_stack_array_struct.fmx`、`test_stdlib_core.fmx`、`test_bitwise_pack_and_result.fmx`、`test_exhaustive_match_and_catch.fmx`、`test_memory_safety_and_concurrency.fmx`、`test_abi_v1_rc_contracts.fmx`、`multi_file/`），由统一的 `verify_examples.py` 针对真实 `fermix` 编译器端到端验证。 |
 | **零 C 运行时核心标准库** | `bootstrap/stage1/stdlib_core.fmx` | 纯 Fermix、零 C 运行时标准库，提供 `StrView`、`RingBuf`（支持 `subscript`/`yield inout`）、`IntVec` 与开放寻址 `IntMap`，由 `bootstrap/stage1/tests/test_stdlib_core.fmx` 提供端到端测试覆盖。 |
 | **零 Rust C23 引导种子** | `bootstrap/seed/fermix1.c` | 确定性生成、可读可审计的纯文本 ISO C23 引导种子，仅需标准 C23 编译器即可完成零 Rust 自举验证。 |
-| **零 Rust 安装脚本** | `install.sh` | POSIX Shell 安装脚本，无需 Rust 工具链即可直接从 ISO C23 种子构建并安装 `fermix1`（支持远程或 `--from-local` 本地安装）。 |
+| **零 Rust 安装脚本** | `install.sh` | POSIX Shell 安装脚本，无需 Rust 工具链即可直接从 ISO C23 种子构建并安装 `fermix`（支持远程或 `--from-local` 本地安装）。 |
 | **ABI v1.0 RC 黄金快照门禁** | `scripts/verify-abi-v1-rc.py` + `tests/abi_v1_rc_golden/` | 已接入 CI 的零 Rust 逐字节黄金快照门禁，锁定 ABI v1.0 RC（`1.0-rc1`）的 C89/C99/C23 独立头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 产物。 |
 | **Stage-0 机械冻结门禁** | `.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py` | 已接入 CI 的 PR 机械冻结门禁，拦截未经批准对 `Cargo.toml`、`Cargo.lock` 与 `crates/`（`crates/fermix-std/runtime/` 除外）的改动；附加 `stage0-break-glass` 标签时强制运行完整自举校验。 |
 | **跨版本弹性 ABI 热升级演示** | `examples/resilient_abi_upgrade/` | 端到端跨版本 `.so` 热升级示例，结合 Stage-1 `resilient` Value Witness Table（`emit --lib`、`bindgen-rust`）与零 `unsafe` Rust 调用方，在不重新编译调用方的前提下平滑替换动态库版本。 |
 | **零数据竞争并发演示** | `examples/concurrency_safe.fmx` | 端到端 [ADR-12](DECISIONS.md#adr-12) 并发示例，演示显式 `using(Spawn)`、跨线程 `sink` 所有权移交与受审计共享状态原语，并由 ThreadSanitizer（TSan Check 4）机械验证零数据竞争。 |
 | **VS Code 语法高亮扩展** | `editors/vscode-fermix/` | 轻量级 TextMate 语法与语言配置扩展，为 VS Code 提供 `.fmx` 源码语法高亮与基础编辑支持。 |
-| **定量质量门禁** | `scripts/verify-quality.py` | 已接入 CI 的定量校验门禁，强制执行 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器检查（示例、测试、内核以及针对 `examples/concurrency_safe.fmx` 的 Check 4 TSan）、剥离后二进制体积上限（`hello <= 24 KiB`、`fermix1 <= 320 KiB`）以及严格 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 洁净度检查。 |
+| **定量质量门禁** | `scripts/verify-quality.py` | 已接入 CI 的定量校验门禁，强制执行 [ADR-12](DECISIONS.md#adr-12) ASan + UBSan + TSan 三合一消毒器检查（示例、测试、内核以及针对 `examples/concurrency_safe.fmx` 的 Check 4 TSan）、剥离后二进制体积上限（`hello <= 24 KiB`、`fermix <= 320 KiB`）以及严格 `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 洁净度检查。 |

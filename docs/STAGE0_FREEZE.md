@@ -29,7 +29,7 @@ Building, installing, and verifying the self-hosted Fermix Stage-1 compiler requ
 
 ### Zero-Rust One-Line Install
 
-Install `fermix1` directly from the auditable ISO C23 seed without Rust:
+Install `fermix` directly from the auditable ISO C23 seed without Rust:
 
 ```bash
 # Remote zero-Rust install
@@ -48,25 +48,25 @@ gcc -std=c23 -O2 -Wall -Wextra -Werror \
   -Icrates/fermix-std/runtime \
   bootstrap/seed/fermix1.c \
   crates/fermix-std/runtime/fermix_std.c \
-  -o fermix1
+  -o fermix
 ```
 
 ### Standalone Stage-1 CLI Parity
 
-`fermix1` provides complete standalone CLI parity without invoking Rust Stage-0:
+`fermix` provides complete standalone CLI parity without invoking Rust Stage-0:
 
 | Subcommand | Description |
 | --- | --- |
-| `fermix1 build <file.fmx> [-o <out>]` | Compiles and links a native executable backed by the [ADR-08](DECISIONS.en.md#adr-08) content-addressed build cache. |
-| `fermix1 run <file.fmx> [-- args...]` | Builds (via the ADR-08 cache) and executes a Fermix program directly. |
-| `fermix1 test <file.fmx\|dir>` | Discovers, compiles, and runs Fermix test targets. |
-| `fermix1 check <file.fmx>` | Runs Stage-1 static and semantic verification without emitting a binary. |
-| `fermix1 export-h <file.fmx> [-o <out.h>]` | Exports C23/C++23 FFI headers for `frozen` and `resilient` declarations. |
-| `fermix1 bindgen-rust <file.fmx> [-o <out.rs>]` | Generates zero-`unsafe` caller-side Rust bindings for Fermix libraries. |
-| `fermix1 emit <file.fmx> [out.c]` | Emits strict ISO C23 source code for an executable target. |
-| `fermix1 emit --lib <file.fmx> [out.c]` | Emits strict ISO C23 source code for a shared/static library target (no `main` wrapper). |
-| `fermix1 cache status\|gc\|clean` | Inspects, LRU-garbage-collects, or clears the [ADR-08](DECISIONS.en.md#adr-08) global content-addressed build cache. |
-| `fermix1 version` | Prints the Stage-1 compiler version and build metadata. |
+| `fermix build <file.fmx> [-o <out>]` | Compiles and links a native executable backed by the [ADR-08](DECISIONS.en.md#adr-08) content-addressed build cache. |
+| `fermix run <file.fmx> [-- args...]` | Builds (via the ADR-08 cache) and executes a Fermix program directly. |
+| `fermix test <file.fmx\|dir>` | Discovers, compiles, and runs Fermix test targets. |
+| `fermix check <file.fmx>` | Runs Stage-1 static and semantic verification without emitting a binary. |
+| `fermix export-h <file.fmx> [-o <out.h>]` | Exports C23/C++23 FFI headers for `frozen` and `resilient` declarations. |
+| `fermix bindgen-rust <file.fmx> [-o <out.rs>]` | Generates zero-`unsafe` caller-side Rust bindings for Fermix libraries. |
+| `fermix emit <file.fmx> [out.c]` | Emits strict ISO C23 source code for an executable target. |
+| `fermix emit --lib <file.fmx> [out.c]` | Emits strict ISO C23 source code for a shared/static library target (no `main` wrapper). |
+| `fermix cache status\|gc\|clean` | Inspects, LRU-garbage-collects, or clears the [ADR-08](DECISIONS.en.md#adr-08) global content-addressed build cache. |
+| `fermix version` | Prints the Stage-1 compiler version and build metadata. |
 
 ### Automated One-Command Verification
 
@@ -82,7 +82,7 @@ This single command:
 2. Runs `stage1_seed` on the thin orchestrator `bootstrap/stage1/fermix1.fmx` (which imports the cohesive compiler modules under `bootstrap/stage1/src/`) to emit `stage2.c`.
 3. Asserts **byte-for-byte SHA-256 parity** between `bootstrap/seed/fermix1.c` and `stage2.c`.
 4. Verifies the stripped `stage1_seed` binary size (`<= 600 KiB`) and runs the unified Stage-1 example/contract test runner (`bootstrap/stage1/tests/verify_examples.py`) plus `examples/prod_packet_kernel` C + Python hosts by default (`--from-seed` and `--full` remain accepted for backward compatibility; pass `--with-stage0` to audit legacy Rust Stage-0 parity).
-5. `python3 scripts/verify-abi-v1-rc.py` regenerates the ABI v1.0 RC (`1.0-rc1`) freestanding C89/C99/C23 headers, Rust bindings, and `"FMX1"` resilient ABI outputs using zero-Rust `fermix1` and diffs them byte-for-byte against `tests/abi_v1_rc_golden/`.
+5. `python3 scripts/verify-abi-v1-rc.py` regenerates the ABI v1.0 RC (`1.0-rc1`) freestanding C89/C99/C23 headers, Rust bindings, and `"FMX1"` resilient ABI outputs using zero-Rust `fermix` and diffs them byte-for-byte against `tests/abi_v1_rc_golden/`.
 
 ### Quantitative Quality Gate (Wired into CI)
 
@@ -94,7 +94,7 @@ python3 scripts/verify-quality.py
 
 This gate enforces four checks (completing the [ADR-12](DECISIONS.en.md#adr-12) ASan + UBSan + TSan three-in-one sanitizer gate):
 1. **ASan + UBSan runtime verification**: Compiles and executes examples, tests, and kernel targets under AddressSanitizer and UndefinedBehaviorSanitizer.
-2. **Stripped binary size ceilings**: Verifies strict stripped binary size budgets for `hello` (`<= 24 KiB`) and `fermix1` (`<= 320 KiB`).
+2. **Stripped binary size ceilings**: Verifies strict stripped binary size budgets for `hello` (`<= 24 KiB`) and `fermix` (`<= 320 KiB`).
 3. **Strict C23 cleanliness verification**: Compiles emitted ISO C23 code with `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` (per [ADR-12](DECISIONS.en.md#adr-12)) to guarantee deterministic wrapping arithmetic, zero warnings, and strict standard conformance.
 4. **TSan concurrency verification (Check 4, [ADR-12](DECISIONS.en.md#adr-12))**: Compiles and executes concurrent targets (including `examples/concurrency_safe.fmx`) under ThreadSanitizer (`-fsanitize=thread`) to mechanically verify zero data races alongside ASan + UBSan.
 
@@ -146,13 +146,13 @@ Stage-1 is written in pure Fermix on top of a compact, flat integer-handle HIR a
 | **Flat Integer-Handle HIR** | `fmx_ast_*` / `fmx_str_*` | Unified flat arena (`tag`, `a`, `b`, `c` integer slots) decoupling lexing/parsing from semantic analysis, lowering, and C23 emission without pointer graphs or `'a` lifetimes. |
 | **Thin Stage-1 Orchestrator** | `bootstrap/stage1/fermix1.fmx` | Thin pure-Fermix entry point implementing the full standalone CLI (`build`, `run`, `test`, `check`, `export-h`, `bindgen-rust`, `emit`, `emit --lib`, `cache status\|gc\|clean`, `version`) and compiling itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c`. |
 | **Modular Compiler Sources** | `bootstrap/stage1/src/` | Cohesive pure-Fermix compiler modules (shared lexer, parser/HIR helpers, two-pass ISO C23 emitter with `-fwrapv` and default array bounds-check `fermix_trap` guards per [ADR-12](DECISIONS.en.md#adr-12), ADR-08 build cache, and CLI drivers) imported by `fermix1.fmx` and reused across Stage-1 subsystems. |
-| **Stage-1 Contract Tests & Runner** | `bootstrap/stage1/tests/` | Contract-scoped Stage-1 test fixtures (`stage1_e2e_suite.fmx`, `test_checker.fmx`, `test_stack_array_struct.fmx`, `test_stdlib_core.fmx`, `test_bitwise_pack_and_result.fmx`, `test_exhaustive_match_and_catch.fmx`, `test_memory_safety_and_concurrency.fmx`, `test_abi_v1_rc_contracts.fmx`, `multi_file/`) driven by the unified `verify_examples.py` runner against the real `fermix1` compiler. |
+| **Stage-1 Contract Tests & Runner** | `bootstrap/stage1/tests/` | Contract-scoped Stage-1 test fixtures (`stage1_e2e_suite.fmx`, `test_checker.fmx`, `test_stack_array_struct.fmx`, `test_stdlib_core.fmx`, `test_bitwise_pack_and_result.fmx`, `test_exhaustive_match_and_catch.fmx`, `test_memory_safety_and_concurrency.fmx`, `test_abi_v1_rc_contracts.fmx`, `multi_file/`) driven by the unified `verify_examples.py` runner against the real `fermix` compiler. |
 | **Zero-C-Runtime Core Stdlib** | `bootstrap/stage1/stdlib_core.fmx` | Pure-Fermix, zero-C-runtime standard library providing `StrView`, `RingBuf` (with `subscript`/`yield inout`), `IntVec`, and open-addressed `IntMap`, with E2E coverage in `bootstrap/stage1/tests/test_stdlib_core.fmx`. |
 | **Zero-Rust C23 Seed** | `bootstrap/seed/fermix1.c` | Deterministically generated, human-auditable ISO C23 source seed enabling zero-Rust bootstrap verification with any standard C23 compiler. |
-| **Zero-Rust Installer** | `install.sh` | POSIX shell installer building `fermix1` directly from the ISO C23 seed (remote or `--from-local`) without requiring a Rust toolchain. |
+| **Zero-Rust Installer** | `install.sh` | POSIX shell installer building `fermix` directly from the ISO C23 seed (remote or `--from-local`) without requiring a Rust toolchain. |
 | **ABI v1.0 RC Golden Snapshot Gate** | `scripts/verify-abi-v1-rc.py` + `tests/abi_v1_rc_golden/` | CI-enforced zero-Rust byte-for-byte snapshot gate locking ABI v1.0 RC (`1.0-rc1`) freestanding C89/C99/C23 headers, Rust bindings, and `"FMX1"` resilient ABI outputs. |
 | **Stage-0 Mechanical Freeze Gate** | `.github/workflows/stage0-freeze.yml` + `scripts/check_stage0_freeze.py` | CI-enforced pull request gate blocking unapproved edits to `Cargo.toml`, `Cargo.lock`, and `crates/` (excluding `crates/fermix-std/runtime/`) unless `stage0-break-glass` is applied with mandatory full bootstrap parity. |
 | **Resilient ABI Hot-Upgrade Showcase** | `examples/resilient_abi_upgrade/` | End-to-end cross-version `.so` hot-upgrade demonstration pairing Stage-1 `resilient` Value Witness Tables (`emit --lib`, `bindgen-rust`) with a zero-`unsafe` Rust caller binary swapped across library versions without recompiling the caller. |
 | **Zero-Data-Race Concurrency Showcase** | `examples/concurrency_safe.fmx` | End-to-end [ADR-12](DECISIONS.en.md#adr-12) concurrency example demonstrating explicit `using(Spawn)`, `sink` ownership transfer across threads, and audited shared-state primitives verified under ThreadSanitizer (TSan Check 4). |
 | **VS Code Syntax Extension** | `editors/vscode-fermix/` | Minimal TextMate grammar and language configuration extension providing `.fmx` syntax highlighting and editor integration in VS Code. |
-| **Quantitative Quality Gate** | `scripts/verify-quality.py` | CI-wired verification gate enforcing the [ADR-12](DECISIONS.en.md#adr-12) ASan + UBSan + TSan three-in-one sanitizer gate (examples, tests, kernel, and Check 4 TSan on `examples/concurrency_safe.fmx`), stripped binary size ceilings (`hello <= 24 KiB`, `fermix1 <= 320 KiB`), and strict `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 cleanliness. |
+| **Quantitative Quality Gate** | `scripts/verify-quality.py` | CI-wired verification gate enforcing the [ADR-12](DECISIONS.en.md#adr-12) ASan + UBSan + TSan three-in-one sanitizer gate (examples, tests, kernel, and Check 4 TSan on `examples/concurrency_safe.fmx`), stripped binary size ceilings (`hello <= 24 KiB`, `fermix <= 320 KiB`), and strict `-std=c23 -O2 -fwrapv -Wall -Wextra -Werror` C23 cleanliness. |

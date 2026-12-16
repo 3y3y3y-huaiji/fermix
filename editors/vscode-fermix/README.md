@@ -1,11 +1,11 @@
 # Fermix for Visual Studio Code
 
-Zero-dependency syntax highlighting, language configuration, and live Stage-1 `fermix1 check --format=json` diagnostics (with `fermix lsp` fallback) for the Fermix (`.fmx`) programming language.
+Zero-dependency syntax highlighting, language configuration, and live Stage-1 `fermix check --format=json` diagnostics (with `fermix lsp` fallback) for the Fermix (`.fmx`) programming language.
 
 ## Features
 
-- **Native Stage-1 `fermix1 check --format=json` Diagnostics**: Runs `fermix1 check --format=json` on open, save, and debounced edit, mapping structured JSON diagnostics (`file`, `line`, `col`/`column`, `code`, `function`, `message`, `hint`) into native VS Code Problems entries with error codes, `source: "fermix1"`, and actionable `hint:` guidance in both the diagnostic message and related information.
-- **Fallback `fermix lsp` Support**: Preserves zero-dependency JSON-RPC stdio fallback to `fermix lsp` when `fermix.useStage1Diagnostics` is disabled or when `fermix1` is not available on `PATH` (configurable via `fermix.enableLspFallback`, `fermix.lspPath`, and `fermix.lspArgs`).
+- **Native Stage-1 `fermix check --format=json` Diagnostics**: Runs `fermix check --format=json` on open, save, and debounced edit, mapping structured JSON diagnostics (`file`, `line`, `col`/`column`, `code`, `function`, `message`, `hint`) into native VS Code Problems entries with error codes, `source: "fermix"`, and actionable `hint:` guidance in both the diagnostic message and related information.
+- **Fallback `fermix lsp` Support**: Preserves zero-dependency JSON-RPC stdio fallback to `fermix lsp` when `fermix.useStage1Diagnostics` is disabled or when `fermix` is not available on `PATH` (configurable via `fermix.enableLspFallback`, `fermix.lspPath`, and `fermix.lspArgs`).
 - **Fermix v0.2 Syntax Highlighting**: Full TextMate grammar (`syntaxes/fermix.tmLanguage.json`) covering:
   - Declarations, ownership/parameter modes (`sink`, `inout`, `let`, `var`), and error-handling (`try`, `catch`, `fail`).
   - Concurrency, capability, and bare-metal syntax (`parallel`, `raw(...)`, `using(...)`, `Mem`, `Asm`, `FFI`).
@@ -18,8 +18,8 @@ Zero-dependency syntax highlighting, language configuration, and live Stage-1 `f
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `fermix.compilerPath` | `"fermix1"` | Path to the Stage-1 `fermix1` executable used for `check --format=json`. |
-| `fermix.useStage1Diagnostics` | `true` | Enable native `fermix1 check --format=json` diagnostics. Set `false` to use `fermix lsp` directly. |
+| `fermix.compilerPath` | `"fermix"` | Path to the `fermix` executable used for `check --format=json`. |
+| `fermix.useStage1Diagnostics` | `true` | Enable native `fermix check --format=json` diagnostics. Set `false` to use `fermix lsp` directly. |
 | `fermix.diagnosticsOnChange` | `true` | Run diagnostics automatically as you type (debounced). |
 | `fermix.diagnosticsDebounceMs` | `350` | Debounce delay in milliseconds before checking unsaved edits. |
 | `fermix.lspPath` | `"fermix"` | Executable path for the fallback `fermix lsp` language server. |

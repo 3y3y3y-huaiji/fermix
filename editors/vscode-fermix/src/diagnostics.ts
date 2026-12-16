@@ -84,7 +84,7 @@ function normalizeRecord(raw: unknown): FermixJsonDiagnostic | null {
 
   const file = typeof obj.file === "string" ? obj.file : "";
   const line = toPositiveInt(obj.line, 1);
-  // Stage-1 fermix1 emits `"col"`, while some tooling/docs use `"column"`.
+  // Stage-1 fermix emits `"col"`, while some tooling/docs use `"column"`.
   const column = toPositiveInt(
     obj.col !== undefined ? obj.col : obj.column,
     1
@@ -170,7 +170,7 @@ function extractEmbeddedJsonArray(text: string): unknown[] | null {
 }
 
 /**
- * Parses `fermix1 check --format=json` output into normalized diagnostics.
+ * Parses `fermix check --format=json` output into normalized diagnostics.
  * Resilient to empty output, non-JSON prefix/suffix noise, and malformed entries.
  */
 export function parseFermixJsonDiagnostics(rawOutput: string): ParseDiagnosticsResult {
@@ -190,7 +190,7 @@ export function parseFermixJsonDiagnostics(rawOutput: string): ParseDiagnosticsR
     }
     return {
       diagnostics: [],
-      parseError: "Expected a JSON array or diagnostic object from fermix1"
+      parseError: "Expected a JSON array or diagnostic object from fermix"
     };
   }
 
@@ -239,7 +239,7 @@ export function formatDiagnosticMessage(diag: FermixJsonDiagnostic): string {
 }
 
 /**
- * Invokes `fermix1 check --format=json <filePath>` and parses its JSON diagnostics.
+ * Invokes `fermix check --format=json <filePath>` and parses its JSON diagnostics.
  */
 export function runFermix1Check(
   compilerPath: string,

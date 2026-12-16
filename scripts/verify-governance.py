@@ -405,7 +405,7 @@ def check_doc_ssot_invariants(root: Path = ROOT) -> list[str]:
                     f"{rel}: stale Stage-0 compiler H1 title (Stage-0 is frozen per ADR-10)"
                 )
             for cmd in subcmds:
-                if f"fermix1 {cmd}" not in text and f"|{cmd}" not in text and f"{cmd}|" not in text:
+                if f"fermix {cmd}" not in text and f"|{cmd}" not in text and f"{cmd}|" not in text:
                     errors.append(
                         f"{rel}: Stage-1 CLI subcommand `{cmd}` from bootstrap/stage1/fermix1.fmx "
                         "is undocumented"

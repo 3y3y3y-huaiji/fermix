@@ -155,7 +155,7 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 
 ### 3.9 Compile-Time Evaluation (`comptime`)
 - `comptime fn`, `comptime const`, `comptime { ... }`, `comptime if`, `comptime for` execute deterministically under explicit fuel and recursion limits.
-- Stage-1 (`fermix1`) defaults to a generous `1_000_000`-step compile-time fuel budget and accepts `--comptime-fuel=<N>` / `--comptime-fuel <N>` (positive integer) on `check`, `emit`, `build`, `run`, and `test`, emitting `E0401` (in both text and `--format=json` diagnostics) when exhausted.
+- Stage-1 (`fermix`) defaults to a generous `1_000_000`-step compile-time fuel budget and accepts `--comptime-fuel=<N>` / `--comptime-fuel <N>` (positive integer) on `check`, `emit`, `build`, `run`, and `test`, emitting `E0401` (in both text and `--format=json` diagnostics) when exhausted.
 
 ### 3.10 Memory Safety & Zero-Data-Race Concurrency (ADR-12, ADR-13)
 Fermix enforces spatial, temporal, and concurrency safety across three lines of defense without `'a` or `'static` lifetime annotations:
@@ -218,7 +218,7 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
 - **Bounded Loops (`loop(max = N)`), `@no_recursion`, & Static Budgets:**
   - `loop(max = N) { ... }` requires a strictly positive compile-time constant integer `N > 0` (`E3003`), allows `break`/`continue` with guaranteed iteration-counter progression, and exports Lean 4 ranking-function termination obligations (`--profile=verify`).
   - `@no_recursion` statically verifies that a function participates in no direct or mutual call-graph recursion cycle (`E3004`).
-  - `@flatten` marks a function for zero-overhead abstraction flattening (`FMX_FLATTEN` / `__attribute__((flatten))`) and enforces the 5-blocker structural flatten audit at compile time (`E6001`: address escape, unproven raw pointer aliasing, unresolved indirect calls, unguarded/wrapping index intervals, non-pure effects or residual runtime asserts, and >64-byte struct/array pass-by-value parameters without `in`/`inout`), with machine-verifiable `fmx-tv-v3` `flatten-audit` witnesses (`fermix1 emit-tv --mode=flatten-audit`).
+  - `@flatten` marks a function for zero-overhead abstraction flattening (`FMX_FLATTEN` / `__attribute__((flatten))`) and enforces the 5-blocker structural flatten audit at compile time (`E6001`: address escape, unproven raw pointer aliasing, unresolved indirect calls, unguarded/wrapping index intervals, non-pure effects or residual runtime asserts, and >64-byte struct/array pass-by-value parameters without `in`/`inout`), with machine-verifiable `fmx-tv-v3` `flatten-audit` witnesses (`fermix emit-tv --mode=flatten-audit`).
   - Exported C headers (`export-h` / `emit --lib`) emit machine-readable `FMX_STATIC_BUDGET(<fn>)`, `#define FMX_MAX_LOOP_ITERS_<fn>`, and `#define FMX_EST_STACK_BYTES_<fn>` macros for bounded and `@no_recursion` `export "C"` functions.
 - **First-Class Compilation Profiles & C Standards (`--profile` & `--c-std`):**
   - `--profile=hosted` (default) emits standard hosted C with diagnostic trap messages.
@@ -312,7 +312,7 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
 - **Explicit Resilient Module ABI Header**: `export module <name> abi("1.0") resilient;` switches the module's `CoreModule.abi_mode` to `resilient`. In a `resilient` module, all `pub struct` and `export struct` declarations default to the canonical `"FMX1"` Value Witness Table (`fermix_vwt_t`) opaque layout unless explicitly annotated `frozen struct` (flat C-compatible layout). Non-resilient modules remain 100% backward compatible.
 - **Zero-Byte Proof Erasure (`ghost` / `observe`) & Structured JSON Contract Diagnostics**:
   - `ghost fn`, `ghost let`, `ghost { ... }`, `ghost assert <expr>;`, and `observe <expr>;` are checked for strict purity (`E4002` rejects runtime state mutation, `raw(...)`, `inout`, and non-pure/FFI calls), extracted into Lean 4 (`emit-lean`) as executable definitions/theorem obligations, and completely erased (0 bytes, 0 symbols, 0 runtime overhead) in C23 codegen (`emit`).
-  - `fermix1 check --json-contracts <file.fmx>` (alias `--json`) emits machine-readable JSON containing `status`, `abi_mode`, `summary`, `contracts` (proven vs unknown/refuted with concrete counterexample witnesses), `bce_proofs`, and `diagnostics`.
+  - `fermix check --json-contracts <file.fmx>` (alias `--json`) emits machine-readable JSON containing `status`, `abi_mode`, `summary`, `contracts` (proven vs unknown/refuted with concrete counterexample witnesses), `bce_proofs`, and `diagnostics`.
 
 ## 4. Formal Context-Free Grammar (EBNF)
 

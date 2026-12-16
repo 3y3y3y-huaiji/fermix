@@ -185,10 +185,10 @@ fn cache_store_entry(cache_dir: i64, cache_bin: i64, out_bin: str) -> i32 using 
 }
 
 fn print_cache_help() using (FFI) {
-    puts("Usage: fermix1 cache [status|gc|clean] [--format=text|json]\n\nManage the ADR-08 content-addressed Stage-1 build cache.\n\nSubcommands:\n  status           Show cache directory, entry count, and size (default)\n  gc               Remove stale temporary files and entries older than 7 days\n  clean            Remove all cached build artifacts\n\nOptions:\n  --format=<fmt>   Output format for 'status': text or json (default: text)\n  -h, --help       Show this help message");
+    puts("Usage: fermix cache [status|gc|clean] [--format=text|json]\n\nManage the ADR-08 content-addressed Stage-1 build cache.\n\nSubcommands:\n  status           Show cache directory, entry count, and size (default)\n  gc               Remove stale temporary files and entries older than 7 days\n  clean            Remove all cached build artifacts\n\nOptions:\n  --format=<fmt>   Output format for 'status': text or json (default: text)\n  -h, --help       Show this help message");
 }
 
-// `fermix1 cache [status|gc|clean] [--format=text|json]`
+// `fermix cache [status|gc|clean] [--format=text|json]`
 fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
     while true {
     var sub: str = "status";
@@ -252,7 +252,7 @@ fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
         if json_mode {
             fmx_str_push_cstr(cmd, "'; dj=$(printf '%s' \"$d\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf '{\"dir\":\"%s\",\"entries\":%s,\"size\":\"%s\",\"exists\":true}\\n' \"$dj\" \"$n\" \"$s\"; else printf '{\"dir\":\"%s\",\"entries\":0,\"size\":\"0B\",\"exists\":false}\\n' \"$dj\"; fi");
         } else {
-            fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix1 cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix1 cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
+            fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
         }
         let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
         fmx_str_free(cmd);
@@ -264,7 +264,7 @@ fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
         let cmd: i64 = fmx_str_new();
         fmx_str_push_cstr(cmd, "d='");
         fmx_str_push_handle(cmd, cache_dir);
-        fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix1 cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix1 cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
+        fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
         let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
         fmx_str_free(cmd);
         fmx_str_free(cache_dir);
@@ -275,7 +275,7 @@ fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
         let cmd: i64 = fmx_str_new();
         fmx_str_push_cstr(cmd, "d='");
         fmx_str_push_handle(cmd, cache_dir);
-        fmx_str_push_cstr(cmd, "'; rm -rf \"$d\" && printf 'fermix1 cache clean: cleared %s\\n' \"$d\"");
+        fmx_str_push_cstr(cmd, "'; rm -rf \"$d\" && printf 'fermix cache clean: cleared %s\\n' \"$d\"");
         let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
         fmx_str_free(cmd);
         fmx_str_free(cache_dir);

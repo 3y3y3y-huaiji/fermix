@@ -101,12 +101,12 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             )
             (root / "README.md").write_text(
                 "# Fermix (v0.2 Stage-0 Compiler)\n"
-                "fermix1 build\n"
+                "fermix build\n"
                 "[broken](docs/does_not_exist.md)\n",
                 encoding="utf-8",
             )
             (root / "README.zh-CN.md").write_text(
-                "# Fermix 编程语言（v0.2 Stage-0 编译器）\nfermix1 build\n",
+                "# Fermix 编程语言（v0.2 Stage-0 编译器）\nfermix build\n",
                 encoding="utf-8",
             )
             (root / "AGENTS.md").write_text("锁定 40 位完整 Commit SHA\n", encoding="utf-8")

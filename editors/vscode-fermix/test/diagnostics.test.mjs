@@ -14,17 +14,17 @@ const {
   runFermix1Check
 } = require("../out/diagnostics.js");
 
-// Real output captured from Stage-1 `fermix1 check --format=json` (bootstrap/seed/fermix1.c).
+// Real output captured from Stage-1 `fermix check --format=json` (bootstrap/seed/fermix1.c).
 const REAL_FERMIX1_MULTI_ERROR_OUTPUT = `[
   {"file":"samples/demo.fmx","line":4,"col":9,"code":"E2007","function":"bad","message":"\`raw(Mem)\` requires explicit \`using (Mem)\` capability","hint":"add \`using (Mem)\` to the enclosing function signature"},
   {"file":"samples/demo.fmx","line":3,"col":5,"code":"E1008","function":"bad","message":"cannot assign to immutable \`let\` binding \`x\`","hint":"declare this binding with \`var\` instead of \`let\` if it needs to be mutated"}
 ]`;
 
-test("buildCheckArgs produces canonical fermix1 check --format=json argv", () => {
+test("buildCheckArgs produces canonical fermix check --format=json argv", () => {
   assert.deepEqual(buildCheckArgs("src/main.fmx"), ["check", "--format=json", "src/main.fmx"]);
 });
 
-test("parseFermixJsonDiagnostics parses real captured multi-error fermix1 output with hints", () => {
+test("parseFermixJsonDiagnostics parses real captured multi-error fermix output with hints", () => {
   const result = parseFermixJsonDiagnostics(REAL_FERMIX1_MULTI_ERROR_OUTPUT);
   assert.equal(result.parseError, undefined);
   assert.equal(result.diagnostics.length, 2);
@@ -155,7 +155,7 @@ test("formatDiagnosticMessage attaches hint clearly when present", () => {
 
 test("runFermix1Check reports ENOENT cleanly when compiler binary is missing", async () => {
   const result = await runFermix1Check(
-    "definitely-nonexistent-fermix1-binary-for-test",
+    "definitely-nonexistent-fermix-binary-for-test",
     "sample.fmx"
   );
   assert.equal(result.spawnErrorCode, "ENOENT");
@@ -168,7 +168,7 @@ test("checkDocumentContentWithFermix1 remaps temp file diagnostics back to sourc
   }
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "fermix-vscode-test-"));
-  const fakeCompiler = path.join(tmpDir, "fake-fermix1.sh");
+  const fakeCompiler = path.join(tmpDir, "fake-fermix.sh");
   const script = [
     "#!/usr/bin/env sh",
     'TARGET="$3"',

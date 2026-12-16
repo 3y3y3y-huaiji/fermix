@@ -31,14 +31,14 @@
 - `bootstrap/` — 纯 Fermix 编写的 Stage-1 自举编译器（`bootstrap/stage1/{fermix1.fmx,stdlib_core.fmx,stdlib_generic.fmx,src/,tests/}`（含原生泛型容器 `Vec[T]`、`HashMap[K, V]`、`RingBuf[T]`））与可审计纯文本 ISO C23 引导种子（`bootstrap/seed/fermix1.c`）。
 - `examples/` — 可检查/可运行的 `.fmx` 示例（涵盖 `Drop`、`subscript`/`yield`、`static requires`、定义点泛型约束、枚举匹配、错误处理、接口分发、弹性 ABI 与 C FFI），以及跨版本弹性 ABI 热升级演示（`examples/resilient_abi_upgrade/`）。
 - `editors/vscode-fermix/` — 轻量级 VS Code `.fmx` 语法高亮扩展。
-- `install.sh` — 零 Rust POSIX 安装脚本，直接从 ISO C23 种子构建并安装 `fermix1`。
+- `install.sh` — 零 Rust POSIX 安装脚本，直接从 ISO C23 种子构建并安装 `fermix`。
 
 ## 自举、ABI v1.0.1 RC 锁定与零 Rust 引导
 
 - **ABI v1.0.1 RC（`1.0.1-rc1`）黄金快照门禁**：ABI v1.0.1 RC 的 C89/C99/C23 独立（freestanding）头文件、Rust 绑定以及 `"FMX1"` 弹性 ABI 产物已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py`，基线位于 `tests/abi_v1_rc_golden/`）逐字节锁定。
 - **Stage-0 CI 机械冻结门禁**：依据 [ADR-10](docs/DECISIONS.md#adr-10)，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除共享 C23 运行时 `crates/fermix-std/runtime/` 外的全部路径）现已在 **CI 中机械冻结**（`.github/workflows/stage0-freeze.yml`；紧急维护须添加 `stage0-break-glass` 标签并强制通过完整 `python3 scripts/verify-bootstrap.py --with-stage0` 自举等价性校验）。所有后续 `#52`、`#32` 剩余项、`#31`、`#34`、`#35` 特性与工程演进均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`，其中 `#30` 原生泛型容器 `Vec[T]`/`HashMap[K, V]`/`RingBuf[T]` 已落地于 `stdlib_generic.fmx`）中推进。
 
-无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix1` 或验证完整自举固定点链路与 ABI v1.0.1 RC 黄金快照：
+无需安装 Rust（仅需支持 C23 的编译器），即可一键安装 `fermix` 或验证完整自举固定点链路与 ABI v1.0.1 RC 黄金快照：
 
 ```bash
 # 零 Rust 一键远程安装
@@ -52,31 +52,31 @@ python3 scripts/verify-bootstrap.py
 python3 scripts/verify-abi-v1-rc.py
 ```
 
-### Stage-1 命令行用法（`fermix1 build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|emit-fmxi|cache|version`）
+### Stage-1 命令行用法（`fermix build|run|test|check|emit|emit-lean|emit-core|emit-tv|export-h|bindgen-rust|emit-fmxi|cache|version`）
 
 ```bash
 # 使用 ADR-08 内容寻址构建缓存进行编译、运行、测试与检查
-fermix1 build examples/enum_match.fmx -o /tmp/enum_match
-fermix1 run examples/enum_match.fmx
-fermix1 test bootstrap/stage1/tests/test_stdlib_core.fmx
-fermix1 check bootstrap/stage1/fermix1.fmx
+fermix build examples/enum_match.fmx -o /tmp/enum_match
+fermix run examples/enum_match.fmx
+fermix test bootstrap/stage1/tests/test_stdlib_core.fmx
+fermix check bootstrap/stage1/fermix1.fmx
 
 # 导出 C23 头文件、调用侧零 unsafe Rust 绑定与独立 Lean 4（fmx-lean-v1）证明义务
-fermix1 export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
-fermix1 bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
-fermix1 emit-fmxi examples/resilient_export.fmx /tmp/resilient_export.fmxi
-fermix1 emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
-fermix1 emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
-fermix1 emit-tv bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/tv_witness.json
+fermix export-h examples/resilient_export.fmx -o /tmp/resilient_export.h
+fermix bindgen-rust examples/resilient_export.fmx -o /tmp/resilient_export.rs
+fermix emit-fmxi examples/resilient_export.fmx /tmp/resilient_export.fmxi
+fermix emit-lean bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/obligations.lean
+fermix emit-core bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/core_ir.fcore
+fermix emit-tv bootstrap/stage1/tests/test_core_ir_lowering.fmx /tmp/tv_witness.json
 
 # 发射 ISO C23/C99/C89 源码（支持 hosted / --profile=freestanding / --profile=audit / --profile=verify）
-fermix1 emit --lib examples/resilient_export.fmx /tmp/resilient_export
-fermix1 emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
-fermix1 emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
-fermix1 cache status --format=json   # 同样支持：cache status | cache gc | cache clean
-fermix1 version --format=json        # 同样支持：fermix1 --version | -V
-fermix1 help                         # 同样支持：fermix1 --help | -h | fermix1 <cmd> --help
-fermix1 check --comptime-fuel=1000000 examples/hello.fmx
+fermix emit --lib examples/resilient_export.fmx /tmp/resilient_export
+fermix emit --lib --profile=freestanding --c-std=c89 bootstrap/stage1/tests/test_freestanding_c_std.fmx /tmp/fs_c89
+fermix emit --lib --profile=audit --c-std=c99 bootstrap/stage1/tests/test_verify_and_audit.fmx /tmp/audit_c99
+fermix cache status --format=json   # 同样支持：cache status | cache gc | cache clean
+fermix version --format=json        # 同样支持：fermix --version | -V
+fermix help                         # 同样支持：fermix --help | -h | fermix <cmd> --help
+fermix check --comptime-fuel=1000000 examples/hello.fmx
 ```
 
 ### 跨版本弹性 ABI 热升级演示（零 `unsafe` Rust 调用方）

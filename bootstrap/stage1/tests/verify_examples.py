@@ -184,13 +184,13 @@ def verify_version(stage1: Path, root: Path, env: dict[str, str]) -> None:
     for flag in ("version", "--version", "-V"):
         proc = run_cmd([str(stage1), flag], cwd=root, env=env, expect_success=True)
         out = proc.stdout.strip()
-        if "fermix1 0.2.0" not in out or "ABI 1.0.1-rc1" not in out:
+        if "fermix 1.0.0-beta.1" not in out or "ABI 1.0.1-rc1" not in out:
             raise RuntimeError(f"Unexpected output for `{flag}`: {out!r}")
     jproc = run_cmd([str(stage1), "version", "--format=json"], cwd=root, env=env, expect_success=True)
     jdata = json.loads(jproc.stdout)
     if (
-        jdata.get("compiler") != "fermix1"
-        or jdata.get("version") != "0.2.0"
+        jdata.get("compiler") != "fermix"
+        or jdata.get("version") != "1.0.0-beta.1"
         or jdata.get("abi") != "1.0.1-rc1"
     ):
         raise RuntimeError(f"Unexpected JSON from `version --format=json`: {jdata!r}")
@@ -3567,7 +3567,7 @@ def verify_cli_ux_bitmask_bce_and_comptime_fuel(
         proc = run_cmd(cmd, cwd=root, env=env, expect_success=False)
         if proc.returncode != 2:
             raise RuntimeError(f"Expected exit 2 for {cmd}, got {proc.returncode}")
-        if "Run 'fermix1 --help' for usage." not in proc.stderr:
+        if "Run 'fermix --help' for usage." not in proc.stderr:
             raise RuntimeError(f"Expected usage hint on stderr for {cmd}, got: {proc.stderr!r}")
 
     # 3. Subcommand unknown flag rejection -> exit 2 + stderr error

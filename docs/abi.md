@@ -1,6 +1,6 @@
 # Fermix ABI v1.0 Specification (Core B1–B26)
 
-This document specifies the canonical **Fermix ABI v1.0** C/FFI contract implemented by the zero-Rust Stage-1 self-hosting compiler (`fermix1`, `AbiModule` SSOT) and enforced by `scripts/verify-abi-v1-rc.py`.
+This document specifies the canonical **Fermix ABI v1.0** C/FFI contract implemented by the zero-Rust Stage-1 self-hosting compiler (`fermix`, `AbiModule` SSOT) and enforced by `scripts/verify-abi-v1-rc.py`.
 
 ## Platform & Representation Guarantees (B3, B9–B10, B15, B20–B21)
 
@@ -52,6 +52,6 @@ This document specifies the canonical **Fermix ABI v1.0** C/FFI contract impleme
   - Feature flags: low 16-bit `FERMIX_VWT_FLAG_COMPAT_MASK` (`0x0000FFFF`, including `FERMIX_VWT_FLAG_TRIVIAL = 1u << 0` and `FERMIX_VWT_FLAG_BITWISE_TAKABLE = 1u << 1`), high 16-bit `FERMIX_VWT_FLAG_INCOMPAT_MASK` (`0xFFFF0000`).
 - **"Born Frozen" Compatibility Rule (B24)**: Switching an existing public type between `frozen` (transparent layout) and `resilient` (opaque handle + VWT) is a breaking ABI change and is rejected by `verify_born_frozen_compat()` in `scripts/verify-abi-v1-rc.py`.
 - **Stable Plain-Text Module Interface `.fmxi` (B26)**:
-  - Emitted deterministically from the canonical `AbiModule` SSOT via `fermix1 emit-fmxi <input.fmx> [out.fmxi | -o <out.fmxi>]`.
+  - Emitted deterministically from the canonical `AbiModule` SSOT via `fermix emit-fmxi <input.fmx> [out.fmxi | -o <out.fmxi>]`.
   - Contains the header `// fermix-module-interface v1.0`, `abi_version = "FMX1";`, `endian = "little";`, public `enum`, `@frozen`, and opaque `@resilient` type declarations, `@export("C") pub fn` signatures preserving `in`/`inout`/`sink` parameter modes and `T ! E` fallible returns (with ZST/capability erasure), and a `vwt <Type>_vwt` contract summary for resilient types.
   - Strictly excludes private implementation bodies, private resilient fields, and generic monomorphizations, and is golden-snapshot verified by `scripts/verify-abi-v1-rc.py`.
