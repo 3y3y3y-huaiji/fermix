@@ -111,7 +111,7 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             )
             (root / "AGENTS.md").write_text("锁定 40 位完整 Commit SHA\n", encoding="utf-8")
             (root / "SPEC.md").write_text(
-                "### 3.12 ABI v1.0.1 RC (`1.0.1-rc1`) Contract Specification\n",
+                "### 3.12 ABI v1.0.0-beta.1 (`1.0.0-beta.1`) Contract Specification\n",
                 encoding="utf-8",
             )
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deterministic ABI v1.0.1 RC (`1.0.1-rc1`) golden snapshot & cross-target verification gate.
+"""Deterministic ABI v1.0.0-beta.1 (`1.0.0-beta.1`) golden snapshot & cross-target verification gate.
 
 Builds the zero-Rust Stage-1 compiler (`fermix1`) from `bootstrap/seed/fermix1.c`
-(or uses `--compiler <path>`), regenerates all ABI v1.0.1 RC C header and Rust
+(or uses `--compiler <path>`), regenerates all ABI v1.0.0-beta.1 C header and Rust
 binding outputs in a temporary directory, verifies key ABI contract invariants
 (including opaque resilient `"FMX1"` VWT headers, private-field non-leakage,
 fallible `! E` `__fmx_res_<T>_<E>` lowering, and versioned mangling contract),
@@ -30,7 +30,7 @@ DEFAULT_GOLDEN_DIR = ROOT / "tests" / "abi_v1_rc_golden"
 
 @dataclass(frozen=True)
 class SnapshotSpec:
-    """One deterministic ABI v1.0.1 RC output artifact to generate and verify."""
+    """One deterministic ABI v1.0.0-beta.1 output artifact to generate and verify."""
 
     golden_name: str
     subcommand: str
@@ -344,7 +344,7 @@ def generate_snapshots(
     out_dir: Path,
     specs: tuple[SnapshotSpec, ...] = ABI_V1_RC_SNAPSHOTS,
 ) -> dict[str, bytes]:
-    """Run `compiler` to regenerate all ABI v1.0.1 RC snapshots into `out_dir`."""
+    """Run `compiler` to regenerate all ABI v1.0.0-beta.1 snapshots into `out_dir`."""
     generated: dict[str, bytes] = {}
     for spec in specs:
         src = root / spec.source_rel
@@ -595,7 +595,7 @@ def diff_snapshots(
         actual_text = actual_bytes.decode("utf-8", errors="replace")
         for needle in spec.required_substrings:
             if needle not in actual_text:
-                errors.append(f"{name}: missing required ABI v1.0.1 RC contract token `{needle}`")
+                errors.append(f"{name}: missing required ABI v1.0.0-beta.1 contract token `{needle}`")
 
         for forbidden in spec.forbidden_substrings:
             if forbidden in actual_text:
@@ -636,7 +636,7 @@ def diff_snapshots(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Verify Fermix ABI v1.0.1 RC (`1.0.1-rc1`) golden snapshots and LP64/ILP32 static assertions."
+        description="Verify Fermix ABI v1.0.0-beta.1 (`1.0.0-beta.1`) golden snapshots and LP64/ILP32 static assertions."
     )
     parser.add_argument(
         "--compiler",
@@ -682,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
             for name, payload in generated.items():
                 (golden_dir / name).write_bytes(payload)
             print(
-                f"Updated {len(generated)} ABI v1.0.1 RC golden snapshots in "
+                f"Updated {len(generated)} ABI v1.0.0-beta.1 golden snapshots in "
                 f"{golden_dir.relative_to(ROOT).as_posix() if golden_dir.is_relative_to(ROOT) else golden_dir}."
             )
             return 0
@@ -692,13 +692,13 @@ def main(argv: list[str] | None = None) -> int:
         probe_errors, ilp32_status = verify_c_header_static_asserts(gen_dir, work_dir, cc)
         errors.extend(probe_errors)
         if errors:
-            print("ABI v1.0.1 RC golden snapshot gate FAILED:", file=sys.stderr)
+            print("ABI v1.0.0-beta.1 golden snapshot gate FAILED:", file=sys.stderr)
             for err in errors:
                 print(f"\n{err}", file=sys.stderr)
             return 1
 
     print(
-        f"ABI v1.0.1 RC golden snapshot gate PASSED: {len(ABI_V1_RC_SNAPSHOTS)} snapshots "
+        f"ABI v1.0.0-beta.1 golden snapshot gate PASSED: {len(ABI_V1_RC_SNAPSHOTS)} snapshots "
         f"matched byte-for-byte (C89/C99/C23 freestanding headers, Rust bindings, opaque FMX1 VWT, "
         f"fallible ! E ABI, LP64 + ILP32={ilp32_status})."
     )

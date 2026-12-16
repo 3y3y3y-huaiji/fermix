@@ -227,10 +227,10 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v1`.
   - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
 
-### 3.12 ABI v1.0.1 RC (`1.0.1-rc1`) Contract Specification
-> **Status: Release Candidate (`ABI v1.0.1 RC` / `1.0.1-rc1`)** — All C/Rust ABI contracts below (including opaque `"FMX1"` resilient VWT headers, fallible `! E` result lowering, and versioned symbol mangling) are stabilized for external review and cross-toolchain (`LP64` & `ILP32`) verification prior to the final ABI v1.0 GA freeze.
+### 3.12 ABI v1.0.0-beta.1 (`1.0.0-beta.1`) Contract Specification
+> **Status: Beta (`ABI v1.0.0-beta.1` / `1.0.0-beta.1`)** — All C/Rust ABI contracts below (including opaque `"FMX1"` resilient VWT headers, fallible `! E` result lowering, and versioned symbol mangling) are stabilized for external review and cross-toolchain (`LP64` & `ILP32`) verification prior to the final ABI v1.0 GA freeze.
 
-All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0.1 RC` rules:
+All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0.0-beta.1` rules:
 
 1. **`export "C"` Scalar Type Mappings (`ILP32` & `LP64`):**
 
