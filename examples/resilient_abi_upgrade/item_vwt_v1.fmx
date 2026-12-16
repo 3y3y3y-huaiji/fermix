@@ -1,0 +1,31 @@
+export module item_vwt abi("1.0");
+
+extern "C" fn item_record_drop(id: i32);
+
+pub resilient struct ResilientItem {
+    id: i32,
+    tag: u32,
+    score: i32,
+}
+
+impl Drop for ResilientItem {
+    fn drop(sink self: ResilientItem) using (FFI) {
+        raw(FFI) {
+            item_record_drop(self.id);
+        }
+    }
+}
+
+export "C" fn item_init(inout dst: ResilientItem, id: i32, score: i32) {
+    dst.id = id;
+    dst.tag = 0x10;
+    dst.score = score;
+}
+
+export "C" fn item_id(in src: ResilientItem) -> i32 {
+    return src.id;
+}
+
+export "C" fn item_score(in src: ResilientItem) -> i32 {
+    return src.score;
+}

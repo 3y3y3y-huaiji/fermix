@@ -2582,3 +2582,96 @@ fn lookup_module_const_type_pos(toks: i64, src: i64, ident_pos: i64) -> i64 usin
     }
     return -1;
 }
+
+fn fn_is_export_generic(toks: i64, src: i64, fn_kw_pos: i64) -> bool using (FFI) {
+    if !tok_is_kw(toks, src, fn_kw_pos, "fn") || tok_kind(toks, fn_kw_pos + 1) != TOK_IDENT || tok_kind(toks, fn_kw_pos + 2) != TOK_LBRACKET {
+        return false;
+    }
+    var has_export: bool = false;
+    var p: i64 = fn_kw_pos;
+    while p > 0 {
+        if p >= 2 && tok_kind(toks, p - 2) == TOK_AT { break; }
+        if tok_is_kw(toks, src, p - 1, "extern") {
+            return false;
+        }
+        if tok_is_kw(toks, src, p - 1, "export") {
+            has_export = true;
+            p -= 1;
+        } else if tok_is_kw(toks, src, p - 1, "pub") {
+            p -= 1;
+        } else if p >= 2 && tok_kind(toks, p - 1) == TOK_STR && tok_is_kw(toks, src, p - 2, "export") {
+            has_export = true;
+            p -= 2;
+        } else if p >= 4 && tok_kind(toks, p - 1) == TOK_RPAREN && tok_kind(toks, p - 2) == TOK_STR && tok_kind(toks, p - 3) == TOK_LPAREN && tok_is_kw(toks, src, p - 4, "abi") {
+            p -= 4;
+        } else {
+            break;
+        }
+    }
+    var cur: i64 = p;
+    while cur > 0 {
+        if tok_kind(toks, cur - 1) == TOK_RPAREN {
+            var q: i64 = cur - 1;
+            var d: i64 = 0;
+            while q >= 0 {
+                let tk: i64 = tok_kind(toks, q);
+                if tk == TOK_RPAREN {
+                    d += 1;
+                } else if tk == TOK_LPAREN {
+                    d -= 1;
+                    if d == 0 { break; }
+                }
+                q -= 1;
+            }
+            if q >= 2 && tok_kind(toks, q - 2) == TOK_AT && tok_kind(toks, q - 1) == TOK_IDENT {
+                if tok_is_kw(toks, src, q - 1, "export") { has_export = true; }
+                cur = q - 2;
+                continue;
+            }
+            break;
+        }
+        if cur >= 2 && tok_kind(toks, cur - 2) == TOK_AT && tok_kind(toks, cur - 1) == TOK_IDENT {
+            if tok_is_kw(toks, src, cur - 1, "export") { has_export = true; }
+            cur -= 2;
+            continue;
+        }
+        break;
+    }
+    return has_export;
+}
+
+fn has_export_generics(toks: i64, src: i64) -> bool using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_LBRACE {
+            p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        if fn_is_export_generic(toks, src, p) {
+            return true;
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn extract_generic_tparams(toks: i64, name_pos: i64, inout tp1: i64, inout tp2: i64) using (FFI) {
+    tp1 = -1;
+    tp2 = -1;
+    if tok_kind(toks, name_pos + 1) != TOK_LBRACKET {
+        return;
+    }
+    let rb: i64 = skip_balanced(toks, name_pos + 1, TOK_LBRACKET, TOK_RBRACKET);
+    var cur: i64 = name_pos + 2;
+    if cur < rb - 1 && tok_kind(toks, cur) == TOK_IDENT {
+        tp1 = cur;
+        cur += 1;
+        while cur < rb - 1 && tok_kind(toks, cur) != TOK_COMMA { cur += 1; }
+        if cur < rb - 1 && tok_kind(toks, cur) == TOK_COMMA {
+            cur += 1;
+            if cur < rb - 1 && tok_kind(toks, cur) == TOK_IDENT {
+                tp2 = cur;
+            }
+        }
+    }
+}

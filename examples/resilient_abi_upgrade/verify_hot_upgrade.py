@@ -461,6 +461,199 @@ fn main() {
     print(f"[Step 7h] {out_r1_0} (backward fallback thunk, SHA-256 unchanged)")
 
 
+def verify_generic_vwt_hot_upgrade(
+    stage1: Path,
+    cc: list[str],
+    repo_root: Path,
+    example_dir: Path,
+    workdir: Path,
+    dl_flags: list[str],
+    asan_env: dict[str, str],
+) -> None:
+    """Verify cross-.so Vec[ResilientT] zero-recompile hot-upgrade (v1.0 stride=12 -> v1.1 stride=24)."""
+    gdir = workdir / "generic_vwt_upgrade"
+    gdir.mkdir(parents=True, exist_ok=True)
+    runtime_dir = repo_root / "crates" / "fermix-std" / "runtime"
+
+    # 1. Build generic_vec_lib.so + generic_vec_lib.h from Fermix @export generics
+    gvec_fmx = example_dir / "generic_vec_lib.fmx"
+    gvec_c = gdir / "generic_vec_lib.c"
+    gvec_h = gdir / "generic_vec_lib.h"
+    gvec_so = gdir / "libgeneric_vec.so"
+    run_cmd([str(stage1), "emit", str(gvec_fmx), str(gvec_c)], cwd=repo_root)
+    run_cmd([str(stage1), "export-h", "--profile=freestanding", str(gvec_fmx), "-o", str(gvec_h)], cwd=repo_root)
+    run_cmd(
+        [*cc, "-std=c23", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+         f"-I{runtime_dir}", str(gvec_c), "-o", str(gvec_so)],
+        cwd=repo_root,
+    )
+
+    # 2. Build item drop-tracker glue + v1.0 (size=12, align=4, stride=12) and v1.1 (align=8, stride=24) .so
+    drop_c = gdir / "item_drop_state.c"
+    drop_c.write_text(
+        """#include <stdint.h>
+static int32_t g_drops[8];
+static int32_t g_drop_count = 0;
+void item_record_drop(int32_t id) {
+    if (g_drop_count < 8) { g_drops[g_drop_count] = id; }
+    g_drop_count += 1;
+}
+int32_t item_drop_count(void) { return g_drop_count; }
+int32_t item_drop_at(int32_t i) { return (i >= 0 && i < 8) ? g_drops[i] : -1; }
+void item_drop_reset(void) { g_drop_count = 0; }
+""",
+        encoding="utf-8",
+    )
+
+    def build_item_so(fmx: Path, stem: str, out_so: Path) -> None:
+        out_c = gdir / f"{stem}.c"
+        run_cmd([str(stage1), "emit", str(fmx), str(out_c)], cwd=repo_root)
+        run_cmd(
+            [*cc, "-std=c23", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+             f"-I{runtime_dir}", str(out_c), str(drop_c), "-o", str(out_so)],
+            cwd=repo_root,
+        )
+
+    live_item_so = gdir / "libitem_live.so"
+    v1_item_so = gdir / "libitem_v1.so"
+    v1_1_item_so = gdir / "libitem_v1_1.so"
+    build_item_so(example_dir / "item_vwt_v1.fmx", "item_v1", v1_item_so)
+    build_item_so(example_dir / "item_vwt_v1_1.fmx", "item_v1_1", v1_1_item_so)
+
+    # 3. Build C23 ASan+UBSan caller ONCE (zero recompilation across v1.0 -> v1.1)
+    caller_c = gdir / "vec_host_asan.c"
+    caller_c.write_text(
+        r"""#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "generic_vec_lib.h"
+
+typedef uint64_t (*stride_fn_t)(const fermix_vwt_t *);
+typedef uint64_t (*offset_fn_t)(const fermix_vwt_t *, uint64_t);
+typedef uint64_t (*len_fn_t)(const fermix_vwt_t *, const FmxGenericBufHandle *);
+typedef uint64_t (*mono_fn_t)(void);
+typedef void (*item_init_fn_t)(void *, int32_t, int32_t);
+typedef int32_t (*item_read_fn_t)(const void *);
+typedef int32_t (*drop_cnt_fn_t)(void);
+typedef int32_t (*drop_at_fn_t)(int32_t);
+typedef void (*drop_reset_fn_t)(void);
+
+int main(int argc, char **argv) {
+    if (argc < 3) { return 2; }
+    void *gh = dlopen(argv[1], RTLD_NOW);
+    void *ih = dlopen(argv[2], RTLD_NOW);
+    if (!gh || !ih) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 3; }
+
+    stride_fn_t fn_stride = (stride_fn_t)dlsym(gh, "vec_elem_stride");
+    offset_fn_t fn_offset = (offset_fn_t)dlsym(gh, "vec_elem_offset");
+    len_fn_t fn_len = (len_fn_t)dlsym(gh, "vec_len");
+    mono_fn_t fn_mono = (mono_fn_t)dlsym(gh, "intra_mono_stride_u64");
+    const fermix_vwt_t *vwt = (const fermix_vwt_t *)dlsym(ih, "fmx_vwt_item_vwt_ResilientItem");
+    item_init_fn_t fn_init = (item_init_fn_t)dlsym(ih, "item_init");
+    item_read_fn_t fn_id = (item_read_fn_t)dlsym(ih, "item_id");
+    item_read_fn_t fn_score = (item_read_fn_t)dlsym(ih, "item_score");
+    drop_cnt_fn_t fn_dcnt = (drop_cnt_fn_t)dlsym(ih, "item_drop_count");
+    drop_at_fn_t fn_dat = (drop_at_fn_t)dlsym(ih, "item_drop_at");
+    drop_reset_fn_t fn_dreset = (drop_reset_fn_t)dlsym(ih, "item_drop_reset");
+    if (!fn_stride || !fn_offset || !fn_len || !fn_mono || !vwt || !fn_init || !fn_id || !fn_score || !fn_dcnt || !fn_dat || !fn_dreset) {
+        fprintf(stderr, "dlsym failed\n");
+        return 4;
+    }
+
+    /* Verify exact stride formula on synthetic (size=20, align=8 -> stride=24) */
+    fermix_vwt_t synth = { 0 };
+    synth.magic = FERMIX_VWT_MAGIC;
+    synth.size = 20U;
+    synth.align = 8U;
+    synth.stride = 0U;
+    if (fmx_vwt_stride(&synth) != 24U || fn_stride(&synth) != 24U || fn_mono() != 8U) {
+        fprintf(stderr, "stride formula check failed\n");
+        return 5;
+    }
+
+    uint64_t stride = fn_stride(vwt);
+    if (stride != fmx_vwt_stride(vwt) || fn_offset(vwt, 2U) != 2U * stride) {
+        fprintf(stderr, "vwt stride/offset mismatch\n");
+        return 6;
+    }
+
+    fn_dreset();
+    size_t align = (size_t)(vwt->align > sizeof(void *) ? vwt->align : sizeof(void *));
+    size_t alloc_bytes = (size_t)(4U * stride);
+    if (alloc_bytes % align != 0) { alloc_bytes += align - (alloc_bytes % align); }
+    void *backing = aligned_alloc(align, alloc_bytes);
+    size_t tmp_bytes = (((size_t)stride + align - 1U) / align) * align;
+    void *tmp = aligned_alloc(align, tmp_bytes);
+    if (!backing || !tmp) { return 7; }
+
+    FmxGenericBufHandle buf = { backing, 0U, 4U };
+    fn_init(tmp, 101, 10);
+    if (!fmx_gbuf_push_take(&buf, vwt, tmp)) { return 8; }
+    fn_init(tmp, 102, 20);
+    if (!fmx_gbuf_push_copy(&buf, vwt, tmp)) { return 9; }
+    fn_init(tmp, 103, 30);
+    if (!fmx_gbuf_push_take(&buf, vwt, tmp)) { return 10; }
+
+    if (fn_len(vwt, &buf) != 3U) { return 11; }
+    int32_t sum_scores = 0;
+    for (uint64_t i = 0; i < buf.len; ++i) {
+        const void *ep = fmx_gbuf_get(&buf, vwt, i);
+        if (!ep) { return 12; }
+        if (fn_id(ep) != (int32_t)(101 + i)) { return 13; }
+        sum_scores += fn_score(ep);
+    }
+
+    fmx_gbuf_drop_all(&buf, vwt);
+    uint64_t v_size = vwt->size;
+    uint64_t v_align = vwt->align;
+    int32_t dcnt = fn_dcnt();
+    int32_t d0 = fn_dat(0), d1 = fn_dat(1), d2 = fn_dat(2);
+    free(tmp);
+    free(backing);
+    dlclose(ih);
+    dlclose(gh);
+
+    if (buf.len != 0U || dcnt != 3 || d0 != 103 || d1 != 102 || d2 != 101) {
+        fprintf(stderr, "drop verification failed: len=%llu dcnt=%d order=%d,%d,%d\n",
+                (unsigned long long)buf.len, dcnt, d0, d1, d2);
+        return 14;
+    }
+    printf("Generic Vec[ResilientT] ASan+UBSan OK: size=%llu align=%llu stride=%llu sum=%d drops=%d(%d,%d,%d)\n",
+           (unsigned long long)v_size, (unsigned long long)v_align,
+           (unsigned long long)stride, sum_scores, dcnt, d0, d1, d2);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    caller_bin = gdir / "vec_host_asan"
+    run_cmd(
+        [*cc, "-std=c23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+         "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+         f"-I{gdir}", str(caller_c), *dl_flags, "-o", str(caller_bin)],
+        cwd=repo_root,
+    )
+    caller_sha = sha256_file(caller_bin)
+
+    # 4. Run against v1.0 (size=12, align=4, stride=12)
+    shutil.copy2(v1_item_so, live_item_so)
+    out_v1 = run_cmd([str(caller_bin), str(gvec_so), str(live_item_so)], cwd=gdir, env=asan_env).stdout.strip()
+    exp_v1 = "Generic Vec[ResilientT] ASan+UBSan OK: size=12 align=4 stride=12 sum=60 drops=3(103,102,101)"
+    if out_v1 != exp_v1:
+        raise AssertionError(f"Generic v1.0 mismatch:\n  expected: {exp_v1}\n  actual:   {out_v1}")
+    print(f"[Step 8a] {out_v1}")
+
+    # 5. Hot-upgrade libitem_live.so IN PLACE to v1.1 (align=8, stride=24) without recompiling caller
+    shutil.copy2(v1_1_item_so, live_item_so)
+    if sha256_file(caller_bin) != caller_sha:
+        raise AssertionError("vec_host_asan SHA-256 changed across hot-upgrade!")
+    out_v1_1 = run_cmd([str(caller_bin), str(gvec_so), str(live_item_so)], cwd=gdir, env=asan_env).stdout.strip()
+    exp_v1_1 = "Generic Vec[ResilientT] ASan+UBSan OK: size=24 align=8 stride=24 sum=60 drops=3(103,102,101)"
+    if out_v1_1 != exp_v1_1:
+        raise AssertionError(f"Generic v1.1 mismatch:\n  expected: {exp_v1_1}\n  actual:   {out_v1_1}")
+    print(f"[Step 8b] {out_v1_1} (caller SHA-256 unchanged: {caller_sha[:16]}...)")
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Verify Fermix Resilient ABI v1.0 -> v1.1 hot-upgrade."
@@ -638,6 +831,17 @@ def main() -> int:
             stage1=stage1,
             cc=cc,
             rustc=rustc,
+            repo_root=repo_root,
+            example_dir=example_dir,
+            workdir=workdir,
+            dl_flags=dl_flags,
+            asan_env=asan_env,
+        )
+
+        # Step 8: Verify cross-.so Vec[ResilientT] zero-recompile hot-upgrade (FmxGenericBufHandle + T_vwt)
+        verify_generic_vwt_hot_upgrade(
+            stage1=stage1,
+            cc=cc,
             repo_root=repo_root,
             example_dir=example_dir,
             workdir=workdir,

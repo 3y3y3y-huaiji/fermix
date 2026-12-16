@@ -3399,6 +3399,7 @@ fn flatten_audit_init(is_flat: bool) -> FlattenAudit {
 fn flatten_fn_has_attr(toks: i64, src: i64, fn_kw_pos: i64) -> bool using (FFI) {
     var p: i64 = fn_kw_pos;
     while p > 0 {
+        if p >= 2 && tok_kind(toks, p - 2) == TOK_AT { break; }
         if tok_is_kw(toks, src, p - 1, "pub")
             || tok_is_kw(toks, src, p - 1, "export")
             || tok_is_kw(toks, src, p - 1, "extern")
@@ -3408,6 +3409,9 @@ fn flatten_fn_has_attr(toks: i64, src: i64, fn_kw_pos: i64) -> bool using (FFI) 
         } else if p >= 2 && tok_kind(toks, p - 1) == TOK_STR
             && (tok_is_kw(toks, src, p - 2, "export") || tok_is_kw(toks, src, p - 2, "extern")) {
             p -= 2;
+        } else if p >= 4 && tok_kind(toks, p - 1) == TOK_RPAREN && tok_kind(toks, p - 2) == TOK_STR
+            && tok_kind(toks, p - 3) == TOK_LPAREN && tok_is_kw(toks, src, p - 4, "abi") {
+            p -= 4;
         } else {
             break;
         }
@@ -5100,6 +5104,20 @@ fn check_flatten_large_byval_params(toks: i64, src: i64, diag_out: i64, ctx: i64
 fn check_flatten_audit_module(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 using (FFI) {
     let ext_arr: i64 = fmx_ast_new();
     let ext_count: i64 = flatten_collect_extern_fns(toks, src, ext_arr);
+    let egen_arr: i64 = fmx_ast_new();
+    var egen_count: i64 = 0;
+    var egp: i64 = 0;
+    while tok_kind(toks, egp) != TOK_EOF {
+        if tok_kind(toks, egp) == TOK_LBRACE {
+            egp = skip_balanced(toks, egp, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        if fn_is_export_generic(toks, src, egp) {
+            fmx_ast_push(egen_arr, egp + 1, 0, 0, 0);
+            egen_count += 1;
+        }
+        egp += 1;
+    }
     let ns_arr: i64 = fmx_ast_new();
     var total_errs: i64 = 0;
     var p: i64 = 0;
@@ -5161,6 +5179,30 @@ fn check_flatten_audit_module(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i
                     let param_scope: i64 = hir_bind_fn_params(inout g, lparen_pos);
                     hir_lower_block(inout g, q + 1, body_end - 1, param_scope, 1, -1, -1);
 
+                    if fn_is_export_generic(toks, src, fn_kw_pos) {
+                        emit_diag_ident(diag_out, src, toks, name_pos, "E6001", name_pos, "`@flatten` function `", name_pos, "` cannot be combined with cross-boundary ABI-erased `@export` resilient generics (VWT dictionary indirection violates zero-overhead flattening)");
+                        total_errs += 1;
+                    }
+                    if egen_count > 0 {
+                        var bq: i64 = q + 1;
+                        while bq < body_end - 1 {
+                            if tok_kind(toks, bq) == TOK_IDENT && (bq == 0 || (tok_kind(toks, bq - 1) != TOK_DOT && tok_kind(toks, bq - 1) != TOK_AT)) {
+                                let is_call_eg: bool = tok_kind(toks, bq + 1) == TOK_LPAREN || (tok_kind(toks, bq + 1) == TOK_DOT && tok_kind(toks, bq + 2) == TOK_LBRACKET);
+                                if is_call_eg {
+                                    var egi: i64 = 0;
+                                    while egi < egen_count {
+                                        if tok_eq_tok(toks, src, bq, fmx_ast_tag(egen_arr, egi)) {
+                                            emit_diag_ident(diag_out, src, toks, bq, "E6001", name_pos, "`@flatten` function `", name_pos, "` cannot call cross-boundary ABI-erased `@export` resilient generic (VWT dictionary indirection violates zero-overhead flattening)");
+                                            total_errs += 1;
+                                            break;
+                                        }
+                                        egi += 1;
+                                    }
+                                }
+                            }
+                            bq += 1;
+                        }
+                    }
                     total_errs += check_flatten_large_byval_params(toks, src, diag_out, ctx, name_pos, lparen_pos);
                     var fa: FlattenAudit = flatten_audit_init(true);
                     flatten_analyze_fn(g, fn_kw_pos, using_pos, where_pos, q, body_end, ext_arr, ext_count, inout fa);
@@ -5217,6 +5259,7 @@ fn check_flatten_audit_module(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i
         p += 1;
     }
 
+    fmx_ast_free(egen_arr);
     fmx_ast_free(ns_arr);
     fmx_ast_free(ext_arr);
     return total_errs;

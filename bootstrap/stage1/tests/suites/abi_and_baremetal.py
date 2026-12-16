@@ -873,8 +873,100 @@ FMX_SA(
             env=env,
         )
 
+    # Explicit @export Resilient Generics via VWT Dictionaries (FmxGenericBufHandle + E6001 @flatten guard)
+    gen_dir = abi_dir / "resilient_generics_contract"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    gen_fmx = root / "examples" / "resilient_abi_upgrade" / "generic_vec_lib.fmx"
+    gen_h = gen_dir / "generic_vec_lib.h"
+    gen_rs = gen_dir / "generic_vec_lib.rs"
+    gen_fmxi = gen_dir / "generic_vec_lib.fmxi"
+    gen_c = gen_dir / "generic_vec_lib.c"
+
+    run_cmd([str(stage1), "check", str(gen_fmx)], cwd=root, env=env)
+    run_cmd([str(stage1), "export-h", "--profile=freestanding", str(gen_fmx), "-o", str(gen_h)], cwd=root, env=env)
+    run_cmd([str(stage1), "bindgen-rust", str(gen_fmx), "-o", str(gen_rs)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-fmxi", str(gen_fmx), "-o", str(gen_fmxi)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit", "--profile=freestanding", str(gen_fmx), str(gen_c)], cwd=root, env=env)
+
+    gh_txt = gen_h.read_text(encoding="utf-8")
+    for req in (
+        "FERMIX_GENERIC_BUF_HANDLE_DEFINED",
+        "typedef FmxGenericBufHandle fermix_generic_buf_t;",
+        "fmx_vwt_stride",
+        "fmx_gbuf_elem_offset",
+        "fmx_gbuf_get",
+        "fmx_gbuf_push_take",
+        "fmx_gbuf_drop_all",
+        "const fermix_vwt_t *T_vwt",
+    ):
+        if req not in gh_txt:
+            raise AssertionError(f"Resilient generic header missing {req!r}")
+
+    gfmxi_txt = gen_fmxi.read_text(encoding="utf-8")
+    if "vwt_dict(T: const fermix_vwt_t *)" not in gfmxi_txt or "vec_elem_stride__u64" in gfmxi_txt:
+        raise AssertionError(f"Unexpected resilient generic .fmxi output:\n{gfmxi_txt}")
+
+    gen_chk_c = gen_dir / "gen_layout_check.c"
+    gen_chk_c.write_text(
+        '#include "generic_vec_lib.h"\n'
+        'int gen_ok(void) { return (int)sizeof(FmxGenericBufHandle); }\n',
+        encoding="utf-8",
+    )
+    for std_flag in ("-std=c23", "-std=c99", "-std=c89"):
+        run_cmd(
+            [cc, std_flag, "-ffreestanding", "-Wall", "-Wextra", "-Werror",
+             f"-I{gen_dir}", "-c", str(gen_chk_c), "-o", str(gen_dir / f"gen_{std_flag[5:]}.o")],
+            cwd=root, env=env,
+        )
+    run_cmd([cc, "-std=c23", "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-c", str(gen_c), "-o", str(gen_dir / "gen_lib.o")], cwd=root, env=env)
+    if m32_status.startswith("PASS"):
+        run_cmd(
+            [cc, "-m32", "-std=c23", "-ffreestanding", "-Wall", "-Wextra", "-Werror",
+             f"-I{gen_dir}", "-c", str(gen_chk_c), "-o", str(gen_dir / "gen_ilp32.o")],
+            cwd=root, env=env,
+        )
+    rustc_bin = shutil.which("rustc")
+    if rustc_bin:
+        run_cmd(
+            [rustc_bin, "--edition=2021", "--crate-type=rlib", "-D", "warnings",
+             str(gen_rs), "-o", str(gen_dir / "libgeneric_vec_lib.rlib")],
+            cwd=root, env=env,
+        )
+
+    # Negative @flatten + ABI-erased resilient generic E6001 checks + positive monomorphized @flatten check
+    for fname, body in (
+        (
+            "neg_flatten_export_c_gen.fmx",
+            'module nf1;\n@flatten\nexport "C" fn f[T](x: i64) -> i64 { return x + 1; }\n',
+        ),
+        (
+            "neg_flatten_at_export_gen.fmx",
+            "module nf2;\n@flatten\n@export\nfn f[T](x: i64) -> i64 { return x + 1; }\n",
+        ),
+        (
+            "neg_flatten_calls_export_gen.fmx",
+            'module nf3;\nexport "C" fn exp_g[T](x: i64) -> i64 { return x + 1; }\n@flatten\nfn caller(x: i64) -> i64 { return exp_g.[i64](x); }\n',
+        ),
+    ):
+        nf = gen_dir / fname
+        nf.write_text(body, encoding="utf-8")
+        proc = subprocess.run([str(stage1), "check", str(nf)], cwd=root, env=env, capture_output=True, text=True)
+        out_all = proc.stdout + proc.stderr
+        if proc.returncode == 0 or "E6001" not in out_all:
+            raise AssertionError(f"Expected E6001 for {fname}, got rc={proc.returncode}: {out_all!r}")
+
+    pos_flat_mono = gen_dir / "pos_flatten_mono_gen.fmx"
+    pos_flat_mono.write_text(
+        "module pf1;\n"
+        "fn mono_add[T](x: T, y: T) -> T { return x + y; }\n"
+        "@flatten\n"
+        "fn caller(a: i64, b: i64) -> i64 { return mono_add.[i64](a, b); }\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_flat_mono)], cwd=root, env=env)
+
     print(
-        f"[PASS] stage1 ABI v1.0 RC + Monotonic-Prefix PWT (export-h C89/C99/C23 freestanding, bindgen-rust, .fmxi, LP64 + ILP32={m32_status})"
+        f"[PASS] stage1 ABI v1.0 RC + Monotonic-Prefix PWT + Resilient Generics VWT (export-h C89/C99/C23 freestanding, bindgen-rust, .fmxi, E6001 @flatten guard, LP64 + ILP32={m32_status})"
     )
 
 

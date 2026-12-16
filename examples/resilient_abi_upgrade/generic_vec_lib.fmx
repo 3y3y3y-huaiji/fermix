@@ -1,0 +1,22 @@
+export module generic_vec_lib abi("1.0");
+
+export "C" fn vec_elem_stride[T]() -> u64 {
+    let s: u64 = @sizeof.[T]() as u64;
+    let a: u64 = @alignof.[T]() as u64;
+    return ((s + a - 1) / a) * a;
+}
+
+export "C" fn vec_elem_offset[T](idx: u64) -> u64 {
+    let s: u64 = @sizeof.[T]() as u64;
+    let a: u64 = @alignof.[T]() as u64;
+    let stride: u64 = ((s + a - 1) / a) * a;
+    return idx * stride;
+}
+
+export "C" fn vec_len[T](in buf: FmxGenericBufHandle) -> u64 {
+    return buf.len;
+}
+
+export "C" fn intra_mono_stride_u64() -> u64 {
+    return vec_elem_stride.[u64]();
+}
