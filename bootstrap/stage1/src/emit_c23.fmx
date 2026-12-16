@@ -6030,7 +6030,164 @@ fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI
     fmx_ast_free(cl_out);
 }
 
+fn simd_elem_byte_size(toks: i64, src: i64, elem_pos: i64) -> i64 using (FFI) {
+    if tok_is_kw(toks, src, elem_pos, "i8") || tok_is_kw(toks, src, elem_pos, "u8") { return 1; }
+    if tok_is_kw(toks, src, elem_pos, "i16") || tok_is_kw(toks, src, elem_pos, "u16") { return 2; }
+    if tok_is_kw(toks, src, elem_pos, "i32") || tok_is_kw(toks, src, elem_pos, "u32") || tok_is_kw(toks, src, elem_pos, "f32") { return 4; }
+    return 8;
+}
+
+fn simd_elem_is_float(toks: i64, src: i64, elem_pos: i64) -> bool using (FFI) {
+    return tok_is_kw(toks, src, elem_pos, "f32") || tok_is_kw(toks, src, elem_pos, "f64");
+}
+
+fn emit_simd_suffix(toks: i64, src: i64, out: i64, elem_pos: i64, lanes: i64) using (FFI) {
+    emit_tok_text(toks, src, out, elem_pos);
+    fmx_str_push_cstr(out, "_");
+    fmx_str_push_i64(out, lanes);
+}
+
+fn emit_simd_binop_fn(toks: i64, src: i64, out: i64, elem_pos: i64, lanes: i64, elem_bytes: i64, op_name: str, op_sym: str) using (FFI) {
+    let total_bytes: i64 = elem_bytes * lanes;
+    fmx_str_push_cstr(out, "static inline FmxSimd_");
+    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+    fmx_str_push_cstr(out, " fmx_simd_");
+    fmx_str_push_cstr(out, op_name);
+    fmx_str_push_cstr(out, "_");
+    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+    fmx_str_push_cstr(out, "(FmxSimd_");
+    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+    fmx_str_push_cstr(out, " a, FmxSimd_");
+    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+    fmx_str_push_cstr(out, " b) { FmxSimd_");
+    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+    fmx_str_push_cstr(out, " r;\n");
+
+    if total_bytes >= 32 {
+        let c32: i64 = 32 / elem_bytes;
+        let q32: i64 = lanes / c32;
+        let t32: i64 = q32 * c32;
+        let c16: i64 = 16 / elem_bytes;
+        let q16: i64 = lanes / c16;
+        let t16: i64 = q16 * c16;
+        fmx_str_push_cstr(out, "#if defined(__AVX__)\n");
+        fmx_str_push_cstr(out, "    for (size_t i = 0; i < ");
+        fmx_str_push_i64(out, q32);
+        fmx_str_push_cstr(out, "; i++) { fmx_v32_");
+        emit_simd_suffix(toks, src, out, elem_pos, lanes);
+        fmx_str_push_cstr(out, " va, vb, vr; __builtin_memcpy(&va, &a.lanes[i * ");
+        fmx_str_push_i64(out, c32);
+        fmx_str_push_cstr(out, "], 32); __builtin_memcpy(&vb, &b.lanes[i * ");
+        fmx_str_push_i64(out, c32);
+        fmx_str_push_cstr(out, "], 32); vr = va ");
+        fmx_str_push_cstr(out, op_sym);
+        fmx_str_push_cstr(out, " vb; __builtin_memcpy(&r.lanes[i * ");
+        fmx_str_push_i64(out, c32);
+        fmx_str_push_cstr(out, "], &vr, 32); }\n");
+        if t32 < lanes {
+            fmx_str_push_cstr(out, "    for (size_t i = ");
+            fmx_str_push_i64(out, t32);
+            fmx_str_push_cstr(out, "; i < ");
+            fmx_str_push_i64(out, lanes);
+            fmx_str_push_cstr(out, "; i++) { r.lanes[i] = a.lanes[i] ");
+            fmx_str_push_cstr(out, op_sym);
+            fmx_str_push_cstr(out, " b.lanes[i]; }\n");
+        }
+        fmx_str_push_cstr(out, "#elif defined(__SSE2__)\n");
+        fmx_str_push_cstr(out, "    for (size_t i = 0; i < ");
+        fmx_str_push_i64(out, q16);
+        fmx_str_push_cstr(out, "; i++) { fmx_v16_");
+        emit_simd_suffix(toks, src, out, elem_pos, lanes);
+        fmx_str_push_cstr(out, " va, vb, vr; __builtin_memcpy(&va, &a.lanes[i * ");
+        fmx_str_push_i64(out, c16);
+        fmx_str_push_cstr(out, "], 16); __builtin_memcpy(&vb, &b.lanes[i * ");
+        fmx_str_push_i64(out, c16);
+        fmx_str_push_cstr(out, "], 16); vr = va ");
+        fmx_str_push_cstr(out, op_sym);
+        fmx_str_push_cstr(out, " vb; __builtin_memcpy(&r.lanes[i * ");
+        fmx_str_push_i64(out, c16);
+        fmx_str_push_cstr(out, "], &vr, 16); }\n");
+        if t16 < lanes {
+            fmx_str_push_cstr(out, "    for (size_t i = ");
+            fmx_str_push_i64(out, t16);
+            fmx_str_push_cstr(out, "; i < ");
+            fmx_str_push_i64(out, lanes);
+            fmx_str_push_cstr(out, "; i++) { r.lanes[i] = a.lanes[i] ");
+            fmx_str_push_cstr(out, op_sym);
+            fmx_str_push_cstr(out, " b.lanes[i]; }\n");
+        }
+        fmx_str_push_cstr(out, "#else\n");
+        fmx_str_push_cstr(out, "    for (size_t i = 0; i < ");
+        fmx_str_push_i64(out, lanes);
+        fmx_str_push_cstr(out, "; i++) { r.lanes[i] = a.lanes[i] ");
+        fmx_str_push_cstr(out, op_sym);
+        fmx_str_push_cstr(out, " b.lanes[i]; }\n#endif\n");
+    } else if total_bytes >= 16 {
+        let c16: i64 = 16 / elem_bytes;
+        let q16: i64 = lanes / c16;
+        let t16: i64 = q16 * c16;
+        fmx_str_push_cstr(out, "#if defined(__SSE2__)\n");
+        fmx_str_push_cstr(out, "    for (size_t i = 0; i < ");
+        fmx_str_push_i64(out, q16);
+        fmx_str_push_cstr(out, "; i++) { fmx_v16_");
+        emit_simd_suffix(toks, src, out, elem_pos, lanes);
+        fmx_str_push_cstr(out, " va, vb, vr; __builtin_memcpy(&va, &a.lanes[i * ");
+        fmx_str_push_i64(out, c16);
+        fmx_str_push_cstr(out, "], 16); __builtin_memcpy(&vb, &b.lanes[i * ");
+        fmx_str_push_i64(out, c16);
+        fmx_str_push_cstr(out, "], 16); vr = va ");
+        fmx_str_push_cstr(out, op_sym);
+        fmx_str_push_cstr(out, " vb; __builtin_memcpy(&r.lanes[i * ");
+        fmx_str_push_i64(out, c16);
+        fmx_str_push_cstr(out, "], &vr, 16); }\n");
+        if t16 < lanes {
+            fmx_str_push_cstr(out, "    for (size_t i = ");
+            fmx_str_push_i64(out, t16);
+            fmx_str_push_cstr(out, "; i < ");
+            fmx_str_push_i64(out, lanes);
+            fmx_str_push_cstr(out, "; i++) { r.lanes[i] = a.lanes[i] ");
+            fmx_str_push_cstr(out, op_sym);
+            fmx_str_push_cstr(out, " b.lanes[i]; }\n");
+        }
+        fmx_str_push_cstr(out, "#else\n");
+        fmx_str_push_cstr(out, "    for (size_t i = 0; i < ");
+        fmx_str_push_i64(out, lanes);
+        fmx_str_push_cstr(out, "; i++) { r.lanes[i] = a.lanes[i] ");
+        fmx_str_push_cstr(out, op_sym);
+        fmx_str_push_cstr(out, " b.lanes[i]; }\n#endif\n");
+    } else {
+        fmx_str_push_cstr(out, "    for (size_t i = 0; i < ");
+        fmx_str_push_i64(out, lanes);
+        fmx_str_push_cstr(out, "; i++) { r.lanes[i] = a.lanes[i] ");
+        fmx_str_push_cstr(out, op_sym);
+        fmx_str_push_cstr(out, " b.lanes[i]; }\n");
+    }
+    fmx_str_push_cstr(out, "    return r;\n}\n");
+}
+
+fn emit_cpu_has_helpers_pass(toks: i64, src: i64, out: i64) using (FFI) {
+    var p: i64 = 0;
+    var found: bool = false;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "cpu_has") {
+            found = true;
+            break;
+        }
+        p += 1;
+    }
+    if !found { return; }
+    fmx_str_push_cstr(out, "#ifndef FMX_CPU_HAS_HELPERS\n#define FMX_CPU_HAS_HELPERS\n");
+    fmx_str_push_cstr(out, "static inline bool __fmx_cpu_has_avx2(void) {\n#if defined(__AVX2__)\n    return true;\n#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))\n    __builtin_cpu_init();\n    return __builtin_cpu_supports(\"avx2\") != 0;\n#else\n    return false;\n#endif\n}\n");
+    fmx_str_push_cstr(out, "static inline bool __fmx_cpu_has_avx(void) {\n#if defined(__AVX__)\n    return true;\n#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))\n    __builtin_cpu_init();\n    return __builtin_cpu_supports(\"avx\") != 0;\n#else\n    return false;\n#endif\n}\n");
+    fmx_str_push_cstr(out, "static inline bool __fmx_cpu_has_sse2(void) {\n#if defined(__SSE2__)\n    return true;\n#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))\n    __builtin_cpu_init();\n    return __builtin_cpu_supports(\"sse2\") != 0;\n#else\n    return false;\n#endif\n}\n");
+    fmx_str_push_cstr(out, "static inline bool __fmx_cpu_has_avx512f(void) {\n#if defined(__AVX512F__)\n    return true;\n#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))\n    __builtin_cpu_init();\n    return __builtin_cpu_supports(\"avx512f\") != 0;\n#else\n    return false;\n#endif\n}\n");
+    fmx_str_push_cstr(out, "static inline bool __fmx_cpu_has_neon(void) {\n#if defined(__ARM_NEON) || defined(__aarch64__)\n    return true;\n#else\n    return false;\n#endif\n}\n");
+    fmx_str_push_cstr(out, "static inline bool __fmx_cpu_has_rvv(void) {\n#if defined(__riscv_vector)\n    return true;\n#else\n    return false;\n#endif\n}\n");
+    fmx_str_push_cstr(out, "#endif\n\n");
+}
+
 fn emit_simd_typedefs_pass(toks: i64, src: i64, out: i64) using (FFI) {
+    emit_cpu_has_helpers_pass(toks, src, out);
     let seen: i64 = fmx_ast_new();
     var n_seen: i64 = 0;
     var p: i64 = 0;
@@ -6052,23 +6209,54 @@ fn emit_simd_typedefs_pass(toks: i64, src: i64, out: i64) using (FFI) {
                 if !dup {
                     fmx_ast_push(seen, elem_pos, lanes, 0, 0);
                     n_seen += 1;
+                    let elem_bytes: i64 = simd_elem_byte_size(toks, src, elem_pos);
+                    let total_bytes: i64 = elem_bytes * lanes;
+                    let is_flt: bool = simd_elem_is_float(toks, src, elem_pos);
                     fmx_str_push_cstr(out, "#ifndef FMX_SIMD_");
-                    emit_tok_text(toks, src, out, elem_pos);
-                    fmx_str_push_cstr(out, "_");
-                    fmx_str_push_i64(out, lanes);
+                    emit_simd_suffix(toks, src, out, elem_pos, lanes);
                     fmx_str_push_cstr(out, "\n#define FMX_SIMD_");
-                    emit_tok_text(toks, src, out, elem_pos);
-                    fmx_str_push_cstr(out, "_");
-                    fmx_str_push_i64(out, lanes);
+                    emit_simd_suffix(toks, src, out, elem_pos, lanes);
                     fmx_str_push_cstr(out, "\ntypedef struct { ");
                     emit_c_type(toks, src, out, elem_pos);
                     fmx_str_push_cstr(out, " lanes[");
                     fmx_str_push_i64(out, lanes);
                     fmx_str_push_cstr(out, "]; } FmxSimd_");
-                    emit_tok_text(toks, src, out, elem_pos);
-                    fmx_str_push_cstr(out, "_");
+                    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+                    fmx_str_push_cstr(out, ";\n");
+                    if total_bytes >= 32 {
+                        fmx_str_push_cstr(out, "#if defined(__AVX__)\ntypedef ");
+                        emit_c_type(toks, src, out, elem_pos);
+                        fmx_str_push_cstr(out, " fmx_v32_");
+                        emit_simd_suffix(toks, src, out, elem_pos, lanes);
+                        fmx_str_push_cstr(out, " __attribute__((vector_size(32)));\n#endif\n");
+                    }
+                    if total_bytes >= 16 {
+                        fmx_str_push_cstr(out, "#if defined(__SSE2__)\ntypedef ");
+                        emit_c_type(toks, src, out, elem_pos);
+                        fmx_str_push_cstr(out, " fmx_v16_");
+                        emit_simd_suffix(toks, src, out, elem_pos, lanes);
+                        fmx_str_push_cstr(out, " __attribute__((vector_size(16)));\n#endif\n");
+                    }
+                    fmx_str_push_cstr(out, "static inline FmxSimd_");
+                    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+                    fmx_str_push_cstr(out, " fmx_simd_splat_");
+                    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+                    fmx_str_push_cstr(out, "(");
+                    emit_c_type(toks, src, out, elem_pos);
+                    fmx_str_push_cstr(out, " x) { FmxSimd_");
+                    emit_simd_suffix(toks, src, out, elem_pos, lanes);
+                    fmx_str_push_cstr(out, " r; for (size_t i = 0; i < ");
                     fmx_str_push_i64(out, lanes);
-                    fmx_str_push_cstr(out, ";\n#endif\n\n");
+                    fmx_str_push_cstr(out, "; i++) { r.lanes[i] = x; } return r; }\n");
+                    emit_simd_binop_fn(toks, src, out, elem_pos, lanes, elem_bytes, "add", "+");
+                    emit_simd_binop_fn(toks, src, out, elem_pos, lanes, elem_bytes, "sub", "-");
+                    emit_simd_binop_fn(toks, src, out, elem_pos, lanes, elem_bytes, "mul", "*");
+                    if !is_flt {
+                        emit_simd_binop_fn(toks, src, out, elem_pos, lanes, elem_bytes, "xor", "^");
+                        emit_simd_binop_fn(toks, src, out, elem_pos, lanes, elem_bytes, "and", "&");
+                        emit_simd_binop_fn(toks, src, out, elem_pos, lanes, elem_bytes, "or", "|");
+                    }
+                    fmx_str_push_cstr(out, "#endif\n\n");
                 }
             }
         }

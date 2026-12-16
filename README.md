@@ -132,6 +132,7 @@ fermix bindgen-rust <file.fmx> -o <out.rs>
 fermix emit-fmxi <file.fmx> <out.fmxi>
 fermix emit-lean <file.fmx> <out.lean>     # Lean 4 schema: fmx-lean-v2
 fermix emit-core <file.fmx> <out.fcore>    # F-Core IR
+fermix emit-fcore-v2 <file.fmx> <out.fcore2>  # F-Core v2 IR (4 tables + Expr/Load/Store)
 fermix emit-tv <file.fmx> <out.json>       # Translation-validation witness: fmx-tv-v3
 
 # Cache, version, and help
