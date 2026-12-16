@@ -43,6 +43,24 @@ STRICT_C23_FLAGS: tuple[str, ...] = (
     "-Werror",
 )
 
+STAGE1_SIZE_COMPILE_FLAGS: tuple[str, ...] = (
+    "-fno-asynchronous-unwind-tables",
+    "-ffunction-sections",
+    "-fdata-sections",
+)
+
+
+def stage1_size_flags(platform: str | None = None, os_name: str | None = None) -> list[str]:
+    """Return size-efficient, zero-speed-loss compile/link flags for Stage-1 `fermix1`."""
+    plat = sys.platform if platform is None else platform
+    os_nm = os.name if os_name is None else os_name
+    flags: list[str] = [*STAGE1_SIZE_COMPILE_FLAGS]
+    if plat == "darwin":
+        flags.append("-Wl,-dead_strip")
+    elif os_nm != "nt":
+        flags.append("-Wl,--gc-sections")
+    return flags
+
 SANITIZER_C23_FLAGS: tuple[str, ...] = (
     "-std=c23",
     "-O1",
@@ -231,6 +249,7 @@ def build_seed_stage1(root: Path, cc: Sequence[str], work: Path, exe_suffix: str
     cmd: list[str] = [
         *cc,
         *STRICT_C23_FLAGS,
+        *stage1_size_flags(),
         f"-I{std_dir}",
         str(seed_c),
         str(std_c),
