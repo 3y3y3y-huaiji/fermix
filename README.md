@@ -12,7 +12,7 @@
 - **Architecture Decisions (ADR)**: [docs/DECISIONS.en.md](docs/DECISIONS.en.md) ([简体中文](docs/DECISIONS.md))
 - **Stage-0 Freeze & Zero-Rust Self-Hosting**: [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md) ([简体中文](docs/STAGE0_FREEZE.zh-CN.md))
 - **FPGA SoC Firmware & C99/C23 HLS**: [docs/FPGA_HLS.md](docs/FPGA_HLS.md) ([简体中文](docs/FPGA_HLS.zh-CN.md)) · [`examples/fpga_dsp_axis.fmx`](examples/fpga_dsp_axis.fmx)
-- **Ecosystem Repositories**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 metatheory) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (20 pure-Fermix systems wheels) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` OS kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
+- **Ecosystem Repositories**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 metatheory) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (<!-- SSOT:fermix_wheels_count -->42<!-- /SSOT --> pure-Fermix systems wheels) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` OS kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
 - **Contributor & Agent Guides**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 
 ## Workspace Layout (11 Zero-External-Dependency Crates)

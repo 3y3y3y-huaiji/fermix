@@ -1,6 +1,6 @@
-# Fermix ABI v1.0 Specification (Core B1–B26)
+# Fermix ABI v1.0.0-beta.1 Specification (`FMX1`, Core B1–B26)
 
-This document specifies the canonical **Fermix ABI v1.0** C/FFI contract implemented by the zero-Rust Stage-1 self-hosting compiler (`fermix`, `AbiModule` SSOT) and enforced by `scripts/verify-abi-v1-rc.py`.
+This document specifies the canonical **Fermix ABI v1.0.0-beta.1** (`FMX1`) C/FFI contract implemented by the zero-Rust Stage-1 self-hosting compiler (`fermix`, `AbiModule` SSOT) and enforced by `scripts/verify-abi-v1-rc.py`.
 
 ## Platform & Representation Guarantees (B3, B9–B10, B15, B20–B21)
 

@@ -10,12 +10,12 @@ import lower_core;
 import hir_cfg;
 
 // ============================================================================
-// Stage-1 Translation Validation JSON Witness Emitter (`fmx-tv-v1`, Issue #106)
+// Stage-1 Translation Validation JSON Witness Emitter (`fmx-tv-v1/v2/v3`, Issue #106)
 //
-// Emits a deterministic `fmx-tv-v1` JSON witness pairing:
-//   - `surface`: closed-inductive Surface IR (`SurfStmt`)
-//   - `lowered`: Stage-1's defer-free Core IR (`CoreStmt`)
-// for consumption by Lean 4 `lake exe fmx-tv --check <witness.json>`.
+// Emits deterministic `fmx-tv-v1/v2/v3` JSON witnesses across modes:
+//   --mode=defer|drop|bce|cursor-bce|cfg|core-ir|c23-refinement|flatten-audit
+// pairing surface and lowered IR (or `@flatten` audit facts) for consumption by
+// Lean 4 `lake exe fmx-tv --check <witness.json>`.
 // ============================================================================
 
 const TV_SKIP: i64 = 0;
