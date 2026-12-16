@@ -1,0 +1,81 @@
+module stress_32_nested_generic_monomorph_stream;
+
+// Contract Stress Case 32: Nested generic struct/function monomorphization
+// across multiple type arguments, custom frozen containers, and chained
+// generic helper calls without external runtime dependencies.
+
+frozen struct Cell[T] {
+    pub value: T,
+    pub weight: i64,
+}
+
+frozen struct PairCell[A, B] {
+    pub first: A,
+    pub second: B,
+    pub weight: i64,
+}
+
+fn cell_new[T](v: T, w: i64) -> Cell[T] {
+    return Cell.[T].{ value: v, weight: w };
+}
+
+fn cell_pair_sum[T](a: Cell[T], b: Cell[T], x: i64, y: i64) -> i64 {
+    return a.weight * 10 + b.weight + x * 2 + y * 3;
+}
+
+fn pair_new[A, B](a: A, b: B, w: i64) -> PairCell[A, B] {
+    return PairCell.[A, B].{ first: a, second: b, weight: w };
+}
+
+fn pair_chain_fold[A, B](p: PairCell[A, B], av: i64, bv: i64) -> i64 {
+    return p.weight * 10 + av * 5 + bv * 7;
+}
+
+fn nested_generic_chain_i64(x: i64) -> i64 {
+    let c1: Cell[i64] = cell_new.[i64](x, 2);
+    let c2: Cell[i64] = cell_new.[i64](x + 3, 4);
+    let p: PairCell[i64, i64] = pair_new.[i64, i64](c1.value, c2.value, 1);
+    let inner: i64 = cell_pair_sum.[i64](c1, c2, p.first, p.second);
+    let outer: i64 = pair_chain_fold.[i64, i64](p, c1.weight, c2.weight);
+    return inner + outer;
+}
+
+fn nested_generic_chain_u32(x: u32) -> i64 {
+    let c1: Cell[u32] = cell_new.[u32](x, 3);
+    let c2: Cell[u32] = cell_new.[u32](x + 1, 5);
+    let p: PairCell[u32, u32] = pair_new.[u32, u32](c1.value, c2.value, 2);
+    let inner: i64 = cell_pair_sum.[u32](c1, c2, c1.value as i64, c2.value as i64);
+    let outer: i64 = pair_chain_fold.[u32, u32](p, p.first as i64, p.second as i64);
+    return inner + outer;
+}
+
+fn main() -> i32 {
+    let c1: Cell[i64] = cell_new.[i64](10, 3);
+    let c2: Cell[i64] = cell_new.[i64](20, 5);
+    @assert(c1.value + c2.value == 30);
+    // 3*10+5 + 10*2 + 20*3 = 35 + 20 + 60 = 115
+    @assert(cell_pair_sum.[i64](c1, c2, c1.value, c2.value) == 115);
+
+    let cu: Cell[u32] = cell_new.[u32](9, 1);
+    @assert(cu.value == 9);
+
+    let p1: PairCell[i64, i32] = pair_new.[i64, i32](-5, -9, 2);
+    // 2*10 + (-5)*5 + (-9)*7 = 20 - 25 - 63 = -68
+    @assert(pair_chain_fold.[i64, i32](p1, p1.first, p1.second as i64) == -68);
+    @assert(p1.first == -5);
+
+    // nested_generic_chain_i64(5):
+    // c1=(5,2), c2=(8,4), p=(5,8,w=1)
+    // inner = 2*10+4 + 5*2 + 8*3 = 24 + 10 + 24 = 58
+    // outer = 1*10 + 2*5 + 4*7 = 10+10+28 = 48 => total 106
+    @assert(nested_generic_chain_i64(5) == 106);
+
+    // nested_generic_chain_u32(4):
+    // c1=(4,3), c2=(5,5), p=(4,5,w=2)
+    // inner = 3*10+5 + 4*2 + 5*3 = 35+8+15 = 58
+    // outer = 2*10 + 4*5 + 5*7 = 20+20+35 = 75 => total 133
+    @assert(nested_generic_chain_u32(4) == 133);
+
+    @print("stress_32_nested_generics_ok", nested_generic_chain_i64(5));
+    return 0;
+}

@@ -1,0 +1,65 @@
+module stress_29_comptime_fold_and_fuel_oracle;
+
+// Contract Stress Case 29: Comptime constant evaluation chain and fuel oracle.
+// Exercises constant folding over arithmetic/comparison/boolean expressions,
+// `where static requires` comptime predicates, and fuel accounting under
+// `--comptime-fuel=<N>` (E0401 boundary is covered by the CLI contract matrix).
+
+const PRIME_SEED: i64 = 17;
+
+const MIX_A: i64 = PRIME_SEED * 3 + 5;
+
+const MIX_B: i64 = (MIX_A - 4) * 2 - 6;
+
+const MIX_C: i64 = MIX_B / 8;
+
+const MIX_D: i64 = MIX_B % 8;
+
+const NEG_BIAS: i64 = -1 * (PRIME_SEED - 12);
+
+const BOUND_OK: bool = MIX_A == 56 && MIX_B < 100 && MIX_C > 0 && !(MIX_D < 0);
+
+const COMBINED: i64 = (MIX_A + MIX_B) - (MIX_C * MIX_D) + NEG_BIAS;
+
+fn require_floor(x: i64) -> i64
+    where requires(x >= PRIME_SEED), static requires(PRIME_SEED * 2 == 34)
+{
+    return x - PRIME_SEED;
+}
+
+fn bounded_table(index: i64) -> i64
+    where requires(index >= 0 && index < MIX_C)
+{
+    return (index * MIX_A) + MIX_D;
+}
+
+fn main() -> i32 {
+    // MIX_A = 17*3+5 = 56
+    // MIX_B = (56-4)*2-6 = 104-6 = 98
+    // MIX_C = 98/8 = 12
+    // MIX_D = 98%8 = 2
+    // NEG_BIAS = -(17-12) = -5
+    // COMBINED = (56+98) - (12*2) + (-5) = 154 - 24 - 5 = 125
+    @assert(PRIME_SEED == 17);
+    @assert(MIX_A == 56);
+    @assert(MIX_B == 98);
+    @assert(MIX_C == 12);
+    @assert(MIX_D == 2);
+    @assert(NEG_BIAS == -5);
+    @assert(BOUND_OK);
+    @assert(COMBINED == 125);
+
+    @assert(require_floor(20) == 3);
+    @assert(bounded_table(0) == 2);
+    @assert(bounded_table(11) == 11 * 56 + 2);
+
+    var acc: i64 = 0;
+    for i in 0..MIX_C {
+        acc += bounded_table(i);
+    }
+    // sum_{i=0..11}(56i + 2) = 56*66 + 24 = 3696 + 24 = 3720
+    @assert(acc == 3720);
+
+    @print("stress_29_comptime_ok", COMBINED);
+    return 0;
+}

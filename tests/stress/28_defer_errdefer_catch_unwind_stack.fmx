@@ -1,0 +1,155 @@
+module stress_28_defer_errdefer_catch_unwind_stack;
+
+// Contract Stress Case 28: Four-level defer/errdefer LIFO unwinding, `?`
+// propagation, block-bodied catch handlers, and nested fallible calls.
+
+pub enum PipelineErr {
+    Rejected,
+    Overflow,
+    Aborted,
+}
+
+static var g_step_trace: i64 = 0;
+
+fn trace_push(digit: i64) using (Mem) {
+    raw(Mem) {
+        g_step_trace = g_step_trace * 10 + digit;
+    }
+}
+
+fn trace_reset() using (Mem) {
+    raw(Mem) {
+        g_step_trace = 0;
+    }
+}
+
+fn trace_read() -> i64 using (Mem) {
+    var v: i64 = 0;
+    raw(Mem) {
+        v = g_step_trace;
+    }
+    return v;
+}
+
+fn err_code(e: PipelineErr) -> i64 {
+    return match e {
+        PipelineErr.Rejected => -10,
+        PipelineErr.Overflow => -20,
+        PipelineErr.Aborted => -30,
+    };
+}
+
+fn gate_value(x: i64) -> i64 ! PipelineErr {
+    if x < 0 {
+        fail PipelineErr.Rejected;
+    }
+    if x > 50 {
+        fail PipelineErr.Overflow;
+    }
+    return x * 4;
+}
+
+fn nested_pipeline(mode: i64) -> i64 ! PipelineErr using (Mem) {
+    defer trace_push(1);
+    errdefer trace_push(2);
+    {
+        defer trace_push(3);
+        errdefer trace_push(4);
+        {
+            defer trace_push(5);
+            errdefer trace_push(6);
+            {
+                defer trace_push(7);
+                errdefer trace_push(8);
+                if mode == 1 {
+                    // Fail at depth 4: errdefers + defers unwind LIFO:
+                    // err(8), defer(7), err(6), defer(5), err(4), defer(3),
+                    // err(2), defer(1) => 87654321
+                    fail PipelineErr.Aborted;
+                }
+                if mode == 2 {
+                    // Early return at depth 4: defers only LIFO: 7,5,3,1 => 7531
+                    return 77;
+                }
+                // Normal exit of depth 4 runs defer 7 only.
+            }
+            if mode == 3 {
+                // Propagate via `?` at depth 3: defer 7 already ran, then
+                // err 6, defer 5, err 4, defer 3, err 2, defer 1 => 7654321
+                let v: i64 = gate_value(-1)?;
+                return v;
+            }
+            if mode == 4 {
+                // Propagate Overflow via `?` at depth 3: same trace 7654321
+                let v: i64 = gate_value(51)?;
+                return v;
+            }
+            // Normal exit depth 3 also runs defer 5.
+        }
+        if mode == 5 {
+            // At depth 2: defer 7,5 ran; propagate Rejected via `?`:
+            // err 4, defer 3, err 2, defer 1 => 754321
+            let v: i64 = gate_value(-2)?;
+            return v;
+        }
+        let v2: i64 = gate_value(mode)?;
+        if v2 == 80 {
+            return v2 + 3;
+        }
+    }
+    return 123;
+}
+
+fn nested_catch_fallback(which: i64) -> i64 using (Mem) {
+    let b: i64 = nested_pipeline(which) catch e => err_code(e);
+    if b < 0 {
+        return b + 10000;
+    }
+    return b;
+}
+
+fn main() -> i32 using (Mem) {
+    trace_reset();
+    let r1: i64 = nested_pipeline(1) catch e => err_code(e);
+    @assert(r1 == -30);
+    @assert(trace_read() == 87654321);
+
+    trace_reset();
+    let r2: i64 = nested_pipeline(2) catch -999;
+    @assert(r2 == 77);
+    @assert(trace_read() == 7531);
+
+    trace_reset();
+    let r3: i64 = nested_pipeline(3) catch e => err_code(e);
+    @assert(r3 == -10);
+    @assert(trace_read() == 7654321);
+
+    trace_reset();
+    let r4: i64 = nested_pipeline(4) catch e => err_code(e);
+    @assert(r4 == -20);
+    @assert(trace_read() == 7654321);
+
+    trace_reset();
+    let r5: i64 = nested_pipeline(5) catch e => err_code(e);
+    @assert(r5 == -10);
+    @assert(trace_read() == 754321);
+
+    trace_reset();
+    let r6: i64 = nested_pipeline(20) catch -1;
+    // gate_value(20)=80 => 83, normal exit defers 7,5,3,1 => 7531
+    @assert(r6 == 83);
+    @assert(trace_read() == 7531);
+
+    trace_reset();
+    let r7: i64 = nested_pipeline(5) catch e => {
+        let code: i64 = err_code(e);
+        code * 2
+    };
+    @assert(r7 == -20);
+    @assert(trace_read() == 754321);
+
+    @assert(nested_catch_fallback(3) == 9990);
+
+    @print("stress_28_unwind_ok", r1);
+    return 0;
+}

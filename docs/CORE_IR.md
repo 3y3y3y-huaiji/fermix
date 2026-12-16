@@ -80,3 +80,25 @@ fermix emit-core --no-opt path/to/input.fmx path/to/output.fcore
 1. **Phase 1 (Current PR — 0 Breaking Change)**: Land `core_ir.fmx`, `lower_core.fmx`, constant-folding + tautological `CORE_ASSERT` elimination, deterministic `core_ir_dump`, `emit-core` CLI, and unit/integration test suite without altering existing `emit_c23` / `emit_lean` output.
 2. **Phase 2 (Shared Proof & Optimization Passes)**: Extend `lower_core.fmx` with interval/windowed BCE and MVS exclusivity checks operating directly on `CoreModule`, recording discharged `CORE_ASSERT` proofs once for both backends.
 3. **Phase 3 (Dual Backend Cutover)**: Progressively route `emit_lean` proof-obligation generation and `emit_c23` statement lowering through `CoreModule`, achieving a single verified semantic lowering pipeline while keeping ABI v1.0.0-beta.1 (`"FMX1"`) snapshots byte-identical.
+
+## 8. F-Core v1 Current State vs. F-Core v2 Target Gap Table (`#167` Planning Draft)
+
+> **Boundary marker:** Every row in the "F-Core v2 Target" column is a
+> **planning draft**, not shipped behavior. The authoritative shipped state is
+> the F-Core v1 implementation in `bootstrap/stage1/src/core_ir.fmx` /
+> `lower_core.fmx` plus ABI projections in `abi_ir.fmx`. See
+> [docs/specs/FCORE_V2_SIMD_DESIGN_DRAFT.md](specs/FCORE_V2_SIMD_DESIGN_DRAFT.md)
+> for the full schema draft and wave-by-wave budget estimate.
+
+| Contract Area | F-Core v1 (Shipped) | F-Core v2 Target (Not Delivered) |
+| --- | --- | --- |
+| Storage model | Append-only 4-word `fmx_ast_*` arenas: `CoreModule.nodes`, `extras`, `links`, `fns`, plus `intervals`, `contracts`, `ghosts`, `matches`. | Four canonical flat arena tables: Types & Layouts, Function Signatures, explicit Expr/Load/Store, and Globals/Data blob, all indexed by dense 0-based IDs. |
+| Type & layout representation | No typed layout table; opaque token spans and `CORE_ASSERT[bounds]` nodes; resilient layout lives in `AbiModule`/`"FMX1"` VWT contracts. | `types` + `layouts` tables with `O(1)` `layout_id` lookup and `LAYOUT_OPAQUE_VWT = -1` sentinel for resilient/VWT layouts. |
+| Function signature model | `fns` entry `(name_pos, body_head, fn_extra(is_fallible, err_type_pos), eff_mask)`; parameter types remain token spans. | `fn_sigs` + contiguous `params` table with typed `ret_type_id`, `err_type_id`, `ParamMode`, ABI flags, and effect mask. |
+| Memory operations & BCE | Reads/writes are embedded inside opaque `CORE_VALUE expr` spans; BCE/interval proofs recorded as separate `intervals` records keyed by source tokens. | First-class `exprs`, `loads`, and `stores` tables with typed offset expressions and direct `proof_id` references to proven BCE/interval records. |
+| Globals & constant data | No dedicated globals table; module `const`/`static` facts are recovered from tokens during emission. | `globals` table plus flat `data_blob` byte arena covering zero/const/bytes/VWT/PWT initializers. |
+| Generic surface & vectors | Function/struct generics monomorphized from token templates; no vector type or constant generic parameters. | Minimal positive-integer constant-generic `Simd[T, N]` (`1 <= N <= 64`, zero type-level arithmetic) lowered to power-of-two blocks plus scalar tails. |
+| ABI boundary rules | Passing/returning a `resilient struct` by value across C ABI is rejected (`E4001`); `@flatten` + ABI-erased resilient generics is rejected (`E6001`). | Adds planned `E6002` prohibiting by-value export of `Simd[T, N]` across `@export` / `"C"` / `resilient struct` boundaries. |
+| Capability / CPU dispatch | Capability effects are `Mem`, `Asm`, `FFI`, `IO`, `Alloc`, `Spawn` declared via `using (...)` and tracked in `eff_mask`. | Adds planned `using (Avx2)` propagation and `if @cpu_has(Avx2)` resolution with always-correct scalar fallback. |
+| Translation-validation witnesses | `fmx-tv-v3` modes `cfg`, `core-ir`, `c23-refinement`, `flatten-audit`; deterministic JSON, schema-locked offline tests. | Extended v3/new schema revision recording type/layout IDs, vector block widths, tail splits, and resolved CPU capability branches. |
+| Implementation status | **Delivered** (v1 primitives, optimizer, dump, `emit-core`, TV v3). | **Planning draft only** — requires `SPEC.md` + implementation + tests in follow-up waves; binary budget impact assessed at +18–24 / +26–34 / +14–22 KiB across three waves against the 768 KiB cap. |
