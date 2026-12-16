@@ -13,10 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Bare-Metal OS Primitives**: Native `@asm` under `raw(Asm)` with immediate constraints and multiline assembly literals, `@global_asm`, `@naked`, `@section`, `@align`, `@interrupt`, `static var`, `@packed`, `@offset_of`, `@alignof`, and explicit atomic memory orderings.
 - **Native Generic Containers & Closures**: Stage-1 standard library generic containers (`Vec[T]`, `HashMap[K, V]`, `RingBuf[T]` in `bootstrap/stage1/stdlib_generic.fmx`), non-escaping stack closures (including nested closures), capability aliases, and type aliases.
 - **Formal Verification & Lean 4.36 Triple-Check**: Upgraded `fermix emit-lean` (`fmx-lean-v2`) backend with `BitVec`/`bv_decide` extraction, loop invariants, TCB boundaries, and CI triple-check gate (`scripts/verify-lean-triple-check.py`).
-- **Bounds-Check Elimination & Diagnostics UX**: Windowed and relaxed bitmask BCE, early-exit slice-length guard propagation, comptime fuel budgets, structured `--format=json` diagnostics, and VS Code extension hints.
+- **Bounds-Check Elimination & Diagnostics UX**: Windowed, fixed-window offset, and relaxed bitmask BCE, early-exit slice-length guard propagation, comptime fuel budgets, structured `--format=json` diagnostics, and VS Code extension hints.
+- **Resilient ABI Evolution & Adversarial Gates**: Monotonic-prefix Protocol Witness Tables (PWT), explicit `@export` resilient generics via `"FMX1"` VWT dictionaries, generic/bidirectional `.so` hot-upgrade coverage, and the C/C++/Rust adversarial ABI gate (`scripts/verify-abi-adversarial.py`).
 - **Release & Quality Automation**: Automated nightly and SemVer `v*.*.*` GitHub Release workflow (`.github/workflows/release.yml`) and scheduled ASan/UBSan parser fuzzing & performance regression workflow (`.github/workflows/fuzz-perf.yml`, `scripts/run_fuzz_perf.py`).
 
 ### Changed
-- **Stage-0 Mechanical Freeze (ADR-10)**: Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding `crates/fermix-std/runtime/`) is mechanically frozen in CI via `scripts/check_stage0_freeze.py` (`.github/workflows/stage0-freeze.yml`); all new compiler and language work targets self-hosted Stage-1.
+- **Stage-0 Mechanical Freeze (ADR-10)**: Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding `crates/fermix-std/runtime/`) is mechanically frozen in CI via `scripts/check_stage0_freeze.py` (`.github/workflows/pr-governance.yml`); all new compiler and language work targets self-hosted Stage-1.
 
 [Unreleased]: https://github.com/fermix-lang/fermix/compare/nightly...HEAD

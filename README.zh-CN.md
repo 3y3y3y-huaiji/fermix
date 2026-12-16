@@ -34,7 +34,7 @@ fn main() -> i32 {
 }
 ```
 
-- **用户文档**：[语言规范（`SPEC.md`）](SPEC.md) · [ABI v1.0.0-beta.1 契约（`docs/abi.md`）](docs/abi.md) · [FPGA 与裸机 HLS 指南](docs/FPGA_HLS.zh-CN.md)（[English](docs/FPGA_HLS.md)）
+- **用户文档**：[新手快速上手](docs/getting-started/quickstart.md) · [C / Rust 互操作指南](docs/guides/c-rust-interop.md) · [语言规范（`SPEC.md`）](SPEC.md) · [ABI v1.0.0-beta.1 契约（`docs/abi.md`）](docs/abi.md) · [FPGA 与裸机 HLS 指南](docs/FPGA_HLS.zh-CN.md)（[English](docs/FPGA_HLS.md)）
 - **路线图与性能基准**：[Discussion #33 — 路线图](https://github.com/fermix-lang/fermix/discussions/33) · [Discussion #63 — 性能基准中心](https://github.com/fermix-lang/fermix/discussions/63)
 - **生态仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化验证） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（<!-- SSOT:fermix_wheels_count -->42<!-- /SSOT --> 个纯 Fermix 系统库） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织治理控制面）
 - **贡献与治理**：[CONTRIBUTING.md](CONTRIBUTING.md) · [架构决策记录（ADR）](docs/DECISIONS.md) · [Stage-0 冻结与自举指南](docs/STAGE0_FREEZE.zh-CN.md) · [文档酒馆审查记录（#149）](https://github.com/fermix-lang/fermix/discussions/149) · [SECURITY.md](SECURITY.md)
@@ -123,7 +123,7 @@ fermix bindgen-rust calc.fmx -o /tmp/calc.rs
 fermix build <file.fmx> -o <out>
 fermix run <file.fmx>
 fermix test <file.fmx|dir>
-fermix check [--comptime-fuel=N] [--json] <file.fmx>
+fermix check [--comptime-fuel=N] [--format=json] <file.fmx>
 
 # C/Rust 互操作、C 代码生成（hosted | freestanding | audit | verify）与形式化导出
 fermix emit [--lib] [--profile=hosted|freestanding|audit|verify] [--c-std=c23|c99|c89] <file.fmx> <out_prefix>
@@ -145,19 +145,20 @@ fermix help                                # 或 fermix --help | fermix -h
 ### 已在 CI 中验证落地（`1.0.0-beta.1`）
 - **零 Rust 三阶段自举编译器**：`bootstrap/stage1/`（`fermix1.fmx`、`stdlib_core.fmx`、`stdlib_generic.fmx`、`src/`、`tests/`）自我编译并在 `bootstrap/seed/fermix1.c` 达成 SHA-256 逐字节固定点（strip 后体积在 `768 KiB` 预算内；本地可用 `python3 scripts/verify-bootstrap.py` 复现）。
 - **ABI v1.0.0-beta.1（`1.0.0-beta.1`）黄金快照门禁**：C89/C99/C23 裸机头文件、Rust 绑定、`.fmxi` 接口文件与 `"FMX1"` VWT 产物在 `LP64` 与 `ILP32` 下逐字节锁定（`python3 scripts/verify-abi-v1-rc.py`），并在 `export "C"` 边界以 `E4001` 拦截非 `frozen` 结构体。
-- **内存安全、越界检查消除（BCE）与形式化验证**：数组与切片默认越界检查，支持位掩码、定长数组与多切片 `min(len)` 循环 BCE、`@flatten` 汇编审计，以及 Lean 4.36 形式化导出（`fmx-lean-v2`）与翻译验证（`fmx-tv-v3`）。
+- **内存安全、越界检查消除（BCE）与形式化验证**：数组与切片默认越界检查，支持位掩码、定长数组、多切片 `min(len)` 与固定窗口偏移 BCE、`@flatten` 汇编审计，以及 Lean 4.36 形式化导出（`fmx-lean-v2`）与翻译验证（`fmx-tv-v3`）。
+- **弹性 ABI 演进与对抗门禁**：单调前缀协议见证表（PWT）、基于 `"FMX1"` VWT 字典的显式 `@export` 弹性泛型、泛型/双向 `.so` 热升级演示，以及 C/C++/Rust 对抗 ABI 门禁（`scripts/verify-abi-adversarial.py`）。
 - **编辑器语法高亮**：`editors/vscode-fermix/` 提供轻量级 VS Code `.fmx` 语法高亮扩展。
 
 ### 仍在演进的路线图与已知限制（Stage-1 尚未支持）
 - **格式化器与语言服务器（`#31`）**：`fmt` 与 JSON-RPC `lsp` 尚未迁入自举 Stage-1（目前仅保留于已冻结的 Stage-0 参考实现中）。
 - **C 头文件导入（`#84`）**：Stage-1 当前仅支持单向 `export-h`；`import-h` 与 `.fmxlib` 仍在开发中。
-- **ABI `v1.0.0-beta.2` 与 GA 加固（`#138`、`#144`）**：单调前缀协议见证表（PWT）、显式 `@export` 弹性泛型与 CI 对抗 ABI 压测套件正在推进；`"FMX1"` VWT 仍处 GA 前加固期。
-- **语法易用性与固定窗口 BCE（`#139`、`#145`）**：局部类型/泛型实参推导、UFCS 以及固定窗口偏移 `pos + K <= buf.len` BCE 计划在后续 beta 波次落地。
+- **ABI `v1.0.0-beta.2` 与 GA 加固（`#144`）**：`"FMX1"` VWT/PWT 仍处 GA 前加固期；单调前缀 PWT 与显式 `@export` 弹性泛型已落地并纳入黄金快照与对抗门禁。
+- **语法易用性（`#139`）**：局部类型/泛型实参推导与 UFCS 计划在后续 beta 波次落地。
 - **中长期后端与语言特性（`#121`、`#98`、`#97`）**：原生机器码后端、接口多态/逃逸闭包/async/SIMD，以及 FPGA `emit-verilog` RTL 直出。
 
 ## 内部架构与参与贡献
 
-如需参与开发、查阅已冻结的 Rust Stage-0 参考实现（`crates/`）或运行完整治理与消毒器门禁，请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)、[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 与 [AGENTS.md](AGENTS.md)。核心文档的清晰度与真实边界通过 [文档酒馆（Doc Tavern）](docs/governance/doc-tavern/README.md) 公开审计（[第一期审查记录 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)）。
+如需参与开发、查阅已冻结的 Rust Stage-0 参考实现（`crates/`）或运行完整治理与消毒器门禁，请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)、[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 与 [AGENTS.md](AGENTS.md)。核心文档的清晰度与真实边界通过组织级 [文档酒馆（Doc Tavern）SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 公开审计（仓库本地镜像：[docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md)；[第一期审查记录 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)）。
 
 ## 开源协议
 
