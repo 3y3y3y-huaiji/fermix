@@ -809,8 +809,72 @@ FMX_SA(
     ):
         raise RuntimeError(f"Stage-1 ILP32 (-m32) ABI width gate failed:\n{m32_res.stderr}")
 
+    # Monotonic-Prefix PWT contract check (40-byte FmxPwtHeader, freestanding C89/C99/C23, Rust, .fmxi)
+    pwt_dir = abi_dir / "pwt_contract"
+    pwt_dir.mkdir(parents=True, exist_ok=True)
+    pwt_v1_fmx = root / "examples" / "resilient_abi_upgrade" / "meter_pwt_v1.fmx"
+    pwt_v1_1_fmx = root / "examples" / "resilient_abi_upgrade" / "meter_pwt_v1_1.fmx"
+    pwt_v1_h = pwt_dir / "meter_v1.h"
+    pwt_v1_1_h = pwt_dir / "meter_v1_1.h"
+    pwt_v1_rs = pwt_dir / "meter_v1.rs"
+    pwt_v1_1_rs = pwt_dir / "meter_v1_1.rs"
+    pwt_v1_fmxi = pwt_dir / "meter_v1.fmxi"
+    pwt_v1_1_fmxi = pwt_dir / "meter_v1_1.fmxi"
+
+    run_cmd([str(stage1), "export-h", "--profile=freestanding", str(pwt_v1_fmx), "-o", str(pwt_v1_h)], cwd=root, env=env)
+    run_cmd([str(stage1), "export-h", "--profile=freestanding", str(pwt_v1_1_fmx), "-o", str(pwt_v1_1_h)], cwd=root, env=env)
+    run_cmd([str(stage1), "bindgen-rust", str(pwt_v1_fmx), "-o", str(pwt_v1_rs)], cwd=root, env=env)
+    run_cmd([str(stage1), "bindgen-rust", str(pwt_v1_1_fmx), "-o", str(pwt_v1_1_rs)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-fmxi", str(pwt_v1_fmx), "-o", str(pwt_v1_fmxi)], cwd=root, env=env)
+    run_cmd([str(stage1), "emit-fmxi", str(pwt_v1_1_fmx), "-o", str(pwt_v1_1_fmxi)], cwd=root, env=env)
+
+    h1_txt = pwt_v1_h.read_text(encoding="utf-8")
+    h11_txt = pwt_v1_1_h.read_text(encoding="utf-8")
+    for required in (
+        "typedef struct FmxPwtHeader",
+        "typedef FmxPwtHeader fermix_pwt_header_t;",
+        "FMX_PWT_HASH_meter_Meter",
+        "fmx_pwt_call_meter_Meter_value",
+        "fmx_pwt_meter_Meter_for_Gauge",
+    ):
+        if required not in h1_txt or required not in h11_txt:
+            raise AssertionError(f"PWT header missing {required!r}")
+    if "fmx_pwt_default_meter_Meter_bonus" not in h11_txt:
+        raise AssertionError("PWT v1.1 header missing default fallback thunk for appended slot")
+
+    # Verify identical interface_hash across v1.0 and v1.1
+    m0 = re.search(r"FMX_PWT_HASH_meter_Meter UINT64_C\((0x[0-9a-f]+)\)", h1_txt)
+    m1 = re.search(r"FMX_PWT_HASH_meter_Meter UINT64_C\((0x[0-9a-f]+)\)", h11_txt)
+    if not m0 or not m1 or m0.group(1) != m1.group(1):
+        raise AssertionError(f"PWT interface_hash drift between v1.0 and v1.1: {m0} vs {m1}")
+
+    pwt_check_c = pwt_dir / "pwt_layout_check.c"
+    pwt_check_c.write_text('#include "meter_v1_1.h"\nint pwt_ok(void) { return (int)sizeof(FmxPwtHeader); }\n', encoding="utf-8")
+    for std_flag in ("-std=c23", "-std=c99", "-std=c89"):
+        run_cmd(
+            [cc, std_flag, "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror",
+             f"-I{pwt_dir}", "-c", str(pwt_check_c), "-o", str(pwt_dir / f"pwt_{std_flag[5:]}.o")],
+            cwd=root,
+            env=env,
+        )
+    if m32_status == "PASS (-m32)":
+        run_cmd(
+            [cc, "-m32", "-std=c23", "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra", "-Werror",
+             f"-I{pwt_dir}", "-c", str(pwt_check_c), "-o", str(pwt_dir / "pwt_ilp32.o")],
+            cwd=root,
+            env=env,
+        )
+    rustc_bin = shutil.which("rustc")
+    if rustc_bin:
+        run_cmd(
+            [rustc_bin, "--edition", "2024", "--crate-type", "lib", "-D", "warnings",
+             str(pwt_v1_1_rs), "-o", str(pwt_dir / "libmeter_v1_1.rlib")],
+            cwd=root,
+            env=env,
+        )
+
     print(
-        f"[PASS] stage1 ABI v1.0 RC (export-h C89/C99/C23, link-time fermix_trap_code(uint32_t), bindgen-rust, LP64 + ILP32={m32_status})"
+        f"[PASS] stage1 ABI v1.0 RC + Monotonic-Prefix PWT (export-h C89/C99/C23 freestanding, bindgen-rust, .fmxi, LP64 + ILP32={m32_status})"
     )
 
 

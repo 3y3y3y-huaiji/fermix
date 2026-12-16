@@ -1,0 +1,27 @@
+export module meter abi("1.0") resilient;
+
+// Fermix Resilient Interface PWT v1.0 Provider
+// Emits 40-byte FmxPwtHeader + 2 trailing method witness slots in .rodata.
+
+pub resilient struct Gauge {
+    pub reading: i64,
+}
+
+pub interface Meter {
+    fn value(self: Self) -> i64;
+    fn scaled(self: Self, factor: i64) -> i64;
+}
+
+impl Meter for Gauge {
+    fn value(self: Gauge) -> i64 {
+        return self.reading;
+    }
+
+    fn scaled(self: Gauge, factor: i64) -> i64 {
+        return self.reading * factor;
+    }
+}
+
+export "C" fn gauge_init(inout g: Gauge, v: i64) {
+    g = Gauge.{ reading: v };
+}
