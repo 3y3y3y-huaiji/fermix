@@ -12,6 +12,7 @@ import checker;
 import cache;
 import core_ir;
 import lower_core;
+import fcore_v2;
 
 // ============================================================================
 // Unified CLI Subcommand Drivers
@@ -339,9 +340,11 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, false, profile, c_std, in_path);
-        let emit_os_args: bool = uses_os_args(toks, src);
-        emit_declarations_pass(toks, src, out, ctx, emit_os_args);
-        emit_definitions_pass(toks, src, out, ctx, emit_os_args, false);
+        let v2: FcoreV2Module = fcore_v2_build(toks, src, ctx);
+        let emit_os_args: bool = (v2.scan_flags & FC2_SCAN_OS_ARGS) != 0;
+        emit_declarations_pass(toks, src, out, ctx, v2, emit_os_args);
+        emit_definitions_pass(toks, src, out, ctx, v2, emit_os_args, false);
+        fc2_module_free(v2);
         free_ctx(ctx);
     }
 
@@ -420,7 +423,8 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, true, profile, c_std, in_path);
-        let emit_os_args: bool = uses_os_args(toks, src);
+        let v2: FcoreV2Module = fcore_v2_build(toks, src, ctx);
+        let emit_os_args: bool = (v2.scan_flags & FC2_SCAN_OS_ARGS) != 0;
 
         emit_c_header(toks, src, h_out, ctx, true);
 
@@ -438,28 +442,11 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
         let lib_amod: AbiModule = extract_abi_module(toks, src, ctx);
         abi_emit_resilient_struct_defs(lib_amod, toks, src, c_out);
         free_abi_module(lib_amod);
-        emit_idx_check_helper(c_out, ctx);
-        if module_uses_arith_intrinsics(toks, src) {
-            emit_arith_helpers(c_out);
-        }
-        if module_uses_bitfield_intrinsics(toks, src) {
-            emit_bitfield_helpers(c_out);
-        }
-        if module_uses_bytes_intrinsics(toks, src) {
-            emit_bytes_helpers(c_out);
-        }
-        if module_uses_slice_bulk_intrinsics(toks, src) {
-            emit_slice_bulk_helpers(c_out, ctx);
-        }
         if fmx_ast_a(ctx, CTX_CLOSURES) > 0 {
             fmx_str_push_cstr(c_out, "#ifndef FMX_CLOSURE_DEFINED\n#define FMX_CLOSURE_DEFINED\ntypedef void (*FmxClosureFn)(void);\ntypedef struct { FmxClosureFn fn; void *env; } FmxClosure;\n#endif\n\n");
         }
-        if emit_os_args && !ctx_is_freestanding(ctx) {
-            fmx_str_push_cstr(c_out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
-        }
-        if !ctx_is_freestanding(ctx) && uses_print(toks, src) {
-            emit_print_helpers(c_out);
-        }
+        emit_c_preamble_helpers(c_out, ctx, v2, emit_os_args);
+        emit_simd_typedefs_v2(v2, c_out);
         // Payload enum inline constructors in `.c`
         let pe_arr: i64 = fmx_ast_tag(ctx, CTX_PAYLOAD_ENUMS);
         let pe_n: i64 = fmx_ast_a(ctx, CTX_PAYLOAD_ENUMS);
@@ -475,9 +462,10 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
             emit_interface_decl(toks, src, c_out, fmx_ast_a(if_arr, ifi) - 1);
             ifi += 1;
         }
-        emit_protos_pass(toks, src, c_out, ctx, true, false);
+        emit_protos_pass(toks, src, c_out, ctx, v2, true);
         emit_lifted_closures_pass(toks, src, c_out, ctx);
-        emit_definitions_pass(toks, src, c_out, ctx, emit_os_args, true);
+        emit_definitions_pass(toks, src, c_out, ctx, v2, emit_os_args, true);
+        fc2_module_free(v2);
         free_ctx(ctx);
     }
 
@@ -1601,16 +1589,18 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
 
     let c_out: i64 = fmx_str_new();
     let ctx: i64 = prescan_module(toks, src, false);
-    let emit_os_args: bool = uses_os_args(toks, src);
+    let v2: FcoreV2Module = fcore_v2_build(toks, src, ctx);
+    let emit_os_args: bool = (v2.scan_flags & FC2_SCAN_OS_ARGS) != 0;
 
     if has_main {
         fmx_str_push_cstr(c_out, "#define main __fmx_user_main\n");
     }
-    emit_declarations_pass(toks, src, c_out, ctx, emit_os_args);
-    emit_definitions_pass(toks, src, c_out, ctx, emit_os_args, false);
+    emit_declarations_pass(toks, src, c_out, ctx, v2, emit_os_args);
+    emit_definitions_pass(toks, src, c_out, ctx, v2, emit_os_args, false);
     if has_main {
         fmx_str_push_cstr(c_out, "#undef main\n");
     }
+    fc2_module_free(v2);
     free_ctx(ctx);
 
     // Synthesize test runner `main()`

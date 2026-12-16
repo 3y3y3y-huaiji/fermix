@@ -516,28 +516,6 @@ fn emit_asm_template(toks: i64, src: i64, out: i64, start: i64, end_pos: i64) us
     }
 }
 
-fn uses_os_args(toks: i64, src: i64) -> bool using (FFI) {
-    var p: i64 = 0;
-    while tok_kind(toks, p) != TOK_EOF {
-        if tok_is_kw(toks, src, p, "fermix_os_argc") || tok_is_kw(toks, src, p, "fermix_os_argv") {
-            return true;
-        }
-        p += 1;
-    }
-    return false;
-}
-
-fn uses_print(toks: i64, src: i64) -> bool using (FFI) {
-    var p: i64 = 0;
-    while tok_kind(toks, p) != TOK_EOF {
-        if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "print") {
-            return true;
-        }
-        p += 1;
-    }
-    return false;
-}
-
 fn cstr_starts_with_dash(s: str) -> bool using (FFI) {
     while true {
         let h: i64 = fmx_str_from_cstr(s);
