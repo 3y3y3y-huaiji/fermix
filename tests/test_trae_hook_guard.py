@@ -1,0 +1,204 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = ROOT / "scripts" / "trae_hook_guard.py"
+
+spec = importlib.util.spec_from_file_location("trae_hook_guard", SCRIPT_PATH)
+assert spec is not None and spec.loader is not None
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+
+class TraeHookGuardTest(unittest.TestCase):
+    def test_pre_tool_use_blocks_dangerous_commands_and_protected_paths(self) -> None:
+        blocked_commands = [
+            "rm -rf /",
+            "rm -rf ~",
+            "git push --force origin feat/x",
+            "git push origin main",
+            "git push origin HEAD:main",
+            "git reset --hard HEAD~1",
+            "gh pr merge 163 --squash",
+        ]
+        for cmd in blocked_commands:
+            verdict = guard.evaluate_pre_tool_use({"tool_input": {"command": cmd}})
+            self.assertEqual(verdict["decision"], "block", f"Expected block for: {cmd}")
+
+        blocked_paths = [
+            ".trae/hooks.json",
+            "scripts/trae_hook_guard.py",
+            ".github/workflows/ci.yml",
+            "scripts/verify-governance.py",
+            "scripts/check_stage0_freeze.py",
+            "Cargo.toml",
+            "Cargo.lock",
+            "crates/fermix-cli/src/main.rs",
+            "TODO.md",
+            "./todo.md",
+        ]
+        for path in blocked_paths:
+            verdict = guard.evaluate_pre_tool_use({"tool_input": {"file_path": path}})
+            self.assertEqual(verdict["decision"], "block", f"Expected block for: {path}")
+
+        allowed_inputs = [
+            {"command": "python3 scripts/verify-bootstrap.py", "file_path": "bootstrap/stage1/src/cli.fmx"},
+            {"command": "gh pr view 163"},
+            {"file_path": "crates/fermix-std/runtime/arena.c"},
+            {"file_path": "crates/fermix-std/std/core.fmx"},
+        ]
+        for tool_input in allowed_inputs:
+            verdict = guard.evaluate_pre_tool_use({"tool_input": tool_input})
+            self.assertEqual(verdict["decision"], "allow", f"Expected allow for: {tool_input}")
+
+    def test_cli_protocol_outputs_official_json_shapes(self) -> None:
+        denied = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--event", "PreToolUse"],
+            input=json.dumps({"tool_input": {"command": "gh pr merge 163 --squash"}}),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        denied_json = json.loads(denied.stdout)
+        self.assertEqual(denied_json["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+        self.assertEqual(denied_json["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        peak_env = {**os.environ, "TRAE_HOOK_NOW": "2026-12-16T10:30:00+08:00"}
+        peak = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--event", "Stop"],
+            input=json.dumps({"hook_event_name": "Stop"}),
+            capture_output=True,
+            text=True,
+            env=peak_env,
+            check=True,
+        )
+        self.assertEqual(json.loads(peak.stdout), {})
+
+    def test_schedule_windows_follow_utc8_peak_wrap_up_and_off_peak(self) -> None:
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-16T10:00:00+08:00"))["mode"],
+            "peak",
+        )
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-16T15:30:00+08:00"))["mode"],
+            "peak",
+        )
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-16T08:45:00+08:00"))["mode"],
+            "wrap_up",
+        )
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-16T13:45:00+08:00"))["mode"],
+            "wrap_up",
+        )
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-16T18:05:00+08:00"))["mode"],
+            "off_peak",
+        )
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-16T12:30:00+08:00"))["mode"],
+            "off_peak",
+        )
+        self.assertEqual(
+            guard.get_trae_schedule_window(guard.resolve_hook_now("2026-12-19T10:00:00+08:00"))["mode"],
+            "off_peak",
+        )
+
+    def test_extract_pending_tasks_distinguishes_pr_progress_and_metadata(self) -> None:
+        pr_body = (
+            "## Summary\n- [ ] ignored summary box\n"
+            "## Progress\n- [x] done item\n- [ ] wire resilient ABI test\n"
+            "## Checklist\n- [ ] ignored metadata box\n"
+        )
+        self.assertEqual(
+            guard.extract_pending_tracker_tasks(pr_body, "pr"),
+            ["wire resilient ABI test"],
+        )
+
+        issue_body = (
+            "## Tasks\n- [x] finished\n- [ ] add stage1 diagnostic\n"
+            "## Verification\n- [ ] ignored verification box\n"
+        )
+        self.assertEqual(
+            guard.extract_pending_tracker_tasks(issue_body, "issue"),
+            ["add stage1 diagnostic"],
+        )
+
+    def test_stop_hook_enforces_tasks_gates_and_wrap_up_sync(self) -> None:
+        peak_verdict = guard.evaluate_stop_hook(
+            "## Tasks\n- [ ] pending",
+            now="2026-12-16T10:30:00+08:00",
+            git_state={"dirty": True, "unpushed": True},
+        )
+        self.assertEqual(peak_verdict["decision"], "allow")
+
+        wrap_dirty = guard.evaluate_stop_hook(
+            "## Tasks\n- [ ] pending",
+            now="2026-12-16T08:40:00+08:00",
+            git_state={"dirty": True, "unpushed": False},
+        )
+        self.assertEqual(wrap_dirty["decision"], "block")
+        self.assertIn("git commit", wrap_dirty["reason"])
+
+        wrap_clean = guard.evaluate_stop_hook(
+            "## Tasks\n- [ ] pending",
+            now="2026-12-16T08:40:00+08:00",
+            git_state={"dirty": False, "unpushed": False},
+        )
+        self.assertEqual(wrap_clean["decision"], "allow")
+
+        off_pending = guard.evaluate_stop_hook(
+            "## Tasks\n- [ ] finish stage1",
+            now="2026-12-16T20:00:00+08:00",
+            source="Issue #138",
+        )
+        self.assertEqual(off_pending["decision"], "block")
+        self.assertIn("finish stage1", off_pending["reason"])
+
+        off_gate_fail = guard.evaluate_stop_hook(
+            "## Tasks\n- [x] done",
+            now="2026-12-16T20:00:00+08:00",
+            gate_result={"ok": False, "summary": "verify-bootstrap 退出码 1"},
+        )
+        self.assertEqual(off_gate_fail["decision"], "block")
+        self.assertIn("verify-bootstrap", off_gate_fail["reason"])
+
+        off_clean = guard.evaluate_stop_hook(
+            "## Tasks\n- [x] done",
+            now="2026-12-16T20:00:00+08:00",
+            gate_result={"ok": True},
+            git_state={"dirty": False, "unpushed": False},
+        )
+        self.assertEqual(off_clean["decision"], "allow")
+
+    def test_remote_parsing_and_rest_api_fallback(self) -> None:
+        self.assertEqual(
+            guard.parse_github_repo_from_remote("https://github.com/fermix-lang/fermix.git"),
+            ("fermix-lang", "fermix"),
+        )
+        self.assertEqual(
+            guard.parse_github_repo_from_remote("git@github.com:fermix-lang/fermix.git"),
+            ("fermix-lang", "fermix"),
+        )
+
+        def fake_fetch(url: str, headers: dict[str, str], timeout: float) -> object:
+            if "/pulls?" in url:
+                return [{"number": 164, "body": "## Progress\n- [ ] test task"}]
+            return None
+
+        tracker = guard.fetch_github_tracker_via_api(
+            owner="fermix-lang",
+            repo="fermix",
+            branch="ci/trae-hook-guard",
+            fetch_json=fake_fetch,
+        )
+        self.assertEqual(tracker, {"source": "PR #164", "tracker_kind": "pr", "body": "## Progress\n- [ ] test task"})
+
+
+if __name__ == "__main__":
+    unittest.main()
