@@ -1,0 +1,60 @@
+module test_struct_array_ctrl;
+
+struct Pair {
+    lo: i64,
+    hi: i64,
+}
+
+struct Stats {
+    sum: i64,
+    xor_acc: i64,
+    min_v: i64,
+    max_v: i64,
+}
+
+fn make_pair(a: i64, b: i64) -> Pair {
+    if a <= b {
+        return Pair.{ lo: a, hi: b };
+    }
+    return Pair.{ lo: b, hi: a };
+}
+
+fn combine_stats(s: Stats, p: Pair) -> Stats {
+    var mn: i64 = s.min_v;
+    var mx: i64 = s.max_v;
+    if p.lo < mn { mn = p.lo; }
+    if p.hi > mx { mx = p.hi; }
+    return Stats.{
+        sum: s.sum + p.lo + p.hi,
+        xor_acc: s.xor_acc ^ ((p.lo << 2) + p.hi),
+        min_v: mn,
+        max_v: mx,
+    };
+}
+
+fn main() -> i32 {
+    var data: [i64; 8] = [14, 3, 27, 8, 19, 1, 31, 6];
+    var i: i64 = 0;
+    while i < 8 {
+        if (data[i] & 1) == 1 {
+            data[i] = data[i] * 2 + 1;
+        } else {
+            data[i] = data[i] >> 1;
+        }
+        i += 1;
+    }
+
+    var st: Stats = Stats.{ sum: 0, xor_acc: 0, min_v: 1000, max_v: -1000 };
+    var k: i64 = 0;
+    while k < 8 {
+        let p: Pair = make_pair(data[k], data[k + 1]);
+        st = combine_stats(st, p);
+        k += 2;
+    }
+
+    @print(st.sum);
+    @print(st.xor_acc);
+    @print(st.min_v);
+    @print(st.max_v);
+    return 0;
+}

@@ -142,6 +142,7 @@ const N_SEXT16: i64 = 53;
 const N_ZEXT8: i64 = 54;
 const N_ZEXT16: i64 = 55;
 const N_TRAP: i64 = 56;
+const N_SHIFT_RI: i64 = 57;
 
 // Operand location kinds
 const LK_NONE: i64 = 0;
@@ -4011,6 +4012,901 @@ fn infer_v1_signature(inout c: Compiler, fi: i64) {
     }
 }
 
+
+// ============================================================================
+// N2 NIR Optimization Pipeline (opt_level >= 2)
+//   - LEA-slot + memory load/offset fusion
+//   - Basic-block constant propagation, slot forwarding & redundant-load elim
+//   - Constant folding (UB-free u64 wrapping), algebraic identities &
+//     power-of-2 multiply strength reduction (addq / shlq $k)
+//   - Immediate ALU & shift folding (N_ALU_RI / N_SHIFT_RI)
+//   - Integer compare + setcc + zext8 + cmp $0 + jcc branch fusion
+//   - Dead temp-slot store & dead register-def elimination
+//   - Unreachable code / duplicate epilogue elimination & zeroing idiom
+// ============================================================================
+
+const VK_NONE: i64 = 0;
+const VK_CONST: i64 = 1;
+const VK_SLOT: i64 = 2;
+
+fn opt_set_nop(inout c: Compiler, i: i64) {
+    c.nir_op[i] = N_NOP;
+    c.nir_ak[i] = LK_NONE; c.nir_av[i] = 0;
+    c.nir_bk[i] = LK_NONE; c.nir_bv[i] = 0;
+    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+}
+
+fn opt_next_live(inout c: Compiler, start: i64) -> i64 {
+    var i: i64 = start;
+    while i < c.n_nir {
+        if c.nir_op[i] != N_NOP {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn opt_next_reads_flags(inout c: Compiler, i: i64) -> bool {
+    let nxt: i64 = opt_next_live(inout c, i + 1);
+    if nxt < 0 { return false; }
+    let op: i64 = c.nir_op[nxt];
+    return op == N_JCC || op == N_SETCC;
+}
+
+fn opt_fits_i32(v: i64) -> bool {
+    return v >= -2147483647 && v <= 2147483647;
+}
+
+fn opt_is_pow2_shift(v: i64) -> i64 {
+    if v <= 1 { return -1; }
+    if (v & (v - 1)) != 0 { return -1; }
+    var k: i64 = 0;
+    var t: u64 = v as u64;
+    while t > 1 {
+        t = t >> 1;
+        k += 1;
+    }
+    if k >= 1 && k <= 62 { return k; }
+    return -1;
+}
+
+fn opt_fold_alu(subop: i64, a: i64, b: i64) -> i64 {
+    let ua: u64 = a as u64;
+    let ub: u64 = b as u64;
+    if subop == ALU_ADD { return (ua + ub) as i64; }
+    if subop == ALU_SUB { return (ua - ub) as i64; }
+    if subop == ALU_AND { return (ua & ub) as i64; }
+    if subop == ALU_OR { return (ua | ub) as i64; }
+    if subop == ALU_XOR { return (ua ^ ub) as i64; }
+    if subop == ALU_IMUL { return (ua * ub) as i64; }
+    return a;
+}
+
+fn opt_fold_shift(subop: i64, a: i64, cnt: i64) -> i64 {
+    let c6: u64 = (cnt & 63) as u64;
+    let ua: u64 = a as u64;
+    if subop == SH_SHL {
+        return (ua << c6) as i64;
+    }
+    if subop == SH_SHR {
+        return (ua >> c6) as i64;
+    }
+    // SH_SAR: portable UB-free arithmetic right shift via u64
+    if a >= 0 {
+        return (ua >> c6) as i64;
+    }
+    let all1: u64 = (0 as u64) - (1 as u64);
+    let inv: u64 = all1 ^ ua;
+    let shifted: u64 = inv >> c6;
+    return (all1 ^ shifted) as i64;
+}
+
+fn opt_compact_nir(inout c: Compiler) {
+    var w: i64 = 0;
+    var r: i64 = 0;
+    while r < c.n_nir {
+        if c.nir_op[r] != N_NOP {
+            if w != r {
+                c.nir_op[w] = c.nir_op[r];
+                c.nir_ak[w] = c.nir_ak[r]; c.nir_av[w] = c.nir_av[r];
+                c.nir_bk[w] = c.nir_bk[r]; c.nir_bv[w] = c.nir_bv[r];
+                c.nir_ck[w] = c.nir_ck[r]; c.nir_cv[w] = c.nir_cv[r];
+                c.nir_dk[w] = c.nir_dk[r]; c.nir_dv[w] = c.nir_dv[r];
+            }
+            w += 1;
+        }
+        r += 1;
+    }
+    c.n_nir = w;
+}
+
+fn opt_fuse_lea_slot(inout c: Compiler) {
+    var i: i64 = 0;
+    while i < c.n_nir {
+        if c.nir_op[i] == N_LEA_SLOT {
+            let reg: i64 = c.nir_av[i];
+            var slot: i64 = c.nir_bv[i];
+            let nxt: i64 = opt_next_live(inout c, i + 1);
+            if nxt >= 0 && c.nir_op[nxt] == N_ALU_RI && c.nir_av[nxt] == ALU_ADD && c.nir_bv[nxt] == reg && !opt_next_reads_flags(inout c, nxt) {
+                slot = slot + c.nir_cv[nxt];
+                c.nir_bv[i] = slot;
+                opt_set_nop(inout c, nxt);
+            }
+            let nxt2: i64 = opt_next_live(inout c, i + 1);
+            if nxt2 >= 0 && c.nir_op[nxt2] == N_MOV_RMEM && c.nir_av[nxt2] == reg && c.nir_bv[nxt2] == reg {
+                let disp: i64 = c.nir_cv[nxt2];
+                let sz: i64 = c.nir_dv[nxt2] & 15;
+                let uns: i64 = c.nir_dv[nxt2] / 16;
+                opt_set_nop(inout c, i);
+                c.nir_op[nxt2] = N_MOV_RSLOT;
+                c.nir_ak[nxt2] = LK_REG; c.nir_av[nxt2] = reg;
+                c.nir_bk[nxt2] = LK_SLOT; c.nir_bv[nxt2] = slot + disp;
+                c.nir_ck[nxt2] = LK_IMM; c.nir_cv[nxt2] = sz;
+                c.nir_dk[nxt2] = LK_IMM; c.nir_dv[nxt2] = uns;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn opt_bb_const_and_alg(inout c: Compiler) {
+    // Collect address-taken slots so we never forward across them unsafely.
+    var lea_slots: [i64; 128] = @zeroed();
+    var n_lea: i64 = 0;
+    var has_any_lea: bool = false;
+    var scan: i64 = 0;
+    while scan < c.n_nir {
+        if c.nir_op[scan] == N_LEA_SLOT {
+            has_any_lea = true;
+            let ls: i64 = c.nir_bv[scan];
+            if n_lea < 128 {
+                lea_slots[n_lea] = ls;
+                n_lea += 1;
+            }
+        }
+        scan += 1;
+    }
+
+    var rk: [i64; 16] = @zeroed();
+    var rv: [i64; 16] = @zeroed();
+    var sl_off: [i64; 128] = @zeroed();
+    var sl_k: [i64; 128] = @zeroed();
+    var sl_v: [i64; 128] = @zeroed();
+    var n_sl: i64 = 0;
+
+    var i: i64 = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        if op == N_NOP {
+            i += 1;
+            continue;
+        }
+        if op == N_LABEL || op == N_CALL || op == N_SYSCALL || op == N_PROLOGUE || op == N_EPILOGUE || op == N_RET || op == N_JMP || op == N_JCC || op == N_TRAP {
+            var r0: i64 = 0;
+            while r0 < 16 { rk[r0] = VK_NONE; rv[r0] = 0; r0 += 1; }
+            n_sl = 0;
+            i += 1;
+            continue;
+        }
+
+        let av: i64 = c.nir_av[i];
+        let bv: i64 = c.nir_bv[i];
+        let cv: i64 = c.nir_cv[i];
+
+        if op == N_MOV_RI {
+            if av >= 0 && av < 16 {
+                if rk[av] == VK_CONST && rv[av] == bv {
+                    opt_set_nop(inout c, i);
+                } else {
+                    rk[av] = VK_CONST;
+                    rv[av] = bv;
+                }
+            }
+        } else if op == N_ZERO_R {
+            if av >= 0 && av < 16 {
+                rk[av] = VK_CONST;
+                rv[av] = 0;
+            }
+        } else if op == N_MOV32_RI {
+            // Preserve N_MOV32_RI (used for SysV varargs AL count), just update tracking
+            if av >= 0 && av < 16 {
+                rk[av] = VK_CONST;
+                rv[av] = (bv as u64 & 4294967295) as i64;
+            }
+        } else if op == N_MOV_RR {
+            if av == bv {
+                opt_set_nop(inout c, i);
+            } else if av >= 0 && av < 16 && bv >= 0 && bv < 16 {
+                if rk[bv] == VK_CONST {
+                    let imm: i64 = rv[bv];
+                    if rk[av] == VK_CONST && rv[av] == imm {
+                        opt_set_nop(inout c, i);
+                    } else {
+                        c.nir_op[i] = N_MOV_RI;
+                        c.nir_ak[i] = LK_REG; c.nir_av[i] = av;
+                        c.nir_bk[i] = LK_IMM; c.nir_bv[i] = imm;
+                        c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[av] = VK_CONST;
+                        rv[av] = imm;
+                    }
+                } else if rk[bv] == VK_SLOT && rk[av] == VK_SLOT && rv[av] == rv[bv] {
+                    opt_set_nop(inout c, i);
+                } else {
+                    rk[av] = rk[bv];
+                    rv[av] = rv[bv];
+                }
+            }
+        } else if op == N_MOV_SLOTR {
+            let slot: i64 = av;
+            let src: i64 = bv;
+            let sz: i64 = cv;
+            // Invalidate any register holding old value of this slot (except src if full 8B write)
+            var rr: i64 = 0;
+            while rr < 16 {
+                if rk[rr] == VK_SLOT && rv[rr] == slot {
+                    if !(sz == 8 && rr == src) {
+                        rk[rr] = VK_NONE;
+                    }
+                }
+                rr += 1;
+            }
+            // Invalidate any tracked slot that aliases or points to `slot`
+            var si: i64 = 0;
+            var found_si: i64 = -1;
+            while si < n_sl {
+                if sl_off[si] == slot {
+                    found_si = si;
+                    sl_k[si] = VK_NONE;
+                } else if sl_k[si] == VK_SLOT && sl_v[si] == slot {
+                    sl_k[si] = VK_NONE;
+                }
+                si += 1;
+            }
+            // Check if `slot` is address-taken
+            var is_addr_taken: bool = false;
+            var li: i64 = 0;
+            while li < n_lea {
+                if lea_slots[li] == slot {
+                    is_addr_taken = true;
+                    break;
+                }
+                li += 1;
+            }
+            if sz == 8 && !is_addr_taken && src >= 0 && src < 16 {
+                var idx_s: i64 = found_si;
+                if idx_s < 0 && n_sl < 128 {
+                    idx_s = n_sl;
+                    sl_off[idx_s] = slot;
+                    n_sl += 1;
+                }
+                if idx_s >= 0 {
+                    if rk[src] == VK_CONST {
+                        sl_k[idx_s] = VK_CONST;
+                        sl_v[idx_s] = rv[src];
+                    } else if rk[src] == VK_SLOT {
+                        sl_k[idx_s] = VK_SLOT;
+                        sl_v[idx_s] = rv[src];
+                    } else {
+                        sl_k[idx_s] = VK_NONE;
+                        sl_v[idx_s] = 0;
+                        rk[src] = VK_SLOT;
+                        rv[src] = slot;
+                    }
+                }
+            }
+        } else if op == N_MOV_RSLOT {
+            let dst: i64 = av;
+            let slot: i64 = bv;
+            let sz: i64 = cv;
+            if sz == 8 && dst >= 0 && dst < 16 {
+                if rk[dst] == VK_SLOT && rv[dst] == slot {
+                    opt_set_nop(inout c, i);
+                } else {
+                    var sk: i64 = VK_NONE;
+                    var sv: i64 = 0;
+                    var si2: i64 = 0;
+                    while si2 < n_sl {
+                        if sl_off[si2] == slot {
+                            sk = sl_k[si2];
+                            sv = sl_v[si2];
+                            break;
+                        }
+                        si2 += 1;
+                    }
+                    if sk == VK_CONST {
+                        if rk[dst] == VK_CONST && rv[dst] == sv {
+                            opt_set_nop(inout c, i);
+                        } else {
+                            c.nir_op[i] = N_MOV_RI;
+                            c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                            c.nir_bk[i] = LK_IMM; c.nir_bv[i] = sv;
+                            c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                            c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                            rk[dst] = VK_CONST;
+                            rv[dst] = sv;
+                        }
+                    } else if sk == VK_SLOT {
+                        let target_slot: i64 = sv;
+                        if rk[dst] == VK_SLOT && rv[dst] == target_slot {
+                            opt_set_nop(inout c, i);
+                        } else {
+                            // Check if any register already holds target_slot
+                            var holder: i64 = -1;
+                            var rr2: i64 = 0;
+                            while rr2 < 16 {
+                                if rk[rr2] == VK_SLOT && rv[rr2] == target_slot {
+                                    holder = rr2;
+                                    break;
+                                }
+                                rr2 += 1;
+                            }
+                            if holder >= 0 && holder != dst {
+                                c.nir_op[i] = N_MOV_RR;
+                                c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                                c.nir_bk[i] = LK_REG; c.nir_bv[i] = holder;
+                                c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                                c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                            } else {
+                                // Bypass temp slot and load directly from target_slot
+                                c.nir_bv[i] = target_slot;
+                            }
+                            rk[dst] = VK_SLOT;
+                            rv[dst] = target_slot;
+                        }
+                    } else {
+                        // Check if any other register already holds `slot`
+                        var holder2: i64 = -1;
+                        var rr3: i64 = 0;
+                        while rr3 < 16 {
+                            if rk[rr3] == VK_SLOT && rv[rr3] == slot {
+                                holder2 = rr3;
+                                break;
+                            }
+                            rr3 += 1;
+                        }
+                        if holder2 >= 0 && holder2 != dst {
+                            c.nir_op[i] = N_MOV_RR;
+                            c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                            c.nir_bk[i] = LK_REG; c.nir_bv[i] = holder2;
+                            c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                            c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        }
+                        rk[dst] = VK_SLOT;
+                        rv[dst] = slot;
+                    }
+                }
+            } else if dst >= 0 && dst < 16 {
+                rk[dst] = VK_NONE;
+            }
+        } else if op == N_ALU_RR {
+            let subop: i64 = av;
+            let dst: i64 = bv;
+            let src: i64 = cv;
+            let flags_live: bool = opt_next_reads_flags(inout c, i);
+            let is_arith: bool = subop != ALU_CMP && subop != ALU_TEST;
+            if dst >= 0 && dst < 16 && src >= 0 && src < 16 {
+                if is_arith && !flags_live && rk[dst] == VK_CONST && rk[src] == VK_CONST {
+                    let res: i64 = opt_fold_alu(subop, rv[dst], rv[src]);
+                    c.nir_op[i] = N_MOV_RI;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                    c.nir_bk[i] = LK_IMM; c.nir_bv[i] = res;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[dst] = VK_CONST;
+                    rv[dst] = res;
+                } else if is_arith && !flags_live && (dst == src || (rk[dst] == VK_SLOT && rk[src] == VK_SLOT && rv[dst] == rv[src])) && (subop == ALU_SUB || subop == ALU_XOR || subop == ALU_AND || subop == ALU_OR) {
+                    if subop == ALU_SUB || subop == ALU_XOR {
+                        c.nir_op[i] = N_MOV_RI;
+                        c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                        c.nir_bk[i] = LK_IMM; c.nir_bv[i] = 0;
+                        c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[dst] = VK_CONST;
+                        rv[dst] = 0;
+                    } else {
+                        opt_set_nop(inout c, i);
+                    }
+                } else if rk[src] == VK_CONST && subop != ALU_TEST {
+                    let imm: i64 = rv[src];
+                    if is_arith && !flags_live && ((subop == ALU_ADD || subop == ALU_SUB || subop == ALU_OR || subop == ALU_XOR) && imm == 0) {
+                        opt_set_nop(inout c, i);
+                    } else if is_arith && !flags_live && ((subop == ALU_IMUL && imm == 1) || (subop == ALU_AND && imm == -1)) {
+                        opt_set_nop(inout c, i);
+                    } else if is_arith && !flags_live && ((subop == ALU_IMUL || subop == ALU_AND) && imm == 0) {
+                        c.nir_op[i] = N_MOV_RI;
+                        c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                        c.nir_bk[i] = LK_IMM; c.nir_bv[i] = 0;
+                        c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[dst] = VK_CONST;
+                        rv[dst] = 0;
+                    } else if is_arith && !flags_live && subop == ALU_IMUL && imm == -1 {
+                        c.nir_op[i] = N_NEG_R;
+                        c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                        c.nir_bk[i] = LK_NONE; c.nir_bv[i] = 0;
+                        c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[dst] = VK_NONE;
+                    } else if is_arith && !flags_live && subop == ALU_IMUL && opt_is_pow2_shift(imm) > 0 {
+                        let sh: i64 = opt_is_pow2_shift(imm);
+                        if sh == 1 {
+                            c.nir_op[i] = N_ALU_RR;
+                            c.nir_ak[i] = LK_IMM; c.nir_av[i] = ALU_ADD;
+                            c.nir_bk[i] = LK_REG; c.nir_bv[i] = dst;
+                            c.nir_ck[i] = LK_REG; c.nir_cv[i] = dst;
+                            c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        } else {
+                            c.nir_op[i] = N_SHIFT_RI;
+                            c.nir_ak[i] = LK_IMM; c.nir_av[i] = SH_SHL;
+                            c.nir_bk[i] = LK_REG; c.nir_bv[i] = dst;
+                            c.nir_ck[i] = LK_IMM; c.nir_cv[i] = sh;
+                            c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        }
+                        rk[dst] = VK_NONE;
+                    } else if opt_fits_i32(imm) {
+                        c.nir_op[i] = N_ALU_RI;
+                        c.nir_ak[i] = LK_IMM; c.nir_av[i] = subop;
+                        c.nir_bk[i] = LK_REG; c.nir_bv[i] = dst;
+                        c.nir_ck[i] = LK_IMM; c.nir_cv[i] = imm;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        if is_arith { rk[dst] = VK_NONE; }
+                    } else {
+                        if is_arith { rk[dst] = VK_NONE; }
+                    }
+                } else if is_arith && !flags_live && rk[dst] == VK_CONST {
+                    let dimm: i64 = rv[dst];
+                    if ((subop == ALU_ADD || subop == ALU_OR || subop == ALU_XOR) && dimm == 0) || (subop == ALU_IMUL && dimm == 1) || (subop == ALU_AND && dimm == -1) {
+                        c.nir_op[i] = N_MOV_RR;
+                        c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                        c.nir_bk[i] = LK_REG; c.nir_bv[i] = src;
+                        c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[dst] = rk[src];
+                        rv[dst] = rv[src];
+                    } else if (subop == ALU_IMUL || subop == ALU_AND) && dimm == 0 {
+                        opt_set_nop(inout c, i);
+                    } else {
+                        rk[dst] = VK_NONE;
+                    }
+                } else {
+                    if is_arith { rk[dst] = VK_NONE; }
+                }
+            }
+        } else if op == N_ALU_RI {
+            let subop: i64 = av;
+            let dst: i64 = bv;
+            let imm: i64 = cv;
+            let flags_live: bool = opt_next_reads_flags(inout c, i);
+            let is_arith: bool = subop != ALU_CMP && subop != ALU_TEST;
+            if dst >= 0 && dst < 16 {
+                if is_arith && !flags_live && rk[dst] == VK_CONST {
+                    let res: i64 = opt_fold_alu(subop, rv[dst], imm);
+                    c.nir_op[i] = N_MOV_RI;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                    c.nir_bk[i] = LK_IMM; c.nir_bv[i] = res;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[dst] = VK_CONST;
+                    rv[dst] = res;
+                } else if is_arith && !flags_live && ((subop == ALU_ADD || subop == ALU_SUB || subop == ALU_OR || subop == ALU_XOR) && imm == 0) {
+                    opt_set_nop(inout c, i);
+                } else if is_arith && !flags_live && ((subop == ALU_IMUL && imm == 1) || (subop == ALU_AND && imm == -1)) {
+                    opt_set_nop(inout c, i);
+                } else if is_arith && !flags_live && ((subop == ALU_IMUL || subop == ALU_AND) && imm == 0) {
+                    c.nir_op[i] = N_MOV_RI;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                    c.nir_bk[i] = LK_IMM; c.nir_bv[i] = 0;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[dst] = VK_CONST;
+                    rv[dst] = 0;
+                } else if is_arith && !flags_live && subop == ALU_IMUL && imm == -1 {
+                    c.nir_op[i] = N_NEG_R;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                    c.nir_bk[i] = LK_NONE; c.nir_bv[i] = 0;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[dst] = VK_NONE;
+                } else if is_arith && !flags_live && subop == ALU_IMUL && opt_is_pow2_shift(imm) > 0 {
+                    let sh: i64 = opt_is_pow2_shift(imm);
+                    if sh == 1 {
+                        c.nir_op[i] = N_ALU_RR;
+                        c.nir_ak[i] = LK_IMM; c.nir_av[i] = ALU_ADD;
+                        c.nir_bk[i] = LK_REG; c.nir_bv[i] = dst;
+                        c.nir_ck[i] = LK_REG; c.nir_cv[i] = dst;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    } else {
+                        c.nir_op[i] = N_SHIFT_RI;
+                        c.nir_ak[i] = LK_IMM; c.nir_av[i] = SH_SHL;
+                        c.nir_bk[i] = LK_REG; c.nir_bv[i] = dst;
+                        c.nir_ck[i] = LK_IMM; c.nir_cv[i] = sh;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    }
+                    rk[dst] = VK_NONE;
+                } else {
+                    if is_arith { rk[dst] = VK_NONE; }
+                }
+            }
+        } else if op == N_SHIFT_RC {
+            let subop: i64 = av;
+            let dst: i64 = bv;
+            let flags_live: bool = opt_next_reads_flags(inout c, i);
+            if dst >= 0 && dst < 16 {
+                if rk[REG_RCX] == VK_CONST {
+                    let cnt: i64 = rv[REG_RCX] & 63;
+                    if rk[dst] == VK_CONST && !flags_live {
+                        let res: i64 = opt_fold_shift(subop, rv[dst], cnt);
+                        c.nir_op[i] = N_MOV_RI;
+                        c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                        c.nir_bk[i] = LK_IMM; c.nir_bv[i] = res;
+                        c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[dst] = VK_CONST;
+                        rv[dst] = res;
+                    } else if cnt == 0 && !flags_live {
+                        opt_set_nop(inout c, i);
+                    } else {
+                        c.nir_op[i] = N_SHIFT_RI;
+                        c.nir_ak[i] = LK_IMM; c.nir_av[i] = subop;
+                        c.nir_bk[i] = LK_REG; c.nir_bv[i] = dst;
+                        c.nir_ck[i] = LK_IMM; c.nir_cv[i] = cnt;
+                        c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                        rk[dst] = VK_NONE;
+                    }
+                } else {
+                    rk[dst] = VK_NONE;
+                }
+            }
+        } else if op == N_SHIFT_RI {
+            let subop: i64 = av;
+            let dst: i64 = bv;
+            let cnt: i64 = cv & 63;
+            let flags_live: bool = opt_next_reads_flags(inout c, i);
+            if dst >= 0 && dst < 16 {
+                if rk[dst] == VK_CONST && !flags_live {
+                    let res: i64 = opt_fold_shift(subop, rv[dst], cnt);
+                    c.nir_op[i] = N_MOV_RI;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = dst;
+                    c.nir_bk[i] = LK_IMM; c.nir_bv[i] = res;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[dst] = VK_CONST;
+                    rv[dst] = res;
+                } else if cnt == 0 && !flags_live {
+                    opt_set_nop(inout c, i);
+                } else {
+                    rk[dst] = VK_NONE;
+                }
+            }
+        } else if op == N_NEG_R {
+            if av >= 0 && av < 16 {
+                if rk[av] == VK_CONST && !opt_next_reads_flags(inout c, i) {
+                    let res: i64 = ((0 as u64) - (rv[av] as u64)) as i64;
+                    c.nir_op[i] = N_MOV_RI;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = av;
+                    c.nir_bk[i] = LK_IMM; c.nir_bv[i] = res;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[av] = VK_CONST;
+                    rv[av] = res;
+                } else {
+                    rk[av] = VK_NONE;
+                }
+            }
+        } else if op == N_NOT_R {
+            if av >= 0 && av < 16 {
+                if rk[av] == VK_CONST && !opt_next_reads_flags(inout c, i) {
+                    let res: i64 = (-1) ^ rv[av];
+                    c.nir_op[i] = N_MOV_RI;
+                    c.nir_ak[i] = LK_REG; c.nir_av[i] = av;
+                    c.nir_bk[i] = LK_IMM; c.nir_bv[i] = res;
+                    c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+                    c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+                    rk[av] = VK_CONST;
+                    rv[av] = res;
+                } else {
+                    rk[av] = VK_NONE;
+                }
+            }
+        } else if op == N_MOV_RMEM || op == N_LEA_SLOT || op == N_LEA_RO || op == N_LEA_DATA || op == N_SETCC || op == N_MOVQ_X_GPR || op == N_SEXT32 || op == N_ZEXT32 || op == N_SEXT8 || op == N_SEXT16 || op == N_ZEXT8 || op == N_ZEXT16 {
+            if av >= 0 && av < 16 {
+                rk[av] = VK_NONE;
+            }
+        } else if op == N_CVT_F_I64 {
+            if bv >= 0 && bv < 16 {
+                rk[bv] = VK_NONE;
+            }
+        } else if op == N_CQO {
+            rk[REG_RDX] = VK_NONE;
+        } else if op == N_IDIV_R {
+            rk[REG_RAX] = VK_NONE;
+            rk[REG_RDX] = VK_NONE;
+        } else if op == N_MOV_MEMR || op == N_MOVSD_MEM_ST || op == N_MOVSS_MEM_ST {
+            // Indirect memory store could alias address-taken slots or aggregates
+            if has_any_lea {
+                n_sl = 0;
+                var rr4: i64 = 0;
+                while rr4 < 16 {
+                    if rk[rr4] == VK_SLOT { rk[rr4] = VK_NONE; }
+                    rr4 += 1;
+                }
+            }
+        } else if op == N_MOVSD_SLOT_ST || op == N_MOVSS_SLOT_ST {
+            let slot_f: i64 = av;
+            var si3: i64 = 0;
+            while si3 < n_sl {
+                if sl_off[si3] == slot_f || (sl_k[si3] == VK_SLOT && sl_v[si3] == slot_f) {
+                    sl_k[si3] = VK_NONE;
+                }
+                si3 += 1;
+            }
+            var rr5: i64 = 0;
+            while rr5 < 16 {
+                if rk[rr5] == VK_SLOT && rv[rr5] == slot_f { rk[rr5] = VK_NONE; }
+                rr5 += 1;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn opt_fuse_cmp_jcc(inout c: Compiler) {
+    var i: i64 = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        if (op == N_ALU_RR || op == N_ALU_RI) && c.nir_av[i] == ALU_CMP {
+            let i1: i64 = opt_next_live(inout c, i + 1);
+            if i1 >= 0 && c.nir_op[i1] == N_SETCC && c.nir_av[i1] == REG_RAX {
+                let cc: i64 = c.nir_bv[i1];
+                let i2: i64 = opt_next_live(inout c, i1 + 1);
+                if i2 >= 0 && c.nir_op[i2] == N_ZEXT8 && c.nir_av[i2] == REG_RAX {
+                    let i3: i64 = opt_next_live(inout c, i2 + 1);
+                    if i3 >= 0 && c.nir_op[i3] == N_ALU_RI && c.nir_av[i3] == ALU_CMP && c.nir_bv[i3] == REG_RAX && c.nir_cv[i3] == 0 {
+                        let i4: i64 = opt_next_live(inout c, i3 + 1);
+                        if i4 >= 0 && c.nir_op[i4] == N_JCC && (c.nir_av[i4] == CC_E || c.nir_av[i4] == CC_NE) {
+                            var new_cc: i64 = cc;
+                            if c.nir_av[i4] == CC_E {
+                                new_cc = cc ^ 1;
+                            }
+                            opt_set_nop(inout c, i1);
+                            opt_set_nop(inout c, i2);
+                            opt_set_nop(inout c, i3);
+                            c.nir_av[i4] = new_cc;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+fn opt_dead_temp_stores(inout c: Compiler) {
+    // Find minimum address-taken temp slot (any N_LEA_SLOT with slot < -LOCAL_RESERVE)
+    var min_lea_temp: i64 = 0;
+    var has_lea_temp: bool = false;
+    var i: i64 = 0;
+    while i < c.n_nir {
+        if c.nir_op[i] == N_LEA_SLOT {
+            let s: i64 = c.nir_bv[i];
+            if s < 0 - LOCAL_RESERVE {
+                if !has_lea_temp || s < min_lea_temp {
+                    min_lea_temp = s;
+                    has_lea_temp = true;
+                }
+            }
+        }
+        i += 1;
+    }
+    // Collect all temp slots that are read anywhere in the function
+    var read_slots: [i64; 256] = @zeroed();
+    var n_read: i64 = 0;
+    var overflow_read: bool = false;
+    i = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        if op == N_MOV_RSLOT || op == N_MOVSD_SLOT || op == N_MOVSS_SLOT {
+            let s: i64 = c.nir_bv[i];
+            if s < 0 - LOCAL_RESERVE {
+                var seen: bool = false;
+                var j: i64 = 0;
+                while j < n_read {
+                    if read_slots[j] == s { seen = true; break; }
+                    j += 1;
+                }
+                if !seen {
+                    if n_read < 256 {
+                        read_slots[n_read] = s;
+                        n_read += 1;
+                    } else {
+                        overflow_read = true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if overflow_read { return; }
+    i = 0;
+    while i < c.n_nir {
+        if c.nir_op[i] == N_MOV_SLOTR {
+            let s: i64 = c.nir_av[i];
+            if s < 0 - LOCAL_RESERVE {
+                // Safe only if not covered by an address-taken temp object (s >= min_lea_temp)
+                if !(has_lea_temp && s >= min_lea_temp) {
+                    var is_read: bool = false;
+                    var j: i64 = 0;
+                    while j < n_read {
+                        if read_slots[j] == s { is_read = true; break; }
+                        j += 1;
+                    }
+                    if !is_read {
+                        opt_set_nop(inout c, i);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+fn opt_instr_reads_reg(inout c: Compiler, i: i64, r: i64) -> bool {
+    let op: i64 = c.nir_op[i];
+    let av: i64 = c.nir_av[i];
+    let bv: i64 = c.nir_bv[i];
+    let cv: i64 = c.nir_cv[i];
+    if op == N_NOP || op == N_MOV_RI || op == N_MOV32_RI || op == N_ZERO_R || op == N_MOV_RSLOT || op == N_LEA_SLOT || op == N_LEA_RO || op == N_LEA_DATA || op == N_MOVSD_RO || op == N_MOVSS_RO || op == N_MOVSD_SLOT || op == N_MOVSS_SLOT || op == N_MOVSD_SLOT_ST || op == N_MOVSS_SLOT_ST || op == N_MOVSD_RR || op == N_MOVSS_RR || op == N_SSE_BINOP || op == N_UCOMIS || op == N_CVT_F_I64 || op == N_CVT_F32_F64 || op == N_CVT_F64_F32 || op == N_MOV_STACK_SD || op == N_MOVQ_X_GPR || op == N_SETCC {
+        return false;
+    }
+    if op == N_MOV_RR || op == N_MOV_SLOTR || op == N_MOV_STACK_R || op == N_MOVQ_GPR_X {
+        return bv == r;
+    }
+    if op == N_MOV_RMEM || op == N_MOVSD_MEM || op == N_MOVSS_MEM {
+        return bv == r;
+    }
+    if op == N_MOV_MEMR {
+        return av == r || cv == r;
+    }
+    if op == N_MOVSD_MEM_ST || op == N_MOVSS_MEM_ST {
+        return av == r;
+    }
+    if op == N_ALU_RR {
+        return bv == r || cv == r;
+    }
+    if op == N_ALU_RI || op == N_SHIFT_RI {
+        return bv == r;
+    }
+    if op == N_SHIFT_RC {
+        return bv == r || r == REG_RCX;
+    }
+    if op == N_NEG_R || op == N_NOT_R || op == N_SEXT32 || op == N_ZEXT32 || op == N_SEXT8 || op == N_SEXT16 || op == N_ZEXT8 || op == N_ZEXT16 {
+        return av == r;
+    }
+    if op == N_CQO {
+        return r == REG_RAX;
+    }
+    if op == N_IDIV_R {
+        return av == r || r == REG_RAX || r == REG_RDX;
+    }
+    if op == N_CVT_I64_F {
+        return cv == r;
+    }
+    // Conservative for calls, branches, returns, syscalls, labels
+    return true;
+}
+
+fn opt_instr_overwrites_reg(inout c: Compiler, i: i64, r: i64) -> bool {
+    let op: i64 = c.nir_op[i];
+    let av: i64 = c.nir_av[i];
+    let bv: i64 = c.nir_bv[i];
+    if op == N_MOV_RI || op == N_MOV32_RI || op == N_ZERO_R || op == N_MOV_RSLOT || op == N_LEA_SLOT || op == N_LEA_RO || op == N_LEA_DATA || op == N_MOVQ_X_GPR {
+        return av == r;
+    }
+    if op == N_MOV_RR || op == N_MOV_RMEM {
+        return av == r && bv != r;
+    }
+    if op == N_CVT_F_I64 {
+        return bv == r;
+    }
+    return false;
+}
+
+fn opt_dead_reg_defs(inout c: Compiler) {
+    var i: i64 = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        // Only eliminate pure register-materializing defs (never N_MOV32_RI for varargs AL)
+        if op == N_MOV_RI || op == N_MOV_RR || op == N_MOV_RSLOT || op == N_ZERO_R || op == N_LEA_SLOT || op == N_LEA_RO || op == N_LEA_DATA {
+            let dst: i64 = c.nir_av[i];
+            var j: i64 = i + 1;
+            var is_dead: bool = false;
+            while j < c.n_nir {
+                let opj: i64 = c.nir_op[j];
+                if opj == N_NOP {
+                    j += 1;
+                    continue;
+                }
+                if opj == N_LABEL || opj == N_CALL || opj == N_SYSCALL || opj == N_JMP || opj == N_JCC || opj == N_EPILOGUE || opj == N_RET || opj == N_TRAP {
+                    break;
+                }
+                if opt_instr_reads_reg(inout c, j, dst) {
+                    break;
+                }
+                if opt_instr_overwrites_reg(inout c, j, dst) {
+                    is_dead = true;
+                    break;
+                }
+                j += 1;
+            }
+            if is_dead && !(op == N_ZERO_R && opt_next_reads_flags(inout c, i)) {
+                opt_set_nop(inout c, i);
+            }
+        }
+        i += 1;
+    }
+}
+
+fn opt_unreachable_and_peephole(inout c: Compiler) {
+    var dead: bool = false;
+    var i: i64 = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        if op == N_NOP {
+            i += 1;
+            continue;
+        }
+        if op == N_LABEL {
+            dead = false;
+            i += 1;
+            continue;
+        }
+        if dead {
+            opt_set_nop(inout c, i);
+            i += 1;
+            continue;
+        }
+        if op == N_EPILOGUE || op == N_RET || op == N_TRAP {
+            dead = true;
+        } else if op == N_JMP {
+            let nxt: i64 = opt_next_live(inout c, i + 1);
+            if nxt >= 0 && c.nir_op[nxt] == N_LABEL && c.nir_av[nxt] == c.nir_av[i] {
+                opt_set_nop(inout c, i);
+            } else {
+                dead = true;
+            }
+        } else if op == N_MOV_RI && c.nir_bv[i] == 0 && !opt_next_reads_flags(inout c, i) {
+            let reg: i64 = c.nir_av[i];
+            c.nir_op[i] = N_ZERO_R;
+            c.nir_ak[i] = LK_REG; c.nir_av[i] = reg;
+            c.nir_bk[i] = LK_NONE; c.nir_bv[i] = 0;
+            c.nir_ck[i] = LK_NONE; c.nir_cv[i] = 0;
+            c.nir_dk[i] = LK_NONE; c.nir_dv[i] = 0;
+        }
+        i += 1;
+    }
+}
+
+fn optimize_nir(inout c: Compiler) {
+    opt_fuse_lea_slot(inout c);
+    opt_compact_nir(inout c);
+    opt_bb_const_and_alg(inout c);
+    opt_fuse_cmp_jcc(inout c);
+    opt_compact_nir(inout c);
+    opt_dead_temp_stores(inout c);
+    opt_dead_reg_defs(inout c);
+    opt_compact_nir(inout c);
+    // Second pass catches cascading folds & dead defs after forwarding
+    opt_bb_const_and_alg(inout c);
+    opt_fuse_cmp_jcc(inout c);
+    opt_dead_temp_stores(inout c);
+    opt_dead_reg_defs(inout c);
+    opt_unreachable_and_peephole(inout c);
+    opt_compact_nir(inout c);
+}
+
 fn compile_function(inout c: Compiler, fi: i64) {
     let name_id: i64 = c.fn_name[fi];
     c.cur_fn_name = name_id;
@@ -4225,6 +5121,9 @@ fn compile_function(inout c: Compiler, fi: i64) {
         frame = 16;
     }
     c.nir_av[0] = frame;
+    if c.has_error == 0 && c.opt_level >= 2 {
+        optimize_nir(inout c);
+    }
     if c.has_error == 0 {
         tgt_emit_function(inout c, name_id);
     }

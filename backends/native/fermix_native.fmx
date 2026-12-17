@@ -420,6 +420,20 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
             emit_u8(inout c, rex_byte(1, 0, 0, bv));
             emit_u8(inout c, 211);
             emit_u8(inout c, modrm_rr(ext, bv));
+        } else if op == N_SHIFT_RI {
+            var ext: i64 = 4;
+            if av == SH_SAR { ext = 7; }
+            else if av == SH_SHR { ext = 5; }
+            let cnt: i64 = cv & 63;
+            emit_u8(inout c, rex_byte(1, 0, 0, bv));
+            if cnt == 1 {
+                emit_u8(inout c, 209);
+                emit_u8(inout c, modrm_rr(ext, bv));
+            } else {
+                emit_u8(inout c, 193);
+                emit_u8(inout c, modrm_rr(ext, bv));
+                emit_u8(inout c, cnt);
+            }
         } else if op == N_NEG_R {
             emit_u8(inout c, rex_byte(1, 0, 0, av));
             emit_u8(inout c, 247);
