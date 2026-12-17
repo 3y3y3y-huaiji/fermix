@@ -36,7 +36,7 @@ This document specifies the authoritative **Fermix ABI 1.0.0-beta.2** C/FFI, bin
 - **Strings (`fmx_str_t` vs `CStr`, B9, B20)**:
   - `fmx_str_t`: `typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;` — non-NUL-terminated UTF-8 byte slice view.
   - `CStr`: `const char *` — NUL-terminated C string pointer for legacy libc/POSIX interop.
-- **Closures (B15)**: `FmxClosure` is a 16-byte (LP64) / 8-byte (ILP32) fat pair `{ FmxClosureFn fn; void *env; }`.
+- **Closures (B15)**: `FmxClosure` is a 16-byte (LP64) / 8-byte (ILP32) fat pair `{ FmxClosureFn fn; void *env; }`. `bindgen-rust` projects the identical 16-byte layout as `#[repr(C)] pub struct FmxClosure { pub fn_ptr: Option<unsafe extern "C" fn()>, pub env: *mut c_void }` instead of an 8-byte pointer.
 - **No-Unwind Contract (B21)**: Fermix never unwinds stacks across FFI boundaries (no C++ exceptions, no DWARF unwinding). Recoverable errors return a `T ! E` result struct (returned in two registers when `sizeof(result) <= 16`, otherwise via the platform's hidden `sret` pointer); unrecoverable faults call `FMX_NORETURN void fermix_trap_code(uint32_t trap_code);`.
 
 ## Calling Convention, Parameters & Tagged Types (B1–B2, B5, B7–B8, B19, B22)
@@ -51,7 +51,7 @@ This document specifies the authoritative **Fermix ABI 1.0.0-beta.2** C/FFI, bin
       } u;
   } __fmx_res_T_E;
   ```
-- **Read-Only Borrows `in T` (B2)**: Lowered to `const C_T * FMX_RESTRICT` in C headers and `*const T` / `&T` in Rust bindings. Mutable borrows `inout T` lower to `C_T * FMX_RESTRICT`.
+- **Read-Only Borrows `in T` (B2)**: Lowered to `const C_T * FMX_RESTRICT` in C headers and `*const T` / `&T` in Rust bindings. Mutable borrows `inout T` lower to `C_T * FMX_RESTRICT`. Fixed-array parameters `[T; N]` decay under the C ABI to `const T *` (and `T *` for `inout`) in `unsafe extern "C"` Rust declarations, with safe wrappers accepting `[T; N]` / `&mut [T; N]` and passing `.as_ptr()` / `.as_mut_ptr()`.
 - **Tagged `frozen enum` (B8)**: Deterministic C layout with explicit 32-bit tag and `payload` union (no implicit Extra Inhabitants):
   ```c
   typedef struct MyEnum {
@@ -59,13 +59,15 @@ This document specifies the authoritative **Fermix ABI 1.0.0-beta.2** C/FFI, bin
       union { ... } payload;
   } MyEnum;
   ```
-- **ZST & Capability Erasure (B19)**: Zero-sized types (`()`, `void`, empty unit structs) and stateless capability tokens (`FsCap`, `NetCap`, `Alloc`) are erased completely from exported C ABI parameter lists.
+  `bindgen-rust` emits the matching `#[repr(C)]` outer tag struct, `#[repr(C)]` `_payload` union, per-variant payload structs, and `Enum_Tag_<Variant>: u32` constants.
+- **ZST & Capability Erasure (B19)**: Zero-sized types (`()`, `void`, empty unit structs) and stateless capability tokens (`FsCap`, `NetCap`, `Alloc`) are erased completely from exported C ABI parameter lists. Empty `frozen struct` definitions still occupy 1 byte in both C (`uint8_t _empty;`) and Rust (`pub _empty: u8`) so embedded layouts never diverge.
 - **Entry Point Capability (B5)**: `fn main()` implicitly holds `using (FFI)` while still requiring explicit `using (Mem)` / `using (Asm)` / `using (Spawn)` for unsafe memory, inline assembly, or concurrency.
 - **Symbol Visibility & Generics (B22)**: Exported C ABI symbols carry `FMX_EXPORT` (`__attribute__((visibility("default")))` / `__declspec(dllexport)`), while non-exported internal functions and generic monomorphs remain `static` / `FMX_HIDDEN` and are never exported as stable ABI symbols.
 
 ## Header Hygiene & Profiles (B6–B7, B16, B20)
 
-- **Unique C89-Safe Header Guards (B6)**: Every generated header emits `#ifndef FERMIX_ABI_<MODULE_UPPER>_H` / `#define FERMIX_ABI_<MODULE_UPPER>_H` (plus `#pragma once` on C99/C23) and compiles cleanly under `gcc -std=c89 -pedantic -ffreestanding`.
+- **Unique C89-Safe Header Guards (B6)**: Every generated header emits `#ifndef FERMIX_ABI_<MODULE_UPPER>_H` / `#define FERMIX_ABI_<MODULE_UPPER>_H` (plus `#pragma once` on C99/C23) and compiles cleanly under `gcc -std=c89 -pedantic -ffreestanding`. Each fallible result typedef is additionally guarded by `#ifndef __FMX_RES_<T>_<E>_DEFINED` so headers from multiple modules can share a translation unit.
+- **Portable Header Macros & Endian Guard (B20)**: Generated headers reject big-endian targets at compile time via `__ORDER_BIG_ENDIAN__` `#error`, split Windows `FMX_EXPORT` into `dllexport`/`dllimport` consumer switches, and define `FMX_PACKED`, `FMX_WEAK`, and `FMX_NORETURN` for MSVC (`_MSC_VER`) in addition to GCC/Clang. `--profile=library` headers declare the trap codes and the `fmx_trap_handler_t` / `fmx_set_trap_handler` / `fmx_trap_handler` hook contract.
 - **Lock-Free Atomics Guard (B16)**: `<stdatomic.h>` and `_Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, ...)` are guarded by `#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)` so C89/C99 consumers never fail.
 - **Noreturn Trap Contract (B7)**: `fermix_trap_code(uint32_t trap_code)` is annotated with `FMX_NORETURN` (`[[noreturn]]` in C23, `_Noreturn` in C11, `__attribute__((noreturn))` on GCC/Clang, empty in portable C89).
 - **Kernel Profile (`--profile=kernel` / `--profile=fmx-kernel`, B20)**: Enables freestanding codegen with zero hosted libc dependencies and documents the required x86_64 kernel C flags (`-ffreestanding -fno-builtin -mno-red-zone -mno-sse -mno-avx`).

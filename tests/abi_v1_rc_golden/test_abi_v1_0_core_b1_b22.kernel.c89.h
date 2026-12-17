@@ -15,6 +15,9 @@ typedef unsigned char fmx_bool;
 #include <stdatomic.h>
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Fermix ABI v1.0 requires lock-free pointer atomics");
 #endif
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+#error "Fermix ABI v1.0 requires a little-endian target"
+#endif
 
 #ifndef FMX_RESTRICT
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
@@ -30,13 +33,21 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Fermix ABI v1.0 requires lock-fre
 #define FMX_NORETURN _Noreturn
 #elif defined(__GNUC__) || defined(__clang__)
 #define FMX_NORETURN __attribute__((noreturn))
+#elif defined(_MSC_VER)
+#define FMX_NORETURN __declspec(noreturn)
 #else
 #define FMX_NORETURN
 #endif
 #endif
 #ifndef FMX_EXPORT
 #if defined(_WIN32) || defined(__CYGWIN__)
+#if defined(FMX_BUILD_DLL) || defined(FMX_BUILDING_DLL) || defined(FMX_DLL_EXPORT) || defined(FMX_EXPORTS)
 #define FMX_EXPORT __declspec(dllexport)
+#elif defined(FMX_DLL_IMPORT) || defined(FMX_IMPORT_DLL) || defined(FMX_IMPORT) || defined(FMX_USING_DLL) || defined(FMX_USE_DLL)
+#define FMX_EXPORT __declspec(dllimport)
+#else
+#define FMX_EXPORT __declspec(dllexport)
+#endif
 #elif defined(__GNUC__) || defined(__clang__)
 #define FMX_EXPORT __attribute__((visibility("default")))
 #else
@@ -48,6 +59,15 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Fermix ABI v1.0 requires lock-fre
 #define FMX_HIDDEN __attribute__((visibility("hidden")))
 #else
 #define FMX_HIDDEN
+#endif
+#endif
+#ifndef FMX_WEAK
+#if defined(__GNUC__) || defined(__clang__)
+#define FMX_WEAK __attribute__((weak))
+#elif defined(_MSC_VER)
+#define FMX_WEAK
+#else
+#define FMX_WEAK
 #endif
 #endif
 
@@ -109,6 +129,8 @@ typedef struct PacketHeader {
     uint32_t length;
     uint64_t checksum;
 } PacketHeader;
+#ifndef __FMX_RES_unit_IoErr_DEFINED
+#define __FMX_RES_unit_IoErr_DEFINED
 typedef struct __fmx_res_unit_IoErr {
     uint8_t is_ok;
     union {
@@ -116,6 +138,7 @@ typedef struct __fmx_res_unit_IoErr {
         IoErr err;
     } u;
 } __fmx_res_unit_IoErr;
+#endif
 
 FMX_EXPORT uint64_t abi_inspect_header(const PacketHeader * FMX_RESTRICT hdr);
 FMX_EXPORT __fmx_res_unit_IoErr abi_check_unit_fallible(uint32_t code);

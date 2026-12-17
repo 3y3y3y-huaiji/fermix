@@ -265,12 +265,14 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
    | `*T` / `*var T` | `const T *` / `T *` | `*const T` / `*mut T` | 4 B | 8 B |
 
 2. **`frozen struct`, Standard C-Layout `struct`, & Fixed Arrays `[T; N]`:**
-   - `frozen struct` (and `pub struct` exported across `export "C"`) emits a C `typedef struct` preserving exact declaration field order with target C ABI natural alignment and tail padding; `[T; N]` embeds inline as `C_T field[N]` (`[T; N]` in Rust `#[repr(C)]`), and in function parameter position emits `const C_T param[N]` (or `C_T param[N]` for `inout [T; N]`) with `N > 0` enforced at check time (`E1006`).
+   - `frozen struct` (and `pub struct` exported across `export "C"`) emits a C `typedef struct` preserving exact declaration field order with target C ABI natural alignment and tail padding; `[T; N]` embeds inline as `C_T field[N]` (`[T; N]` in Rust `#[repr(C)]`), and in function parameter position emits `const C_T param[N]` (or `C_T param[N]` for `inout [T; N]`) with `N > 0` enforced at check time (`E1006`). Rust `unsafe extern "C"` declarations decay fixed-array parameters to `*const T` / `*mut T` while safe wrappers accept `[T; N]` / `&mut [T; N]`.
+   - `@packed` frozen structs project to `#[repr(C, packed)]` in `bindgen-rust`; empty frozen structs occupy 1 byte in both C (`uint8_t _empty;`) and Rust (`pub _empty: u8`), and `fn(...)` closure parameters project to the 16-byte `#[repr(C)] pub struct FmxClosure { pub fn_ptr: Option<unsafe extern "C" fn()>, pub env: *mut c_void }`.
    - Structs composed exclusively of naturally-aligned fixed-width scalars and fixed arrays are layout-invariant across `ILP32` and `LP64` (note: `alignof(int64_t/uint64_t/double)` follows the target C ABI — `8` on `LP64`, `AAPCS32`, `RV32`, and `wasm32`; `4` on `i386` SysV).
    - Structs containing pointer-width fields (`usize`, `isize`, `*T`, `*var T`, or slice views) scale deterministically with `sizeof(void *)` (`4` bytes on `ILP32`, `8` bytes on `LP64`).
 
-3. **Unit `enum`:**
+3. **Unit & Tagged `enum`:**
    - Unit enums without payloads emit explicit fixed-width `typedef uint32_t Name;` paired with an anonymous `enum { Name_Variant = 0, ... };` (`#[repr(u32)] pub enum` in Rust) to guarantee deterministic 4-byte layout (`-fshort-enums` safe; see [docs/abi.md](docs/abi.md)).
+   - Payload-carrying `frozen enum` values project to `#[repr(C)]` tagged `struct { uint32_t tag; union { ... } payload; }` in C and matching `#[repr(C)]` outer struct, `_payload` union, per-variant payload structs, and `Name_Tag_<Variant>: u32` constants in `bindgen-rust`.
 
 4. **Zero-Copy Slice Parameters (`[T]` / `inout [T]`):**
    - Read-only slice parameter `buf: [T]` lowers to two consecutive C ABI parameters: `const C_T * FMX_RESTRICT buf_ptr, size_t buf_len` (Rust FFI: `buf_ptr: *const T, buf_len: usize`).
@@ -293,6 +295,7 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
      ```
    - Default freestanding `FMX_TRAP(code)` invokes `fermix_trap_code((uint32_t)(code))` followed by a non-returning `for (;;) {}` halt guard if `fermix_trap_code` ever returns.
    - Integrators may either link a platform implementation of `void fermix_trap_code(uint32_t trap_code)` (e.g. MCU fault handler, watchdog reset, or host `longjmp` harness) or override `#define FMX_TRAP(code)` at compile time before including the generated `.c` translation unit.
+   - `--profile=library` headers additionally declare the trap codes and the `fmx_trap_handler_t` / `fmx_set_trap_handler` / `fmx_trap_handler` hook contract used by the zero-`stdio` library runtime.
 
 7. **`"FMX1"` Value Witness Table (`pub resilient struct`):**
    - Resilient structs remain strictly opaque across public ABI boundaries (`export-h` emits `typedef struct Foo Foo;` without leaking private fields; `bindgen-rust` emits `#[repr(C)] pub struct Foo { _private: [u8; 0] }`).
@@ -315,7 +318,7 @@ All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`
          } u;
      } __fmx_res_<T>_<E>;
      ```
-     (with a matching `#[repr(C)]` FFI struct/union in `bindgen-rust`, wrapped in `core::result::Result<T, E>` for callers).
+     (with a matching `#[repr(C)]` FFI struct/union in `bindgen-rust`, wrapped in `core::result::Result<T, E>` for callers). C headers wrap each result typedef in `#ifndef __FMX_RES_<T>_<E>_DEFINED` to prevent duplicate-definition errors across multiple module headers in one translation unit.
    - `is_ok != 0` (`1`) indicates `u.ok` holds the valid return value; `is_ok == 0` indicates `u.err` holds the error value.
    - Values are returned by value under the target platform's native C ABI calling convention (16-byte dual-register return on System V AMD64 / AAPCS64 for scalar/small payloads, or hidden `sret` pointer for larger aggregates), preserving deterministic `ILP32` and `LP64` layout.
 

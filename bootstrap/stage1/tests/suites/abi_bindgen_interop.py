@@ -105,8 +105,36 @@ pub frozen struct CacheLineBox {
     pub val: u64,
 }
 
+@packed
+pub frozen struct PackedPair {
+    pub tag: u8,
+    pub code: u32,
+}
+
+pub frozen struct EmptyMarker {
+}
+
+pub frozen enum ShapeTag {
+    Dot,
+    Circle(u32),
+    Rect(u32, u32),
+}
+
 export "C" fn box_get(b: CacheLineBox) -> u64 {
     return b.val;
+}
+
+export "C" fn sum_fixed(a: [i64; 3]) -> i64 {
+    return a[0] + a[1] + a[2];
+}
+
+export "C" fn fill_fixed(inout a: [i64; 3]) -> i64 {
+    a[0] = 7;
+    return a[0] + a[1];
+}
+
+export "C" fn apply_closure(cb: fn(i64) -> i64, x: i64) -> i64 {
+    return cb(x);
 }
 
 export "C" fn checked_div(a: i64, b: i64) -> i64 ! CalcErr {
@@ -152,14 +180,17 @@ export "C" fn probe_tag(v: AlignedVec32) -> u32 {
 
         h_a = self.work_dir / "rust_interop.h"
         h_b = self.work_dir / "probe_align.h"
+        h_lib = self.work_dir / "rust_interop_library.h"
         rs_a = self.work_dir / "rust_interop.rs"
 
         self._run([str(self.stage1), "export-h", str(mod_a), "-o", str(h_a)])
         self._run([str(self.stage1), "export-h", str(mod_b), "-o", str(h_b)])
+        self._run([str(self.stage1), "export-h", "--profile=library", str(mod_a), "-o", str(h_lib)])
         self._run([str(self.stage1), "bindgen-rust", str(mod_a), "-o", str(rs_a)])
 
         h_a_text = h_a.read_text(encoding="utf-8")
         h_b_text = h_b.read_text(encoding="utf-8")
+        h_lib_text = h_lib.read_text(encoding="utf-8")
         rs_a_text = rs_a.read_text(encoding="utf-8")
 
         # R1: @align(64) preserved in both export-h and bindgen-rust.
@@ -175,6 +206,20 @@ export "C" fn probe_tag(v: AlignedVec32) -> u32 {
         self.assertIn("#define FERMIX_ABI_DEMO_PROBE_ALIGN_H", h_b_text)
         self.assertIn("#endif /* FERMIX_ABI_DEMO_PROBE_ALIGN_H */", h_b_text)
 
+        # #220: Header guards, Windows macros, endian guard, and library trap contract.
+        self.assertIn("#ifndef __FMX_RES_i64_CalcErr_DEFINED", h_a_text)
+        self.assertIn("#define __FMX_RES_i64_CalcErr_DEFINED", h_a_text)
+        self.assertIn("__ORDER_BIG_ENDIAN__", h_a_text)
+        self.assertIn("#error", h_a_text)
+        self.assertIn("#elif defined(_MSC_VER)", h_a_text)
+        self.assertIn("#define FMX_NORETURN __declspec(noreturn)", h_a_text)
+        self.assertIn("#define FMX_EXPORT __declspec(dllimport)", h_a_text)
+        self.assertIn("FMX_WEAK", h_a_text)
+        self.assertIn("FMX_PACKED", h_a_text)
+        self.assertIn("library profile trap-hook contract", h_lib_text)
+        self.assertIn("fmx_set_trap_handler(fmx_trap_handler_t fn);", h_lib_text)
+        self.assertIn("FMX_TRAP_OOB", h_lib_text)
+
         # R2 + R1 C23 dual-header compilation & layout assertion.
         c_probe = self.work_dir / "dual_header_probe.c"
         c_probe.write_text(
@@ -186,6 +231,11 @@ _Static_assert(sizeof(CacheLineBox) == 64, "CacheLineBox sizeof must be 64");
 _Static_assert(alignof(CacheLineBox) == 64, "CacheLineBox alignof must be 64");
 _Static_assert(sizeof(AlignedVec32) == 32, "AlignedVec32 sizeof must be 32");
 _Static_assert(alignof(AlignedVec32) == 32, "AlignedVec32 alignof must be 32");
+_Static_assert(sizeof(FmxClosure) == 2 * sizeof(void *), "FmxClosure must be two words");
+_Static_assert(sizeof(PackedPair) == 5, "PackedPair sizeof must be 5");
+_Static_assert(alignof(PackedPair) == 1, "PackedPair alignof must be 1");
+_Static_assert(sizeof(EmptyMarker) == 1, "EmptyMarker sizeof must be 1");
+_Static_assert(sizeof(ShapeTag) == 12, "ShapeTag sizeof must be 12");
 
 uint64_t use_both(CacheLineBox b, AlignedVec32 v) {
     return box_get(b) + (uint64_t)probe_tag(v);
@@ -213,6 +263,21 @@ uint64_t use_both(CacheLineBox b, AlignedVec32 v) {
         self.assertIn("pub unsafe fn touch_raw_ptrs(name: *const c_char, ptr: *mut u32) -> i64", rs_a_text)
         self.assertIn("pub fn box_get(b: CacheLineBox) -> u64", rs_a_text)
         self.assertIn("pub fn slice_len_safe(data: &[u8]) -> usize", rs_a_text)
+
+        # #220: Rust cross-language ABI parity fixes.
+        self.assertIn("pub struct FmxClosure", rs_a_text)
+        self.assertIn("pub fn_ptr: Option<unsafe extern \"C\" fn()>", rs_a_text)
+        self.assertIn("pub env: *mut c_void", rs_a_text)
+        self.assertIn("#[repr(C, packed)]", rs_a_text)
+        self.assertIn("pub struct EmptyMarker {\n    pub _empty: u8,\n}", rs_a_text)
+        self.assertIn("pub union ShapeTag_payload", rs_a_text)
+        self.assertIn("pub struct ShapeTag {", rs_a_text)
+        self.assertIn("pub(super) fn sum_fixed(a: *const i64) -> i64;", rs_a_text)
+        self.assertIn("pub(super) fn fill_fixed(a: *mut i64) -> i64;", rs_a_text)
+        self.assertIn("pub fn sum_fixed(a: [i64; 3]) -> i64", rs_a_text)
+        self.assertIn("pub fn fill_fixed(a: &mut [i64; 3]) -> i64", rs_a_text)
+        self.assertIn("ffi::sum_fixed(a.as_ptr())", rs_a_text)
+        self.assertIn("ffi::fill_fixed(a.as_mut_ptr())", rs_a_text)
 
         # R4: Zero top-level `#![` inner attributes anywhere in generated `.rs`.
         self.assertNotIn("#![", rs_a_text)
@@ -244,6 +309,11 @@ pub mod fmx {{
 const _: () = {{
     assert!(core::mem::size_of::<fmx::CacheLineBox>() == 64);
     assert!(core::mem::align_of::<fmx::CacheLineBox>() == 64);
+    assert!(core::mem::size_of::<fmx::FmxClosure>() == 2 * core::mem::size_of::<usize>());
+    assert!(core::mem::size_of::<fmx::PackedPair>() == 5);
+    assert!(core::mem::align_of::<fmx::PackedPair>() == 1);
+    assert!(core::mem::size_of::<fmx::EmptyMarker>() == 1);
+    assert!(core::mem::size_of::<fmx::ShapeTag>() == 12);
 }};
 
 pub fn safe_call_checked_div(a: i64, b: i64) -> core::result::Result<i64, fmx::CalcErr> {{
@@ -311,6 +381,10 @@ fn main() {{
     assert_eq!(fmx::check_flag(1), Ok(()));
     assert_eq!(fmx::check_flag(0), Err(fmx::CalcErr::BadInput));
     assert_eq!(fmx::slice_len_safe(&[1, 2, 3, 4]), 4);
+    assert_eq!(fmx::sum_fixed([1, 2, 3]), 6);
+    let mut arr = [1, 2, 3];
+    assert_eq!(fmx::fill_fixed(&mut arr), 9);
+    assert_eq!(arr[0], 7);
 }}
 """,
             encoding="utf-8",
