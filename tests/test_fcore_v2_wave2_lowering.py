@@ -3,7 +3,7 @@
 - F-Core v2 Table 3 (Explicit Expr / Load / Store)
 - Simd[T, N] pow2-chunk + scalar-tail C23 lowering with __SSE2__/__AVX__ guards (ASan+UBSan)
 - `if @cpu_has(Avx2)` capability-discharging branch (positive + negative)
-- External N1 (`fcore_to_x86_64.fmx`) and N4 (`fcore_to_elf64.fmx`) F-Core v2 switch + Gate A fail-closed
+- External N1 (`backends/native/fcore_to_x86_64.fmx`) and N4 (`backends/native/fermix_native.fmx`) F-Core v2 switch + Gate A fail-closed
 """
 
 from __future__ import annotations
@@ -281,8 +281,8 @@ fn main() -> i32 {
         n1_bin = self.work / "n1_bin"
         n4_bin = self.work / "n4_bin"
         for src_rel, c_out, bin_out in (
-            (ROOT / "examples" / "native_backend_n1" / "fcore_to_x86_64.fmx", n1_c, n1_bin),
-            (ROOT / "examples" / "native_elf64_n4" / "fcore_to_elf64.fmx", n4_c, n4_bin),
+            (ROOT / "backends" / "native" / "fcore_to_x86_64.fmx", n1_c, n1_bin),
+            (ROOT / "backends" / "native" / "fermix_native.fmx", n4_c, n4_bin),
         ):
             em = _run([str(self.stage1), "emit", str(src_rel), str(c_out)])
             self.assertEqual(em.returncode, 0, em.stderr)
@@ -303,7 +303,7 @@ fn main() -> i32 {
             ("test_spill_stress", 63),
         ):
             with self.subTest(fixture=name):
-                fmx = ROOT / "examples" / "native_backend_n1" / f"{name}.fmx"
+                fmx = ROOT / "backends" / "native" / "tests" / "fixtures" / f"{name}.fmx"
                 fc2 = self.work / f"{name}.fcore2"
                 em2 = _run([str(self.stage1), "emit-fcore-v2", str(fmx), str(fc2)])
                 self.assertEqual(em2.returncode, 0, em2.stderr)

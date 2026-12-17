@@ -1,0 +1,41 @@
+module arrays_algo;
+fn gcd(a0: i64, b0: i64) -> i64 {
+    var a: i64 = a0;
+    var b: i64 = b0;
+    while b != 0 {
+        let t: i64 = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+fn fib(n: i64) -> i64 {
+    if n <= 2 { return 1; }
+    return fib(n - 1) + fib(n - 2);
+}
+fn main() -> i32 {
+    var arr: [i64; 6] = [5, 3, 9, 1, 7, 2];
+    var i: i64 = 0;
+    while i < 6 {
+        var j: i64 = i + 1;
+        while j < 6 {
+            if arr[j] < arr[i] {
+                let t: i64 = arr[i];
+                arr[i] = arr[j];
+                arr[j] = t;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    i = 0;
+    var sum: i64 = 0;
+    while i < 6 {
+        sum += arr[i];
+        i += 1;
+    }
+    @print(sum);
+    @print(gcd(48, 18));
+    @print(fib(10));
+    return 0;
+}
