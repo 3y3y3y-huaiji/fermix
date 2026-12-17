@@ -2492,9 +2492,12 @@ fn emit_stmt(
             fmx_str_push_cstr(type_buf, "FMX_MAYBE_UNUSED ");
         }
         var decl_tuple_type_pos: i64 = -1;
+        var decl_dyn_iface_pos: i64 = -1;
         if has_colon {
             if is_tuple_type_pos(toks, p) {
                 decl_tuple_type_pos = p;
+            } else if is_dyn_iface_type(toks, src, p) {
+                decl_dyn_iface_pos = p + 1;
             }
             p = emit_c_type_subst(toks, src, type_buf, p, fc);
         } else {
@@ -2597,7 +2600,34 @@ fn emit_stmt(
         }
         if tok_kind(toks, p) == TOK_EQ {
             let init_buf: i64 = fmx_str_new();
-            if decl_tuple_type_pos >= 0 && tok_kind(toks, p + 1) == TOK_LPAREN && is_tuple_literal_expr(toks, p + 1) {
+            var coerced_dyn: bool = false;
+            if decl_dyn_iface_pos >= 0 && tok_kind(toks, p + 1) == TOK_IDENT && tok_kind(toks, p + 2) == TOK_SEMI {
+                let rhs_ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, p + 1), fmx_ast_b(toks, p + 1));
+                let rhs_tp: i64 = local_tag_type(rhs_ltag);
+                if rhs_tp >= 0 && !is_dyn_iface_type(toks, src, rhs_tp) && !tok_eq_tok(toks, src, rhs_tp, decl_dyn_iface_pos) {
+                    let rhs_kind: i64 = local_tag_kind(rhs_ltag);
+                    fmx_str_push_cstr(init_buf, "FmxDyn_");
+                    emit_tok_text(toks, src, init_buf, decl_dyn_iface_pos);
+                    fmx_str_push_cstr(init_buf, "_from_");
+                    emit_tok_text(toks, src, init_buf, rhs_tp);
+                    fmx_str_push_cstr(init_buf, "(");
+                    if rhs_kind == PARAM_INOUT {
+                        fmx_str_push_cstr(init_buf, "__fmx_inout_");
+                        emit_tok_text(toks, src, init_buf, p + 1);
+                    } else if rhs_kind == PARAM_CONST_PTR {
+                        emit_tok_text(toks, src, init_buf, p + 1);
+                    } else {
+                        fmx_str_push_cstr(init_buf, "&");
+                        emit_tok_text(toks, src, init_buf, p + 1);
+                    }
+                    fmx_str_push_cstr(init_buf, ")");
+                    p = p + 2;
+                    coerced_dyn = true;
+                }
+            }
+            if coerced_dyn {
+                // already emitted dyn coercion
+            } else if decl_tuple_type_pos >= 0 && tok_kind(toks, p + 1) == TOK_LPAREN && is_tuple_literal_expr(toks, p + 1) {
                 p = emit_tuple_literal_with_type(toks, src, init_buf, p + 1, decl_tuple_type_pos, ctx, fc, locals_head, cur_top);
             } else {
                 p = emit_expr_ctx(toks, src, init_buf, p + 1, ctx, fc, locals_head, cur_top);
@@ -4613,6 +4643,9 @@ fn register_param_locals(toks: i64, src: i64, params_lparen: i64, ctx: i64, fc: 
             if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {
                 eff_tp = p;
                 p = skip_c_type_tokens(toks, src, p);
+            } else if is_dyn_iface_type(toks, src, p) {
+                eff_tp = p;
+                p = skip_dyn_iface_type(toks, src, p);
             } else if tok_kind(toks, p) == TOK_IDENT {
                 eff_tp = resolve_type_pos(toks, src, fc, p);
                 p += 1;
@@ -5233,6 +5266,80 @@ fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, imp
             cur += 1;
         }
         fmx_str_push_cstr(out, " };\n}\n");
+        if toks_uses_dyn_iface(toks, src, trait_pos) {
+            let minor: i64 = abi_pwt_minor_ver(toks, src);
+            let arr_i: i64 = fmx_ast_tag(ctx, CTX_INTERFACES);
+            let n_i: i64 = fmx_ast_a(ctx, CTX_INTERFACES);
+            var ii: i64 = 0;
+            while ii < n_i {
+                let iname: i64 = fmx_ast_a(arr_i, ii);
+                let if_lb: i64 = fmx_ast_b(arr_i, ii);
+                if tok_eq_tok(toks, src, trait_pos, iname) {
+                    let slots: i64 = abi_pwt_count_slots(toks, src, if_lb);
+                    if abi_pwt_is_exported_iface(toks, src, iname) {
+                        fmx_str_push_cstr(out, "FMX_EXPORT const FmxPwt_");
+                    } else {
+                        fmx_str_push_cstr(out, "static const FmxPwt_");
+                    }
+                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                    fmx_str_push_cstr(out, " fmx_pwt_");
+                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                    fmx_str_push_cstr(out, "_for_");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, " = {\n    {\n        FERMIX_PWT_MAGIC,\n        FERMIX_PWT_ABI_MAJOR,\n        ");
+                    fmx_str_push_i64(out, minor);
+                    fmx_str_push_cstr(out, "U,\n        (uint32_t)(FERMIX_PWT_HEADER_BYTES + ");
+                    fmx_str_push_i64(out, slots);
+                    fmx_str_push_cstr(out, "U * sizeof(void (*)(void))),\n        ");
+                    fmx_str_push_i64(out, slots);
+                    fmx_str_push_cstr(out, "U,\n        FMX_PWT_HASH_");
+                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                    fmx_str_push_cstr(out, ",\n        { 0, 0 }\n    }");
+                    var mp: i64 = if_lb + 1;
+                    while tok_kind(toks, mp) != TOK_RBRACE && tok_kind(toks, mp) != TOK_EOF {
+                        if tok_is_kw(toks, src, mp, "fn") {
+                            let mname: i64 = mp + 1;
+                            let mrp: i64 = skip_balanced(toks, mname + 1, TOK_LPAREN, TOK_RPAREN);
+                            fmx_str_push_cstr(out, ",\n    ");
+                            if impl_block_has_method(toks, src, lb, rb, mname) {
+                                emit_tok_text(toks, src, out, trait_pos);
+                                fmx_str_push_cstr(out, "_for_");
+                                emit_tok_text(toks, src, out, type_pos);
+                                fmx_str_push_cstr(out, "_");
+                                emit_tok_text(toks, src, out, mname);
+                            } else {
+                                fmx_str_push_cstr(out, "NULL");
+                            }
+                            mp = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, mrp)));
+                            if tok_kind(toks, mp) == TOK_LBRACE {
+                                mp = skip_balanced(toks, mp, TOK_LBRACE, TOK_RBRACE);
+                            } else if tok_kind(toks, mp) == TOK_SEMI {
+                                mp += 1;
+                            }
+                            continue;
+                        }
+                        mp += 1;
+                    }
+                    fmx_str_push_cstr(out, "\n};\n");
+                    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE FmxDyn_");
+                    emit_tok_text(toks, src, out, iname);
+                    fmx_str_push_cstr(out, " FmxDyn_");
+                    emit_tok_text(toks, src, out, iname);
+                    fmx_str_push_cstr(out, "_from_");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, "(const ");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, " *__fmx_p) {\n    return (FmxDyn_");
+                    emit_tok_text(toks, src, out, iname);
+                    fmx_str_push_cstr(out, "){ .data = (void *)__fmx_p, .vtable = &fmx_pwt_");
+                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                    fmx_str_push_cstr(out, "_for_");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, " };\n}\n");
+                }
+                ii += 1;
+            }
+        }
     }
 
     return rb;
@@ -5300,6 +5407,7 @@ fn emit_mono_drop_sig(toks: i64, src: i64, out: i64, sname: i64, ta1: i64, ta2: 
 
 fn emit_protos_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Module, lib_mode: bool) using (FFI) {
     abi_emit_generic_decls(toks, src, out, 0);
+    abi_emit_pwt_c_decls_mode(toks, src, ctx, out, false, true);
     var di: i64 = 0;
     while di < v2.n_decls {
         let dk: i64 = fmx_ast_tag(v2.decls, di);
@@ -6305,7 +6413,7 @@ fn emit_interface_pwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
             while ii < n {
                 let iname: i64 = fmx_ast_a(arr, ii);
                 let if_lb: i64 = fmx_ast_b(arr, ii);
-                if abi_pwt_is_exported_iface(toks, src, iname) && tok_eq_tok(toks, src, trait_pos, iname) {
+                if abi_pwt_is_exported_iface(toks, src, iname) && !toks_uses_dyn_iface(toks, src, iname) && tok_eq_tok(toks, src, trait_pos, iname) {
                     let slots: i64 = abi_pwt_count_slots(toks, src, if_lb);
                     fmx_str_push_cstr(out, "FMX_EXPORT const FmxPwt_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);

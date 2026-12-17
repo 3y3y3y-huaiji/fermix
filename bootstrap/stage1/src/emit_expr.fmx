@@ -241,6 +241,11 @@ fn emit_c_type_subst(toks: i64, src: i64, out: i64, pos: i64, fc: i64) -> i64 us
         fmx_str_push_cstr(out, "FmxClosure");
         return skip_c_type_tokens(toks, src, pos);
     }
+    if is_dyn_iface_type(toks, src, pos) {
+        fmx_str_push_cstr(out, "FmxDyn_");
+        emit_tok_text(toks, src, out, pos + 1);
+        return skip_dyn_iface_type(toks, src, pos);
+    }
     if tok_kind(toks, pos) == TOK_STAR {
         if tok_is_kw(toks, src, pos + 1, "var") {
             let next: i64 = emit_c_type_subst(toks, src, out, pos + 2, fc);
@@ -1944,16 +1949,21 @@ fn try_coerce_iface_arg(
         return false;
     }
     let expected_tp: i64 = ctx_find_fn_param_type(ctx, toks, src, fn_name_pos, arg_idx);
-    if expected_tp < 0 || !ctx_is_interface(ctx, toks, src, expected_tp) {
+    let is_dyn_exp: bool = expected_tp >= 0 && is_dyn_iface_type(toks, src, expected_tp);
+    let iface_tp: i64 = if is_dyn_exp { expected_tp + 1 } else { expected_tp };
+    if iface_tp < 0 || !ctx_is_interface(ctx, toks, src, iface_tp) {
         return false;
     }
     let arg_ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, p), fmx_ast_b(toks, p));
     let arg_tp: i64 = local_tag_type(arg_ltag);
-    if arg_tp < 0 || tok_eq_tok(toks, src, arg_tp, expected_tp) {
+    if arg_tp < 0 || (is_dyn_exp && is_dyn_iface_type(toks, src, arg_tp)) || tok_eq_tok(toks, src, arg_tp, iface_tp) {
         return false;
     }
     let arg_kind: i64 = local_tag_kind(arg_ltag);
-    emit_tok_text(toks, src, out, expected_tp);
+    if is_dyn_exp {
+        fmx_str_push_cstr(out, "FmxDyn_");
+    }
+    emit_tok_text(toks, src, out, iface_tp);
     fmx_str_push_cstr(out, "_from_");
     emit_tok_text(toks, src, out, arg_tp);
     fmx_str_push_cstr(out, "(");
@@ -3798,7 +3808,31 @@ fn emit_primary_ctx(
             let recv_tp: i64 = local_tag_type(recv_ltag);
             if recv_tp >= 0 {
                 let recv_kind: i64 = local_tag_kind(recv_ltag);
-                if ctx >= 0 && ctx_is_interface(ctx, toks, src, recv_tp) {
+                if ctx >= 0 && is_dyn_iface_type(toks, src, recv_tp) {
+                    fmx_str_push_cstr(out, "fmx_pwt_call_");
+                    abi_pwt_emit_prefix(toks, src, ctx, recv_tp + 1, out);
+                    fmx_str_push_cstr(out, "_");
+                    emit_tok_text(toks, src, out, method_pos);
+                    if recv_kind == PARAM_INOUT {
+                        fmx_str_push_cstr(out, "(&__fmx_inout_");
+                        emit_tok_text(toks, src, out, recv_pos);
+                        fmx_str_push_cstr(out, "->vtable->header, __fmx_inout_");
+                        emit_tok_text(toks, src, out, recv_pos);
+                        fmx_str_push_cstr(out, "->data");
+                    } else if recv_kind == PARAM_CONST_PTR {
+                        fmx_str_push_cstr(out, "(&");
+                        emit_tok_text(toks, src, out, recv_pos);
+                        fmx_str_push_cstr(out, "->vtable->header, ");
+                        emit_tok_text(toks, src, out, recv_pos);
+                        fmx_str_push_cstr(out, "->data");
+                    } else {
+                        fmx_str_push_cstr(out, "(&");
+                        emit_tok_text(toks, src, out, recv_pos);
+                        fmx_str_push_cstr(out, ".vtable->header, ");
+                        emit_tok_text(toks, src, out, recv_pos);
+                        fmx_str_push_cstr(out, ".data");
+                    }
+                } else if ctx >= 0 && ctx_is_interface(ctx, toks, src, recv_tp) {
                     if recv_kind == PARAM_INOUT {
                         fmx_str_push_cstr(out, "__fmx_inout_");
                         emit_tok_text(toks, src, out, recv_pos);
