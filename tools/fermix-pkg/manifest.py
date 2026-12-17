@@ -2,7 +2,8 @@
 
 Pure Python 3 standard library implementation (``tomllib``, ADR-05 zero-dep).
 Supports canonical ``fermix.toml`` with fallback to ``fermix-wheels`` manifests
-(``fmxpkg.toml`` and ``wheel.toml``).
+(``fmxpkg.toml`` and ``wheel.toml``), optional ``[security]`` / ``allow_caps``
+capability whitelists, and ``#209`` crypto-agile hash/signature metadata validation.
 Specification: docs/specs/FMXLIB_AND_MANIFEST_RFC.md.
 """
 
@@ -11,21 +12,33 @@ from __future__ import annotations
 import hashlib
 import re
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .crypto_registry import (
+    CryptoPolicyError,
+    enforce_endorsement_policy,
+    resolve_algorithm,
+    resolve_hash_algorithm,
+    validate_key_id_hex,
+)
 from .fmxlib import DEFAULT_ABI_VERSION, FmxPkgError, verify_archive
 
 LOCK_VERSION = 1
 MANIFEST_FILENAMES: tuple[str, ...] = ("fermix.toml", "fmxpkg.toml", "wheel.toml")
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_CAP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_ALLOWED_TOP_KEYS = frozenset({"package", "targets", "dependencies"})
-_ALLOWED_FMXPKG_TOP_KEYS = frozenset({"package", "entrypoints", "capabilities", "targets", "dependencies"})
+_ALLOWED_TOP_KEYS = frozenset({"package", "targets", "security", "dependencies"})
+_ALLOWED_FMXPKG_TOP_KEYS = frozenset(
+    {"package", "entrypoints", "capabilities", "targets", "security", "dependencies"}
+)
 _ALLOWED_WHEEL_TOP_KEYS = frozenset({"wheel"})
+_ALLOWED_SECURITY_KEYS = frozenset({"allow_caps", "hash_alg", "hash_id", "sig_alg", "alg_id", "key_id"})
 
 
 class ManifestError(ValueError):
@@ -52,6 +65,18 @@ class TargetsMeta:
 
 
 @dataclass(frozen=True)
+class SecurityMeta:
+    """Validated optional ``[security]`` section (``allow_caps`` and ``#209`` signing policy)."""
+
+    allow_caps: tuple[str, ...] | None = None
+    hash_alg: str | None = None
+    hash_id: int | None = None
+    sig_alg: str | None = None
+    alg_id: int | None = None
+    key_id: str | None = None
+
+
+@dataclass(frozen=True)
 class DependencySpec:
     """Validated single entry under ``[dependencies]``."""
 
@@ -62,6 +87,9 @@ class DependencySpec:
     abi_version: str | None = None
     sha256: str | None = None
     local_path: str | None = None
+    sig_alg: str | None = None
+    alg_id: int | None = None
+    key_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +99,7 @@ class FermixManifest:
     package: PackageMeta
     targets: TargetsMeta
     dependencies: tuple[DependencySpec, ...]
+    security: SecurityMeta = SecurityMeta()
 
 
 @dataclass(frozen=True)
@@ -83,6 +112,9 @@ class LockedDependency:
     version: str
     abi_version: str
     sha256: str
+    sig_alg: str | None = None
+    alg_id: int | None = None
+    key_id: str | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -107,6 +139,24 @@ def _optional_str(mapping: dict[str, Any], key: str, context: str) -> str | None
     return _require_str(mapping, key, context)
 
 
+def _optional_u8(mapping: dict[str, Any], key: str, context: str) -> int | None:
+    if key not in mapping:
+        return None
+    val = mapping[key]
+    if not isinstance(val, int) or isinstance(val, bool) or not (0 <= val <= 0xFF):
+        raise ManifestError(f"{context}: field {key!r} must be an integer in 0..255")
+    return val
+
+
+def _optional_u16(mapping: dict[str, Any], key: str, context: str) -> int | None:
+    if key not in mapping:
+        return None
+    val = mapping[key]
+    if not isinstance(val, int) or isinstance(val, bool) or not (0 <= val <= 0xFFFF):
+        raise ManifestError(f"{context}: field {key!r} must be an integer in 0..65535")
+    return val
+
+
 def _optional_str_list(mapping: dict[str, Any], key: str, context: str) -> tuple[str, ...]:
     if key not in mapping:
         return ()
@@ -114,6 +164,51 @@ def _optional_str_list(mapping: dict[str, Any], key: str, context: str) -> tuple
     if not isinstance(val, list) or not all(isinstance(item, str) and item.strip() for item in val):
         raise ManifestError(f"{context}: field {key!r} must be a list of non-empty strings")
     return tuple(val)
+
+
+def validate_capabilities_against_allowlist(
+    declared_caps: Sequence[str],
+    allow_caps: Sequence[str] | None,
+    *,
+    context: str = "package",
+) -> None:
+    """Verify every capability in ``declared_caps`` is permitted by ``allow_caps``."""
+    if allow_caps is None:
+        return
+    allowed_set = set(allow_caps)
+    disallowed = sorted(set(declared_caps) - allowed_set)
+    if disallowed:
+        raise ManifestError(
+            f"{context}: capability(ies) {disallowed!r} not permitted by "
+            f"[security].allow_caps {sorted(allowed_set)!r}"
+        )
+
+
+def _parse_sig_fields(
+    mapping: dict[str, Any],
+    context: str,
+) -> tuple[str | None, int | None, str | None]:
+    sig_alg_raw = _optional_str(mapping, "sig_alg", context)
+    alg_id_raw = _optional_u16(mapping, "alg_id", context)
+    key_id_raw = _optional_str(mapping, "key_id", context)
+
+    sig_alg: str | None = None
+    alg_id: int | None = None
+    if sig_alg_raw is not None or alg_id_raw is not None:
+        try:
+            resolved = resolve_algorithm(sig_alg=sig_alg_raw, alg_id=alg_id_raw)
+        except CryptoPolicyError as exc:
+            raise ManifestError(f"{context}: {exc}") from exc
+        sig_alg = resolved.name
+        alg_id = resolved.alg_id
+
+    if key_id_raw is not None:
+        try:
+            validate_key_id_hex(key_id_raw)
+        except CryptoPolicyError as exc:
+            raise ManifestError(f"{context}: {exc}") from exc
+
+    return sig_alg, alg_id, key_id_raw
 
 
 def find_manifest_file(package_dir: Path) -> Path:
@@ -148,6 +243,48 @@ def _parse_targets(raw: dict[str, Any], source: str) -> TargetsMeta:
     return TargetsMeta(default=tgt_default, supported=tgt_supported)
 
 
+def _parse_security(raw: dict[str, Any], source: str) -> SecurityMeta:
+    if "security" not in raw:
+        return SecurityMeta()
+    sec_raw = raw["security"]
+    ctx = f"{source} [security]"
+    if not isinstance(sec_raw, dict):
+        raise ManifestError(f"{source}: [security] must be a table")
+    unknown_keys = set(sec_raw) - _ALLOWED_SECURITY_KEYS
+    if unknown_keys:
+        raise ManifestError(f"{ctx}: unknown field(s): {sorted(unknown_keys)}")
+
+    allow_caps: tuple[str, ...] | None = None
+    if "allow_caps" in sec_raw:
+        raw_caps = _optional_str_list(sec_raw, "allow_caps", ctx)
+        for cap in raw_caps:
+            if not _CAP_RE.match(cap):
+                raise ManifestError(f"{ctx}: invalid capability name {cap!r} in allow_caps")
+        allow_caps = tuple(sorted(set(raw_caps)))
+
+    hash_alg_raw = _optional_str(sec_raw, "hash_alg", ctx)
+    hash_id_raw = _optional_u8(sec_raw, "hash_id", ctx)
+    hash_alg: str | None = None
+    hash_id: int | None = None
+    if hash_alg_raw is not None or hash_id_raw is not None:
+        try:
+            resolved_hash = resolve_hash_algorithm(hash_alg=hash_alg_raw, hash_id=hash_id_raw)
+        except CryptoPolicyError as exc:
+            raise ManifestError(f"{ctx}: {exc}") from exc
+        hash_alg = resolved_hash.name
+        hash_id = resolved_hash.hash_id
+
+    sig_alg, alg_id, key_id = _parse_sig_fields(sec_raw, ctx)
+    return SecurityMeta(
+        allow_caps=allow_caps,
+        hash_alg=hash_alg,
+        hash_id=hash_id,
+        sig_alg=sig_alg,
+        alg_id=alg_id,
+        key_id=key_id,
+    )
+
+
 def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpec, ...]:
     deps_raw = raw.get("dependencies", {})
     if not isinstance(deps_raw, dict):
@@ -173,6 +310,7 @@ def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpe
         dep_abi = _optional_str(entry, "abi_version", ctx)
         dep_sha = _optional_str(entry, "sha256", ctx)
         dep_local_path = _optional_str(entry, "path", ctx) if kind == "wheel" else None
+        dep_sig_alg, dep_alg_id, dep_key_id = _parse_sig_fields(entry, ctx)
 
         if dep_sha is not None and not _SHA256_RE.match(dep_sha):
             raise ManifestError(f"{ctx}: invalid sha256 digest {dep_sha!r} (expected 64 lowercase hex chars)")
@@ -189,6 +327,9 @@ def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpe
                 abi_version=dep_abi,
                 sha256=dep_sha,
                 local_path=dep_local_path,
+                sig_alg=dep_sig_alg,
+                alg_id=dep_alg_id,
+                key_id=dep_key_id,
             )
         )
     return tuple(deps)
@@ -227,6 +368,7 @@ def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixMani
             ),
             targets=TargetsMeta(),
             dependencies=(),
+            security=SecurityMeta(),
         )
 
     is_fmxpkg = source_name == "fmxpkg.toml"
@@ -262,8 +404,25 @@ def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixMani
         capabilities=pkg_caps,
     )
     targets = _parse_targets(raw, source)
+    security = _parse_security(raw, source)
+    validate_capabilities_against_allowlist(
+        package.capabilities,
+        security.allow_caps,
+        context=f"{source} [package]",
+    )
+    if security.alg_id is not None:
+        try:
+            enforce_endorsement_policy(security.alg_id, package.capabilities)
+        except CryptoPolicyError as exc:
+            raise ManifestError(f"{source} [security]: {exc}") from exc
+
     dependencies = _parse_dependencies(raw, source)
-    return FermixManifest(package=package, targets=targets, dependencies=dependencies)
+    return FermixManifest(
+        package=package,
+        targets=targets,
+        dependencies=dependencies,
+        security=security,
+    )
 
 
 def load_manifest(manifest_path: Path) -> FermixManifest:
@@ -289,6 +448,16 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                 )
             except FmxPkgError as exc:
                 raise ManifestError(f"dependency {dep.name!r}: invalid .fmxlib {dep.source!r}: {exc}") from exc
+            validate_capabilities_against_allowlist(
+                pkg_manifest.get("capabilities", ()),
+                manifest.security.allow_caps,
+                context=f"dependency {dep.name!r}",
+            )
+            if dep.alg_id is not None:
+                try:
+                    enforce_endorsement_policy(dep.alg_id, pkg_manifest.get("capabilities", ()))
+                except CryptoPolicyError as exc:
+                    raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
             digest = hashlib.sha256(data).hexdigest()
             if dep.sha256 is not None and dep.sha256 != digest:
                 raise ManifestError(
@@ -303,6 +472,9 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                     version=pkg_manifest["version"],
                     abi_version=pkg_manifest["abi_version"],
                     sha256=digest,
+                    sig_alg=dep.sig_alg,
+                    alg_id=dep.alg_id,
+                    key_id=dep.key_id,
                 )
             )
         elif dep.kind == "path":
@@ -311,6 +483,16 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
             except ManifestError as exc:
                 raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
             dep_manifest = load_manifest(dep_manifest_path)
+            validate_capabilities_against_allowlist(
+                dep_manifest.package.capabilities,
+                manifest.security.allow_caps,
+                context=f"dependency {dep.name!r}",
+            )
+            if dep.alg_id is not None:
+                try:
+                    enforce_endorsement_policy(dep.alg_id, dep_manifest.package.capabilities)
+                except CryptoPolicyError as exc:
+                    raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
             digest = _sha256_file(dep_manifest_path)
             if dep.sha256 is not None and dep.sha256 != digest:
                 raise ManifestError(
@@ -325,6 +507,9 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                     version=dep_manifest.package.version,
                     abi_version=dep_manifest.package.abi_version,
                     sha256=digest,
+                    sig_alg=dep.sig_alg,
+                    alg_id=dep.alg_id,
+                    key_id=dep.key_id,
                 )
             )
         elif dep.kind == "wheel":
@@ -347,6 +532,9 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                     version=dep.version or "",
                     abi_version=dep.abi_version or manifest.package.abi_version,
                     sha256=digest,
+                    sig_alg=dep.sig_alg,
+                    alg_id=dep.alg_id,
+                    key_id=dep.key_id,
                 )
             )
         else:
@@ -362,18 +550,25 @@ def render_lockfile(manifest: FermixManifest, locked: tuple[LockedDependency, ..
         f"package_version = {_toml_quote(manifest.package.version)}",
     ]
     for dep in sorted(locked, key=lambda d: d.name):
-        lines.extend(
-            [
-                "",
-                "[[dependency]]",
-                f"abi_version = {_toml_quote(dep.abi_version)}",
-                f"kind = {_toml_quote(dep.kind)}",
-                f"name = {_toml_quote(dep.name)}",
-                f"sha256 = {_toml_quote(dep.sha256)}",
-                f"source = {_toml_quote(dep.source)}",
-                f"version = {_toml_quote(dep.version)}",
-            ]
-        )
+        dep_fields: list[tuple[str, str]] = [
+            ("abi_version", _toml_quote(dep.abi_version)),
+            ("kind", _toml_quote(dep.kind)),
+            ("name", _toml_quote(dep.name)),
+            ("sha256", _toml_quote(dep.sha256)),
+            ("source", _toml_quote(dep.source)),
+            ("version", _toml_quote(dep.version)),
+        ]
+        if dep.alg_id is not None:
+            dep_fields.append(("alg_id", str(dep.alg_id)))
+        if dep.key_id is not None:
+            dep_fields.append(("key_id", _toml_quote(dep.key_id)))
+        if dep.sig_alg is not None:
+            dep_fields.append(("sig_alg", _toml_quote(dep.sig_alg)))
+        dep_fields.sort(key=lambda kv: kv[0])
+        lines.append("")
+        lines.append("[[dependency]]")
+        for key, value in dep_fields:
+            lines.append(f"{key} = {value}")
     return "\n".join(lines) + "\n"
 
 

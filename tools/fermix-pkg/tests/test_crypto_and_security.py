@@ -1,0 +1,380 @@
+"""Unit tests for #209/#84 crypto-agile inline signing envelope, hash/alg_id policy, and allow_caps."""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_PKG_DIR = Path(__file__).resolve().parent.parent
+_PKG_NAME = "_fermix_pkg_test_pkg"
+
+if _PKG_NAME not in sys.modules:
+    _spec = importlib.util.spec_from_file_location(
+        _PKG_NAME,
+        _PKG_DIR / "__init__.py",
+        submodule_search_locations=[str(_PKG_DIR)],
+    )
+    assert _spec is not None and _spec.loader is not None
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules[_PKG_NAME] = _mod
+    _spec.loader.exec_module(_mod)
+
+crypto_registry = importlib.import_module(f"{_PKG_NAME}.crypto_registry")
+fmxlib = importlib.import_module(f"{_PKG_NAME}.fmxlib")
+manifest = importlib.import_module(f"{_PKG_NAME}.manifest")
+
+
+class TestCryptoRegistryAndEnvelope(unittest.TestCase):
+    def test_inline_hash_registry(self) -> None:
+        sha256 = crypto_registry.lookup_hash_by_id(0x01)
+        self.assertEqual(sha256.name, "sha-256")
+        self.assertTrue(sha256.default)
+        self.assertEqual(crypto_registry.lookup_hash_by_name("SHA-256"), sha256)
+        self.assertEqual(crypto_registry.lookup_hash_by_name("sha256"), sha256)
+
+        sm3 = crypto_registry.lookup_hash_by_id(0x02)
+        self.assertEqual(sm3.name, "sm3")
+        self.assertFalse(sm3.default)
+        self.assertEqual(crypto_registry.lookup_hash_by_name("SM3"), sm3)
+
+        for bad_hash_id in (0x00, 0x03, 0xFF):
+            with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
+                crypto_registry.lookup_hash_by_id(bad_hash_id)
+
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
+            crypto_registry.lookup_hash_by_name("md5")
+
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "mismatch"):
+            crypto_registry.resolve_hash_algorithm(hash_alg="sm3", hash_id=0x01)
+
+    def test_core_mandatory_registry_algorithms(self) -> None:
+        expected_core = {
+            0x0002: ("ml-dsa-65", "ML-DSA-65"),
+            0x0003: ("ed25519+ml-dsa-65", "Ed25519 + ML-DSA-65"),
+            0x0004: ("slh-dsa-sha2-128s", "SLH-DSA-SHA2-128s"),
+            0x0005: ("sm2(sm3)+ml-dsa-65", "SM2(SM3) + ML-DSA-65"),
+            0x0006: ("slh-dsa-sm3-128s", "SLH-DSA-SM3-128s"),
+        }
+        for alg_id, (canonical, display) in expected_core.items():
+            alg = crypto_registry.lookup_algorithm_by_id(alg_id)
+            self.assertEqual(alg.name, canonical)
+            self.assertEqual(alg.band, "core")
+            self.assertEqual(alg.ceiling_tier, "ring0_and_bridge")
+            self.assertTrue(alg.is_core)
+            self.assertTrue(alg.is_pq)
+            self.assertTrue(alg.ring0_eligible)
+            self.assertTrue(alg.bridge_eligible)
+            self.assertTrue(alg.kernel_eligible)
+            self.assertEqual(crypto_registry.lookup_algorithm_by_name(display), alg)
+
+        self.assertTrue(crypto_registry.lookup_algorithm_by_id(0x0003).default_for_fmxlib)
+
+        # Cross-validation mismatch fails closed
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "mismatch"):
+            crypto_registry.resolve_algorithm(sig_alg="ml-dsa-65", alg_id=0x0003)
+
+    def test_legacy_classical_low_privilege_interop_band(self) -> None:
+        for alg_id, name in (
+            (0x0101, "ECDSA-P256-Raw"),
+            (0x0102, "RSA-PSS-3072"),
+        ):
+            alg = crypto_registry.lookup_algorithm_by_id(alg_id)
+            self.assertEqual(alg.band, "legacy_interop")
+            self.assertEqual(alg.ceiling_tier, "ring3b_userspace")
+            self.assertFalse(alg.is_core)
+            self.assertFalse(alg.is_pq)
+            self.assertFalse(alg.ring0_eligible)
+            self.assertFalse(alg.bridge_eligible)
+            self.assertFalse(crypto_registry.is_kernel_endorsement_eligible(alg_id))
+            self.assertEqual(crypto_registry.lookup_algorithm_by_name(name), alg)
+
+            # Valid ONLY for low-privilege Ring 3-B user-space interop
+            resolved = crypto_registry.enforce_endorsement_policy(alg_id, ["Alloc", "Mem"])
+            self.assertEqual(resolved.alg_id, alg_id)
+
+            # Strictly ineligible for BOTH RING0_EXEC and BRIDGE_CTL
+            for priv_cap in ("RING0_EXEC", "BRIDGE_CTL"):
+                with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "ineligible"):
+                    crypto_registry.enforce_endorsement_policy(alg_id, [priv_cap])
+
+    def test_fail_closed_on_unknown_and_excluded_algorithms(self) -> None:
+        for bad_id in (0x0000, 0x0001, 0x0007, 0x00FF, 0x0100, 0x0103, 0x01FF, 0x0200, 0x7FFF, 0x8000, 0xFFFF):
+            with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
+                crypto_registry.lookup_algorithm_by_id(bad_id)
+
+        for out_of_range in (-1, 0x10000, True):
+            with self.assertRaises(crypto_registry.CryptoPolicyError):
+                crypto_registry.lookup_algorithm_by_id(out_of_range)  # type: ignore[arg-type]
+
+        excluded_names = (
+            "p256",
+            "ecdsa-p256",
+            "ecdsa-p256-der",
+            "ecdsa-asn1",
+            "secp256r1",
+            "ed25519",
+            "rsa",
+            "rsa-pkcs1v15",
+            "ecdsa",
+            "non-deterministic-ecdsa",
+            "lms",
+            "xmss",
+            "fn-dsa",
+            "falcon",
+            "sm2",
+            "sm2(sm3)",
+        )
+        for excluded in excluded_names:
+            with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "excluded|rejected"):
+                crypto_registry.lookup_algorithm_by_name(excluded)
+
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
+            crypto_registry.lookup_algorithm_by_name("unknown-custom-sig")
+
+    def test_kernel_and_bridge_endorsement_ceiling_ev(self) -> None:
+        # All 5 Core Mandatory PQ/Hybrid algorithms may endorse RING0_EXEC and BRIDGE_CTL
+        for core_id in (0x0002, 0x0003, 0x0004, 0x0005, 0x0006):
+            self.assertTrue(crypto_registry.is_kernel_endorsement_eligible(core_id))
+            resolved = crypto_registry.enforce_endorsement_policy(
+                core_id, ["Alloc", "RING0_EXEC", "BRIDGE_CTL"]
+            )
+            self.assertEqual(resolved.alg_id, core_id)
+
+        # Extension band (0x8000-0xFFFF) and future-standard (0x0200-0x7FFF) are NEVER eligible for RING0_EXEC or BRIDGE_CTL
+        for ext_id in (0x0200, 0x8001):
+            self.assertFalse(
+                crypto_registry.is_kernel_endorsement_eligible(ext_id, allowed_extension_ids={ext_id})
+            )
+            ext_alg = crypto_registry.enforce_endorsement_policy(
+                ext_id, ["Alloc"], allowed_extension_ids={ext_id}
+            )
+            self.assertFalse(ext_alg.is_core)
+            for priv_cap in ("RING0_EXEC", "BRIDGE_CTL"):
+                with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "ineligible"):
+                    crypto_registry.enforce_endorsement_policy(
+                        ext_id, [priv_cap], allowed_extension_ids={ext_id}
+                    )
+
+    def test_inline_signing_envelope_round_trip_and_transcript(self) -> None:
+        key_id = bytes.fromhex("0123456789abcdef")
+        sig_bytes = b"\xab" * 64
+        raw = crypto_registry.pack_inline_envelope(
+            alg_id=0x0005,
+            hash_id=0x02,
+            key_id=key_id,
+            sig_bytes=sig_bytes,
+        )
+        self.assertEqual(len(raw), 16 + len(sig_bytes))
+        env = crypto_registry.parse_inline_envelope(raw)
+        self.assertEqual(env.alg_id, 0x0005)
+        self.assertEqual(env.hash_id, 0x02)
+        self.assertEqual(env.sig_len, len(sig_bytes))
+        self.assertEqual(env.key_id, key_id)
+        self.assertEqual(env.key_id_hex, "0123456789abcdef")
+        self.assertEqual(env.sig_bytes, sig_bytes)
+
+        # Crafted envelope with unknown alg_id or unknown hash_id must fail closed
+        bad_alg_env = struct.pack("<HHBBH8s", 0x8042, 4, 0x01, 0, 0, key_id) + b"\x01\x02\x03\x04"
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
+            crypto_registry.parse_inline_envelope(bad_alg_env)
+
+        bad_hash_env = struct.pack("<HHBBH8s", 0x0003, 4, 0x99, 0, 0, key_id) + b"\x01\x02\x03\x04"
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
+            crypto_registry.parse_inline_envelope(bad_hash_env)
+
+        # Transcript is deterministic and sensitive to all binding fields + hash_id
+        h1 = "1" * 64
+        h2 = "2" * 64
+        t_a = crypto_registry.compute_signing_transcript(
+            payload_sha256=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Mem", "Alloc"],
+            hash_id=0x01,
+        )
+        t_b = crypto_registry.compute_signing_transcript(
+            payload_sha256=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Alloc", "Mem"],
+            hash_id=0x01,
+        )
+        t_sm3 = crypto_registry.compute_signing_transcript(
+            payload_sha256=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Alloc", "Mem"],
+            hash_id=0x02,
+        )
+        t_asm = crypto_registry.compute_signing_transcript(
+            payload_sha256=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=True,
+            declared_caps=["Alloc", "Mem"],
+            hash_id=0x01,
+        )
+        self.assertEqual(t_a, t_b)
+        self.assertNotEqual(t_a, t_sm3)
+        self.assertNotEqual(t_a, t_asm)
+
+
+class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
+    def test_security_allow_caps_and_sig_metadata_in_manifest_and_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vendor_dir = root / "vendor"
+            vendor_dir.mkdir()
+            fmx_bytes = fmxlib.pack_fmxlib(
+                name="codec",
+                version="0.5.0",
+                abi_version="1.0",
+                capabilities=["Alloc"],
+                public_header=b"void codec_init(void);\n",
+                objects={"x86_64-unknown-linux-gnu": b"\x7fELFcodec"},
+            )
+            (vendor_dir / "codec.fmxlib").write_bytes(fmx_bytes)
+
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\n'
+                'name = "secure_app"\n'
+                'version = "0.1.0"\n'
+                'capabilities = ["Alloc"]\n'
+                '\n'
+                '[security]\n'
+                'allow_caps = ["Alloc", "Mem"]\n'
+                'hash_alg = "sm3"\n'
+                'hash_id = 2\n'
+                'sig_alg = "sm2(sm3)+ml-dsa-65"\n'
+                'alg_id = 5\n'
+                'key_id = "0123456789abcdef"\n'
+                '\n'
+                '[dependencies]\n'
+                'codec = { fmxlib = "vendor/codec.fmxlib", abi_version = "1.0", '
+                'sig_alg = "ecdsa-p256-raw", key_id = "fedcba9876543210" }\n',
+                encoding="utf-8",
+            )
+
+            parsed = manifest.load_manifest(manifest_path)
+            self.assertEqual(parsed.security.allow_caps, ("Alloc", "Mem"))
+            self.assertEqual(parsed.security.hash_alg, "sm3")
+            self.assertEqual(parsed.security.hash_id, 0x02)
+            self.assertEqual(parsed.security.sig_alg, "sm2(sm3)+ml-dsa-65")
+            self.assertEqual(parsed.security.alg_id, 0x0005)
+            self.assertEqual(parsed.security.key_id, "0123456789abcdef")
+
+            lock_text = manifest.generate_lockfile(manifest_path)
+            self.assertIn("alg_id = 257", lock_text)  # 0x0101
+            self.assertIn('key_id = "fedcba9876543210"', lock_text)
+            self.assertIn('sig_alg = "ecdsa-p256-raw"', lock_text)
+
+            lock_path = root / "fermix.lock"
+            lock_path.write_text(lock_text, encoding="utf-8")
+            manifest.check_lockfile(manifest_path, lock_path)
+
+    def test_allow_caps_rejects_disallowed_package_and_dependency_capabilities(self) -> None:
+        bad_pkg = (
+            '[package]\n'
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'capabilities = ["Alloc", "NetCap"]\n'
+            '[security]\n'
+            'allow_caps = ["Alloc"]\n'
+        )
+        with self.assertRaisesRegex(manifest.ManifestError, "not permitted by"):
+            manifest.parse_manifest_toml(bad_pkg)
+
+        # Legacy classical interop cannot endorse RING0_EXEC or BRIDGE_CTL in manifest
+        for priv_cap in ("RING0_EXEC", "BRIDGE_CTL"):
+            for legacy_alg in ("ecdsa-p256-raw", "rsa-pss-3072"):
+                bad_priv = (
+                    '[package]\n'
+                    'name = "priv_mod"\n'
+                    'version = "0.1.0"\n'
+                    f'capabilities = ["{priv_cap}"]\n'
+                    '[security]\n'
+                    f'allow_caps = ["{priv_cap}"]\n'
+                    f'sig_alg = "{legacy_alg}"\n'
+                )
+                with self.assertRaisesRegex(manifest.ManifestError, "ineligible"):
+                    manifest.parse_manifest_toml(bad_priv)
+
+        # Core SLH-DSA-SM3-128s (0x0006) CAN endorse RING0_EXEC and BRIDGE_CTL
+        good_ring0 = (
+            '[package]\n'
+            'name = "kernel_mod"\n'
+            'version = "0.1.0"\n'
+            'capabilities = ["RING0_EXEC", "BRIDGE_CTL"]\n'
+            '[security]\n'
+            'allow_caps = ["RING0_EXEC", "BRIDGE_CTL"]\n'
+            'hash_alg = "sm3"\n'
+            'sig_alg = "slh-dsa-sm3-128s"\n'
+        )
+        parsed_ring0 = manifest.parse_manifest_toml(good_ring0)
+        self.assertEqual(parsed_ring0.security.alg_id, 0x0006)
+
+        # Empty allow_caps = [] permits zero capabilities
+        zero_caps_ok = (
+            '[package]\n'
+            'name = "pure_app"\n'
+            'version = "0.1.0"\n'
+            '[security]\n'
+            'allow_caps = []\n'
+        )
+        parsed_zero = manifest.parse_manifest_toml(zero_caps_ok)
+        self.assertEqual(parsed_zero.security.allow_caps, ())
+
+        # Dependency .fmxlib capability exceeds [security].allow_caps during lock resolution
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fmx_bytes = fmxlib.pack_fmxlib(
+                name="net_mod",
+                version="0.1.0",
+                abi_version="1.0",
+                capabilities=["NetCap"],
+                public_header=b"void net_send(void);\n",
+                objects={"x86_64-unknown-linux-gnu": b"\x7fELFnet"},
+            )
+            (root / "net_mod.fmxlib").write_bytes(fmx_bytes)
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\n'
+                'name = "sandboxed"\n'
+                'version = "0.1.0"\n'
+                '[security]\n'
+                'allow_caps = ["Alloc"]\n'
+                '[dependencies]\n'
+                'net_mod = { fmxlib = "net_mod.fmxlib" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "not permitted by"):
+                manifest.generate_lockfile(manifest_path)
+
+    def test_manifest_rejects_excluded_and_unknown_sig_and_hash_algs(self) -> None:
+        for bad_sec in (
+            'sig_alg = "ecdsa-p256"\n',
+            'sig_alg = "ed25519"\n',
+            'sig_alg = "rsa"\n',
+            'sig_alg = "sm2"\n',
+            'alg_id = 0x8001\n',
+            'alg_id = 0x0100\n',
+            'alg_id = 0\n',
+            'sig_alg = "ml-dsa-65"\nalg_id = 3\n',
+            'hash_alg = "md5"\n',
+            'hash_id = 3\n',
+            'hash_alg = "sm3"\nhash_id = 1\n',
+            'key_id = "not-hex"\n',
+            'unknown_field = true\n',
+        ):
+            text = f'[package]\nname = "app"\nversion = "0.1.0"\n[security]\n{bad_sec}'
+            with self.assertRaises(manifest.ManifestError):
+                manifest.parse_manifest_toml(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

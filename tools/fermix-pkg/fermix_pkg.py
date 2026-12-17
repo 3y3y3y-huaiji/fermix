@@ -26,10 +26,11 @@ if __package__ in (None, ""):
     _mod = importlib.util.module_from_spec(_spec)
     sys.modules[_pkg_name] = _mod
     _spec.loader.exec_module(_mod)
+    crypto_registry = importlib.import_module(f"{_pkg_name}.crypto_registry")
     fmxlib = importlib.import_module(f"{_pkg_name}.fmxlib")
     manifest = importlib.import_module(f"{_pkg_name}.manifest")
 else:
-    from . import fmxlib, manifest
+    from . import crypto_registry, fmxlib, manifest
 
 
 def _parse_obj_arg(raw: str) -> tuple[str, Path]:
@@ -214,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (fmxlib.FmxPkgError, manifest.ManifestError, OSError) as exc:
+    except (fmxlib.FmxPkgError, manifest.ManifestError, crypto_registry.CryptoPolicyError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
