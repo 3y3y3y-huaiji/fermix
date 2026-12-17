@@ -1,38 +1,64 @@
-# RFC #84: `FMXPKG1` `.fmxlib` Binary Container & `fermix.toml` / `fermix.lock` Manifest Specification
+# RFC #84 / #209: `FMXPKG1` `.fmxlib` Binary Container, Crypto-Agile Inline Signing Envelope & `fermix.toml` / `fermix.lock` Manifest Specification
 
-> **Status: Design Specification & Zero-Dependency Reference Implementation (`Refs: #84`, 2026-12-17).**
+> **Status: Design Specification & Zero-Dependency Reference Implementation (`Refs: #84, #209`, 2026-12-17).**
 >
 > **Boundary vs. Shipped Ground Truth:**
-> - **Shipped today (`#84` companion tooling & ABI foundation):** Stage-1 supports unidirectional `export-h` and the `"FMX1"` (`0x464D5831`) ABI v1.0.0-beta.1 contract (`docs/abi.md`). ADR-07 standardized the manifest filename as `fermix.toml`.
-> - **Delivered in this PR (`tools/fermix-pkg/`):** Canonical `FMXPKG1` container format specification, lightweight `fermix.toml` / `fermix.lock` schema, and pure Python 3 stdlib reference CLI (`pack`, `inspect`, `verify`, `extract-obj`, `check-manifest`, `lock`). Compiler-integrated `import-h` and native `.fmxlib` linking remain follow-up Stage-1 work under `#84`.
+> - **Shipped today (`#84`, `#209` companion tooling & ABI foundation):** Stage-1 supports `export-h`, `import-h`, `--with-provenance`, `capabilities`, and the `"FMX1"` (`0x464D5831`) ABI v1.0.0-beta.1 contract (`docs/abi.md`). Strict `using(...)` capability contracts are universal across all compilation modes; there is **no** global `--relaxed` flag. ADR-07 standardized the manifest filename as `fermix.toml`.
+> - **Delivered in `tools/fermix-pkg/`:** Canonical `FMXPKG1` container format specification, crypto-agile inline signing envelope, `hash_id` & `alg_id` registry policy (`crypto_registry.py`), lightweight `fermix.toml` (`[security]` / `allow_caps`) & `fermix.lock` (`sig_alg` / `alg_id` / `key_id`) schema, and pure Python 3 stdlib reference CLI (`pack`, `inspect`, `verify`, `extract-obj`, `check-manifest`, `lock`). Native compiler-integrated `.fmxlib` linking and full cryptographic signature verification remain follow-up Stage-1/kernel work under `#84` and `#209`.
 
 ---
 
 ## 简体中文摘要
 
-本 RFC 为 Fermix 议题 `fermix-lang/fermix#84` 定义零外部依赖的多目标预编译包容器格式 **`.fmxlib`（`FMXPKG1`）** 以及轻量级包清单格式 **`fermix.toml` / `fermix.lock`**，与仓库 ADR-05（零外部依赖）及 ADR-07（`fermix.toml` 与 `"FMX1"` ABI 魔数）保持一致：
+本 RFC 为 Fermix 议题 `fermix-lang/fermix#84` 与 `fermix-lang/fermix#209` 定义零外部依赖的多目标预编译包容器格式 **`.fmxlib`（`FMXPKG1`）**、**密码敏捷内联签名信封（Crypto-Agile Inline Signing Envelope）** 以及轻量级包清单格式 **`fermix.toml` / `fermix.lock`**，与仓库 ADR-05（零外部依赖）及 ADR-07（`fermix.toml` 与 `"FMX1"` ABI 魔数）保持一致：
 
-1. **`FMXPKG1` 二进制容器格式**：小端序（Little-Endian）、固定 40 字节文件头（魔数 `FMXPKG1\0` + IEEE CRC-32 校验）、预排序固定步长（40 字节）TOC 目录表（支持 `O(log N)` 二分查找）、NUL 结尾字符串表，以及严格 **8 字节对齐**、零填充的载荷区。相同输入打包结果逐字节确定（Bit-for-bit Deterministic），不包含时间戳、UID/GID 或文件权限等非确定性元数据。
-2. **标准 `.fmxlib` 目录布局**：
+1. **全局严格 `using(...)` 能力契约（无 `--relaxed`）**：Fermix 在所有编译与打包模式下统一执行严格的 `using(...)` 能力契约，不存在任何全局 `--relaxed` 降级开关。
+2. **`FMXPKG1` 二进制容器格式**：小端序（Little-Endian）、固定 40 字节文件头（魔数 `FMXPKG1\0` + IEEE CRC-32 校验）、预排序固定步长（40 字节）TOC 目录表（支持 `O(log N)` 二分查找）、NUL 结尾字符串表，以及严格 **8 字节对齐**、零填充的载荷区。相同输入打包结果逐字节确定（Bit-for-bit Deterministic），不包含时间戳、UID/GID 或文件权限等非确定性元数据。
+3. **密码敏捷内联哈希与签名信封注册表（`#209`）**：
+   - 固定 16 字节（8 字节对齐）内联签名信封头（`alg_id: u16`、`sig_len: u16`、`hash_id: u8`、`flags: u8`、`reserved: u16`、`key_id: [u8; 8]`，紧接 `sig_bytes`），签名摘要覆盖包载荷、`FMX1` ABI 哈希、`has_untrusted_asm` 与 `declared_caps`。
+   - **内联哈希注册表（`hash_id: u8`）**：
+     - `0x01`：`SHA-256`（默认）；
+     - `0x02`：`SM3`（GB/T 32905 / ISO/IEC 10118-3，公开可审计、纯整数、零堆分配）。
+   - **核心强制签名注册表（`0x0001–0x00FF`，仅纯后量子或 AND 混合签名，纯整数、零堆分配、无 FPU、无 ASN.1，具备 Ring 0 与 Bridge 背书资格）**：
+     - `0x0003`：`Ed25519 + ML-DSA-65`（AND 混合双签名；`.fmxlib` 与常规包分发的默认基线）；
+     - `0x0002`：`ML-DSA-65`（NIST FIPS 204；纯后量子基线）；
+     - `0x0004`：`SLH-DSA-SHA2-128s`（NIST FIPS 205；基于 SHA-256 的无状态哈希后量子根/内核信任锚）；
+     - `0x0005`：`SM2(SM3) + ML-DSA-65`（AND 混合双签名；公开可审计的 SM3/SM2 + ML-DSA-65 国密混合）；
+     - `0x0006`：`SLH-DSA-SM3-128s`（基于 SM3 的无状态哈希后量子根/内核信任锚）。
+   - **传统经典低权限互通区间（`0x0100–0x01FF`，面向仅支持经典算法的既有 HSM/TPM/企业 PKI，由能力衰减格严格封顶至 Ring 3-B 用户态，严禁背书 `RING0_EXEC` 或 `BRIDGE_CTL`）**：
+     - `0x0101`：`ECDSA-P256-Raw`（RFC 6979 确定性 64B 原始 `r||s`，无 ASN.1；适配既有 HSM/TPM/Keystore）；
+     - `0x0102`：`RSA-PSS-3072`（适配既有企业级 PKI/HSM）；
+     - `0x0103`：`SM2-SM3-Raw`（64B 原始 `r||s`，无 ASN.1；适配国内既有 SM2 密码机与 UKey）。
+   - **核心排除 / 禁用算法**：独立经典 Ed25519、非确定性 ECDSA / ASN.1 DER、有状态 LMS/XMSS 以及 FN-DSA（Falcon）一律排除出核心（存量裸 SM2 仅限 `0x0103` `SM2-SM3-Raw` 低权限兼容档）。
+   - **扩展区间（`0x8000–0xFFFF` 组织/私有插件，`0x0200–0x7FFF` 未来标准）与 Fail-Closed 策略**：任何未知或策略禁止的 `alg_id` / `hash_id` **必须 Fail-Closed 拒绝**（禁止静默降级），且非核心区间算法严禁在 `Ceiling(ev)` 中背书 `RING0_EXEC` 或 `BRIDGE_CTL`。
+4. **标准 `.fmxlib` 目录布局**：
    - `abi/public.h`：导出的 C ABI 头文件；
    - `meta/manifest.json`：包含 `name`、`version`、`abi_version`、`targets`、`capabilities`（对应 `using(...)`）以及除清单自身外全部条目的 `sha256` 映射；
    - `obj/{target}.o`：按目标三元组存放的多目标预编译对象文件。
-3. **轻量级 `fermix.toml` 与 `fermix.lock`**：采用标准 TOML 子集（`[package]`、`[targets]`、`[dependencies]`），支持本地路径依赖、`path`、`.fmxlib` 归档与 `fermix-wheels` 生态库条目；`fermix.lock` 按依赖名称字典序确定性生成，固定精确 SHA-256 摘要并支持漂移检测。
-4. **预链接安全校验**：在链接前强制校验魔数与头校验和、TOC 严格递增、路径穿越防护（拒绝 `..`、绝对路径、反斜杠与空段）、条目级 IEEE CRC-32、清单级 SHA-256、`abi_version` 兼容性及目标架构 `{target}` 是否存在。
+5. **轻量级 `fermix.toml` 与 `fermix.lock`**：采用标准 TOML 子集（`[package]`、`[targets]`、`[security]`、`[dependencies]`），支持 `[security].allow_caps` 能力白名单与签名/哈希算法约束；`fermix.lock` 按依赖名称字典序确定性生成，固定精确 SHA-256 摘要及可选签名元数据（`sig_alg`、`alg_id`、`key_id`）并支持漂移检测。
+6. **预链接安全校验**：在链接前强制校验魔数与头校验和、TOC 严格递增、路径穿越防护（拒绝 `..`、绝对路径、反斜杠与空段）、条目级 IEEE CRC-32、清单级 SHA-256、`abi_version` 兼容性、目标架构 `{target}` 存在性以及签名策略与 `allow_caps` 白名单约束。
 
 ---
 
 ## English Executive Summary
 
-This RFC defines the **`.fmxlib` (`FMXPKG1`)** multi-target binary package container and the lightweight **`fermix.toml` / `fermix.lock`** manifest format for `fermix-lang/fermix#84`, adhering to ADR-05 (zero external dependencies) and ADR-07 (`fermix.toml` and `"FMX1"` ABI identity):
+This RFC defines the **`.fmxlib` (`FMXPKG1`)** multi-target binary package container, the **crypto-agile inline signing envelope**, and the lightweight **`fermix.toml` / `fermix.lock`** manifest format for `fermix-lang/fermix#84` and `fermix-lang/fermix#209`, adhering to ADR-05 (zero external dependencies) and ADR-07 (`fermix.toml` and `"FMX1"` ABI identity):
 
-1. **`FMXPKG1` Binary Container**: Little-endian, 40-byte fixed header (`FMXPKG1\0` magic + IEEE CRC-32), fixed-stride (40-byte) pre-sorted TOC for true **`O(log N)` binary search**, NUL-terminated string table, and strictly **8-byte aligned**, zero-padded entry payloads. Output is bit-for-bit deterministic with no timestamps, ownership, or mode metadata.
-2. **Standard `.fmxlib` Layout**:
+1. **Universal Strict `using(...)` Contracts (No `--relaxed`)**: Strict `using(...)` capability contracts apply universally across all compilation and packaging modes. There is **no** global `--relaxed` flag or bypass mode.
+2. **`FMXPKG1` Binary Container**: Little-endian, 40-byte fixed header (`FMXPKG1\0` magic + IEEE CRC-32), fixed-stride (40-byte) pre-sorted TOC for true **`O(log N)` binary search**, NUL-terminated string table, and strictly **8-byte aligned**, zero-padded entry payloads. Output is bit-for-bit deterministic with no timestamps, ownership, or mode metadata.
+3. **Crypto-Agile Inline Hash & Signing Envelope Registry (`#209`)**:
+   - Fixed 16-byte (8-byte aligned) inline header (`alg_id: u16`, `sig_len: u16`, `hash_id: u8`, `flags: u8`, `reserved: u16`, `key_id: [u8; 8]`, followed by `sig_bytes`) signing the package payload, `FMX1` ABI hash, `has_untrusted_asm`, and `declared_caps`.
+   - **Inline Hash Registry (`hash_id: u8`)**: `0x01` (`SHA-256`, default) and `0x02` (`SM3`, GB/T 32905 / ISO/IEC 10118-3, public auditable, integer-only, zero-heap).
+   - **Core Mandatory Signing Registry (`0x0001–0x00FF`, PQ / Hybrid AND only, Ring 0 & Bridge Eligible)**: `0x0003` (`Ed25519 + ML-DSA-65`, default `.fmxlib` baseline), `0x0002` (`ML-DSA-65`, NIST FIPS 204), `0x0004` (`SLH-DSA-SHA2-128s`, NIST FIPS 205), `0x0005` (`SM2(SM3) + ML-DSA-65`, auditable Chinese SM3/SM2 + ML-DSA-65 hybrid), and `0x0006` (`SLH-DSA-SM3-128s`, stateless SM3 hash-based PQ root/kernel anchor).
+   - **Legacy Classical Low-Privilege Interop Band (`0x0100–0x01FF`, plain classical for legacy hardware/enterprise interop, STRICTLY lower privilege)**: `0x0101` (`ECDSA-P256-Raw`, RFC 6979 deterministic 64B raw `r||s`, no ASN.1), `0x0102` (`RSA-PSS-3072`), and `0x0103` (`SM2-SM3-Raw`, 64B raw `r||s`, no ASN.1, for legacy SM2 HSM/UKey hardware). Valid ONLY for low-privilege user-space interop (capped at Ring 3-B in `Ceiling(ev)`); **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**.
+   - **Excluded from Core / Banned**: Standalone Ed25519, ASN.1 DER SM2, non-deterministic ECDSA / ASN.1 DER, stateful LMS/XMSS, and FN-DSA (Falcon).
+   - **Extension Band (`0x8000–0xFFFF`) & Fail-Closed Rule**: Org/private plugins (`0x8000–0xFFFF`) and future standards (`0x0200–0x7FFF`). Unknown or policy-disallowed `alg_id` / `hash_id` values **MUST fail closed** with no silent downgrade, and non-core algorithms are **NEVER eligible** to endorse `RING0_EXEC` or `BRIDGE_CTL` in `Ceiling(ev)`.
+4. **Standard `.fmxlib` Layout**:
    - `abi/public.h`: exported C ABI header;
    - `meta/manifest.json`: package metadata (`name`, `version`, `abi_version`, `targets`, `capabilities` for `using(...)`, and per-entry `sha256` digests for every non-manifest entry);
    - `obj/{target}.o`: per-target precompiled object files.
-3. **Lightweight `fermix.toml` & `fermix.lock`**: Cargo/Zig-inspired pure TOML subset (`[package]`, `[targets]`, `[dependencies]`) supporting local path dependencies, `.fmxlib` artifacts, and `fermix-wheels` packages. `fermix.lock` is generated deterministically in sorted dependency order, pinning exact SHA-256 digests and detecting drift.
-4. **Pre-link Validation Gates**: Rejects bad magic/header CRC-32, unsorted or duplicate TOC entries, path traversal (`..`, leading `/`, `\`, empty segments, NUL bytes), entry CRC-32 corruption, manifest SHA-256 tampering, missing target objects, and `abi_version` mismatches.
+5. **Lightweight `fermix.toml` & `fermix.lock`**: Cargo/Zig-inspired pure TOML subset (`[package]`, `[targets]`, `[security]`, `[dependencies]`) supporting `[security].allow_caps` capability whitelists, local path dependencies, `.fmxlib` artifacts, and `fermix-wheels` packages. `fermix.lock` is generated deterministically in sorted dependency order, pinning exact SHA-256 digests plus optional signature algorithm (`sig_alg`, `alg_id`) and `key_id` metadata while detecting drift.
+6. **Pre-link Validation Gates**: Rejects bad magic/header CRC-32, unsorted or duplicate TOC entries, path traversal (`..`, leading `/`, `\`, empty segments, NUL bytes), entry CRC-32 corruption, manifest SHA-256 tampering, missing target objects, `abi_version` mismatches, disallowed capabilities, and unknown/excluded signature or hash algorithms.
 
 ---
 
@@ -139,7 +165,7 @@ Field invariants:
 - `version`: non-empty semantic version string (`X.Y.Z` with optional pre-release/build suffix).
 - `abi_version`: string matching the Fermix ABI version (e.g. `"1.0"`).
 - `targets`: non-empty sorted list of target triples; for every `t` in `targets`, `obj/{t}.o` **MUST** exist in the container and in `entries`.
-- `capabilities`: sorted list of explicit Fermix capability names required by `using(...)` (e.g. `"Alloc"`, `"FsCap"`, `"Mem"`, `"NetCap"`, `"Spawn"`).
+- `capabilities`: sorted list of explicit Fermix capability names required by `using(...)` (e.g. `"Alloc"`, `"FsCap"`, `"Mem"`, `"NetCap"`, `"Spawn"`). Strict `using(...)` contracts are universal with **no** global `--relaxed` flag.
 - `entries`: map from every non-manifest entry path in the container to `{ "sha256": "<64 hex>" }`. `meta/manifest.json` does not self-hash inside `entries`.
 
 ### 2.2 Pre-Link Verification Rules
@@ -151,12 +177,95 @@ Before linking a `.fmxlib` for target `T` and compiler ABI version `A`, the cons
 4. `meta/manifest.json` presence, schema validity, exact entry-set bijection (excluding `meta/manifest.json`), and per-entry SHA-256 match.
 5. `manifest["abi_version"] == A` (reject on ABI version mismatch).
 6. `T in manifest["targets"]` and `obj/{T}.o` exists in the container (reject on target mismatch).
+7. When `[security].allow_caps` is configured in the consuming `fermix.toml`, every capability in `manifest["capabilities"]` MUST be present in `allow_caps`.
+8. When an inline signing envelope is present or required by policy, the envelope `alg_id` and `hash_id` MUST satisfy the Crypto-Agile Registry and `Ceiling(ev)` privilege-capping rules in Section 3 (fail closed on unknown or disallowed IDs).
 
 ---
 
-## 3. `fermix.toml` & `fermix.lock` Manifest Format
+## 3. Crypto-Agile Inline Signing Envelope & Algorithm Registry (`#209`)
 
-### 3.1 `fermix.toml` (Pure TOML Subset)
+To guarantee long-term post-quantum resilience across `.fmxlib` packages and `fermix-os` boot/kernel artifacts without ASN.1 parsers, dynamic heap allocation, or FPU state, Fermix defines a fixed-header **inline signing envelope**, an **inline hash registry (`hash_id: u8`)**, and a strict privilege-tiered **`alg_id: u16`** registry.
+
+### 3.1 Inline Signing Envelope Header Format (16 bytes, struct `<HHBBH8s`)
+
+All integer fields are **little-endian unsigned integers**. There is no ASN.1 / DER wrapping.
+
+| Offset | Size | Type | Field | Value / Constraint |
+| --- | --- | --- | --- | --- |
+| `0` | `2` | `u16` | `alg_id` | Signing algorithm identifier from Section 3.3–3.6 (MUST NOT be `0x0000`). |
+| `2` | `2` | `u16` | `sig_len` | Exact byte length of `sig_bytes` (MUST be `> 0`). |
+| `4` | `1` | `u8` | `hash_id` | Inline transcript hash identifier from Section 3.2 (`0x01` SHA-256 default, `0x02` SM3). |
+| `5` | `1` | `u8` | `flags` | `0` (reserved; MUST be `0` in v1). |
+| `6` | `2` | `u16` | `reserved` | `0` (reserved; MUST be `0` in v1). |
+| `8` | `8` | `[u8; 8]` | `key_id` | Truncated 8-byte key identifier (`16` lowercase hex chars in text/lockfiles). |
+| `16` | `sig_len` | `u8[sig_len]` | `sig_bytes` | Raw algorithm-specific signature bytes. |
+
+**Signed Payload Coverage:** The cryptographic signature in `sig_bytes` **MUST** cover a canonical domain-separated transcript binding all four of the following inputs:
+1. **Package payload**: digest of the canonical `.fmxlib` payload (or kernel image payload).
+2. **`FMX1` ABI hash**: digest of the exported `"FMX1"` ABI surface / `abi/public.h`.
+3. **`has_untrusted_asm`**: explicit boolean provenance bit (`0` or `1`) recording whether the artifact contains untrusted inline/external assembly.
+4. **`declared_caps`**: canonical sorted list of declared `using(...)` capabilities.
+
+### 3.2 Inline Hash Registry (`hash_id: u8`)
+
+| `hash_id` | Canonical Name | Standard | Properties |
+| --- | --- | --- | --- |
+| `0x01` | `sha-256` | NIST FIPS 180-4 (`SHA-256`) | **Default** transcript & package hash; integer-only, zero-heap. |
+| `0x02` | `sm3` | GB/T 32905 / ISO/IEC 10118-3 (`SM3`) | Public, auditable 256-bit hash; integer-only, zero-heap. |
+
+Any unknown or reserved `hash_id` (`0x00`, `0x03–0xFF`) **MUST fail closed**.
+
+### 3.3 Core Mandatory Signing Registry (`0x0001–0x00FF`)
+
+All algorithms in the Core Mandatory Registry are **PQ or Hybrid AND only**, **integer-only**, **zero-heap**, **no-FPU**, and **no-ASN.1**, and are eligible for **Ring 0 (`RING0_EXEC`) and Bridge (`BRIDGE_CTL`)** endorsement:
+
+| `alg_id` | Canonical Name | Algorithm & Standard | Role & Scope |
+| --- | --- | --- | --- |
+| `0x0003` | `ed25519+ml-dsa-65` | **Ed25519 + ML-DSA-65** (AND hybrid) | **Default baseline** for `.fmxlib` and package distribution; both Ed25519 and ML-DSA-65 MUST verify (logical AND). |
+| `0x0002` | `ml-dsa-65` | **ML-DSA-65** (NIST FIPS 204) | Pure post-quantum baseline with zero classical ECC dependency. |
+| `0x0004` | `slh-dsa-sha2-128s` | **SLH-DSA-SHA2-128s** (NIST FIPS 205) | Stateless SHA-256 hash-based PQ root/kernel anchor for `fermix-os` images and L4/L5 trust anchors. |
+| `0x0005` | `sm2(sm3)+ml-dsa-65` | **SM2(SM3) + ML-DSA-65** (AND hybrid) | Auditable Chinese SM3/SM2 + ML-DSA-65 hybrid; both halves MUST verify (logical AND). |
+| `0x0006` | `slh-dsa-sm3-128s` | **SLH-DSA-SM3-128s** | Stateless SM3 hash-based PQ root/kernel anchor. |
+
+### 3.4 Legacy Classical Low-Privilege Interop Band (`0x0100–0x01FF`)
+
+Algorithms in `0x0100–0x01FF` are **plain classical** algorithms retained strictly for interoperability with legacy HSM/TPM/Keystore/enterprise PKI systems that cannot yet produce ML-DSA-65 signatures. Rather than pretending classical hardware has PQ security, the capability attenuation lattice **strictly caps their privilege** to **Ring 3-B user-space only**:
+
+| `alg_id` | Canonical Name | Algorithm & Standard | Role & Scope |
+| --- | --- | --- | --- |
+| `0x0101` | `ecdsa-p256-raw` | **ECDSA-P256-Raw** | RFC 6979 deterministic 64-byte raw `r\|\|s` (no ASN.1) for legacy HSM/TPM/Keystore. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x0102` | `rsa-pss-3072` | **RSA-PSS-3072** | Plain RSA-PSS-3072 for legacy enterprise PKI/HSM. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x0103` | `sm2-sm3-raw` | **SM2-SM3-Raw** | Plain 64-byte raw `r\|\|s` SM2 with SM3 (no ASN.1) for legacy Chinese SM2 HSM/UKey hardware. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+
+### 3.5 Excluded from Core / Banned Algorithms
+
+The following algorithms are **excluded from core** and rejected by core/kernel verifiers:
+
+- **Standalone classical Ed25519** — lacks post-quantum protection without ML-DSA-65 (use `0x0003` `Ed25519 + ML-DSA-65`).
+- **ASN.1 DER / unqualified SM2** — excluded from core; legacy SM2 HSM/UKey interop MUST use `0x0103` (`SM2-SM3-Raw`, 64B raw `r||s`, capped at Ring 3-B), and Ring 0/Bridge MUST use `0x0005` (`SM2(SM3) + ML-DSA-65`).
+- **Non-deterministic ECDSA / ASN.1 DER** — nonce-reuse key-recovery risk and ASN.1 parser attack surface (legacy P-256 interop MUST use `0x0101` RFC 6979 raw 64B `r||s`).
+- **Stateful LMS / XMSS** — catastrophic state-reuse risk in distributed/offline signing workflows.
+- **FN-DSA (Falcon)** — requires floating-point arithmetic (violates the no-FPU freestanding kernel constraint).
+
+### 3.6 Extension Ranges, Fail-Closed Policy & `Ceiling(ev)` Privilege Attenuation
+
+| Range | Purpose | Policy & `Ceiling(ev)` Cap |
+| --- | --- | --- |
+| `0x0000` | Reserved / Invalid | MUST always be rejected. |
+| `0x0001–0x00FF` | Core Mandatory Registry | Only assigned core IDs (`0x0002`–`0x0006`) are valid; unassigned IDs fail closed. Eligible for Core, `RING0_EXEC`, and `BRIDGE_CTL`. |
+| `0x0100–0x01FF` | Legacy Classical Low-Privilege Interop | Only assigned IDs (`0x0101`, `0x0102`, `0x0103`) are valid; unassigned IDs fail closed. Capped to **Ring 3-B user-space only**; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x0200–0x7FFF` | Future Standards | Reserved for future standardized algorithms; rejected unless explicitly enabled by policy; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x8000–0xFFFF` | Org / Private Extension Plugins | Reserved for organization-private plugins; unknown/disallowed IDs fail closed; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+
+Mandatory enforcement invariants:
+1. **Fail-Closed (No Silent Downgrade)**: Any unknown, unassigned, banned, or policy-disallowed `alg_id` or `hash_id` **MUST** fail closed immediately. Verifiers MUST NEVER silently downgrade to an unsigned check or a single half of a hybrid signature.
+2. **Strict `Ceiling(ev)` Privilege Attenuation**: Only assigned Core Mandatory PQ/Hybrid algorithms (`0x0002`–`0x0006`) may endorse `RING0_EXEC` or `BRIDGE_CTL`. Legacy classical interop (`0x0101`, `0x0102`, `0x0103`), future standards (`0x0200–0x7FFF`), and org/private plugins (`0x8000–0xFFFF`) are **strictly ineligible** for `RING0_EXEC` and `BRIDGE_CTL` (capped to Ring 3-B user-space only).
+
+---
+
+## 4. `fermix.toml` & `fermix.lock` Manifest Format
+
+### 4.1 `fermix.toml` (Pure TOML Subset)
 
 ```toml
 [package]
@@ -170,25 +279,38 @@ capabilities = ["Alloc"]
 default = "x86_64-unknown-linux-gnu"
 supported = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 
+[security]
+allow_caps = ["Alloc", "Mem"]
+hash_alg = "sha-256"
+sig_alg = "ed25519+ml-dsa-65"
+key_id = "0123456789abcdef"
+
 [dependencies]
 local_util = { path = "../local_util" }
-codec = { fmxlib = "vendor/codec.fmxlib", abi_version = "1.0" }
+codec = { fmxlib = "vendor/codec.fmxlib", abi_version = "1.0", sig_alg = "ed25519+ml-dsa-65", key_id = "0123456789abcdef" }
 wheel_math = { wheel = "fermix-math", version = "0.2.0", sha256 = "0123...abcd" }
 ```
 
 Validation rules:
-- `[package]` is required with `name` and `version`. `abi_version` defaults to `"1.0"`.
+- `[package]` is required with `name` and `version`. `abi_version` defaults to `"1.0"`. Strict `using(...)` contracts are universal with no global `--relaxed` flag.
 - `[targets]` is optional; if `default` and `supported` are both present, `default` MUST be in `supported`.
+- `[security]` is optional and supports:
+  - `allow_caps`: explicit capability whitelist (list of non-empty capability names, e.g. `["Alloc", "Mem"]`; `[]` explicitly permits zero capabilities). When present, every capability declared by `[package].capabilities` and by resolved dependencies MUST be a subset of `allow_caps`.
+  - `hash_alg` / `hash_id`: optional inline hash algorithm (`"sha-256"` / `0x01` default, or `"sm3"` / `0x02`), validated fail-closed against Section 3.2.
+  - `sig_alg`: optional canonical signature algorithm name (core `0x0002`–`0x0006` or legacy Ring 3-B interop `"ecdsa-p256-raw"` / `"rsa-pss-3072"`), validated against Section 3 (fail closed on unknown/excluded algorithms and `RING0_EXEC`/`BRIDGE_CTL` violations).
+  - `alg_id`: optional unsigned 16-bit integer algorithm ID; if both `sig_alg` and `alg_id` are specified, they MUST resolve to the same algorithm.
+  - `key_id`: optional 16 lowercase hex characters representing the 8-byte `key_id: [u8; 8]`.
 - Each `[dependencies.<name>]` entry MUST be a table specifying **exactly one** source kind:
-  - `path`: relative POSIX path to a local Fermix package directory (must not contain `..`? Note: sibling relative paths like `../local_util` are valid in manifests when resolved against the project directory, while `.fmxlib` *internal* entry paths strictly forbid `..`.).
+  - `path`: relative POSIX path to a local Fermix package directory (sibling relative paths like `../local_util` are valid in manifests when resolved against the project directory, while `.fmxlib` *internal* entry paths strictly forbid `..`).
   - `fmxlib`: path to a local `.fmxlib` archive file.
   - `wheel`: package name from `fermix-wheels` (requires `version`; accepts optional `sha256` or `path`).
+  - Optional per-dependency signature pins: `sig_alg`, `alg_id`, and `key_id` (validated with the same fail-closed registry and `Ceiling(ev)` rules as `[security]`).
 
-**Manifest Resolution Order (`fermix-wheels` Compatibility):** When resolving a `path` dependency (or invoking `check-manifest` / `lock` on a package directory), `fermix-pkg` searches for a manifest in strict priority order: `fermix.toml` (canonical strict schema) -> `fmxpkg.toml` (`FMXPKG/1` schema with `[package]`, optional `[entrypoints]` and `[capabilities]` with `using = [...]`) -> `wheel.toml` (legacy `[wheel]` schema; `version` defaults to `"0.0.0"` when omitted). Whichever file matches first has its exact bytes hashed into `fermix.lock`.
+**Manifest Resolution Order (`fermix-wheels` Compatibility):** When resolving a `path` dependency (or invoking `check-manifest` / `lock` on a package directory), `fermix-pkg` searches for a manifest in strict priority order: `fermix.toml` (canonical strict schema) -> `fmxpkg.toml` (`FMXPKG/1` schema with `[package]`, optional `[entrypoints]`, `[capabilities]` with `using = [...]`, and optional `[security]`) -> `wheel.toml` (legacy `[wheel]` schema; `version` defaults to `"0.0.0"` when omitted). Whichever file matches first has its exact bytes hashed into `fermix.lock`.
 
-### 3.2 `fermix.lock` (Deterministic Lockfile)
+### 4.2 `fermix.lock` (Deterministic Lockfile)
 
-`fermix.lock` is generated deterministically in sorted dependency order (`name` ascending) and records exact SHA-256 digests:
+`fermix.lock` is generated deterministically in sorted dependency order (`name` ascending) and records exact SHA-256 digests plus optional signature algorithm and `key_id` metadata when declared:
 
 ```toml
 lock_version = 1
@@ -197,23 +319,27 @@ package_version = "0.1.0"
 
 [[dependency]]
 abi_version = "1.0"
+alg_id = 3
+key_id = "0123456789abcdef"
 kind = "fmxlib"
 name = "codec"
 sha256 = "<64 hex>"
+sig_alg = "ed25519+ml-dsa-65"
 source = "vendor/codec.fmxlib"
 version = "0.1.0"
 ```
 
-SHA-256 resolution rules:
+SHA-256 & signature metadata rules:
 - `fmxlib`: exact SHA-256 of the `.fmxlib` archive bytes (also validated as a valid `FMXPKG1` container).
-- `path`: SHA-256 of the resolved manifest file bytes (using the fallback resolution order below).
+- `path`: SHA-256 of the resolved manifest file bytes (using the fallback resolution order above).
 - `wheel`: declared `sha256` (validated as 64 lowercase hex chars), or SHA-256 of a local `path` archive if provided.
+- `sig_alg`, `alg_id`, `key_id`: emitted deterministically in sorted field order whenever pinned on the dependency (omitted when unsigned/unpinned for backwards compatibility).
 
 Drift detection (`lock --check`) recomputes the expected lockfile from `fermix.toml` and fails if the on-disk `fermix.lock` differs in any byte.
 
 ---
 
-## 4. Reference CLI (`tools/fermix-pkg/`)
+## 5. Reference CLI (`tools/fermix-pkg/`)
 
 Pure Python 3 stdlib (zero external dependencies):
 
@@ -221,5 +347,5 @@ Pure Python 3 stdlib (zero external dependencies):
 - `inspect`: display header metadata, manifest fields, and TOC entries.
 - `verify`: run full `FMXPKG1` structural, CRC-32, SHA-256, optional `--target`, and optional `--abi-version` pre-link checks.
 - `extract-obj`: verify and extract `obj/{target}.o` to an output path.
-- `check-manifest`: parse and validate `fermix.toml` (and optional `--check-lock`).
-- `lock`: generate or `--check` `fermix.lock`.
+- `check-manifest`: parse and validate `fermix.toml` (including `[security]` / `allow_caps` and `hash_alg`/`sig_alg`/`alg_id` policy checks, plus optional `--check-lock`).
+- `lock`: generate or `--check` `fermix.lock` (enforcing `[security].allow_caps` and `Ceiling(ev)` endorsement policy against resolved dependencies and pinning signature metadata when declared).
