@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .crypto_registry import CryptoPolicyError, parse_inline_envelope
+
 MAGIC = b"FMXPKG1\x00"
 FORMAT_VERSION = 1
 HEADER_FMT = "<8sIIIIQII"
@@ -24,12 +26,15 @@ TOC_ENTRY_FMT = "<IIIIQQQ"
 TOC_ENTRY_SIZE = struct.calcsize(TOC_ENTRY_FMT)  # 40 bytes
 
 MANIFEST_ENTRY = "meta/manifest.json"
+SIGNATURE_ENVELOPE_ENTRY = "meta/signature.fmxenv"
 PUBLIC_HEADER_ENTRY = "abi/public.h"
 DEFAULT_ABI_VERSION = "1.0"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_CAP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESERVED_ENTRIES = frozenset({MANIFEST_ENTRY, SIGNATURE_ENVELOPE_ENTRY})
 
 
 class FmxPkgError(ValueError):
@@ -186,10 +191,13 @@ def build_manifest(
     sorted_caps = sorted({str(c) for c in capabilities})
     if any(not c.strip() for c in sorted_caps):
         raise FmxPkgError("capabilities must not contain empty names")
+    for cap in sorted_caps:
+        if not _CAP_RE.match(cap):
+            raise FmxPkgError(f"invalid capability name: {cap!r}")
 
     entry_hashes: dict[str, dict[str, str]] = {}
     for entry_name in sorted(entries, key=lambda s: s.encode("utf-8")):
-        if entry_name == MANIFEST_ENTRY:
+        if entry_name in _RESERVED_ENTRIES:
             continue
         validate_entry_name(entry_name)
         entry_hashes[entry_name] = {"sha256": sha256_hex(entries[entry_name])}
@@ -303,6 +311,8 @@ def pack_fmxlib(
                 raise FmxPkgError(f"{MANIFEST_ENTRY!r} is generated automatically")
             if path in all_entries:
                 raise FmxPkgError(f"duplicate entry path: {path!r}")
+            if path == SIGNATURE_ENVELOPE_ENTRY:
+                _validate_signature_envelope_bytes(bytes(data))
             all_entries[path] = bytes(data)
 
     manifest_obj = build_manifest(
@@ -315,6 +325,14 @@ def pack_fmxlib(
     )
     all_entries[MANIFEST_ENTRY] = canonical_json_bytes(manifest_obj)
     return pack_entries(all_entries)
+
+
+def _validate_signature_envelope_bytes(payload: bytes) -> None:
+    """Validate an inline signature envelope reserved at ``meta/signature.fmxenv``."""
+    try:
+        parse_inline_envelope(payload)
+    except CryptoPolicyError as exc:
+        raise FmxPkgError(f"invalid {SIGNATURE_ENVELOPE_ENTRY}: {exc}") from exc
 
 
 def parse_archive(data: bytes) -> FmxArchive:
@@ -367,6 +385,7 @@ def parse_archive(data: bytes) -> FmxArchive:
     parsed_entries: list[TocEntry] = []
     prev_name_bytes: bytes | None = None
     expected_payload_offset = data_offset
+    expected_name_offset = 0
 
     for idx in range(entry_count):
         off = toc_offset + idx * TOC_ENTRY_SIZE
@@ -386,8 +405,14 @@ def parse_archive(data: bytes) -> FmxArchive:
             raise FmxPkgError(f"entry {idx}: non-zero reserved field 0x{entry_reserved:016x}")
         if name_offset + name_len + 1 > strtab_size:
             raise FmxPkgError(f"entry {idx}: name slice exceeds string table bounds")
+        if name_offset != expected_name_offset:
+            raise FmxPkgError(
+                f"entry {idx}: string table slice starts at {name_offset}, "
+                f"expected {expected_name_offset} (no gaps or overlaps permitted)"
+            )
         if strtab[name_offset + name_len] != 0:
             raise FmxPkgError(f"entry {idx}: string table entry is not NUL-terminated")
+        expected_name_offset = name_offset + name_len + 1
 
         name_bytes = strtab[name_offset : name_offset + name_len]
         try:
@@ -427,6 +452,11 @@ def parse_archive(data: bytes) -> FmxArchive:
                 payload_offset=payload_offset,
                 payload_size=payload_size,
             )
+        )
+
+    if expected_name_offset != strtab_size:
+        raise FmxPkgError(
+            f"string table has {strtab_size - expected_name_offset} trailing bytes outside TOC name slices"
         )
 
     if expected_payload_offset != len(data):
@@ -477,10 +507,18 @@ def read_manifest(archive: FmxArchive) -> dict[str, Any]:
     capabilities = manifest["capabilities"]
     if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
         raise FmxPkgError("manifest capabilities must be a list of strings")
+    for cap in capabilities:
+        if not _CAP_RE.match(cap):
+            raise FmxPkgError(f"invalid capability name in manifest: {cap!r}")
 
     entries = manifest["entries"]
     if not isinstance(entries, dict):
         raise FmxPkgError("manifest entries must be a JSON object")
+    if SIGNATURE_ENVELOPE_ENTRY in entries:
+        raise FmxPkgError(
+            f"reserved entry {SIGNATURE_ENVELOPE_ENTRY!r} must be excluded from "
+            f"{MANIFEST_ENTRY} entries"
+        )
     for entry_name, meta in entries.items():
         validate_entry_name(entry_name)
         if not isinstance(meta, dict) or not isinstance(meta.get("sha256"), str):
@@ -506,6 +544,9 @@ def verify_archive(
     for entry in archive.entries:
         payload = archive.read_entry(entry.name, verify_crc=True)
         if entry.name == MANIFEST_ENTRY:
+            continue
+        if entry.name == SIGNATURE_ENVELOPE_ENTRY:
+            _validate_signature_envelope_bytes(payload)
             continue
         archive_non_manifest.add(entry.name)
         if entry.name not in manifest["entries"]:

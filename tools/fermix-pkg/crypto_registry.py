@@ -44,6 +44,170 @@ ALG_ID_SM2_SM3_RAW = 0x0103
 SM2_DEFAULT_ID_A: bytes = b"1234567812345678"
 SM2_DEFAULT_ENTL_A: int = 0x0080
 
+# Fixed expected signature lengths (bytes) per registered alg_id. Any envelope whose
+# sig_len differs fails closed, preventing truncated/extension signature smuggling.
+EXPECTED_SIG_LENGTHS: dict[int, int] = {
+    ALG_ID_ML_DSA_65: 3309,
+    ALG_ID_ED25519_ML_DSA_65: 64 + 3309,
+    ALG_ID_SLH_DSA_SHA2_128S: 7856,
+    ALG_ID_SM2_SM3_ML_DSA_65: 64 + 3309,
+    ALG_ID_SLH_DSA_SM3_128S: 7856,
+    ALG_ID_ECDSA_P256_RAW: 64,
+    ALG_ID_RSA_PSS_3072: 384,
+    ALG_ID_SM2_SM3_RAW: 64,
+}
+
+# Allowed (alg_id -> set of hash_id) bindings. SM3-only families reject SHA-256
+# transcripts (and vice versa) to prevent cross-hash downgrade.
+ALLOWED_HASH_IDS: dict[int, frozenset[int]] = {
+    ALG_ID_ML_DSA_65: frozenset({HASH_ID_SHA256, HASH_ID_SM3}),
+    ALG_ID_ED25519_ML_DSA_65: frozenset({HASH_ID_SHA256, HASH_ID_SM3}),
+    ALG_ID_SLH_DSA_SHA2_128S: frozenset({HASH_ID_SHA256}),
+    ALG_ID_SM2_SM3_ML_DSA_65: frozenset({HASH_ID_SM3}),
+    ALG_ID_SLH_DSA_SM3_128S: frozenset({HASH_ID_SM3}),
+    ALG_ID_ECDSA_P256_RAW: frozenset({HASH_ID_SHA256}),
+    ALG_ID_RSA_PSS_3072: frozenset({HASH_ID_SHA256}),
+    ALG_ID_SM2_SM3_RAW: frozenset({HASH_ID_SM3}),
+}
+
+# AND-hybrid suites requiring per-component domain separation in the signing transcript.
+HYBRID_COMPONENT_DOMAINS: dict[int, tuple[str, str]] = {
+    ALG_ID_ED25519_ML_DSA_65: ("ed25519", "ml-dsa-65"),
+    ALG_ID_SM2_SM3_ML_DSA_65: ("sm2(sm3)", "ml-dsa-65"),
+}
+
+# ---------------------------------------------------------------------------
+# Pure-Python standard-library SM3 (GB/T 32905 / ISO/IEC 10118-3)
+# ---------------------------------------------------------------------------
+
+_SM3_IV: tuple[int, ...] = (
+    0x7380166F,
+    0x4914B2B9,
+    0x172442D7,
+    0xDA8A0600,
+    0xA96F30BC,
+    0x163138AA,
+    0xE38DEE4D,
+    0xB0FB0E4E,
+)
+_SM3_MASK32 = 0xFFFFFFFF
+
+
+def _rotl32(x: int, n: int) -> int:
+    n &= 31
+    return ((x << n) | (x >> (32 - n))) & _SM3_MASK32
+
+
+def _sm3_p0(x: int) -> int:
+    return x ^ _rotl32(x, 9) ^ _rotl32(x, 17)
+
+
+def _sm3_p1(x: int) -> int:
+    return x ^ _rotl32(x, 15) ^ _rotl32(x, 23)
+
+
+def _sm3_compress(v: list[int], block: bytes) -> list[int]:
+    w = list(struct.unpack(">16I", block))
+    for j in range(16, 68):
+        w.append(
+            _sm3_p1(w[j - 16] ^ w[j - 9] ^ _rotl32(w[j - 3], 15))
+            ^ _rotl32(w[j - 13], 7)
+            ^ w[j - 6]
+        )
+    w_prime = [w[j] ^ w[j + 4] for j in range(64)]
+
+    a, b, c, d, e, f, g, h = v
+    for j in range(64):
+        if j < 16:
+            t_j = 0x79CC4519
+            ff = a ^ b ^ c
+            gg = e ^ f ^ g
+        else:
+            t_j = 0x7A879D8A
+            ff = (a & b) | (a & c) | (b & c)
+            gg = (e & f) | ((~e) & g)
+        ss1 = _rotl32((_rotl32(a, 12) + e + _rotl32(t_j, j)) & _SM3_MASK32, 7)
+        ss2 = ss1 ^ _rotl32(a, 12)
+        tt1 = (ff + d + ss2 + w_prime[j]) & _SM3_MASK32
+        tt2 = (gg + h + ss1 + w[j]) & _SM3_MASK32
+        d = c
+        c = _rotl32(b, 9)
+        b = a
+        a = tt1
+        h = g
+        g = _rotl32(f, 19)
+        f = e
+        e = _sm3_p0(tt2)
+
+    return [
+        v[0] ^ a,
+        v[1] ^ b,
+        v[2] ^ c,
+        v[3] ^ d,
+        v[4] ^ e,
+        v[5] ^ f,
+        v[6] ^ g,
+        v[7] ^ h,
+    ]
+
+
+def sm3_digest(data: bytes) -> bytes:
+    """Compute the 32-byte SM3 digest (GB/T 32905) of ``data``."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise CryptoPolicyError(f"SM3 input must be bytes-like, got {type(data).__name__}")
+    msg = bytearray(data)
+    bit_len = len(msg) * 8
+    msg.append(0x80)
+    msg.extend(b"\x00" * ((56 - len(msg) % 64) % 64))
+    msg.extend(struct.pack(">Q", bit_len))
+
+    v = list(_SM3_IV)
+    for off in range(0, len(msg), 64):
+        v = _sm3_compress(v, bytes(msg[off : off + 64]))
+    return struct.pack(">8I", *v)
+
+
+def sm3_hexdigest(data: bytes) -> str:
+    """Compute lowercase 64-character hex SM3 digest of ``data``."""
+    return sm3_digest(data).hex()
+
+
+def compute_hash_digest(data: bytes, hash_id: int = DEFAULT_HASH_ID) -> bytes:
+    """Hash ``data`` with the registered inline hash selected by ``hash_id``."""
+    lookup_hash_by_id(hash_id)
+    if hash_id == HASH_ID_SM3:
+        return sm3_digest(data)
+    return hashlib.sha256(data).digest()
+
+
+def expected_sig_len_for_alg(
+    alg_id: int,
+    *,
+    allowed_extension_ids: Collection[int] = (),
+) -> int | None:
+    """Return the fixed signature length for ``alg_id``, or ``None`` for extensions."""
+    lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
+    return EXPECTED_SIG_LENGTHS.get(alg_id)
+
+
+def validate_alg_hash_pair(
+    alg_id: int,
+    hash_id: int,
+    *,
+    allowed_extension_ids: Collection[int] = (),
+) -> None:
+    """Fail closed unless ``(alg_id, hash_id)`` is a permitted combination."""
+    alg = lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
+    lookup_hash_by_id(hash_id)
+    if alg.alg_id in ALLOWED_HASH_IDS:
+        allowed = ALLOWED_HASH_IDS[alg.alg_id]
+        if hash_id not in allowed:
+            allowed_names = ", ".join(f"0x{h:02x}" for h in sorted(allowed))
+            raise CryptoPolicyError(
+                f"fail-closed: algorithm 0x{alg.alg_id:04x} ({alg.name}) does not permit "
+                f"hash_id 0x{hash_id:02x}; allowed: {allowed_names}"
+            )
+
 CORE_RANGE_MIN = 0x0001
 CORE_RANGE_MAX = 0x00FF
 LEGACY_INTEROP_RANGE_MIN = 0x0100
@@ -487,6 +651,14 @@ def validate_key_id_hex(key_id: str) -> bytes:
     return bytes.fromhex(key_id)
 
 
+def _normalize_key_id(key_id: bytes | bytearray | str) -> bytes:
+    if isinstance(key_id, str):
+        return validate_key_id_hex(key_id)
+    if not isinstance(key_id, (bytes, bytearray)) or len(key_id) != KEY_ID_SIZE:
+        raise CryptoPolicyError(f"key_id must be exactly {KEY_ID_SIZE} bytes or 16 lowercase hex chars")
+    return bytes(key_id)
+
+
 def pack_inline_envelope(
     *,
     alg_id: int,
@@ -496,12 +668,16 @@ def pack_inline_envelope(
     allowed_extension_ids: Collection[int] = (),
 ) -> bytes:
     """Pack a validated crypto-agile inline signing envelope (``<HHBBH8s`` + ``sig_bytes``)."""
-    lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
-    lookup_hash_by_id(hash_id)
-    if not isinstance(key_id, (bytes, bytearray)) or len(key_id) != KEY_ID_SIZE:
-        raise CryptoPolicyError(f"key_id must be exactly {KEY_ID_SIZE} bytes")
+    validate_alg_hash_pair(alg_id, hash_id, allowed_extension_ids=allowed_extension_ids)
+    key_bytes = _normalize_key_id(key_id)
     if not isinstance(sig_bytes, (bytes, bytearray)) or not (1 <= len(sig_bytes) <= 0xFFFF):
         raise CryptoPolicyError("sig_bytes must be non-empty and at most 65535 bytes")
+    expected_len = expected_sig_len_for_alg(alg_id, allowed_extension_ids=allowed_extension_ids)
+    if expected_len is not None and len(sig_bytes) != expected_len:
+        raise CryptoPolicyError(
+            f"invalid sig_len for alg_id 0x{alg_id:04x}: expected {expected_len} bytes, "
+            f"got {len(sig_bytes)}"
+        )
     header = struct.pack(
         INLINE_ENVELOPE_HEADER_FMT,
         alg_id,
@@ -509,7 +685,7 @@ def pack_inline_envelope(
         hash_id,
         0,
         0,
-        bytes(key_id),
+        key_bytes,
     )
     return header + bytes(sig_bytes)
 
@@ -520,48 +696,75 @@ def parse_inline_envelope(
     allowed_extension_ids: Collection[int] = (),
 ) -> InlineSignatureEnvelope:
     """Parse and fail-closed validate an inline signing envelope."""
-    if len(data) < INLINE_ENVELOPE_HEADER_SIZE:
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise CryptoPolicyError("inline signing envelope must be bytes-like")
+    raw = bytes(data)
+    if len(raw) < INLINE_ENVELOPE_HEADER_SIZE:
         raise CryptoPolicyError(
-            f"inline signing envelope too short: {len(data)} bytes "
+            f"inline signing envelope too short: {len(raw)} bytes "
             f"(minimum {INLINE_ENVELOPE_HEADER_SIZE})"
         )
     alg_id, sig_len, hash_id, flags, reserved, key_id = struct.unpack_from(
-        INLINE_ENVELOPE_HEADER_FMT, data, 0
+        INLINE_ENVELOPE_HEADER_FMT, raw, 0
     )
     if flags != 0 or reserved != 0:
         raise CryptoPolicyError(
             f"inline signing envelope has non-zero reserved/flags fields (flags=0x{flags:02x}, reserved=0x{reserved:04x})"
         )
-    lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
-    lookup_hash_by_id(hash_id)
+    validate_alg_hash_pair(alg_id, hash_id, allowed_extension_ids=allowed_extension_ids)
     if sig_len == 0:
         raise CryptoPolicyError("inline signing envelope has zero-length signature")
-    expected_len = INLINE_ENVELOPE_HEADER_SIZE + sig_len
-    if len(data) != expected_len:
+    expected_len = expected_sig_len_for_alg(alg_id, allowed_extension_ids=allowed_extension_ids)
+    if expected_len is not None and sig_len != expected_len:
         raise CryptoPolicyError(
-            f"inline signing envelope length mismatch: expected {expected_len} bytes, got {len(data)}"
+            f"invalid sig_len for alg_id 0x{alg_id:04x}: expected {expected_len} bytes, got {sig_len}"
+        )
+    expected_total = INLINE_ENVELOPE_HEADER_SIZE + sig_len
+    if len(raw) != expected_total:
+        raise CryptoPolicyError(
+            f"inline signing envelope length mismatch: expected {expected_total} bytes, got {len(raw)}"
         )
     return InlineSignatureEnvelope(
         alg_id=alg_id,
         sig_len=sig_len,
         hash_id=hash_id,
         key_id=key_id,
-        sig_bytes=data[INLINE_ENVELOPE_HEADER_SIZE:],
+        sig_bytes=raw[INLINE_ENVELOPE_HEADER_SIZE:],
     )
 
 
 def compute_signing_transcript(
     *,
-    payload_sha256: str,
+    payload_digest: str,
     fmx1_abi_hash: str,
     has_untrusted_asm: bool,
     declared_caps: Sequence[str],
+    alg_id: int,
+    key_id: bytes | bytearray | str,
     hash_id: int = DEFAULT_HASH_ID,
+    flags: int = 0,
+    reserved: int = 0,
 ) -> bytes:
-    """Compute canonical signing transcript over the four #209 binding fields."""
-    lookup_hash_by_id(hash_id)
-    if not SHA256_HEX_RE.match(payload_sha256):
-        raise CryptoPolicyError(f"invalid payload_sha256: {payload_sha256!r}")
+    """Compute the canonical domain-separated signing transcript.
+
+    Binds ``alg_id``, ``hash_id``, ``flags``, ``reserved``, and ``key_id`` alongside
+    the four #209 payload/ABI/asm/capability fields. For AND-hybrid suites
+    (``0x0003``, ``0x0005``) each component receives an explicit domain-separated
+    sub-digest so a stripped classical or post-quantum half cannot replay across
+    suites.
+    """
+    validate_alg_hash_pair(alg_id, hash_id)
+    if not isinstance(flags, int) or isinstance(flags, bool) or not (0 <= flags <= 0xFF):
+        raise CryptoPolicyError(f"flags must be an unsigned 8-bit integer, got {flags!r}")
+    if not isinstance(reserved, int) or isinstance(reserved, bool) or not (0 <= reserved <= 0xFFFF):
+        raise CryptoPolicyError(f"reserved must be an unsigned 16-bit integer, got {reserved!r}")
+    if flags != 0 or reserved != 0:
+        raise CryptoPolicyError(
+            f"signing transcript requires zero flags/reserved (flags=0x{flags:02x}, reserved=0x{reserved:04x})"
+        )
+    key_bytes = _normalize_key_id(key_id)
+    if not SHA256_HEX_RE.match(payload_digest):
+        raise CryptoPolicyError(f"invalid payload_digest: {payload_digest!r}")
     if not SHA256_HEX_RE.match(fmx1_abi_hash):
         raise CryptoPolicyError(f"invalid fmx1_abi_hash: {fmx1_abi_hash!r}")
     if not isinstance(has_untrusted_asm, bool):
@@ -570,15 +773,34 @@ def compute_signing_transcript(
     if any(not c.strip() for c in sorted_caps):
         raise CryptoPolicyError("declared_caps must not contain empty capability names")
 
-    h = hashlib.sha256()
-    h.update(b"FMXSIG1\x00")
-    h.update(struct.pack("<B", hash_id))
-    h.update(bytes.fromhex(payload_sha256))
-    h.update(bytes.fromhex(fmx1_abi_hash))
-    h.update(b"\x01" if has_untrusted_asm else b"\x00")
-    h.update(struct.pack("<I", len(sorted_caps)))
+    body = bytearray()
+    body.extend(b"FMXSIG1\x00")
+    body.extend(struct.pack("<HBBH8s", alg_id, hash_id, flags, reserved, key_bytes))
+    body.extend(bytes.fromhex(payload_digest))
+    body.extend(bytes.fromhex(fmx1_abi_hash))
+    body.extend(b"\x01" if has_untrusted_asm else b"\x00")
+    body.extend(struct.pack("<I", len(sorted_caps)))
     for cap in sorted_caps:
         cap_bytes = cap.encode("utf-8")
-        h.update(struct.pack("<H", len(cap_bytes)))
-        h.update(cap_bytes)
-    return h.digest()
+        body.extend(struct.pack("<H", len(cap_bytes)))
+        body.extend(cap_bytes)
+    base_digest = compute_hash_digest(bytes(body), hash_id)
+
+    components = HYBRID_COMPONENT_DOMAINS.get(alg_id)
+    if components is None:
+        return base_digest
+
+    hybrid = bytearray()
+    hybrid.extend(b"FMXHYB1\x00")
+    hybrid.extend(struct.pack("<HB", alg_id, len(components)))
+    for component in components:
+        comp_bytes = component.encode("ascii")
+        comp_input = bytearray(b"FMXCOMP1\x00")
+        comp_input.extend(struct.pack("<H", len(comp_bytes)))
+        comp_input.extend(comp_bytes)
+        comp_input.extend(base_digest)
+        comp_digest = compute_hash_digest(bytes(comp_input), hash_id)
+        hybrid.extend(struct.pack("<H", len(comp_bytes)))
+        hybrid.extend(comp_bytes)
+        hybrid.extend(comp_digest)
+    return compute_hash_digest(bytes(hybrid), hash_id)
