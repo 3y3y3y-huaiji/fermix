@@ -6436,10 +6436,7 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mo
     }
     fmx_str_push_cstr(out, "#include <stddef.h>\n#include <stdint.h>\n");
     if !ctx_is_freestanding(ctx) {
-        if !ctx_is_library(ctx) || (v2.scan_flags & FC2_SCAN_PRINT) != 0 {
-            fmx_str_push_cstr(out, "#include <stdio.h>\n");
-        }
-        fmx_str_push_cstr(out, "#include <stdlib.h>\n#include <string.h>\n");
+        fmx_str_push_cstr(out, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
     }
     fmx_str_push_cstr(out, "\n");
     emit_portable_macros(out, ctx);
@@ -6635,29 +6632,31 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                     emit_single_fn_body_2(cmod, toks, src, out, ctx, name_pos, LINK_EXPORT, -1, -1, -1, tp1, -2, tp2, tp2s, false);
                 }
             } else if (df & FC2_DFLAG_MAIN) != 0 {
-                let locals: i64 = fmx_ast_new();
-                let cleanups: i64 = fmx_ast_new();
-                let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
-                fmx_str_push_cstr(out, "int main(int argc, char **argv) {\n    (void)argc;\n    (void)argv;\n");
-                if emit_os_args {
-                    fmx_str_push_cstr(out, "    fermix_os_init_args(argc, argv);\n");
+                if !ctx_is_library(ctx) {
+                    let locals: i64 = fmx_ast_new();
+                    let cleanups: i64 = fmx_ast_new();
+                    let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
+                    fmx_str_push_cstr(out, "int main(int argc, char **argv) {\n    (void)argc;\n    (void)argv;\n");
+                    if emit_os_args {
+                        fmx_str_push_cstr(out, "    fermix_os_init_args(argc, argv);\n");
+                    }
+                    var mp: i64 = skip_balanced(toks, name_pos + 1, TOK_LPAREN, TOK_RPAREN);
+                    mp = skip_fn_ret(toks, src, mp);
+                    mp = skip_using_clause(toks, src, mp);
+                    mp = lower_where_clauses(toks, src, out, mp, ctx, fc, -1, 1);
+                    if ctx_is_c89(ctx) {
+                        fmx_str_push_cstr(out, "    {\n");
+                        emit_block_body(toks, src, out, mp, ctx, fc, -1, -1, 1, 2);
+                        fmx_str_push_cstr(out, "    }\n");
+                    } else {
+                        let main_locals: i64 = register_global_slices(toks, ctx, locals, -1);
+                        emit_block_body(toks, src, out, mp, ctx, fc, main_locals, -1, 1, 1);
+                    }
+                    fmx_str_push_cstr(out, "}\n\n");
+                    fmx_ast_free(fc);
+                    fmx_ast_free(cleanups);
+                    fmx_ast_free(locals);
                 }
-                var mp: i64 = skip_balanced(toks, name_pos + 1, TOK_LPAREN, TOK_RPAREN);
-                mp = skip_fn_ret(toks, src, mp);
-                mp = skip_using_clause(toks, src, mp);
-                mp = lower_where_clauses(toks, src, out, mp, ctx, fc, -1, 1);
-                if ctx_is_c89(ctx) {
-                    fmx_str_push_cstr(out, "    {\n");
-                    emit_block_body(toks, src, out, mp, ctx, fc, -1, -1, 1, 2);
-                    fmx_str_push_cstr(out, "    }\n");
-                } else {
-                    let main_locals: i64 = register_global_slices(toks, ctx, locals, -1);
-                    emit_block_body(toks, src, out, mp, ctx, fc, main_locals, -1, 1, 1);
-                }
-                fmx_str_push_cstr(out, "}\n\n");
-                fmx_ast_free(fc);
-                fmx_ast_free(cleanups);
-                fmx_ast_free(locals);
             } else if (df & FC2_DFLAG_GENERIC) == 0 {
                 let is_pub: bool = (df & FC2_DFLAG_PUB) != 0;
                 let is_export: bool = (df & FC2_DFLAG_EXPORT) != 0;
