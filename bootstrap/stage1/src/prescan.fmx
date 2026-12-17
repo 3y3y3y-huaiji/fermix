@@ -3685,3 +3685,141 @@ fn find_method_suffix_simple(
     return false;
 }
 
+
+// ============================================================================
+// Pure math operator overloading helpers (value types, no side effects)
+// ============================================================================
+const OP_KIND_NEG: i64 = 100;
+
+fn impl_parse_header(toks: i64, src: i64, impl_pos: i64, inout trait_pos: i64, inout type_pos: i64, inout lb_pos: i64) -> bool using (FFI) {
+    trait_pos = -1;
+    type_pos = -1;
+    lb_pos = -1;
+    var p: i64 = impl_pos + 1;
+    if tok_kind(toks, p) == TOK_LBRACKET {
+        p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
+    }
+    var for_pos: i64 = -1;
+    var scan: i64 = p;
+    while tok_kind(toks, scan) != TOK_EOF && tok_kind(toks, scan) != TOK_LBRACE {
+        if tok_is_kw(toks, src, scan, "for") && for_pos < 0 {
+            for_pos = scan;
+        }
+        if tok_kind(toks, scan) == TOK_LPAREN {
+            scan = skip_balanced(toks, scan, TOK_LPAREN, TOK_RPAREN);
+        } else {
+            scan += 1;
+        }
+    }
+    if tok_kind(toks, scan) != TOK_LBRACE {
+        return false;
+    }
+    if for_pos >= 0 && tok_kind(toks, for_pos + 1) == TOK_IDENT {
+        trait_pos = p;
+        type_pos = for_pos + 1;
+    } else if tok_kind(toks, p) == TOK_IDENT {
+        type_pos = p;
+    } else {
+        return false;
+    }
+    lb_pos = scan;
+    return true;
+}
+
+fn operator_method_op(toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    let k: i64 = tok_kind(toks, name_pos);
+    if k == TOK_PLUS || k == TOK_STAR || k == TOK_SLASH || k == TOK_PERCENT
+        || k == TOK_EQEQ || k == TOK_NE || k == TOK_LT || k == TOK_LE
+        || k == TOK_GT || k == TOK_GE || k == TOK_AMP || k == TOK_PIPE || k == TOK_CARET {
+        return k;
+    }
+    if k != TOK_IDENT {
+        return 0;
+    }
+    if tok_is_kw(toks, src, name_pos, "add") || tok_is_kw(toks, src, name_pos, "operator_add") || tok_is_kw(toks, src, name_pos, "op_add") { return TOK_PLUS; }
+    if tok_is_kw(toks, src, name_pos, "sub") || tok_is_kw(toks, src, name_pos, "operator_sub") || tok_is_kw(toks, src, name_pos, "op_sub") { return TOK_MINUS; }
+    if tok_is_kw(toks, src, name_pos, "mul") || tok_is_kw(toks, src, name_pos, "operator_mul") || tok_is_kw(toks, src, name_pos, "op_mul") { return TOK_STAR; }
+    if tok_is_kw(toks, src, name_pos, "div") || tok_is_kw(toks, src, name_pos, "operator_div") || tok_is_kw(toks, src, name_pos, "op_div") { return TOK_SLASH; }
+    if tok_is_kw(toks, src, name_pos, "rem") || tok_is_kw(toks, src, name_pos, "mod") || tok_is_kw(toks, src, name_pos, "operator_rem") || tok_is_kw(toks, src, name_pos, "op_rem") { return TOK_PERCENT; }
+    if tok_is_kw(toks, src, name_pos, "eq") || tok_is_kw(toks, src, name_pos, "operator_eq") || tok_is_kw(toks, src, name_pos, "op_eq") { return TOK_EQEQ; }
+    if tok_is_kw(toks, src, name_pos, "ne") || tok_is_kw(toks, src, name_pos, "operator_ne") || tok_is_kw(toks, src, name_pos, "op_ne") { return TOK_NE; }
+    if tok_is_kw(toks, src, name_pos, "lt") || tok_is_kw(toks, src, name_pos, "operator_lt") || tok_is_kw(toks, src, name_pos, "op_lt") { return TOK_LT; }
+    if tok_is_kw(toks, src, name_pos, "le") || tok_is_kw(toks, src, name_pos, "operator_le") || tok_is_kw(toks, src, name_pos, "op_le") { return TOK_LE; }
+    if tok_is_kw(toks, src, name_pos, "gt") || tok_is_kw(toks, src, name_pos, "operator_gt") || tok_is_kw(toks, src, name_pos, "op_gt") { return TOK_GT; }
+    if tok_is_kw(toks, src, name_pos, "ge") || tok_is_kw(toks, src, name_pos, "operator_ge") || tok_is_kw(toks, src, name_pos, "op_ge") { return TOK_GE; }
+    if tok_is_kw(toks, src, name_pos, "and") || tok_is_kw(toks, src, name_pos, "bitand") || tok_is_kw(toks, src, name_pos, "operator_and") || tok_is_kw(toks, src, name_pos, "op_and") { return TOK_AMP; }
+    if tok_is_kw(toks, src, name_pos, "or") || tok_is_kw(toks, src, name_pos, "bitor") || tok_is_kw(toks, src, name_pos, "operator_or") || tok_is_kw(toks, src, name_pos, "op_or") { return TOK_PIPE; }
+    if tok_is_kw(toks, src, name_pos, "xor") || tok_is_kw(toks, src, name_pos, "bitxor") || tok_is_kw(toks, src, name_pos, "operator_xor") || tok_is_kw(toks, src, name_pos, "op_xor") { return TOK_CARET; }
+    if tok_is_kw(toks, src, name_pos, "neg") || tok_is_kw(toks, src, name_pos, "negate") || tok_is_kw(toks, src, name_pos, "operator_neg") || tok_is_kw(toks, src, name_pos, "op_neg") { return OP_KIND_NEG; }
+    return 0;
+}
+
+fn operator_kind_is_cmp(op_kind: i64) -> bool {
+    return op_kind == TOK_EQEQ || op_kind == TOK_NE || op_kind == TOK_LT || op_kind == TOK_LE || op_kind == TOK_GT || op_kind == TOK_GE;
+}
+
+fn emit_operator_canonical_name(out: i64, op_kind: i64) using (FFI) {
+    if op_kind == TOK_PLUS { fmx_str_push_cstr(out, "add"); }
+    else if op_kind == TOK_MINUS { fmx_str_push_cstr(out, "sub"); }
+    else if op_kind == TOK_STAR { fmx_str_push_cstr(out, "mul"); }
+    else if op_kind == TOK_SLASH { fmx_str_push_cstr(out, "div"); }
+    else if op_kind == TOK_PERCENT { fmx_str_push_cstr(out, "rem"); }
+    else if op_kind == TOK_EQEQ { fmx_str_push_cstr(out, "eq"); }
+    else if op_kind == TOK_NE { fmx_str_push_cstr(out, "ne"); }
+    else if op_kind == TOK_LT { fmx_str_push_cstr(out, "lt"); }
+    else if op_kind == TOK_LE { fmx_str_push_cstr(out, "le"); }
+    else if op_kind == TOK_GT { fmx_str_push_cstr(out, "gt"); }
+    else if op_kind == TOK_GE { fmx_str_push_cstr(out, "ge"); }
+    else if op_kind == TOK_AMP { fmx_str_push_cstr(out, "and"); }
+    else if op_kind == TOK_PIPE { fmx_str_push_cstr(out, "or"); }
+    else if op_kind == TOK_CARET { fmx_str_push_cstr(out, "xor"); }
+    else if op_kind == OP_KIND_NEG { fmx_str_push_cstr(out, "neg"); }
+    else { fmx_str_push_cstr(out, "op"); }
+}
+
+fn find_operator_impl_type_pos(toks: i64, src: i64, type_pos: i64, op_kind: i64) -> i64 using (FFI) {
+    if type_pos < 0 || tok_kind(toks, type_pos) != TOK_IDENT || op_kind == 0 {
+        return -1;
+    }
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "impl") {
+            var trait_pos: i64 = -1;
+            var itype: i64 = -1;
+            var lb: i64 = -1;
+            if impl_parse_header(toks, src, p, inout trait_pos, inout itype, inout lb) {
+                let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
+                if tok_eq_tok(toks, src, itype, type_pos) {
+                    var cur: i64 = lb + 1;
+                    while cur < rb - 1 && tok_kind(toks, cur) != TOK_EOF {
+                        if tok_is_kw(toks, src, cur, "fn") {
+                            let mname: i64 = cur + 1;
+                            var lparen: i64 = mname + 1;
+                            if tok_kind(toks, lparen) == TOK_LBRACKET {
+                                lparen = skip_balanced(toks, lparen, TOK_LBRACKET, TOK_RBRACKET);
+                            }
+                            if operator_method_op(toks, src, mname) == op_kind {
+                                return itype;
+                            }
+                            if tok_kind(toks, lparen) == TOK_LPAREN {
+                                var after: i64 = skip_balanced(toks, lparen, TOK_LPAREN, TOK_RPAREN);
+                                after = skip_fn_ret(toks, src, after);
+                                after = skip_using_clause(toks, src, after);
+                                after = skip_where_clause(toks, src, after);
+                                if tok_kind(toks, after) == TOK_LBRACE {
+                                    cur = skip_balanced(toks, after, TOK_LBRACE, TOK_RBRACE);
+                                    continue;
+                                }
+                            }
+                        }
+                        cur += 1;
+                    }
+                }
+                p = rb;
+                continue;
+            }
+        }
+        p += 1;
+    }
+    return -1;
+}

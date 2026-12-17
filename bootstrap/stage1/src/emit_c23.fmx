@@ -4765,7 +4765,11 @@ fn emit_fn_sig_full_2(
     if prefix_pos >= 0 {
         emit_tok_text(toks, src, out, prefix_pos);
         fmx_str_push_cstr(out, "_");
-        emit_tok_text(toks, src, out, name_pos);
+        if tok_kind(toks, name_pos) == TOK_IDENT {
+            emit_tok_text(toks, src, out, name_pos);
+        } else {
+            emit_operator_canonical_name(out, operator_method_op(toks, src, name_pos));
+        }
     } else if linkage == LINK_EXTERN || linkage == LINK_EXPORT {
         emit_tok_text(toks, src, out, name_pos);
     } else {
@@ -5084,21 +5088,25 @@ fn emit_types_pass_v2(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Module
 }
 
 fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, impl_pos: i64) -> i64 using (FFI) {
-    let trait_pos: i64 = impl_pos + 1;
-    var p: i64 = impl_pos + 2;
-    if !tok_is_kw(toks, src, p, "for") {
-        while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
-            p += 1;
+    if tok_kind(toks, impl_pos + 1) == TOK_LBRACKET {
+        var gq: i64 = impl_pos + 1;
+        while tok_kind(toks, gq) != TOK_LBRACE && tok_kind(toks, gq) != TOK_EOF {
+            gq += 1;
         }
-        return skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+        return skip_balanced(toks, gq, TOK_LBRACE, TOK_RBRACE);
     }
-    let type_pos: i64 = p + 1;
-    let lb: i64 = p + 2;
-    if tok_kind(toks, lb) != TOK_LBRACE {
-        return lb;
+    var trait_pos: i64 = -1;
+    var type_pos: i64 = -1;
+    var lb: i64 = -1;
+    if !impl_parse_header(toks, src, impl_pos, inout trait_pos, inout type_pos, inout lb) {
+        var q: i64 = impl_pos + 1;
+        while tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_EOF {
+            q += 1;
+        }
+        return skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
     }
     let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
-    let is_iface: bool = ctx_is_interface(ctx, toks, src, trait_pos);
+    let is_iface: bool = trait_pos >= 0 && ctx_is_interface(ctx, toks, src, trait_pos);
 
     var cur: i64 = lb + 1;
     while cur < rb - 1 && tok_kind(toks, cur) != TOK_EOF {
@@ -5325,9 +5333,7 @@ fn emit_protos_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Module, 
             emit_decl_attrs(toks, src, out, decl_start, false);
             emit_global_typed_var(toks, src, out, ctx, p, name_pos, decl_start, is_const, is_extern);
         } else if dk == FC2_DECL_IMPL {
-            if (df & 1) == 0 {
-                emit_impl_protos_and_trampolines(toks, src, out, ctx, decl_start);
-            }
+            emit_impl_protos_and_trampolines(toks, src, out, ctx, decl_start);
         } else if dk == FC2_DECL_FN {
             let name_pos: i64 = p + 1;
             if is_extern {
@@ -5634,6 +5640,9 @@ fn emit_simd_vec_loop(
 
 fn emit_simd_binop_fn(v2: FcoreV2Module, out: i64, tid: i64, lanes: i64, elem_bytes: i64, op_name: str, op_sym: str) using (FFI) {
     let total_bytes: i64 = elem_bytes * lanes;
+    let elem_tid: i64 = fmx_ast_a(v2.types, tid);
+    let elem_prim: i64 = fmx_ast_a(v2.types, elem_tid);
+    let is_flt: bool = elem_prim == ABI_PRIM_F32 || elem_prim == ABI_PRIM_F64;
     fmx_str_push_cstr(out, "static inline FmxSimd_");
     fc2_emit_vector_suffix(v2, out, tid);
     fmx_str_push_cstr(out, " fmx_simd_");
@@ -5649,7 +5658,11 @@ fn emit_simd_binop_fn(v2: FcoreV2Module, out: i64, tid: i64, lanes: i64, elem_by
     fmx_str_push_cstr(out, " r;\n");
 
     if total_bytes >= 32 {
-        fmx_str_push_cstr(out, "#if defined(__AVX__)\n");
+        if is_flt {
+            fmx_str_push_cstr(out, "#if defined(__AVX__)\n");
+        } else {
+            fmx_str_push_cstr(out, "#if defined(__AVX2__)\n");
+        }
         emit_simd_vec_loop(v2, out, tid, lanes, elem_bytes, 32, op_sym);
         fmx_str_push_cstr(out, "#elif defined(__SSE2__)\n");
         emit_simd_vec_loop(v2, out, tid, lanes, elem_bytes, 16, op_sym);
@@ -5712,7 +5725,11 @@ fn emit_simd_typedefs_v2(v2: FcoreV2Module, out: i64) using (FFI) {
             fc2_emit_vector_suffix(v2, out, ti);
             fmx_str_push_cstr(out, ";\n");
             if total_bytes >= 32 {
-                fmx_str_push_cstr(out, "#if defined(__AVX__)\ntypedef ");
+                if is_flt {
+                    fmx_str_push_cstr(out, "#if defined(__AVX__)\ntypedef ");
+                } else {
+                    fmx_str_push_cstr(out, "#if defined(__AVX2__)\ntypedef ");
+                }
                 fc2_emit_vector_elem_c_type(v2, out, ti);
                 fmx_str_push_cstr(out, " fmx_v32_");
                 fc2_emit_vector_suffix(v2, out, ti);
@@ -5736,6 +5753,17 @@ fn emit_simd_typedefs_v2(v2: FcoreV2Module, out: i64) using (FFI) {
             fmx_str_push_cstr(out, " r; for (size_t i = 0; i < ");
             fmx_str_push_i64(out, lanes);
             fmx_str_push_cstr(out, "; i++) { r.lanes[i] = x; } return r; }\n");
+            fmx_str_push_cstr(out, "static inline ");
+            fc2_emit_vector_elem_c_type(v2, out, ti);
+            fmx_str_push_cstr(out, " fmx_simd_reduce_add_");
+            fc2_emit_vector_suffix(v2, out, ti);
+            fmx_str_push_cstr(out, "(FmxSimd_");
+            fc2_emit_vector_suffix(v2, out, ti);
+            fmx_str_push_cstr(out, " a) { ");
+            fc2_emit_vector_elem_c_type(v2, out, ti);
+            fmx_str_push_cstr(out, " r = 0; for (size_t i = 0; i < ");
+            fmx_str_push_i64(out, lanes);
+            fmx_str_push_cstr(out, "; i++) { r += a.lanes[i]; } return r; }\n");
             emit_simd_binop_fn(v2, out, ti, lanes, elem_bytes, "add", "+");
             emit_simd_binop_fn(v2, out, ti, lanes, elem_bytes, "sub", "-");
             emit_simd_binop_fn(v2, out, ti, lanes, elem_bytes, "mul", "*");
@@ -5943,12 +5971,13 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                 emit_global_asm_block(toks, src, out, da);
             }
         } else if dk == FC2_DECL_IMPL {
-            if tok_is_kw(toks, src, da + 2, "for") && tok_kind(toks, da + 3) == TOK_IDENT && tok_kind(toks, da + 4) == TOK_LBRACE {
-                let trait_pos: i64 = da + 1;
-                let type_pos: i64 = da + 3;
-                let is_drop_impl: bool = tok_is_kw(toks, src, trait_pos, "Drop");
-                let rb: i64 = skip_balanced(toks, da + 4, TOK_LBRACE, TOK_RBRACE);
-                var cur: i64 = da + 5;
+            var trait_pos: i64 = -1;
+            var type_pos: i64 = -1;
+            var impl_lb: i64 = -1;
+            if tok_kind(toks, da + 1) != TOK_LBRACKET && impl_parse_header(toks, src, da, inout trait_pos, inout type_pos, inout impl_lb) {
+                let is_drop_impl: bool = trait_pos >= 0 && tok_is_kw(toks, src, trait_pos, "Drop");
+                let rb: i64 = skip_balanced(toks, impl_lb, TOK_LBRACE, TOK_RBRACE);
+                var cur: i64 = impl_lb + 1;
                 while cur < rb - 1 && tok_kind(toks, cur) != TOK_EOF {
                     if tok_is_kw(toks, src, cur, "fn") {
                         cur = emit_single_fn_body(cmod, toks, src, out, ctx, cur + 1, LINK_STATIC, type_pos, -1, -1, -1, is_drop_impl);

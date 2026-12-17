@@ -205,7 +205,7 @@ fn main() -> i32 {
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
 
         c_text, _ = self._compile_and_run_c23(src, "simd_golden_default")
-        self.assertIn("#if defined(__AVX__)", c_text)
+        self.assertIn("#if defined(__AVX2__)", c_text)
         self.assertIn("#if defined(__SSE2__)", c_text)
         self.assertIn("__attribute__((vector_size(32)))", c_text)
         self.assertIn("__attribute__((vector_size(16)))", c_text)
