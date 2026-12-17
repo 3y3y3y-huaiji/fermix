@@ -5,7 +5,7 @@ on:
     paths:
       - "bootstrap/stage1/**"
       - "bootstrap/seed/fermix1.c"
-      - "crates/fermix-std/runtime/**"
+      - "runtime/**"
       - "scripts/verify-abi-adversarial.py"
       - ".github/workflows/abi-adversarial.yml"
   schedule:
@@ -40,9 +40,9 @@ jobs:
       - name: Build Stage-1 compiler once
         run: |
           gcc -std=c23 -O2 -Wall -Wextra -Werror \
-            -Icrates/fermix-std/runtime \
+            -Iruntime \
             bootstrap/seed/fermix1.c \
-            crates/fermix-std/runtime/fermix_std.c \
+            runtime/fermix_std.c \
             -o /tmp/fermix1_abi
 
       - name: Run C/C++ & Rust adversarial ABI stress gate

@@ -2,7 +2,7 @@
 """Deterministic ASan+UBSan parser fuzzing and compile/size perf regression runner.
 
 Builds the zero-Rust Stage-1 compiler (`bootstrap/seed/fermix1.c` +
-`crates/fermix-std/runtime/fermix_std.c`) in two configurations:
+`runtime/fermix_std.c`) in two configurations:
   1. Sanitized (`-fsanitize=address,undefined -fno-sanitize-recover=all`):
      Fuzzes `fermix1 check` across deterministic seeded malformed, boundary,
      deeply nested, and mutated `.fmx` inputs, asserting zero crashes, zero
@@ -153,8 +153,8 @@ def build_fermix1(
     sanitize: bool,
 ) -> None:
     seed = ROOT / "bootstrap" / "seed" / "fermix1.c"
-    std_c = ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-    std_inc = ROOT / "crates" / "fermix-std" / "runtime"
+    std_c = ROOT / "runtime" / "fermix_std.c"
+    std_inc = ROOT / "runtime"
     if not seed.is_file():
         raise FileNotFoundError(f"Missing Stage-1 C23 seed: {seed}")
     if not std_c.is_file():

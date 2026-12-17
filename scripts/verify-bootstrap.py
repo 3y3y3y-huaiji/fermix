@@ -154,8 +154,8 @@ def verify_stage1_suite(root: Path, compiler: Path, cc: str, exe: str, work: Pat
 
 def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: bool = True, out_stage1: Path | None = None) -> int:
     seed = root / "bootstrap" / "seed" / "fermix1.c"
-    std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-    std_inc = root / "crates" / "fermix-std" / "runtime"
+    std_c = root / "runtime" / "fermix_std.c"
+    std_inc = root / "runtime"
     if not seed.is_file():
         print(f"error: missing seed {seed}", file=sys.stderr)
         return 1

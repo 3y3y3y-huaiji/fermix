@@ -30,7 +30,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SEED_C = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = REPO_ROOT / "crates" / "fermix-std" / "runtime"
+RUNTIME_DIR = REPO_ROOT / "runtime"
 RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
 DEFAULT_FIXTURE = REPO_ROOT / "tests" / "stress" / "19_flatten_zero_overhead.fmx"
 DEFAULT_FLATTEN_FNS: tuple[str, ...] = (

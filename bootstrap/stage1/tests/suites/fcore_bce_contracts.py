@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 SEED = ROOT / "bootstrap" / "seed" / "fermix1.c"
-STD_C = ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-STD_INC = ROOT / "crates" / "fermix-std" / "runtime"
+STD_C = ROOT / "runtime" / "fermix_std.c"
+STD_INC = ROOT / "runtime"
 
 
 def _find_cc() -> str:

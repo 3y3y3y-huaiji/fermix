@@ -327,8 +327,8 @@ def find_c_compiler() -> str:
 def build_stage1_from_seed(root: Path, work_dir: Path, cc: str) -> Path:
     """Compile zero-Rust Stage-1 `fermix1` directly from `bootstrap/seed/fermix1.c`."""
     seed = root / "bootstrap" / "seed" / "fermix1.c"
-    std_c = root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-    std_inc = root / "crates" / "fermix-std" / "runtime"
+    std_c = root / "runtime" / "fermix_std.c"
+    std_inc = root / "runtime"
     if not seed.is_file():
         raise FileNotFoundError(f"Missing C23 bootstrap seed: {seed}")
     if not std_c.is_file():

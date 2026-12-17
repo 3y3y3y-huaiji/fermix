@@ -42,8 +42,8 @@ def _build_stage1_compiler(work: Path, cc: str) -> Path:
     exe = ".exe" if os.name == "nt" else ""
     compiler = work / f"fermix_stage1_143{exe}"
     seed = ROOT / "bootstrap" / "seed" / "fermix1.c"
-    std_c = ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-    std_inc = ROOT / "crates" / "fermix-std" / "runtime"
+    std_c = ROOT / "runtime" / "fermix_std.c"
+    std_inc = ROOT / "runtime"
     subprocess.run(
         [
             cc,
@@ -378,7 +378,7 @@ class TestCAbiStressFixes143(unittest.TestCase):
             "}\n",
             encoding="utf-8",
         )
-        std_inc = ROOT / "crates" / "fermix-std" / "runtime"
+        std_inc = ROOT / "runtime"
         std_c = std_inc / "fermix_std.c"
         mixed_bin = self.work / "c4_mixed_host"
         self._run(

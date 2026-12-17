@@ -151,8 +151,8 @@ printf 'Using C23 compiler: %s\n' "$CC_DISPLAY"
 has_local_sources() {
     dir="$1"
     [ -f "${dir}/bootstrap/seed/fermix1.c" ] &&
-        [ -f "${dir}/crates/fermix-std/runtime/fermix_std.c" ] &&
-        [ -f "${dir}/crates/fermix-std/runtime/fermix_std.h" ]
+        [ -f "${dir}/runtime/fermix_std.c" ] &&
+        [ -f "${dir}/runtime/fermix_std.h" ]
 }
 
 download_file() {
@@ -178,14 +178,14 @@ else
 fi
 
 if [ "$FROM_LOCAL" -eq 1 ]; then
-    [ -n "$LOCAL_ROOT" ] || die "--from-local specified, but bootstrap/seed/fermix1.c and crates/fermix-std/runtime/fermix_std.{c,h} were not found"
+    [ -n "$LOCAL_ROOT" ] || die "--from-local specified, but bootstrap/seed/fermix1.c and runtime/fermix_std.{c,h} were not found"
     SEED_C="${LOCAL_ROOT}/bootstrap/seed/fermix1.c"
-    RUNTIME_DIR="${LOCAL_ROOT}/crates/fermix-std/runtime"
+    RUNTIME_DIR="${LOCAL_ROOT}/runtime"
     STD_C="${RUNTIME_DIR}/fermix_std.c"
     printf 'Source: local checkout (%s)\n' "$LOCAL_ROOT"
 elif [ -n "$LOCAL_ROOT" ]; then
     SEED_C="${LOCAL_ROOT}/bootstrap/seed/fermix1.c"
-    RUNTIME_DIR="${LOCAL_ROOT}/crates/fermix-std/runtime"
+    RUNTIME_DIR="${LOCAL_ROOT}/runtime"
     STD_C="${RUNTIME_DIR}/fermix_std.c"
     printf 'Source: local checkout (%s)\n' "$LOCAL_ROOT"
 else
@@ -195,8 +195,8 @@ else
     STD_H="${TMP_DIR}/fermix_std.h"
     printf 'Downloading Fermix C23 seed and runtime from %s ...\n' "$REPO_RAW_BASE"
     download_file "${REPO_RAW_BASE}/bootstrap/seed/fermix1.c" "$SEED_C"
-    download_file "${REPO_RAW_BASE}/crates/fermix-std/runtime/fermix_std.c" "$STD_C"
-    download_file "${REPO_RAW_BASE}/crates/fermix-std/runtime/fermix_std.h" "$STD_H"
+    download_file "${REPO_RAW_BASE}/runtime/fermix_std.c" "$STD_C"
+    download_file "${REPO_RAW_BASE}/runtime/fermix_std.h" "$STD_H"
 fi
 
 # --- 3. Compile, strip, install, and verify ---

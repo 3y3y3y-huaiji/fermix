@@ -715,7 +715,7 @@ fn build_file_to_bin_ex(in_path: str, out_bin: str, link_std: bool, static_link:
     }
     fmx_str_push_handle(cmd, c_path);
     if link_std {
-        fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");
+        fmx_str_push_cstr(cmd, " runtime/fermix_std.c -Iruntime");
     }
     fmx_str_push_cstr(cmd, " -o ");
     fmx_str_push_cstr(cmd, out_bin);
@@ -1683,7 +1683,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
     fmx_str_push_handle(cmd, c_path);
     if link_std {
-        fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");
+        fmx_str_push_cstr(cmd, " runtime/fermix_std.c -Iruntime");
     }
     fmx_str_push_cstr(cmd, " -o ");
     fmx_str_push_handle(cmd, tmp_bin);
