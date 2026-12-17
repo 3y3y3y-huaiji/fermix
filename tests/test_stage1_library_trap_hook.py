@@ -63,14 +63,24 @@ pub fn check_pos(x: i64) -> i64 {
         c_hook = self._emit(["--trap=hook"], "lib_hook.c").read_text(encoding="utf-8")
         self.assertEqual(c_profile, c_hook)
 
-        self.assertNotIn("#include <stdio.h>", c_profile)
-        self.assertNotIn("fprintf", c_profile)
-        self.assertNotIn("fflush", c_profile)
-        self.assertNotIn("abort()", c_profile)
-        self.assertIn("typedef void (*fmx_trap_handler_t)(int code, const char *file, int line);", c_profile)
-        self.assertIn("FMX_WEAK void fmx_set_trap_handler(fmx_trap_handler_t fn)", c_profile)
-        self.assertIn("FMX_WEAK void fmx_trap_handler(int code, const char *file, int line)", c_profile)
-        self.assertIn("#define FMX_TRAP(code) fmx_trap_dispatch((int)(code), __FILE__, __LINE__)", c_profile)
+        for banned in (
+            "#include <stdio.h>",
+            "#include <stdlib.h>",
+            "#include <string.h>",
+            "fprintf",
+            "fflush",
+            "abort()",
+            "g_fmx_trap_handler",
+            "fmx_trap_dispatch",
+            "fmx_trap_handler",
+            "fmx_set_trap_handler",
+        ):
+            self.assertNotIn(banned, c_profile)
+        self.assertIn("FMX_NORETURN void fermix_trap_code(uint32_t trap_code);", c_profile)
+        self.assertIn(
+            "#define FMX_TRAP(code) do { fermix_trap_code((uint32_t)(code)); for (;;) {} } while (0)",
+            c_profile,
+        )
 
     def test_default_emit_unchanged(self) -> None:
         c_default = self._emit([], "default.c").read_text(encoding="utf-8")
@@ -89,35 +99,28 @@ pub fn check_pos(x: i64) -> i64 {
         )
         self.assertEqual(proc.returncode, 2)
 
-    def test_registered_handler_catches_oob_and_contract_without_abort(self) -> None:
+    def test_trap_hook_callback_catches_oob_and_contract_without_abort(self) -> None:
         prefix = self.work / "reg_lib"
         subprocess.run([str(self.fermix1), "emit", "--lib", "--profile=library", str(self.sample_fmx), str(prefix)], check=True)
         lib_c = self.work / "reg_lib.c"
         host_c = self.work / "reg_host.c"
         host_c.write_text(
             """\
+#include "reg_lib.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 
-typedef void (*fmx_trap_handler_t)(int code, const char *file, int line);
-extern void fmx_set_trap_handler(fmx_trap_handler_t fn);
-extern int64_t get_elem(const int64_t arr[3], int64_t idx);
-extern int64_t check_pos(int64_t x);
-
 static jmp_buf g_jb;
 static volatile int g_last_code = 0;
 
-static void my_trap(int code, const char *file, int line) {
-    (void)file;
-    (void)line;
-    g_last_code = code;
+FMX_NORETURN void fermix_trap_code(uint32_t trap_code) {
+    g_last_code = (int)trap_code;
     longjmp(g_jb, 1);
 }
 
 int main(void) {
     int64_t arr[3] = {10, 20, 30};
-    fmx_set_trap_handler(my_trap);
 
     if (get_elem(arr, 1) != 20) return 1;
 
@@ -136,7 +139,7 @@ int main(void) {
     if (g_last_code != 2) return 5; /* FMX_TRAP_CONTRACT == 2 */
 
     if (check_pos(7) != 7) return 6;
-    printf("OK registered handler\\n");
+    printf("OK trap callback\\n");
     return 0;
 }
 """,
@@ -147,60 +150,30 @@ int main(void) {
             [
                 CC, "-std=c23", "-Wall", "-Wextra", "-Werror",
                 "-fsanitize=address,undefined",
+                f"-I{self.work}",
                 str(lib_c), str(host_c), "-o", str(exe),
             ],
             check=True,
         )
         proc = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-        self.assertIn("OK registered handler", proc.stdout)
+        self.assertIn("OK trap callback", proc.stdout)
 
-    def test_weak_symbol_override_catches_oob_without_abort(self) -> None:
-        prefix = self.work / "weak_lib"
-        subprocess.run([str(self.fermix1), "emit", "--lib", "--trap=hook", str(self.sample_fmx), str(prefix)], check=True)
-        lib_c = self.work / "weak_lib.c"
-        host_c = self.work / "weak_host.c"
-        host_c.write_text(
-            """\
-#include <setjmp.h>
-#include <stdint.h>
-#include <stdio.h>
-
-extern int64_t get_elem(const int64_t arr[3], int64_t idx);
-
-static jmp_buf g_jb;
-static volatile int g_last_code = 0;
-
-void fmx_trap_handler(int code, const char *file, int line) {
-    (void)file;
-    (void)line;
-    g_last_code = code;
-    longjmp(g_jb, 1);
-}
-
-int main(void) {
-    int64_t arr[3] = {10, 20, 30};
-    if (setjmp(g_jb) == 0) {
-        (void)get_elem(arr, 42);
-        return 1;
-    }
-    if (g_last_code != 1) return 2;
-    printf("OK weak override\\n");
-    return 0;
-}
-""",
-            encoding="utf-8",
-        )
-        exe = self.work / "weak_host"
-        subprocess.run(
-            [
-                CC, "-std=c23", "-Wall", "-Wextra", "-Werror",
-                "-fsanitize=address,undefined",
-                str(lib_c), str(host_c), "-o", str(exe),
-            ],
-            check=True,
-        )
-        proc = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-        self.assertIn("OK weak override", proc.stdout)
+    def test_trap_hook_does_not_override_explicit_profile(self) -> None:
+        for flags, expected in [
+            (["--profile=freestanding", "--trap=hook"], "freestanding"),
+            (["--profile=kernel", "--trap=hook"], "kernel"),
+            (["--trap=hook", "--profile=kernel"], "kernel"),
+        ]:
+            out_c = self.work / f"prof_{expected}.c"
+            subprocess.run(
+                [str(self.fermix1), "emit", "--with-provenance", *flags, str(self.sample_fmx), str(out_c)],
+                check=True,
+            )
+            first_line = out_c.read_text(encoding="utf-8").splitlines()[0]
+            self.assertIn(f" profile={expected} ", first_line)
+        kernel_c = (self.work / "prof_kernel.c").read_text(encoding="utf-8")
+        # Kernel profiles still expose the single noreturn trap contract.
+        self.assertIn("FMX_NORETURN void fermix_trap_code(uint32_t trap_code);", kernel_c)
 
     def test_emit_lib_pair_with_profile_library(self) -> None:
         prefix = self.work / "embed_mod"
@@ -209,8 +182,55 @@ int main(void) {
             check=True,
         )
         c_text = (self.work / "embed_mod.c").read_text(encoding="utf-8")
-        self.assertIn("fmx_trap_dispatch", c_text)
+        h_text = (self.work / "embed_mod.h").read_text(encoding="utf-8")
+        self.assertIn("FMX_NORETURN void fermix_trap_code(uint32_t trap_code);", h_text)
+        self.assertIn("fermix_trap_code", c_text)
+        self.assertNotIn("#include <stdio.h>", c_text)
+        self.assertNotIn("#include <stdlib.h>", c_text)
+        self.assertNotIn("#include <string.h>", c_text)
+        self.assertNotIn("g_fmx_trap_handler", c_text)
         self.assertNotIn("fprintf", c_text)
+
+    def test_library_profile_is_freestanding_and_emits_no_main_symbol(self) -> None:
+        main_fmx = self.work / "lib_with_main.fmx"
+        main_fmx.write_text(
+            self.sample_fmx.read_text(encoding="utf-8")
+            + "\nfn main() -> i32 {\n    return 0;\n}\n",
+            encoding="utf-8",
+        )
+        prefix = self.work / "zero_main_lib"
+        subprocess.run(
+            [str(self.fermix1), "emit", "--lib", "--profile=library", str(main_fmx), str(prefix)],
+            check=True,
+        )
+        c_text = (self.work / "zero_main_lib.c").read_text(encoding="utf-8")
+        for banned in ("<stdio.h>", "<stdlib.h>", "<string.h>", "int main("):
+            self.assertNotIn(banned, c_text)
+
+        cc = os.environ.get("CC", "gcc")
+        include_dir = subprocess.run(
+            [cc, "-print-file-name=include"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        obj = self.work / "zero_main_lib.o"
+        subprocess.run(
+            [
+                cc,
+                "-std=c11",
+                "-ffreestanding",
+                "-nostdinc",
+                f"-I{include_dir}",
+                "-c",
+                str(self.work / "zero_main_lib.c"),
+                "-o",
+                str(obj),
+            ],
+            check=True,
+        )
+        nm = subprocess.run(["nm", "-g", str(obj)], capture_output=True, text=True, check=True)
+        for line in nm.stdout.splitlines():
+            parts = line.split()
+            if parts and parts[-1] == "main":
+                raise AssertionError(f"library profile emitted C main symbol: {line}")
 
 
 if __name__ == "__main__":

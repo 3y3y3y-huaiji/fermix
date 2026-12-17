@@ -953,7 +953,7 @@ fn ctx_is_freestanding(ctx: i64) -> bool using (FFI) {
         return false;
     }
     let prof: i64 = fmx_ast_tag(ctx, CTX_CONFIG);
-    return prof == PROFILE_FREESTANDING || prof == PROFILE_KERNEL;
+    return prof == PROFILE_FREESTANDING || prof == PROFILE_KERNEL || prof == PROFILE_LIBRARY;
 }
 
 fn ctx_is_kernel(ctx: i64) -> bool using (FFI) {

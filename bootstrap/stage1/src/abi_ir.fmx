@@ -4,6 +4,7 @@ import runtime;
 import lexer;
 import prescan;
 import emit_expr;
+import cache;
 
 // ============================================================================
 // Canonical ABI IR (`AbiModule` / `AbiTypeKind`) — Single Source of Truth (SSOT)
@@ -1305,52 +1306,19 @@ fn abi_pwt_minor_ver(toks: i64, src: i64) -> i64 using (FFI) {
     return 0;
 }
 
-fn abi_pwt_push_hex32(out: i64, val: i64) using (FFI) {
-    let mod32: i64 = 4294967296;
-    var v: i64 = val % mod32;
-    if v < 0 {
-        v = v + mod32;
-    }
-    var div: i64 = 268435456;
-    var i: i64 = 0;
-    while i < 8 {
-        let nib: i64 = (v / div) % 16;
-        if nib < 10 {
-            fmx_str_push_byte(out, 48 + nib);
-        } else {
-            fmx_str_push_byte(out, 87 + nib);
-        }
-        div = div / 16;
-        i += 1;
-    }
-}
-
 fn abi_pwt_emit_iface_hash_hex(toks: i64, src: i64, ctx: i64, iname_pos: i64, out: i64) using (FFI) {
     let id: i64 = fmx_str_new();
     abi_emit_module_ident(toks, src, ctx, id);
     fmx_str_push_cstr(id, "::");
     emit_tok_text(toks, src, id, iname_pos);
-    let mod32: i64 = 4294967296;
-    var h0: i64 = 1779033703;
-    var h1: i64 = 3144134277;
-    let n: i64 = fmx_str_len(id);
+    let hex: i64 = sha256_hex_buf(id);
     var i: i64 = 0;
-    while i < n {
-        let b: i64 = fmx_str_byte_at(id, i);
-        h0 = ((h0 + b + 1) * 16777619 + h1) % mod32;
-        h1 = ((h1 + b + 3) * 33554467 + h0) % mod32;
+    while i < 16 {
+        fmx_str_push_byte(out, fmx_str_byte_at(hex, i));
         i += 1;
     }
-    var r: i64 = 0;
-    while r < 4 {
-        let s0: i64 = ((h0 % 65536) * 65536 + (h0 / 65536)) % mod32;
-        h0 = ((h0 + h1 + r + 1) * 16777619 + s0) % mod32;
-        h1 = ((h1 + h0 + r + 2) * 33554467 + s0) % mod32;
-        r += 1;
-    }
+    fmx_str_free(hex);
     fmx_str_free(id);
-    abi_pwt_push_hex32(out, h0);
-    abi_pwt_push_hex32(out, h1);
 }
 
 fn abi_pwt_emit_prefix(toks: i64, src: i64, ctx: i64, iname_pos: i64, out: i64) using (FFI) {
@@ -1479,6 +1447,21 @@ fn abi_pwt_has_dyn_ifaces(toks: i64, src: i64, ctx: i64) -> bool using (FFI) {
     return false;
 }
 
+fn abi_pwt_recv_is_mut(toks: i64, src: i64, lp: i64) -> bool using (FFI) {
+    if tok_kind(toks, lp) != TOK_LPAREN {
+        return false;
+    }
+    let p: i64 = lp + 1;
+    return tok_is_kw(toks, src, p, "inout") || tok_is_kw(toks, src, p, "sink");
+}
+
+fn abi_pwt_recv_is_inout(toks: i64, src: i64, lp: i64) -> bool using (FFI) {
+    if tok_kind(toks, lp) != TOK_LPAREN {
+        return false;
+    }
+    return tok_is_kw(toks, src, lp + 1, "inout");
+}
+
 fn abi_emit_pwt_c_decls(toks: i64, src: i64, ctx: i64, out: i64, emit_extern_syms: bool) using (FFI) {
     abi_emit_pwt_c_decls_mode(toks, src, ctx, out, emit_extern_syms, false);
 }
@@ -1512,7 +1495,7 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
             fmx_str_push_i64(out, slots);
             fmx_str_push_cstr(out, "U\ntypedef struct FmxPwt_");
             abi_pwt_emit_prefix(toks, src, ctx, iname, out);
-            fmx_str_push_cstr(out, " {\n    FmxPwtHeader header;\n");
+            fmx_str_push_cstr(out, " {\n    FmxPwtHeader header;\n    void (*drop_fn)(void *);\n");
 
             var p: i64 = lb + 1;
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
@@ -1520,6 +1503,7 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                     let mname: i64 = p + 1;
                     let lp: i64 = mname + 1;
                     let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                    let recv_mut: bool = abi_pwt_recv_is_mut(toks, src, lp);
                     fmx_str_push_cstr(out, "    ");
                     if tok_kind(toks, rp) == TOK_ARROW {
                         emit_c_type(toks, src, out, rp + 1);
@@ -1528,7 +1512,12 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                     }
                     fmx_str_push_cstr(out, " (*");
                     emit_tok_text(toks, src, out, mname);
-                    fmx_str_push_cstr(out, ")(const void *");
+                    fmx_str_push_cstr(out, ")(");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "void *");
+                    } else {
+                        fmx_str_push_cstr(out, "const void *");
+                    }
                     abi_pwt_emit_c_params(toks, src, lp, rp, out, false);
                     fmx_str_push_cstr(out, ");\n");
                     p = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, rp)));
@@ -1560,6 +1549,7 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                     let has_ret: bool = tok_kind(toks, rp) == TOK_ARROW;
                     let after_sig: i64 = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, rp)));
                     let has_body: bool = tok_kind(toks, after_sig) == TOK_LBRACE;
+                    let recv_mut: bool = abi_pwt_recv_is_mut(toks, src, lp);
 
                     // Default thunk
                     fmx_str_push_cstr(out, "static FMX_INLINE ");
@@ -1572,7 +1562,12 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
                     fmx_str_push_cstr(out, "_");
                     emit_tok_text(toks, src, out, mname);
-                    fmx_str_push_cstr(out, "(const void *self");
+                    fmx_str_push_cstr(out, "(");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "void *self");
+                    } else {
+                        fmx_str_push_cstr(out, "const void *self");
+                    }
                     abi_pwt_emit_c_params(toks, src, lp, rp, out, true);
                     fmx_str_push_cstr(out, ") {\n    (void)self;\n");
                     abi_pwt_emit_c_args(toks, src, lp, rp, out, true);
@@ -1595,7 +1590,12 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
                     fmx_str_push_cstr(out, "_");
                     emit_tok_text(toks, src, out, mname);
-                    fmx_str_push_cstr(out, "(const FmxPwtHeader *pwt, const void *self");
+                    fmx_str_push_cstr(out, "(const FmxPwtHeader *pwt, ");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "void *self");
+                    } else {
+                        fmx_str_push_cstr(out, "const void *self");
+                    }
                     abi_pwt_emit_c_params(toks, src, lp, rp, out, true);
                     fmx_str_push_cstr(out, ") {\n    if (pwt != NULL && pwt->abi_magic == FERMIX_PWT_MAGIC && pwt->abi_major == FERMIX_PWT_ABI_MAJOR && pwt->interface_hash == FMX_PWT_HASH_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
@@ -1603,17 +1603,22 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                     fmx_str_push_i64(out, sidx);
                     fmx_str_push_cstr(out, "U < pwt->slot_count && (size_t)pwt->table_bytes >= (size_t)FERMIX_PWT_HEADER_BYTES + ((size_t)");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, "U + 1U) * sizeof(void (*)(void))) {\n        typedef ");
+                    fmx_str_push_cstr(out, "U + 2U) * sizeof(void (*)(void))) {\n        typedef ");
                     if has_ret {
                         emit_c_type(toks, src, out, rp + 1);
                     } else {
                         fmx_str_push_cstr(out, "void");
                     }
-                    fmx_str_push_cstr(out, " (*__fmx_slot_fn_t)(const void *");
+                    fmx_str_push_cstr(out, " (*__fmx_slot_fn_t)(");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "void *");
+                    } else {
+                        fmx_str_push_cstr(out, "const void *");
+                    }
                     abi_pwt_emit_c_params(toks, src, lp, rp, out, false);
-                    fmx_str_push_cstr(out, ");\n        __fmx_slot_fn_t __fn = NULL;\n        const unsigned char *__s = ((const unsigned char *)pwt) + FERMIX_PWT_HEADER_BYTES + (size_t)");
+                    fmx_str_push_cstr(out, ");\n        __fmx_slot_fn_t __fn = NULL;\n        const unsigned char *__s = ((const unsigned char *)pwt) + FERMIX_PWT_HEADER_BYTES + ((size_t)");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, "U * sizeof(void (*)(void));\n        unsigned char *__d = (unsigned char *)&__fn;\n        size_t __k;\n        for (__k = 0; __k < sizeof(__fn); ++__k) { __d[__k] = __s[__k]; }\n        if (__fn != NULL) {\n            ");
+                    fmx_str_push_cstr(out, "U + 1U) * sizeof(void (*)(void));\n        unsigned char *__d = (unsigned char *)&__fn;\n        size_t __k;\n        for (__k = 0; __k < sizeof(__fn); ++__k) { __d[__k] = __s[__k]; }\n        if (__fn != NULL) {\n            ");
                     if has_ret {
                         fmx_str_push_cstr(out, "return __fn(self");
                         abi_pwt_emit_c_args(toks, src, lp, rp, out, false);
@@ -1765,7 +1770,7 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
             fmx_str_push_i64(out, slots);
             fmx_str_push_cstr(out, ";\n\n#[allow(non_camel_case_types, non_snake_case, dead_code)]\n#[repr(C)]\n#[derive(Copy, Clone)]\npub struct FmxPwt_");
             abi_pwt_emit_prefix(toks, src, ctx, iname, out);
-            fmx_str_push_cstr(out, " {\n    pub header: FmxPwtHeader,\n");
+            fmx_str_push_cstr(out, " {\n    pub header: FmxPwtHeader,\n    pub drop_fn: Option<unsafe extern \"C\" fn(*mut c_void)>,\n");
 
             var p: i64 = lb + 1;
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
@@ -1773,9 +1778,15 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                     let mname: i64 = p + 1;
                     let lp: i64 = mname + 1;
                     let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                    let recv_mut: bool = abi_pwt_recv_is_mut(toks, src, lp);
                     fmx_str_push_cstr(out, "    pub ");
                     emit_tok_text(toks, src, out, mname);
-                    fmx_str_push_cstr(out, ": Option<unsafe extern \"C\" fn(*const c_void");
+                    fmx_str_push_cstr(out, ": Option<unsafe extern \"C\" fn(");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "*mut c_void");
+                    } else {
+                        fmx_str_push_cstr(out, "*const c_void");
+                    }
                     abi_pwt_emit_rust_params(toks, src, lp, rp, out, false);
                     fmx_str_push_cstr(out, ")");
                     if tok_kind(toks, rp) == TOK_ARROW {
@@ -1806,12 +1817,18 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                     let has_ret: bool = tok_kind(toks, rp) == TOK_ARROW;
                     let after_sig: i64 = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, rp)));
                     let has_body: bool = tok_kind(toks, after_sig) == TOK_LBRACE;
+                    let recv_mut: bool = abi_pwt_recv_is_mut(toks, src, lp);
 
                     fmx_str_push_cstr(out, "#[allow(non_snake_case, unused_variables, dead_code)]\n#[inline]\npub fn fmx_pwt_default_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
                     fmx_str_push_cstr(out, "_");
                     emit_tok_text(toks, src, out, mname);
-                    fmx_str_push_cstr(out, "(_self: *const c_void");
+                    fmx_str_push_cstr(out, "(_self: ");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "*mut c_void");
+                    } else {
+                        fmx_str_push_cstr(out, "*const c_void");
+                    }
                     abi_pwt_emit_rust_params(toks, src, lp, rp, out, true);
                     fmx_str_push_cstr(out, ")");
                     if has_ret {
@@ -1831,7 +1848,12 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
                     fmx_str_push_cstr(out, "_");
                     emit_tok_text(toks, src, out, mname);
-                    fmx_str_push_cstr(out, "(pwt: *const FmxPwtHeader, self_ptr: *const c_void");
+                    fmx_str_push_cstr(out, "(pwt: *const FmxPwtHeader, self_ptr: ");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "*mut c_void");
+                    } else {
+                        fmx_str_push_cstr(out, "*const c_void");
+                    }
                     abi_pwt_emit_rust_params(toks, src, lp, rp, out, true);
                     fmx_str_push_cstr(out, ")");
                     if has_ret {
@@ -1840,13 +1862,18 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                     }
                     fmx_str_push_cstr(out, " {\n    if !pwt.is_null() {\n        let hdr = unsafe { core::ptr::read(pwt) };\n        let needed = FERMIX_PWT_HEADER_BYTES + (");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, " + 1) * core::mem::size_of::<usize>();\n        if hdr.abi_magic == FERMIX_PWT_MAGIC && hdr.abi_major == FERMIX_PWT_ABI_MAJOR && hdr.interface_hash == FMX_PWT_HASH_");
+                    fmx_str_push_cstr(out, " + 2) * core::mem::size_of::<usize>();\n        if hdr.abi_magic == FERMIX_PWT_MAGIC && hdr.abi_major == FERMIX_PWT_ABI_MAJOR && hdr.interface_hash == FMX_PWT_HASH_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
                     fmx_str_push_cstr(out, " && (");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, " as u32) < hdr.slot_count && (hdr.table_bytes as usize) >= needed {\n            let slot_ptr = unsafe { (pwt as *const u8).add(FERMIX_PWT_HEADER_BYTES + ");
+                    fmx_str_push_cstr(out, " as u32) < hdr.slot_count && (hdr.table_bytes as usize) >= needed {\n            let slot_ptr = unsafe { (pwt as *const u8).add(FERMIX_PWT_HEADER_BYTES + (");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, " * core::mem::size_of::<usize>()) as *const Option<unsafe extern \"C\" fn(*const c_void");
+                    fmx_str_push_cstr(out, " + 1) * core::mem::size_of::<usize>()) as *const Option<unsafe extern \"C\" fn(");
+                    if recv_mut {
+                        fmx_str_push_cstr(out, "*mut c_void");
+                    } else {
+                        fmx_str_push_cstr(out, "*const c_void");
+                    }
                     abi_pwt_emit_rust_params(toks, src, lp, rp, out, false);
                     fmx_str_push_cstr(out, ")");
                     if has_ret {
@@ -3451,7 +3478,7 @@ fn abi_emit_generic_decls(toks: i64, src: i64, out: i64, mode: i64) using (FFI) 
     if !has_export_generics(toks, src) { return; }
     if mode == 0 || mode == 4 { abi_emit_vwt_typedef(out); }
     if mode == 0 || mode == 1 || mode == 4 {
-        fmx_str_push_cstr(out, "#ifndef FERMIX_GENERIC_BUF_HANDLE_DEFINED\n#define FERMIX_GENERIC_BUF_HANDLE_DEFINED\n#define FERMIX_GENERIC_BUF_HANDLE_LP64_BYTES 24U\ntypedef struct FmxGenericBufHandle { void *ptr; uint64_t len; uint64_t cap; } FmxGenericBufHandle;\ntypedef FmxGenericBufHandle fermix_generic_buf_t;\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n_Static_assert(offsetof(FmxGenericBufHandle, ptr) == 0, \"ptr\");\n#if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8) || defined(__LP64__) || defined(_LP64) || defined(_WIN64)\n_Static_assert(sizeof(FmxGenericBufHandle) == 24, \"size\");\n_Static_assert(sizeof(fermix_generic_buf_t) == 24, \"size\");\n_Static_assert(offsetof(FmxGenericBufHandle, len) == 8, \"len\");\n_Static_assert(offsetof(FmxGenericBufHandle, cap) == 16, \"cap\");\n#endif\n#endif\n#endif\n#ifndef FERMIX_GENERIC_BUF_HELPERS_DEFINED\n#define FERMIX_GENERIC_BUF_HELPERS_DEFINED\n#ifndef FMX_INLINE\n#if defined(__STDC_VERSION__)&&__STDC_VERSION__>=199901L\n#define FMX_INLINE inline\n#else\n#define FMX_INLINE\n#endif\n#endif\n#ifndef FMX_GB_U\n#if defined(__GNUC__)||defined(__clang__)\n#define FMX_GB_U __attribute__((unused))\n#else\n#define FMX_GB_U\n#endif\n#endif\nFMX_GB_U static FMX_INLINE uint64_t fmx_vwt_stride(const fermix_vwt_t *v){uint64_t a;if(!v)return 0U;if(v->stride)return v->stride;a=v->align?v->align:1U;return((v->size+a-1U)/a)*a;}\nFMX_GB_U static FMX_INLINE uint64_t fmx_gbuf_elem_offset(const fermix_vwt_t *v,uint64_t i){return i*fmx_vwt_stride(v);}\nFMX_GB_U static FMX_INLINE void *fmx_gbuf_get(const FmxGenericBufHandle *b,const fermix_vwt_t *v,uint64_t i){if(!b||!v||!b->ptr||i>=b->len)return NULL;return(void*)((uint8_t*)b->ptr+(size_t)fmx_gbuf_elem_offset(v,i));}\nFMX_GB_U static FMX_INLINE int fmx_gbuf_push_take(FmxGenericBufHandle *b,const fermix_vwt_t *v,void *s){uint8_t *d;size_t i;if(!b||!v||!b->ptr||!s||b->len>=b->cap)return 0;d=(uint8_t*)b->ptr+(size_t)fmx_gbuf_elem_offset(v,b->len);if(v->init_with_take)v->init_with_take(d,(uint8_t*)s);else for(i=0;i<(size_t)v->size;++i)d[i]=((const uint8_t*)s)[i];b->len+=1U;return 1;}\nFMX_GB_U static FMX_INLINE int fmx_gbuf_push_copy(FmxGenericBufHandle *b,const fermix_vwt_t *v,const void *s){uint8_t *d;size_t i;if(!b||!v||!b->ptr||!s||b->len>=b->cap)return 0;d=(uint8_t*)b->ptr+(size_t)fmx_gbuf_elem_offset(v,b->len);if(v->init_with_copy)v->init_with_copy(d,(const uint8_t*)s);else for(i=0;i<(size_t)v->size;++i)d[i]=((const uint8_t*)s)[i];b->len+=1U;return 1;}\nFMX_GB_U static FMX_INLINE void fmx_gbuf_drop_all(FmxGenericBufHandle *b,const fermix_vwt_t *v){uint64_t i;if(!b||!v||!b->ptr)return;if(v->destroy)for(i=b->len;i>0U;--i)v->destroy((uint8_t*)b->ptr+(size_t)fmx_gbuf_elem_offset(v,i-1U));b->len=0U;}\n#endif\n\n");
+        fmx_str_push_cstr(out, "#ifndef FERMIX_GENERIC_BUF_HANDLE_DEFINED\n#define FERMIX_GENERIC_BUF_HANDLE_DEFINED\n#define FERMIX_GENERIC_BUF_HANDLE_LP64_BYTES 24U\ntypedef struct FmxGenericBufHandle { void *ptr; uint64_t len; uint64_t cap; } FmxGenericBufHandle;\ntypedef FmxGenericBufHandle fermix_generic_buf_t;\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n_Static_assert(offsetof(FmxGenericBufHandle, ptr) == 0, \"ptr\");\n#if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8) || defined(__LP64__) || defined(_LP64) || defined(_WIN64)\n_Static_assert(sizeof(FmxGenericBufHandle) == 24, \"size\");\n_Static_assert(sizeof(fermix_generic_buf_t) == 24, \"size\");\n_Static_assert(offsetof(FmxGenericBufHandle, len) == 8, \"len\");\n_Static_assert(offsetof(FmxGenericBufHandle, cap) == 16, \"cap\");\n#endif\n#endif\n#endif\n#ifndef FERMIX_GENERIC_BUF_HELPERS_DEFINED\n#define FERMIX_GENERIC_BUF_HELPERS_DEFINED\n#ifndef FMX_INLINE\n#if defined(__STDC_VERSION__)&&__STDC_VERSION__>=199901L\n#define FMX_INLINE inline\n#else\n#define FMX_INLINE\n#endif\n#endif\n#ifndef FMX_GB_U\n#if defined(__GNUC__)||defined(__clang__)\n#define FMX_GB_U __attribute__((unused))\n#else\n#define FMX_GB_U\n#endif\n#endif\n#ifndef SIZE_MAX\n#define SIZE_MAX ((size_t)-1)\n#endif\n#ifndef UINT64_MAX\n#define UINT64_MAX ((uint64_t)-1)\n#endif\nFMX_GB_U static FMX_INLINE int fmx_vwt_valid(const fermix_vwt_t *v){uint64_t a,q;if(!v)return 0;if(v->magic!=FERMIX_VWT_MAGIC)return 0;if((v->flags&FERMIX_VWT_FLAG_INCOMPAT_MASK)!=0U)return 0;a=v->align?v->align:1U;if((a&(a-1U))!=0U)return 0;if(v->size>(uint64_t)SIZE_MAX||v->align>(uint64_t)SIZE_MAX||v->stride>(uint64_t)SIZE_MAX)return 0;if(v->size>UINT64_MAX-(a-1U))return 0;if(v->stride!=0U&&(v->stride<v->size||(v->stride%a)!=0U))return 0;if(v->stride==0U){q=(v->size+a-1U)/a;if(q>UINT64_MAX/a)return 0;if(q*a>(uint64_t)SIZE_MAX)return 0;}return 1;}\nFMX_GB_U static FMX_INLINE uint64_t fmx_vwt_stride(const fermix_vwt_t *v){uint64_t a,q;if(!fmx_vwt_valid(v))return 0U;if(v->stride)return v->stride;a=v->align?v->align:1U;q=(v->size+a-1U)/a;return q*a;}\nFMX_GB_U static FMX_INLINE uint64_t fmx_gbuf_elem_offset(const fermix_vwt_t *v,uint64_t i){uint64_t s,o;if(!fmx_vwt_valid(v))return 0U;s=fmx_vwt_stride(v);if(s!=0U&&i>UINT64_MAX/s)return 0U;o=i*s;if(o>(uint64_t)SIZE_MAX)return 0U;return o;}\nFMX_GB_U static FMX_INLINE int fmx_gbuf_ok(const FmxGenericBufHandle *b,const fermix_vwt_t *v,uint64_t i,size_t *off){uint64_t s,o;if(!b||!fmx_vwt_valid(v)||!b->ptr||b->len>b->cap||!off)return 0;if(v->align!=0U&&((uintptr_t)b->ptr%(uintptr_t)v->align)!=0U)return 0;s=fmx_vwt_stride(v);if(s!=0U&&i>UINT64_MAX/s)return 0;o=i*s;if(o>(uint64_t)SIZE_MAX)return 0;if(o>(uint64_t)SIZE_MAX-(uint64_t)v->size)return 0;*off=(size_t)o;return 1;}\nFMX_GB_U static FMX_INLINE void *fmx_gbuf_get(const FmxGenericBufHandle *b,const fermix_vwt_t *v,uint64_t i){size_t off;if(!b||!v||i>=b->len)return NULL;if(!fmx_gbuf_ok(b,v,i,&off))return NULL;return(void*)((uint8_t*)b->ptr+off);}\nFMX_GB_U static FMX_INLINE int fmx_gbuf_push_take(FmxGenericBufHandle *b,const fermix_vwt_t *v,void *s){uint8_t *d;size_t off,i;if(!b||!v||!s||b->len>=b->cap)return 0;if(!fmx_gbuf_ok(b,v,b->len,&off))return 0;d=(uint8_t*)b->ptr+off;if(v->init_with_take){v->init_with_take(d,(uint8_t*)s);}else{if((v->flags&(FERMIX_VWT_FLAG_BITWISE_TAKABLE|FERMIX_VWT_FLAG_TRIVIAL))==0U)return 0;for(i=0;i<(size_t)v->size;++i)d[i]=((const uint8_t*)s)[i];}b->len+=1U;return 1;}\nFMX_GB_U static FMX_INLINE int fmx_gbuf_push_copy(FmxGenericBufHandle *b,const fermix_vwt_t *v,const void *s){uint8_t *d;size_t off,i;if(!b||!v||!s||b->len>=b->cap)return 0;if(!fmx_gbuf_ok(b,v,b->len,&off))return 0;if(!v->init_with_copy&&(v->flags&FERMIX_VWT_FLAG_TRIVIAL)==0U)return 0;d=(uint8_t*)b->ptr+off;if(v->init_with_copy)v->init_with_copy(d,(const uint8_t*)s);else for(i=0;i<(size_t)v->size;++i)d[i]=((const uint8_t*)s)[i];b->len+=1U;return 1;}\nFMX_GB_U static FMX_INLINE void fmx_gbuf_drop_all(FmxGenericBufHandle *b,const fermix_vwt_t *v){uint64_t i;if(!b||!v||!b->ptr||b->len>b->cap)return;if(!fmx_vwt_valid(v))return;if(v->align!=0U&&((uintptr_t)b->ptr%(uintptr_t)v->align)!=0U)return;if(v->destroy)for(i=b->len;i>0U;--i){size_t off;if(!fmx_gbuf_ok(b,v,i-1U,&off))break;v->destroy((uint8_t*)b->ptr+off);}b->len=0U;}\n#endif\n\n");
         if mode == 0 { return; }
     } else if mode == 2 {
         fmx_str_push_cstr(out, "#[allow(non_camel_case_types)] #[repr(C)] #[derive(Copy, Clone)] pub struct fermix_vwt_t { pub magic: u32, pub vwt_size: u32, pub flags: u32, pub abi_minor: u16, pub proof_alg: u16, pub size: u64, pub align: u64, pub stride: u64, pub proof_hash: [u8; 32], pub init_default: Option<unsafe extern \"C\" fn(*mut u8)>, pub init_with_copy: Option<unsafe extern \"C\" fn(*mut u8, *const u8)>, pub assign_with_copy: Option<unsafe extern \"C\" fn(*mut u8, *const u8)>, pub destroy: Option<unsafe extern \"C\" fn(*mut u8)>, pub init_with_take: Option<unsafe extern \"C\" fn(*mut u8, *mut u8)>, pub assign_with_take: Option<unsafe extern \"C\" fn(*mut u8, *mut u8)>, pub reserved: [u64; 2] }\n#[repr(C)] #[derive(Copy, Clone, Debug)] pub struct FmxGenericBufHandle { pub ptr: *mut c_void, pub len: u64, pub cap: u64 }\n#[allow(non_camel_case_types)] pub type fermix_generic_buf_t = FmxGenericBufHandle;\n#[allow(non_snake_case, dead_code)] unsafe extern \"C\" {\n");

@@ -98,10 +98,9 @@ typedef struct FmxPwtHeader {
     uint32_t abi_magic;      /* 0x464D5831U ("FMX1") */
     uint16_t abi_major;      /* 1U */
     uint16_t abi_minor;      /* monotonic minor revision */
-    uint32_t table_bytes;    /* 40 + (1 + slot_count) * sizeof(void (*)(void)) for owning vtables,
-                                or 40 + slot_count * sizeof(void (*)(void)) for pure PWT */
+    uint32_t table_bytes;    /* 40 + (1 + slot_count) * sizeof(void (*)(void)) (including fixed drop_fn slot) */
     uint32_t slot_count;     /* number of method witness slots */
-    uint64_t interface_hash; /* truncated 64-bit SHA-256 of canonical interface identity */
+    uint64_t interface_hash; /* first 64 bits of SHA-256(module::Interface) */
     uint64_t reserved[2];    /* MUST be 0 */
 } FmxPwtHeader;              /* _Static_assert(sizeof(FmxPwtHeader) == 40) */
 
@@ -121,7 +120,7 @@ typedef struct FmxDynReader {
 **Monotonic-Prefix Caller Dispatch:**
 Before calling slot `i` (`0`-based), the generated `static inline` dispatcher verifies:
 1. `vtable->header.abi_magic == 0x464D5831U`, `abi_major == 1U`, `interface_hash == EXPECTED_HASH`.
-2. `i < vtable->header.slot_count` and `slot_offset(i) + sizeof(void (*)(void)) <= vtable->header.table_bytes`.
+2. `i < vtable->header.slot_count` and `40 + (1 + i + 1) * sizeof(void (*)(void)) <= vtable->header.table_bytes` (slot `i` offset is `40 + (1 + i) * sizeof(void (*)(void))` after the fixed `drop_fn` slot at offset `40`).
 3. The slot function pointer is non-`NULL`.
 
 If the check succeeds, the provider's slot is invoked directly; otherwise, the caller's statically linked default-implementation fallback thunk runs — with zero heap allocation and zero runtime metadata table.

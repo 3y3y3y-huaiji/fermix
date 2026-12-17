@@ -5157,6 +5157,8 @@ fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, imp
             fmx_str_push_cstr(out, ";\n");
 
             if is_iface {
+                let recv_mut: bool = abi_pwt_recv_is_mut(toks, src, lp);
+                let recv_inout: bool = abi_pwt_recv_is_inout(toks, src, lp);
                 fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static ");
                 if tok_kind(toks, rp) == TOK_ARROW {
                     emit_c_type(toks, src, out, rp + 1);
@@ -5169,7 +5171,11 @@ fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, imp
                 emit_tok_text(toks, src, out, type_pos);
                 fmx_str_push_cstr(out, "_");
                 emit_tok_text(toks, src, out, mname);
-                fmx_str_push_cstr(out, "(const void *__fmx_p");
+                if recv_mut {
+                    fmx_str_push_cstr(out, "(void *__fmx_p");
+                } else {
+                    fmx_str_push_cstr(out, "(const void *__fmx_p");
+                }
 
                 var pp: i64 = lp + 1;
                 var pidx: i64 = 0;
@@ -5202,9 +5208,19 @@ fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, imp
                 emit_tok_text(toks, src, out, type_pos);
                 fmx_str_push_cstr(out, "_");
                 emit_tok_text(toks, src, out, mname);
-                fmx_str_push_cstr(out, "(*(const ");
-                emit_tok_text(toks, src, out, type_pos);
-                fmx_str_push_cstr(out, " *)__fmx_p");
+                if recv_inout {
+                    fmx_str_push_cstr(out, "((");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, " *)__fmx_p");
+                } else if recv_mut {
+                    fmx_str_push_cstr(out, "(*(");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, " *)__fmx_p");
+                } else {
+                    fmx_str_push_cstr(out, "(*(const ");
+                    emit_tok_text(toks, src, out, type_pos);
+                    fmx_str_push_cstr(out, " *)__fmx_p");
+                }
 
                 pp = lp + 1;
                 pidx = 0;
@@ -5294,13 +5310,13 @@ fn emit_impl_protos_and_trampolines(toks: i64, src: i64, out: i64, ctx: i64, imp
                     emit_tok_text(toks, src, out, type_pos);
                     fmx_str_push_cstr(out, " = {\n    {\n        FERMIX_PWT_MAGIC,\n        FERMIX_PWT_ABI_MAJOR,\n        ");
                     fmx_str_push_i64(out, minor);
-                    fmx_str_push_cstr(out, "U,\n        (uint32_t)(FERMIX_PWT_HEADER_BYTES + ");
+                    fmx_str_push_cstr(out, "U,\n        (uint32_t)(FERMIX_PWT_HEADER_BYTES + (1U + ");
                     fmx_str_push_i64(out, slots);
-                    fmx_str_push_cstr(out, "U * sizeof(void (*)(void))),\n        ");
+                    fmx_str_push_cstr(out, "U) * sizeof(void (*)(void))),\n        ");
                     fmx_str_push_i64(out, slots);
                     fmx_str_push_cstr(out, "U,\n        FMX_PWT_HASH_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
-                    fmx_str_push_cstr(out, ",\n        { 0, 0 }\n    }");
+                    fmx_str_push_cstr(out, ",\n        { 0, 0 }\n    },\n    NULL");
                     var mp: i64 = if_lb + 1;
                     while tok_kind(toks, mp) != TOK_RBRACE && tok_kind(toks, mp) != TOK_EOF {
                         if tok_is_kw(toks, src, mp, "fn") {
@@ -6420,10 +6436,7 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mo
     }
     fmx_str_push_cstr(out, "#include <stddef.h>\n#include <stdint.h>\n");
     if !ctx_is_freestanding(ctx) {
-        if !ctx_is_library(ctx) || (v2.scan_flags & FC2_SCAN_PRINT) != 0 {
-            fmx_str_push_cstr(out, "#include <stdio.h>\n");
-        }
-        fmx_str_push_cstr(out, "#include <stdlib.h>\n#include <string.h>\n");
+        fmx_str_push_cstr(out, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
     }
     fmx_str_push_cstr(out, "\n");
     emit_portable_macros(out, ctx);
@@ -6619,29 +6632,31 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                     emit_single_fn_body_2(cmod, toks, src, out, ctx, name_pos, LINK_EXPORT, -1, -1, -1, tp1, -2, tp2, tp2s, false);
                 }
             } else if (df & FC2_DFLAG_MAIN) != 0 {
-                let locals: i64 = fmx_ast_new();
-                let cleanups: i64 = fmx_ast_new();
-                let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
-                fmx_str_push_cstr(out, "int main(int argc, char **argv) {\n    (void)argc;\n    (void)argv;\n");
-                if emit_os_args {
-                    fmx_str_push_cstr(out, "    fermix_os_init_args(argc, argv);\n");
+                if !ctx_is_library(ctx) {
+                    let locals: i64 = fmx_ast_new();
+                    let cleanups: i64 = fmx_ast_new();
+                    let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
+                    fmx_str_push_cstr(out, "int main(int argc, char **argv) {\n    (void)argc;\n    (void)argv;\n");
+                    if emit_os_args {
+                        fmx_str_push_cstr(out, "    fermix_os_init_args(argc, argv);\n");
+                    }
+                    var mp: i64 = skip_balanced(toks, name_pos + 1, TOK_LPAREN, TOK_RPAREN);
+                    mp = skip_fn_ret(toks, src, mp);
+                    mp = skip_using_clause(toks, src, mp);
+                    mp = lower_where_clauses(toks, src, out, mp, ctx, fc, -1, 1);
+                    if ctx_is_c89(ctx) {
+                        fmx_str_push_cstr(out, "    {\n");
+                        emit_block_body(toks, src, out, mp, ctx, fc, -1, -1, 1, 2);
+                        fmx_str_push_cstr(out, "    }\n");
+                    } else {
+                        let main_locals: i64 = register_global_slices(toks, ctx, locals, -1);
+                        emit_block_body(toks, src, out, mp, ctx, fc, main_locals, -1, 1, 1);
+                    }
+                    fmx_str_push_cstr(out, "}\n\n");
+                    fmx_ast_free(fc);
+                    fmx_ast_free(cleanups);
+                    fmx_ast_free(locals);
                 }
-                var mp: i64 = skip_balanced(toks, name_pos + 1, TOK_LPAREN, TOK_RPAREN);
-                mp = skip_fn_ret(toks, src, mp);
-                mp = skip_using_clause(toks, src, mp);
-                mp = lower_where_clauses(toks, src, out, mp, ctx, fc, -1, 1);
-                if ctx_is_c89(ctx) {
-                    fmx_str_push_cstr(out, "    {\n");
-                    emit_block_body(toks, src, out, mp, ctx, fc, -1, -1, 1, 2);
-                    fmx_str_push_cstr(out, "    }\n");
-                } else {
-                    let main_locals: i64 = register_global_slices(toks, ctx, locals, -1);
-                    emit_block_body(toks, src, out, mp, ctx, fc, main_locals, -1, 1, 1);
-                }
-                fmx_str_push_cstr(out, "}\n\n");
-                fmx_ast_free(fc);
-                fmx_ast_free(cleanups);
-                fmx_ast_free(locals);
             } else if (df & FC2_DFLAG_GENERIC) == 0 {
                 let is_pub: bool = (df & FC2_DFLAG_PUB) != 0;
                 let is_export: bool = (df & FC2_DFLAG_EXPORT) != 0;
@@ -6802,6 +6817,7 @@ fn emit_resilient_vwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
     }
 
     abi_emit_vwt_typedef(out);
+    let minor: i64 = abi_pwt_minor_ver(toks, src);
 
     gi = 0;
     while gi < v2.n_globals {
@@ -6814,11 +6830,15 @@ fn emit_resilient_vwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
             emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
             fmx_str_push_cstr(out, "init_default(uint8_t *dst) {\n    size_t i;\n    for (i = 0; i < sizeof(");
             emit_tok_text(toks, src, out, sname_pos);
-            fmx_str_push_cstr(out, "); ++i) { dst[i] = 0; }\n}\nstatic void ");
-            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
-            fmx_str_push_cstr(out, "init_with_copy(uint8_t *dst, const uint8_t *src) {\n    size_t i;\n    for (i = 0; i < sizeof(");
-            emit_tok_text(toks, src, out, sname_pos);
-            fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\nstatic void ");
+            fmx_str_push_cstr(out, "); ++i) { dst[i] = 0; }\n}\n");
+            if !has_drop {
+                fmx_str_push_cstr(out, "static void ");
+                emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+                fmx_str_push_cstr(out, "init_with_copy(uint8_t *dst, const uint8_t *src) {\n    size_t i;\n    for (i = 0; i < sizeof(");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\n");
+            }
+            fmx_str_push_cstr(out, "static void ");
             emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
             fmx_str_push_cstr(out, "destroy(uint8_t *ptr) {\n");
             if has_drop {
@@ -6833,14 +6853,17 @@ fn emit_resilient_vwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
                 fmx_str_push_cstr(out, "    (void)ptr;\n}\n");
             }
 
-            // 4. assign_with_copy
+            // 4. assign_with_copy (omitted for Drop types: shallow copy is forbidden)
+            if !has_drop {
+                fmx_str_push_cstr(out, "static void ");
+                emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+                fmx_str_push_cstr(out, "assign_with_copy(uint8_t *dst, const uint8_t *src) {\n    size_t i;\n    if (dst == src) { return; }\n    ");
+                emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+                fmx_str_push_cstr(out, "destroy(dst);\n    for (i = 0; i < sizeof(");
+                emit_tok_text(toks, src, out, sname_pos);
+                fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\n");
+            }
             fmx_str_push_cstr(out, "static void ");
-            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
-            fmx_str_push_cstr(out, "assign_with_copy(uint8_t *dst, const uint8_t *src) {\n    size_t i;\n    if (dst == src) { return; }\n    ");
-            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
-            fmx_str_push_cstr(out, "destroy(dst);\n    for (i = 0; i < sizeof(");
-            emit_tok_text(toks, src, out, sname_pos);
-            fmx_str_push_cstr(out, "); ++i) { dst[i] = src[i]; }\n}\nstatic void ");
             emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
             fmx_str_push_cstr(out, "init_with_take(uint8_t *dst, uint8_t *src) {\n    size_t i;\n    if (dst == src) { return; }\n    for (i = 0; i < sizeof(");
             emit_tok_text(toks, src, out, sname_pos);
@@ -6858,7 +6881,9 @@ fn emit_resilient_vwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
             } else {
                 fmx_str_push_cstr(out, "    (FERMIX_VWT_FLAG_TRIVIAL | FERMIX_VWT_FLAG_BITWISE_TAKABLE),\n");
             }
-            fmx_str_push_cstr(out, "    0U,\n    FERMIX_PROOF_ALG_NONE,\n    (uint64_t)sizeof(");
+            fmx_str_push_cstr(out, "    ");
+            fmx_str_push_i64(out, minor);
+            fmx_str_push_cstr(out, "U,\n    FERMIX_PROOF_ALG_NONE,\n    (uint64_t)sizeof(");
             emit_tok_text(toks, src, out, sname_pos);
             fmx_str_push_cstr(out, "),\n    (uint64_t)FMX_ALIGNOF(");
             emit_tok_text(toks, src, out, sname_pos);
@@ -6873,10 +6898,14 @@ fn emit_resilient_vwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
             fmx_str_push_cstr(out, ")),\n    { 0 },\n    ");
             emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
             fmx_str_push_cstr(out, "init_default,\n    ");
-            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
-            fmx_str_push_cstr(out, "init_with_copy,\n    ");
-            emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
-            fmx_str_push_cstr(out, "assign_with_copy,\n    ");
+            if has_drop {
+                fmx_str_push_cstr(out, "NULL,\n    NULL,\n    ");
+            } else {
+                emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+                fmx_str_push_cstr(out, "init_with_copy,\n    ");
+                emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
+                fmx_str_push_cstr(out, "assign_with_copy,\n    ");
+            }
             emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
             fmx_str_push_cstr(out, "destroy,\n    ");
             emit_vwt_trampoline_prefix(toks, src, ctx, sname_pos, out);
@@ -6937,13 +6966,13 @@ fn emit_interface_pwts(v2: FcoreV2Module, toks: i64, src: i64, out: i64, ctx: i6
                     emit_tok_text(toks, src, out, type_pos);
                     fmx_str_push_cstr(out, " = {\n    {\n        FERMIX_PWT_MAGIC,\n        FERMIX_PWT_ABI_MAJOR,\n        ");
                     fmx_str_push_i64(out, minor);
-                    fmx_str_push_cstr(out, "U,\n        (uint32_t)(FERMIX_PWT_HEADER_BYTES + ");
+                    fmx_str_push_cstr(out, "U,\n        (uint32_t)(FERMIX_PWT_HEADER_BYTES + (1U + ");
                     fmx_str_push_i64(out, slots);
-                    fmx_str_push_cstr(out, "U * sizeof(void (*)(void))),\n        ");
+                    fmx_str_push_cstr(out, "U) * sizeof(void (*)(void))),\n        ");
                     fmx_str_push_i64(out, slots);
                     fmx_str_push_cstr(out, "U,\n        FMX_PWT_HASH_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
-                    fmx_str_push_cstr(out, ",\n        { 0, 0 }\n    }");
+                    fmx_str_push_cstr(out, ",\n        { 0, 0 }\n    },\n    NULL");
 
                     var mp: i64 = if_lb + 1;
                     while tok_kind(toks, mp) != TOK_RBRACE && tok_kind(toks, mp) != TOK_EOF {
