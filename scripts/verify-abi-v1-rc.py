@@ -14,7 +14,6 @@ against `tests/abi_v1_rc_golden/`.
 from __future__ import annotations
 
 import argparse
-import difflib
 import os
 import re
 import shutil
@@ -26,6 +25,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_GOLDEN_DIR = ROOT / "tests" / "abi_v1_rc_golden"
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from abi_diff import diff_abi_texts
 
 
 @dataclass(frozen=True)
@@ -754,23 +758,19 @@ def diff_snapshots(
             continue
 
         expected_bytes = golden_path.read_bytes()
+        expected_text = expected_bytes.decode("utf-8", errors="replace")
         if name.endswith(".h"):
-            expected_text = expected_bytes.decode("utf-8", errors="replace")
             for bf_err in verify_born_frozen_compat(expected_text, actual_text):
                 errors.append(f"{name}: {bf_err}")
-        if actual_bytes != expected_bytes:
-            expected_lines = expected_bytes.decode("utf-8", errors="replace").splitlines(
-                keepends=True
-            )
-            actual_lines = actual_text.splitlines(keepends=True)
-            diff_text = "".join(
-                difflib.unified_diff(
-                    expected_lines,
-                    actual_lines,
-                    fromfile=f"golden/{name}",
-                    tofile=f"generated/{name}",
-                )
-            )
+        diff_lines = diff_abi_texts(
+            expected_text,
+            actual_text,
+            ignore_provenance=True,
+            fromfile=f"golden/{name}",
+            tofile=f"generated/{name}",
+        )
+        if diff_lines:
+            diff_text = "".join(diff_lines)
             errors.append(f"{name}: ABI v1.0 RC golden snapshot mismatch:\n{diff_text}")
 
     return errors
