@@ -1,8 +1,8 @@
 {
   "name": "fermix",
   "displayName": "Fermix Language Support",
-  "description": "Zero-dependency syntax highlighting, language configuration, and live fermix check --format=json diagnostics (with fermix lsp fallback) for the Fermix (.fmx) programming language.",
-  "version": "0.2.0",
+  "description": "Zero-dependency Fermix (.fmx) language support: syntax highlighting, live Stage-1 diagnostics, standalone fermix-lsp integration (definition, hover, completion) and fermix-fmt formatting.",
+  "version": "0.3.0",
   "publisher": "fermix-lang",
   "license": "MIT",
   "engines": {
@@ -27,7 +27,8 @@
   "scripts": {
     "compile": "tsc -p .",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "package": "npx --yes @vscode/vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -58,6 +59,14 @@
       {
         "command": "fermix.checkCurrentFile",
         "title": "Fermix: Check Current File"
+      },
+      {
+        "command": "fermix.formatDocument",
+        "title": "Fermix: Format Document"
+      },
+      {
+        "command": "fermix.restartLanguageServer",
+        "title": "Fermix: Restart Language Server"
       }
     ],
     "configuration": {
@@ -86,23 +95,39 @@
         },
         "fermix.lspPath": {
           "type": "string",
-          "default": "fermix",
-          "description": "Path to the Fermix executable used when running the fallback `fermix lsp` language server."
+          "default": "fermix-lsp",
+          "description": "Path to the standalone pure-Fermix `fermix-lsp` language server executable (set to `fermix` with args [\"lsp\"] for legacy fallback)."
         },
         "fermix.lspArgs": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "default": [
-            "lsp"
-          ],
-          "description": "Command-line arguments passed to `fermix.lspPath` when starting the fallback language server."
+          "default": [],
+          "description": "Command-line arguments passed to `fermix.lspPath` when starting the language server."
+        },
+        "fermix.enableLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable standalone `fermix-lsp` features: go-to-definition, hover types, and method/mode completion."
         },
         "fermix.enableLspFallback": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically fall back to `fermix lsp` if `fermix.compilerPath` is unavailable on PATH."
+          "description": "Automatically fall back to `fermix-lsp` diagnostics if `fermix.compilerPath` is unavailable on PATH."
+        },
+        "fermix.formatterPath": {
+          "type": "string",
+          "default": "fermix-fmt",
+          "description": "Path to the standalone pure-Fermix `fermix-fmt` formatter executable."
+        },
+        "fermix.formatterArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional arguments passed to `fermix.formatterPath` (input is provided via stdin)."
         }
       }
     }

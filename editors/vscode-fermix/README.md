@@ -1,61 +1,66 @@
 # Fermix for Visual Studio Code
 
-Zero-dependency syntax highlighting, language configuration, and live Stage-1 `fermix check --format=json` diagnostics (with `fermix lsp` fallback) for the Fermix (`.fmx`) programming language.
+Zero-dependency language support for the Fermix (`.fmx`) programming language:
 
-## Features
-
-- **Native Stage-1 `fermix check --format=json` Diagnostics**: Runs `fermix check --format=json` on open, save, and debounced edit, mapping structured JSON diagnostics (`file`, `line`, `col`/`column`, `code`, `function`, `message`, `hint`) into native VS Code Problems entries with error codes, `source: "fermix"`, and actionable `hint:` guidance in both the diagnostic message and related information.
-- **Fallback `fermix lsp` Support**: Preserves zero-dependency JSON-RPC stdio fallback to `fermix lsp` when `fermix.useStage1Diagnostics` is disabled or when `fermix` is not available on `PATH` (configurable via `fermix.enableLspFallback`, `fermix.lspPath`, and `fermix.lspArgs`).
-- **Fermix v0.2 Syntax Highlighting**: Full TextMate grammar (`syntaxes/fermix.tmLanguage.json`) covering:
-  - Declarations, ownership/parameter modes (`sink`, `inout`, `let`, `var`), and error-handling (`try`, `catch`, `fail`).
-  - Concurrency, capability, and bare-metal syntax (`parallel`, `raw(...)`, `using(...)`, `Mem`, `Asm`, `FFI`).
-  - Contracts and bounded loops (`where`, `requires`, `ensures`, `invariant`, `loop(max = ...)`).
-  - Attributes and overflow-checked/saturating/wrapping intrinsics (`@bitfield`, `@mmio`, `@no_recursion`, `@zeroed`, `@must_use`, `@export`, `@align`, `@packed`, `@comptime`, `@sat_add`/`@sat_sub`/`@sat_mul`, `@wrap_add`/`@wrap_sub`/`@wrap_mul`, `@checked_add`/`@checked_sub`/`@checked_mul`).
-  - Primitive types (`u8`–`u64`, `i8`–`i64`, `usize`, `isize`, `f32`, `f64`, `bool`, `str`, `void`).
-- **Language Configuration**: Line (`//`) and block (`/* ... */`) comment toggling, bracket matching, auto-closing pairs, and surrounding pairs.
+- **Syntax highlighting & language configuration** (`syntaxes/fermix.tmLanguage.json`).
+- **Native Stage-1 diagnostics**: runs `fermix check --format=json` on open, save,
+  and debounced edit, mapping JSON diagnostics (`file`, `line`, `col`/`column`,
+  `code`, `function`, `message`, `hint`) into native VS Code Problems entries.
+- **Standalone `fermix-lsp` integration** (pure Fermix JSON-RPC stdio server):
+  - Go to definition (`textDocument/definition`) for functions, structs, enums,
+    interfaces, types, constants, locals, parameters, and fields.
+  - Hover types/signatures (`textDocument/hover`).
+  - Completion (`textDocument/completion`): typing `vec.` or any `Vec[...]` binding
+    offers `.inout.` mutating methods (`inout.push`, `inout.pop`, `inout.get`,
+    `inout.set`, `inout.swap`, `inout.clear`, `inout.len`, `inout.cap`,
+    `inout.is_empty`) and the `.sink.` consuming `sink.drop` method.
+  - `textDocument/publishDiagnostics` fallback (lexical/structural diagnostics and
+    method receiver-mode `E1007`) when compiler diagnostics are disabled or
+    `fermix` is unavailable.
+- **Formatting via standalone `fermix-fmt`**: document formatting provider plus
+  `Fermix: Format Document`, preserving comments and trivia.
 
 ## Configuration
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `fermix.compilerPath` | `"fermix"` | Path to the `fermix` executable used for `check --format=json`. |
-| `fermix.useStage1Diagnostics` | `true` | Enable native `fermix check --format=json` diagnostics. Set `false` to use `fermix lsp` directly. |
+| `fermix.useStage1Diagnostics` | `true` | Enable native `fermix check --format=json` diagnostics. Set `false` to use `fermix-lsp` diagnostics directly. |
 | `fermix.diagnosticsOnChange` | `true` | Run diagnostics automatically as you type (debounced). |
 | `fermix.diagnosticsDebounceMs` | `350` | Debounce delay in milliseconds before checking unsaved edits. |
-| `fermix.lspPath` | `"fermix"` | Executable path for the fallback `fermix lsp` language server. |
-| `fermix.lspArgs` | `["lsp"]` | Arguments passed to `fermix.lspPath`. |
-| `fermix.enableLspFallback` | `true` | Fall back to `fermix lsp` automatically if `fermix.compilerPath` is not found. |
+| `fermix.lspPath` | `"fermix-lsp"` | Standalone language server executable (use `fermix` with args `["lsp"]` for legacy fallback). |
+| `fermix.lspArgs` | `[]` | Arguments passed to `fermix.lspPath`. |
+| `fermix.enableLsp` | `true` | Enable `fermix-lsp` definition, hover, and completion features. |
+| `fermix.enableLspFallback` | `true` | Fall back to `fermix-lsp` diagnostics when `fermix.compilerPath` is missing. |
+| `fermix.formatterPath` | `"fermix-fmt"` | Standalone formatter executable (receives buffer text via stdin). |
+| `fermix.formatterArgs` | `[]` | Extra arguments passed to `fermix.formatterPath`. |
+
+## Commands
+
+- `Fermix: Check Current File` (`fermix.checkCurrentFile`)
+- `Fermix: Format Document` (`fermix.formatDocument`)
+- `Fermix: Restart Language Server` (`fermix.restartLanguageServer`)
 
 ## Install / Sideload
-
-Copy or symlink this folder into your VS Code extensions directory, then reload VS Code (`Developer: Reload Window`):
-
-### Linux / macOS
-
-```sh
-mkdir -p ~/.vscode/extensions
-cp -r editors/vscode-fermix ~/.vscode/extensions/fermix
-```
-
-Or create a symlink to track updates from your checkout directly:
 
 ```sh
 mkdir -p ~/.vscode/extensions
 ln -s "$(pwd)/editors/vscode-fermix" ~/.vscode/extensions/fermix
 ```
 
-### Windows (PowerShell)
+Then reload VS Code (`Developer: Reload Window`).
 
-```powershell
-New-Item -ItemType Directory -Force "$HOME\.vscode\extensions" | Out-Null
-Copy-Item -Recurse -Force "editors\vscode-fermix" "$HOME\.vscode\extensions\fermix"
-```
-
-## Development & Testing
+## Development, Testing & Packaging
 
 ```sh
 cd editors/vscode-fermix
-pnpm run typecheck   # tsc --noEmit -p .
-pnpm run compile     # tsc -p . -> emits out/*.js
-node --test test/*.test.mjs
+npm install
+npm run typecheck      # tsc --noEmit -p .
+npm run compile        # tsc -p . -> emits out/*.js
+npm test               # node --test test/*.test.mjs
+npm run package        # npx --yes @vscode/vsce package --no-dependencies
 ```
+
+`fermix-lsp` and `fermix-fmt` are sibling pure-Fermix tools built from
+`tools/fermix-lsp/` and `tools/fermix-fmt/`; place them on `PATH` or point
+`fermix.lspPath` / `fermix.formatterPath` at their built binaries.

@@ -1,0 +1,163 @@
+"""Contract tests for the standalone pure-Fermix `fermix-fmt` tool."""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOL_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_build_module():
+    spec = importlib.util.spec_from_file_location("fermix_fmt_build", TOOL_DIR / "build.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+build_tool = _load_build_module().build_tool
+
+
+class FermixFmtContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(prefix="fermix_fmt_test_")
+        cls.work = Path(cls._tmp.name)
+        cls.binary = build_tool(cls.work / "fermix-fmt", cls.work)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def run_fmt(self, args: list[str], text: str = "") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.binary), *args],
+            input=text,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_formats_compact_source_canonically(self) -> None:
+        source = (
+            "module demo;\n"
+            "fn main()->i32{let x:i64=1;if x>0{return x;}else{return -1;}}\n"
+        )
+        proc = self.run_fmt([], source)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        expected = (
+            "module demo;\n"
+            "fn main() -> i32 {\n"
+            "    let x: i64 = 1;\n"
+            "    if x > 0 {\n"
+            "        return x;\n"
+            "    } else {\n"
+            "        return -1;\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(proc.stdout, expected)
+
+    def test_preserves_comments_blank_lines_and_trivia(self) -> None:
+        source = (
+            "module trivia;\n"
+            "\n"
+            "// leading comment\n"
+            "/* block comment */\n"
+            "fn main()->i32{\n"
+            "    let x:i64=1;// trailing comment\n"
+            "\n"
+            "    /* inline */ return x; // tail\n"
+            "}\n"
+        )
+        proc = self.run_fmt([], source)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = proc.stdout
+        for needle in (
+            "// leading comment",
+            "/* block comment */",
+            "// trailing comment",
+            "/* inline */",
+            "// tail",
+        ):
+            self.assertIn(needle, out)
+        self.assertIn("    let x: i64 = 1; // trailing comment\n", out)
+        self.assertIn("\n\n", out)
+
+    def test_idempotent_on_representative_language_constructs(self) -> None:
+        source = (
+            'module tricky;\n'
+            'import "stdlib_generic.fmx";\n'
+            "\n"
+            "@packed\n"
+            "pub frozen struct S{pub data:*var u8,pub n:usize,}\n"
+            "\n"
+            "fn f[T](inout v:Vec[T],a:Vec[T])->i64 ! i32 using (Mem) where T: Foo,requires(a.len>=0){\n"
+            "var b:Vec[T]=vec_new.[T]();\n"
+            "b.inout.push(a[0]);\n"
+            "let m:Match=Match.{x:1,y:2};\n"
+            "for i in 0..10{if i%2==0{continue;}}\n"
+            "let p:*u8=@null_ptr.[u8]();\n"
+            "return -1;}\n"
+        )
+        first = self.run_fmt([], source)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        out = first.stdout
+        self.assertIn("@packed\npub frozen struct S {\n", out)
+        self.assertIn("pub data: *var u8,", out)
+        self.assertIn("fn f[T](inout v: Vec[T], a: Vec[T]) -> i64 ! i32 using (Mem)", out)
+        self.assertIn("vec_new.[T]()", out)
+        self.assertIn("b.inout.push(a[0]);", out)
+        self.assertIn("Match.{ x: 1, y: 2 }", out)
+        self.assertIn("for i in 0..10 {", out)
+        self.assertIn("return -1;", out)
+        second = self.run_fmt([], out)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout, out)
+
+    def test_check_and_write_modes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fermix_fmt_modes_") as tmp:
+            path = Path(tmp) / "sample.fmx"
+            raw = "module m;\nfn main()->i32{return 0;}\n"
+            path.write_text(raw, encoding="utf-8")
+
+            check_bad = self.run_fmt(["--check", str(path)])
+            self.assertEqual(check_bad.returncode, 1)
+
+            write_proc = self.run_fmt(["--write", str(path)])
+            self.assertEqual(write_proc.returncode, 0, write_proc.stderr)
+            formatted = path.read_text(encoding="utf-8")
+            self.assertIn("fn main() -> i32 {\n", formatted)
+
+            check_ok = self.run_fmt(["--check", str(path)])
+            self.assertEqual(check_ok.returncode, 0, check_ok.stderr)
+
+            stdout_proc = self.run_fmt([str(path)])
+            self.assertEqual(stdout_proc.returncode, 0)
+            self.assertEqual(stdout_proc.stdout, formatted)
+
+    def test_empty_input_and_cli_errors(self) -> None:
+        empty = self.run_fmt([], "")
+        self.assertEqual(empty.returncode, 0)
+        self.assertEqual(empty.stdout, "")
+
+        missing = self.run_fmt(["/definitely/not/a/file.fmx"])
+        self.assertEqual(missing.returncode, 2)
+
+        write_stdin = self.run_fmt(["--write"], "module m;\n")
+        self.assertEqual(write_stdin.returncode, 2)
+
+        help_proc = self.run_fmt(["--help"])
+        self.assertEqual(help_proc.returncode, 0)
+        self.assertIn("fermix-fmt", help_proc.stdout)
+        version_proc = self.run_fmt(["--version"])
+        self.assertEqual(version_proc.returncode, 0)
+        self.assertIn("fermix-fmt", version_proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

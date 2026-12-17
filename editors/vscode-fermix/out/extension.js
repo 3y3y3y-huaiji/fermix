@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.activate = activate;
 exports.deactivate = deactivate;
+const child_process_1 = require("child_process");
 const path = __importStar(require("path"));
 const vscode = __importStar(require("vscode"));
 const diagnostics_1 = require("./diagnostics");
@@ -43,15 +44,19 @@ const FERMIX_LANGUAGE_ID = "fermix";
 function readConfig() {
     const cfg = vscode.workspace.getConfiguration("fermix");
     const debounceRaw = cfg.get("diagnosticsDebounceMs", 350);
-    const lspArgsRaw = cfg.get("lspArgs", ["lsp"]);
+    const lspArgsRaw = cfg.get("lspArgs", []);
+    const formatterArgsRaw = cfg.get("formatterArgs", []);
     return {
         compilerPath: cfg.get("compilerPath", "fermix").trim() || "fermix",
         useStage1Diagnostics: cfg.get("useStage1Diagnostics", true),
         diagnosticsOnChange: cfg.get("diagnosticsOnChange", true),
         diagnosticsDebounceMs: Number.isFinite(debounceRaw) ? Math.max(50, Math.trunc(debounceRaw)) : 350,
-        lspPath: cfg.get("lspPath", "fermix").trim() || "fermix",
-        lspArgs: Array.isArray(lspArgsRaw) && lspArgsRaw.length > 0 ? lspArgsRaw : ["lsp"],
-        enableLspFallback: cfg.get("enableLspFallback", true)
+        lspPath: cfg.get("lspPath", "fermix-lsp").trim() || "fermix-lsp",
+        lspArgs: Array.isArray(lspArgsRaw) ? lspArgsRaw : [],
+        enableLsp: cfg.get("enableLsp", true),
+        enableLspFallback: cfg.get("enableLspFallback", true),
+        formatterPath: cfg.get("formatterPath", "fermix-fmt").trim() || "fermix-fmt",
+        formatterArgs: Array.isArray(formatterArgsRaw) ? formatterArgsRaw : []
     };
 }
 function isFermixDocument(doc) {
@@ -80,6 +85,9 @@ function mapLspSeverity(severity) {
         default:
             return vscode.DiagnosticSeverity.Error;
     }
+}
+function toVsCodeRange(range) {
+    return new vscode.Range(new vscode.Position(range.start.line, range.start.character), new vscode.Position(range.end.line, range.end.character));
 }
 function computeRange(doc, lineOneBased, colOneBased) {
     const maxLine = Math.max(0, doc.lineCount - 1);
@@ -116,7 +124,7 @@ function toVsCodeDiagnostic(doc, item) {
     return diag;
 }
 function toVsCodeLspDiagnostic(item) {
-    const range = new vscode.Range(new vscode.Position(item.range.start.line, item.range.start.character), new vscode.Position(item.range.end.line, item.range.end.character));
+    const range = toVsCodeRange(item.range);
     const diag = new vscode.Diagnostic(range, item.message, mapLspSeverity(item.severity));
     diag.source = item.source || "fermix-lsp";
     if (item.code !== undefined) {
@@ -134,31 +142,88 @@ function resolveDocumentCwd(doc) {
     }
     return undefined;
 }
-class FermixDiagnosticController {
+function resolveWorkspaceCwd() {
+    const folders = vscode.workspace.workspaceFolders;
+    if (folders && folders.length > 0) {
+        return folders[0].uri.fsPath;
+    }
+    return undefined;
+}
+function runFermixFmt(command, args, content, cwd) {
+    return new Promise((resolve) => {
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+        const finish = (result) => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve(result);
+            }
+        };
+        const child = (0, child_process_1.spawn)(command, args, {
+            cwd,
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true
+        });
+        const timer = setTimeout(() => {
+            try {
+                child.kill();
+            }
+            catch {
+                // Ignore kill errors.
+            }
+            finish({ ok: false, output: "", error: "fermix-fmt timed out" });
+        }, 10_000);
+        child.stdout.on("data", (chunk) => {
+            stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk) => {
+            stderr += chunk.toString("utf8");
+        });
+        child.on("error", (err) => {
+            finish({ ok: false, output: "", error: err.message });
+        });
+        child.on("close", (code) => {
+            if (code === 0) {
+                finish({ ok: true, output: stdout });
+            }
+            else {
+                finish({
+                    ok: false,
+                    output: stdout,
+                    error: stderr.trim() || `fermix-fmt exited with code ${String(code)}`
+                });
+            }
+        });
+        child.stdin.end(content, "utf8");
+    });
+}
+class FermixService {
     collection;
     output;
     config;
     lspClient = null;
-    usingLspFallback = false;
+    usingLspDiagnostics = false;
     warnedMissingCompiler = false;
     debounceTimers = new Map();
     runSequence = new Map();
+    lspOpenedUris = new Set();
     constructor(collection, output) {
         this.collection = collection;
         this.output = output;
         this.config = readConfig();
-        if (!this.config.useStage1Diagnostics) {
-            this.startLspFallback("fermix.useStage1Diagnostics is disabled");
-        }
+        this.usingLspDiagnostics = !this.config.useStage1Diagnostics;
+        this.ensureLspStarted("extension activation");
     }
     reloadConfig() {
         this.config = readConfig();
         this.warnedMissingCompiler = false;
-        this.stopLspFallback();
+        this.usingLspDiagnostics = !this.config.useStage1Diagnostics;
+        this.clearAllDebounces();
         this.collection.clear();
-        if (!this.config.useStage1Diagnostics) {
-            this.startLspFallback("fermix.useStage1Diagnostics is disabled");
-        }
+        this.stopLsp();
+        this.ensureLspStarted("configuration reloaded");
         for (const doc of vscode.workspace.textDocuments) {
             if (isFermixDocument(doc)) {
                 this.onDocumentOpened(doc);
@@ -169,29 +234,47 @@ class FermixDiagnosticController {
         if (!isFermixDocument(doc)) {
             return;
         }
-        if (this.usingLspFallback && this.lspClient) {
-            this.lspClient.didOpen(doc.uri.toString(), doc.languageId, doc.version, doc.getText());
-            return;
+        if (this.config.enableLsp) {
+            if (!this.lspClient) {
+                this.ensureLspStarted("document opened");
+            }
+            const key = doc.uri.toString();
+            if (this.lspClient && !this.lspOpenedUris.has(key)) {
+                this.lspClient.didOpen(key, doc.languageId, doc.version, doc.getText());
+                this.lspOpenedUris.add(key);
+            }
         }
-        void this.checkDocumentNow(doc);
+        if (!this.usingLspDiagnostics) {
+            void this.checkDocumentNow(doc);
+        }
     }
     onDocumentSaved(doc) {
         if (!isFermixDocument(doc)) {
             return;
         }
         this.clearDebounce(doc.uri.toString());
-        if (this.usingLspFallback && this.lspClient) {
+        if (this.lspClient) {
             this.lspClient.didSave(doc.uri.toString(), doc.getText());
-            return;
         }
-        void this.checkDocumentNow(doc);
+        if (!this.usingLspDiagnostics) {
+            void this.checkDocumentNow(doc);
+        }
     }
     onDocumentChanged(doc) {
         if (!isFermixDocument(doc)) {
             return;
         }
-        if (this.usingLspFallback && this.lspClient) {
-            this.lspClient.didChange(doc.uri.toString(), doc.version, doc.getText());
+        if (this.lspClient && this.config.enableLsp) {
+            const key = doc.uri.toString();
+            if (!this.lspOpenedUris.has(key)) {
+                this.lspClient.didOpen(key, doc.languageId, doc.version, doc.getText());
+                this.lspOpenedUris.add(key);
+            }
+            else {
+                this.lspClient.didChange(key, doc.version, doc.getText());
+            }
+        }
+        if (this.usingLspDiagnostics) {
             return;
         }
         if (!this.config.diagnosticsOnChange) {
@@ -210,15 +293,13 @@ class FermixDiagnosticController {
         this.clearDebounce(key);
         this.runSequence.delete(key);
         this.collection.delete(doc.uri);
-        if (this.usingLspFallback && this.lspClient) {
+        if (this.lspClient) {
             this.lspClient.didClose(key);
         }
+        this.lspOpenedUris.delete(key);
     }
     async checkDocumentNow(doc) {
-        if (!isFermixDocument(doc)) {
-            return;
-        }
-        if (this.usingLspFallback) {
+        if (!isFermixDocument(doc) || this.usingLspDiagnostics) {
             return;
         }
         const key = doc.uri.toString();
@@ -227,7 +308,6 @@ class FermixDiagnosticController {
         const filePath = doc.uri.scheme === "file" ? doc.uri.fsPath : doc.fileName;
         const isDirty = doc.isDirty || doc.isUntitled || doc.uri.scheme !== "file";
         const result = await (0, diagnostics_1.checkDocumentContentWithFermix1)(this.config.compilerPath, filePath, doc.getText(), isDirty, { cwd: resolveDocumentCwd(doc) });
-        // Drop stale results if a newer check has started for this document.
         if (this.runSequence.get(key) !== seq) {
             return;
         }
@@ -236,8 +316,8 @@ class FermixDiagnosticController {
                 this.warnedMissingCompiler = true;
                 this.output.appendLine(`[fermix] executable not found at "${this.config.compilerPath}".`);
             }
-            if (this.config.enableLspFallback) {
-                this.startLspFallback(`"${this.config.compilerPath}" was not found on PATH`);
+            if (this.config.enableLspFallback && this.config.enableLsp) {
+                this.startLspDiagnosticsFallback(`"${this.config.compilerPath}" was not found on PATH`);
             }
             return;
         }
@@ -251,12 +331,106 @@ class FermixDiagnosticController {
         const diagnostics = result.diagnostics.map((item) => toVsCodeDiagnostic(doc, item));
         this.collection.set(doc.uri, diagnostics);
     }
-    dispose() {
-        for (const timer of this.debounceTimers.values()) {
-            clearTimeout(timer);
+    async provideDefinition(document, position) {
+        const result = await this.lspRequest("textDocument/definition", {
+            textDocument: { uri: document.uri.toString() },
+            position: { line: position.line, character: position.character }
+        });
+        if (!result) {
+            return null;
         }
-        this.debounceTimers.clear();
-        this.stopLspFallback();
+        const loc = Array.isArray(result) ? result[0] : result;
+        if (!loc) {
+            return null;
+        }
+        return new vscode.Location(vscode.Uri.parse(loc.uri), toVsCodeRange(loc.range));
+    }
+    async provideHover(document, position) {
+        const result = await this.lspRequest("textDocument/hover", {
+            textDocument: { uri: document.uri.toString() },
+            position: { line: position.line, character: position.character }
+        });
+        if (!result) {
+            return null;
+        }
+        const contents = result.contents;
+        let value = "";
+        if (typeof contents === "string") {
+            value = contents;
+        }
+        else if (contents && typeof contents.value === "string") {
+            value = contents.value;
+        }
+        if (value.length === 0) {
+            return null;
+        }
+        return new vscode.Hover(value, result.range ? toVsCodeRange(result.range) : undefined);
+    }
+    async provideCompletionItems(document, position) {
+        const result = await this.lspRequest("textDocument/completion", {
+            textDocument: { uri: document.uri.toString() },
+            position: { line: position.line, character: position.character }
+        });
+        if (!result) {
+            return [];
+        }
+        const rawItems = Array.isArray(result) ? result : result.items ?? [];
+        return rawItems.map((entry) => {
+            const item = new vscode.CompletionItem(entry.label, vscode.CompletionItemKind.Method);
+            if (entry.detail !== undefined) {
+                item.detail = entry.detail;
+            }
+            if (entry.documentation !== undefined) {
+                if (typeof entry.documentation === "string") {
+                    item.documentation = entry.documentation;
+                }
+                else if (entry.documentation && typeof entry.documentation.value === "string") {
+                    item.documentation = entry.documentation.value;
+                }
+            }
+            if (entry.insertText !== undefined) {
+                item.insertText = entry.insertText;
+            }
+            if (entry.sortText !== undefined) {
+                item.sortText = entry.sortText;
+            }
+            return item;
+        });
+    }
+    async provideFormattingEdits(document) {
+        if (!isFermixDocument(document)) {
+            return [];
+        }
+        const source = document.getText();
+        const result = await runFermixFmt(this.config.formatterPath, this.config.formatterArgs, source, resolveDocumentCwd(document));
+        if (!result.ok) {
+            this.output.appendLine(`[fermix-fmt] ${result.error ?? "formatting failed"}`);
+            return [];
+        }
+        if (result.output === source) {
+            return [];
+        }
+        const lastLine = document.lineAt(Math.max(0, document.lineCount - 1));
+        const fullRange = new vscode.Range(new vscode.Position(0, 0), lastLine.range.end);
+        return [new vscode.TextEdit(fullRange, result.output)];
+    }
+    restartLanguageServer() {
+        this.stopLsp();
+        this.lspOpenedUris.clear();
+        this.ensureLspStarted("manual restart");
+        for (const doc of vscode.workspace.textDocuments) {
+            if (isFermixDocument(doc)) {
+                const key = doc.uri.toString();
+                if (this.lspClient) {
+                    this.lspClient.didOpen(key, doc.languageId, doc.version, doc.getText());
+                    this.lspOpenedUris.add(key);
+                }
+            }
+        }
+    }
+    dispose() {
+        this.clearAllDebounces();
+        this.stopLsp();
     }
     clearDebounce(key) {
         const existing = this.debounceTimers.get(key);
@@ -265,17 +439,25 @@ class FermixDiagnosticController {
             this.debounceTimers.delete(key);
         }
     }
-    startLspFallback(reason) {
-        if (this.usingLspFallback) {
-            return;
+    clearAllDebounces() {
+        for (const timer of this.debounceTimers.values()) {
+            clearTimeout(timer);
         }
-        this.usingLspFallback = true;
+        this.debounceTimers.clear();
+    }
+    ensureLspStarted(reason) {
+        if (!this.config.enableLsp || this.lspClient) {
+            return this.lspClient;
+        }
         const folders = vscode.workspace.workspaceFolders;
-        const cwd = folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
+        const cwd = resolveWorkspaceCwd();
         const rootUri = folders && folders.length > 0 ? folders[0].uri.toString() : null;
-        this.output.appendLine(`[fermix] switching to fallback LSP (${this.config.lspPath} ${this.config.lspArgs.join(" ")}): ${reason}`);
+        this.output.appendLine(`[fermix] starting language server (${reason}): ${this.config.lspPath} ${this.config.lspArgs.join(" ")}`);
         const client = new lspClient_1.FermixLspClient(this.config.lspPath, this.config.lspArgs, cwd, {
             onDiagnostics: (uriString, lspDiagnostics) => {
+                if (!this.usingLspDiagnostics) {
+                    return;
+                }
                 const uri = vscode.Uri.parse(uriString);
                 this.collection.set(uri, lspDiagnostics.map(toVsCodeLspDiagnostic));
             },
@@ -286,38 +468,92 @@ class FermixDiagnosticController {
         });
         if (client.start(rootUri)) {
             this.lspClient = client;
-            for (const doc of vscode.workspace.textDocuments) {
-                if (isFermixDocument(doc)) {
-                    client.didOpen(doc.uri.toString(), doc.languageId, doc.version, doc.getText());
-                }
-            }
         }
+        return this.lspClient;
     }
-    stopLspFallback() {
+    stopLsp() {
         if (this.lspClient) {
             this.lspClient.dispose();
             this.lspClient = null;
         }
-        this.usingLspFallback = false;
+        this.lspOpenedUris.clear();
+    }
+    startLspDiagnosticsFallback(reason) {
+        if (this.usingLspDiagnostics) {
+            return;
+        }
+        this.usingLspDiagnostics = true;
+        this.output.appendLine(`[fermix] switching diagnostics to LSP: ${reason}`);
+        const client = this.lspClient ?? this.ensureLspStarted("diagnostics fallback");
+        if (client) {
+            for (const doc of vscode.workspace.textDocuments) {
+                if (isFermixDocument(doc)) {
+                    const key = doc.uri.toString();
+                    if (!this.lspOpenedUris.has(key)) {
+                        client.didOpen(key, doc.languageId, doc.version, doc.getText());
+                        this.lspOpenedUris.add(key);
+                    }
+                    else {
+                        // Re-send document content to trigger an immediate diagnostic refresh.
+                        client.didChange(key, doc.version, doc.getText());
+                    }
+                }
+            }
+        }
+    }
+    async lspRequest(method, params) {
+        if (!this.config.enableLsp) {
+            return null;
+        }
+        if (!this.lspClient) {
+            this.ensureLspStarted("language feature request");
+        }
+        if (!this.lspClient) {
+            return null;
+        }
+        try {
+            return await this.lspClient.request(method, params);
+        }
+        catch (err) {
+            this.output.appendLine(`[fermix lsp] ${method} failed: ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+        }
     }
 }
 function activate(context) {
     const collection = vscode.languages.createDiagnosticCollection("fermix");
     const output = vscode.window.createOutputChannel("Fermix");
-    const controller = new FermixDiagnosticController(collection, output);
-    context.subscriptions.push(collection, output, controller, vscode.workspace.onDidOpenTextDocument((doc) => controller.onDocumentOpened(doc)), vscode.workspace.onDidSaveTextDocument((doc) => controller.onDocumentSaved(doc)), vscode.workspace.onDidChangeTextDocument((event) => controller.onDocumentChanged(event.document)), vscode.workspace.onDidCloseTextDocument((doc) => controller.onDocumentClosed(doc)), vscode.workspace.onDidChangeConfiguration((event) => {
+    const service = new FermixService(collection, output);
+    const selector = { language: FERMIX_LANGUAGE_ID };
+    context.subscriptions.push(collection, output, service, vscode.languages.registerDefinitionProvider(selector, {
+        provideDefinition: (document, position) => service.provideDefinition(document, position)
+    }), vscode.languages.registerHoverProvider(selector, {
+        provideHover: (document, position) => service.provideHover(document, position)
+    }), vscode.languages.registerCompletionItemProvider(selector, {
+        provideCompletionItems: (document, position) => service.provideCompletionItems(document, position)
+    }, "."), vscode.languages.registerDocumentFormattingEditProvider(selector, {
+        provideDocumentFormattingEdits: (document) => service.provideFormattingEdits(document)
+    }), vscode.workspace.onDidOpenTextDocument((doc) => service.onDocumentOpened(doc)), vscode.workspace.onDidSaveTextDocument((doc) => service.onDocumentSaved(doc)), vscode.workspace.onDidChangeTextDocument((event) => service.onDocumentChanged(event.document)), vscode.workspace.onDidCloseTextDocument((doc) => service.onDocumentClosed(doc)), vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("fermix")) {
-            controller.reloadConfig();
+            service.reloadConfig();
         }
     }), vscode.commands.registerCommand("fermix.checkCurrentFile", () => {
         const editor = vscode.window.activeTextEditor;
         if (editor && isFermixDocument(editor.document)) {
-            void controller.checkDocumentNow(editor.document);
+            void service.checkDocumentNow(editor.document);
         }
+    }), vscode.commands.registerCommand("fermix.formatDocument", async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || !isFermixDocument(editor.document)) {
+            return;
+        }
+        await vscode.commands.executeCommand("editor.action.formatDocument");
+    }), vscode.commands.registerCommand("fermix.restartLanguageServer", () => {
+        service.restartLanguageServer();
     }));
     for (const doc of vscode.workspace.textDocuments) {
         if (isFermixDocument(doc)) {
-            controller.onDocumentOpened(doc);
+            service.onDocumentOpened(doc);
         }
     }
 }

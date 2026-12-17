@@ -18,6 +18,26 @@ export interface LspDiagnostic {
   message: string;
 }
 
+export interface LspLocation {
+  uri: string;
+  range: LspRange;
+}
+
+export interface LspHover {
+  contents: { kind?: string; value?: string } | string;
+  range?: LspRange;
+}
+
+export interface LspCompletionItem {
+  label: string;
+  kind?: number;
+  detail?: string;
+  documentation?: { kind?: string; value?: string } | string;
+  insertText?: string;
+  insertTextFormat?: number;
+  sortText?: string;
+}
+
 export interface LspClientCallbacks {
   onDiagnostics: (uri: string, diagnostics: LspDiagnostic[]) => void;
   onLog?: (message: string) => void;
@@ -26,15 +46,21 @@ export interface LspClientCallbacks {
 
 interface JsonRpcMessage {
   jsonrpc: "2.0";
-  id?: number;
+  id?: number | string;
   method?: string;
   params?: unknown;
   result?: unknown;
   error?: { code: number; message: string };
 }
 
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+}
+
 /**
- * Minimal zero-dependency JSON-RPC 2.0 stdio client for `fermix lsp` fallback.
+ * Minimal zero-dependency JSON-RPC 2.0 stdio client for the standalone
+ * `fermix-lsp` server (and legacy `fermix lsp` fallback).
  */
 export class FermixLspClient {
   private readonly command: string;
@@ -44,8 +70,10 @@ export class FermixLspClient {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private buffer: Buffer = Buffer.alloc(0);
   private nextId = 1;
+  private initId: number | null = null;
   private initialized = false;
   private pendingMessages: JsonRpcMessage[] = [];
+  private readonly pendingRequests = new Map<number, PendingRequest>();
   private disposed = false;
 
   constructor(
@@ -90,6 +118,7 @@ export class FermixLspClient {
 
     this.proc.on("error", (err: Error) => {
       this.callbacks.onError?.(err);
+      this.rejectAllPending(err);
       this.proc = null;
       this.initialized = false;
     });
@@ -98,11 +127,13 @@ export class FermixLspClient {
       this.callbacks.onLog?.(
         `[fermix lsp] exited (code=${String(code)}, signal=${String(signal)})`
       );
+      this.rejectAllPending(new Error("fermix-lsp exited"));
       this.proc = null;
       this.initialized = false;
     });
 
     const initId = this.nextId++;
+    this.initId = initId;
     this.sendRaw({
       jsonrpc: "2.0",
       id: initId,
@@ -112,13 +143,35 @@ export class FermixLspClient {
         rootUri,
         capabilities: {
           textDocument: {
-            publishDiagnostics: {}
+            publishDiagnostics: {},
+            definition: {},
+            hover: {},
+            completion: {
+              completionItem: {
+                snippetSupport: true,
+                documentationFormat: ["markdown", "plaintext"]
+              }
+            }
           }
         }
       }
     });
 
     return true;
+  }
+
+  public request<T = unknown>(method: string, params: unknown): Promise<T> {
+    if (this.disposed || !this.proc) {
+      return Promise.reject(new Error("fermix-lsp client is not running"));
+    }
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pendingRequests.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject
+      });
+      this.sendOrQueue({ jsonrpc: "2.0", id, method, params });
+    });
   }
 
   public didOpen(uri: string, languageId: string, version: number, text: string): void {
@@ -168,6 +221,7 @@ export class FermixLspClient {
       return;
     }
     this.disposed = true;
+    this.rejectAllPending(new Error("fermix-lsp client disposed"));
     if (this.proc) {
       try {
         this.sendRaw({ jsonrpc: "2.0", id: this.nextId++, method: "shutdown", params: null });
@@ -180,6 +234,13 @@ export class FermixLspClient {
     }
     this.initialized = false;
     this.pendingMessages = [];
+  }
+
+  private rejectAllPending(error: Error): void {
+    for (const pending of this.pendingRequests.values()) {
+      pending.reject(error);
+    }
+    this.pendingRequests.clear();
   }
 
   private sendOrQueue(message: JsonRpcMessage): void {
@@ -232,9 +293,12 @@ export class FermixLspClient {
   }
 
   private handleMessage(msg: JsonRpcMessage): void {
-    // Response to initialize request (id === 1).
-    if (msg.id === 1 && !this.initialized) {
+    if (this.initId !== null && msg.id === this.initId && !this.initialized) {
+      if (msg.error) {
+        this.callbacks.onError?.(new Error(msg.error.message));
+      }
       this.initialized = true;
+      this.initId = null;
       this.sendRaw({ jsonrpc: "2.0", method: "initialized", params: {} });
       for (const queued of this.pendingMessages) {
         this.sendRaw(queued);
@@ -243,7 +307,26 @@ export class FermixLspClient {
       return;
     }
 
-    if (msg.method === "textDocument/publishDiagnostics" && msg.params && typeof msg.params === "object") {
+    if (msg.id !== undefined && msg.method === undefined) {
+      if (typeof msg.id === "number") {
+        const pending = this.pendingRequests.get(msg.id);
+        if (pending) {
+          this.pendingRequests.delete(msg.id);
+          if (msg.error) {
+            pending.reject(new Error(msg.error.message));
+          } else {
+            pending.resolve(msg.result ?? null);
+          }
+        }
+      }
+      return;
+    }
+
+    if (
+      msg.method === "textDocument/publishDiagnostics" &&
+      msg.params &&
+      typeof msg.params === "object"
+    ) {
       const params = msg.params as { uri?: unknown; diagnostics?: unknown };
       if (typeof params.uri === "string" && Array.isArray(params.diagnostics)) {
         this.callbacks.onDiagnostics(params.uri, params.diagnostics as LspDiagnostic[]);
