@@ -56,6 +56,26 @@ class TraeHookGuardTest(unittest.TestCase):
             verdict = guard.evaluate_pre_tool_use({"tool_input": tool_input})
             self.assertEqual(verdict["decision"], "allow", f"Expected allow for: {tool_input}")
 
+    def test_session_start_outputs_official_json_schema_and_concise_rules(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--event", "SessionStart"],
+            input="{}",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(proc.stdout)
+        hook_out = data["hookSpecificOutput"]
+        self.assertEqual(hook_out["hookEventName"], "SessionStart")
+        ctx = hook_out["additionalContext"]
+        self.assertIsInstance(ctx, str)
+        lines = [line for line in ctx.splitlines() if line.strip()]
+        self.assertLessEqual(len(lines), 12)
+        self.assertIn("lane:agent-N,status:in-progress", ctx)
+        self.assertIn("track:no-seed", ctx)
+        self.assertIn("## 简体中文", ctx)
+        self.assertIn("## Verification", ctx)
+
     def test_cli_protocol_outputs_official_json_shapes(self) -> None:
         denied = subprocess.run(
             [sys.executable, str(SCRIPT_PATH), "--event", "PreToolUse"],
@@ -176,6 +196,73 @@ class TraeHookGuardTest(unittest.TestCase):
         )
         self.assertEqual(off_clean["decision"], "allow")
 
+    def test_stop_hook_releases_merged_closed_or_open_ci_green_pr(self) -> None:
+        pr_body_with_leftover_box = "## Progress\n- [x] implemented\n- [ ] optional follow-up\n"
+
+        for terminal_state in ("MERGED", "CLOSED"):
+            verdict = guard.evaluate_stop_hook(
+                pr_body_with_leftover_box,
+                now="2026-12-16T22:00:00+08:00",
+                source="PR #228",
+                tracker_kind="pr",
+                git_state={"dirty": True, "unpushed": True},
+                pr_state=terminal_state,
+            )
+            self.assertEqual(verdict["decision"], "allow", f"Expected allow for {terminal_state}")
+
+        open_green = guard.evaluate_stop_hook(
+            pr_body_with_leftover_box,
+            now="2026-12-16T22:00:00+08:00",
+            source="PR #228",
+            tracker_kind="pr",
+            git_state={"dirty": False, "unpushed": False},
+            gate_result={"ok": True},
+            ci_state={"ok": True},
+            pr_state="OPEN",
+            is_draft=False,
+        )
+        self.assertEqual(open_green["decision"], "allow")
+
+        draft_with_pending = guard.evaluate_stop_hook(
+            pr_body_with_leftover_box,
+            now="2026-12-16T22:00:00+08:00",
+            source="PR #228",
+            tracker_kind="pr",
+            git_state={"dirty": False, "unpushed": False},
+            gate_result={"ok": True},
+            ci_state={"ok": True},
+            pr_state="OPEN",
+            is_draft=True,
+        )
+        self.assertEqual(draft_with_pending["decision"], "block")
+        self.assertIn("optional follow-up", draft_with_pending["reason"])
+
+        open_dirty = guard.evaluate_stop_hook(
+            pr_body_with_leftover_box,
+            now="2026-12-16T22:00:00+08:00",
+            source="PR #228",
+            tracker_kind="pr",
+            git_state={"dirty": True, "unpushed": False},
+            gate_result={"ok": True},
+            ci_state={"ok": True},
+            pr_state="OPEN",
+            is_draft=False,
+        )
+        self.assertEqual(open_dirty["decision"], "block")
+
+        open_ci_red = guard.evaluate_stop_hook(
+            pr_body_with_leftover_box,
+            now="2026-12-16T22:00:00+08:00",
+            source="PR #228",
+            tracker_kind="pr",
+            git_state={"dirty": False, "unpushed": False},
+            gate_result={"ok": True},
+            ci_state={"ok": False, "summary": "PR #228 有 1 项 CI 检查失败：CI Build"},
+            pr_state="OPEN",
+            is_draft=False,
+        )
+        self.assertEqual(open_ci_red["decision"], "block")
+
     def test_remote_parsing_and_rest_api_fallback(self) -> None:
         self.assertEqual(
             guard.parse_github_repo_from_remote("https://github.com/fermix-lang/fermix.git"),
@@ -199,7 +286,6 @@ class TraeHookGuardTest(unittest.TestCase):
         )
         self.assertEqual(tracker, {"source": "PR #164", "tracker_kind": "pr", "body": "## Progress\n- [ ] test task"})
 
-
     def test_ci_watchman_blocks_failing_ci_and_classifies_rollup(self) -> None:
         failed, pending = guard.classify_ci_rollup(
             [
@@ -220,6 +306,60 @@ class TraeHookGuardTest(unittest.TestCase):
         )
         self.assertEqual(verdict["decision"], "block")
         self.assertIn("CI Build", verdict["reason"])
+
+    def test_classify_ci_rollup_deduplicates_superseded_cancelled_runs(self) -> None:
+        failed, pending = guard.classify_ci_rollup(
+            [
+                {"name": "CI Build", "status": "COMPLETED", "conclusion": "CANCELLED"},
+                {"name": "CI Build", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"name": "Docs", "status": "COMPLETED", "conclusion": "SKIPPED"},
+                {"name": "Docs", "status": "COMPLETED", "conclusion": "CANCELLED"},
+                {"name": "Lint", "status": "COMPLETED", "conclusion": "CANCELLED"},
+                {"name": "Lint", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+            ]
+        )
+        self.assertEqual(failed, [])
+        self.assertEqual(pending, [])
+
+        # Newer failure still beats older success when timestamps are present.
+        failed_ts, pending_ts = guard.classify_ci_rollup(
+            [
+                {
+                    "name": "CI Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-12-17T01:00:00Z",
+                },
+                {
+                    "name": "CI Build",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "completedAt": "2026-12-17T01:05:00Z",
+                },
+                {
+                    "name": "Stage1",
+                    "status": "COMPLETED",
+                    "conclusion": "CANCELLED",
+                    "completedAt": "2026-12-17T01:00:00Z",
+                },
+                {
+                    "name": "Stage1",
+                    "status": "IN_PROGRESS",
+                    "conclusion": "",
+                    "startedAt": "2026-12-17T01:06:00Z",
+                },
+            ]
+        )
+        self.assertEqual(failed_ts, ["CI Build"])
+        self.assertEqual(pending_ts, ["Stage1"])
+
+        # Standalone cancelled run with no newer pass still fails.
+        failed_only, pending_only = guard.classify_ci_rollup(
+            [{"name": "Orphan", "status": "COMPLETED", "conclusion": "CANCELLED"}]
+        )
+        self.assertEqual(failed_only, ["Orphan"])
+        self.assertEqual(pending_only, [])
+
 
 if __name__ == "__main__":
     unittest.main()
