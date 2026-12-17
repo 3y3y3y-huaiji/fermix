@@ -156,8 +156,15 @@ jobs:
 
       - name: Run zero-Rust Stage-1 bootstrap, ABI, quality & showcase gates (Linux)
         if: runner.os == 'Linux'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+            python3 scripts/verify-bootstrap.py --decoupled --out-stage1 /tmp/fermix1_ci
+          else
+            python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci
+          fi
           python3 scripts/verify-abi-v1-rc.py --compiler /tmp/fermix1_ci
           python3 scripts/verify-quality.py --stage1 /tmp/fermix1_ci
           python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py --stage1 /tmp/fermix1_ci
