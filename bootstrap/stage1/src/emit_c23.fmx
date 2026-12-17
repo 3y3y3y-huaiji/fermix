@@ -6420,7 +6420,10 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mo
     }
     fmx_str_push_cstr(out, "#include <stddef.h>\n#include <stdint.h>\n");
     if !ctx_is_freestanding(ctx) {
-        fmx_str_push_cstr(out, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
+        if !ctx_is_library(ctx) || (v2.scan_flags & FC2_SCAN_PRINT) != 0 {
+            fmx_str_push_cstr(out, "#include <stdio.h>\n");
+        }
+        fmx_str_push_cstr(out, "#include <stdlib.h>\n#include <string.h>\n");
     }
     fmx_str_push_cstr(out, "\n");
     emit_portable_macros(out, ctx);
