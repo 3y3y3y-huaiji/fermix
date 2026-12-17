@@ -407,5 +407,67 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("test_issue999_patch.fmx" in e for e in errors), errors)
             self.assertFalse(any("test_contract_clean.py" in e for e in errors), errors)
 
+    def test_workflow_deleted_paths_passes_on_repo_and_rejects_crates_refs(self) -> None:
+        self.assertEqual(gov.check_workflow_deleted_paths(ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "clean.yml").write_text(
+                "# crates/ was archived in Stage-0\n"
+                "jobs:\n"
+                "  build:\n"
+                "    steps:\n"
+                "      - run: tar -czf dist/seed.tar.gz -C stage-seed bootstrap runtime LICENSE\n"
+                "      - run: echo https://crates.io/crates/serde\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(gov.check_workflow_deleted_paths(root), [])
+
+            (wf_dir / "broken.yml").write_text(
+                "jobs:\n"
+                "  build:\n"
+                "    steps:\n"
+                "      - run: tar -czf dist/seed.tar.gz -C stage-seed bootstrap crates LICENSE\n"
+                "      - run: cp -r crates/fermix-std stage/\n",
+                encoding="utf-8",
+            )
+            errors = gov.check_workflow_deleted_paths(root)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("broken.yml:4" in e and "crates/" in e for e in errors), errors)
+            self.assertTrue(any("broken.yml:5" in e and "crates/" in e for e in errors), errors)
+
+    def test_test_naming_hygiene_rejects_new_violations_and_allows_legacy_allowlist(self) -> None:
+        self.assertEqual(gov.check_test_naming_hygiene(ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "tests").mkdir(parents=True)
+            (root / "tests" / "test_rfc_98_lowering_abi.py").write_text("# legacy\n", encoding="utf-8")
+            (root / "tests" / "test_stage1_issue_190_regressions.py").write_text("# legacy\n", encoding="utf-8")
+            (root / "tests" / "test_contract_clean.py").write_text("# clean\n", encoding="utf-8")
+            for bad_name in (
+                "test_issue_205_fix.py",
+                "test_rfc_101_abi.py",
+                "test_adr_12_check.py",
+                "test_parser_regression.py",
+                "test_lexer_edge_case.py",
+            ):
+                (root / "tests" / bad_name).write_text("# bad\n", encoding="utf-8")
+
+            errors = gov.check_test_naming_hygiene(root)
+            self.assertEqual(len(errors), 5, errors)
+            for bad_name in (
+                "test_issue_205_fix.py",
+                "test_rfc_101_abi.py",
+                "test_adr_12_check.py",
+                "test_parser_regression.py",
+                "test_lexer_edge_case.py",
+            ):
+                self.assertTrue(any(bad_name in e for e in errors), f"expected {bad_name} in {errors}")
+            self.assertFalse(any("test_rfc_98_lowering_abi.py" in e for e in errors), errors)
+            self.assertFalse(any("test_stage1_issue_190_regressions.py" in e for e in errors), errors)
+            self.assertFalse(any("test_contract_clean.py" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()
