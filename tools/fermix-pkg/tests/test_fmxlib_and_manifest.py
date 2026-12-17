@@ -1,0 +1,387 @@
+"""Unit tests for tools/fermix-pkg (FMXPKG1 .fmxlib and fermix.toml/fermix.lock)."""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import io
+import json
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+_PKG_DIR = Path(__file__).resolve().parent.parent
+_PKG_NAME = "_fermix_pkg_test_pkg"
+
+if _PKG_NAME not in sys.modules:
+    _spec = importlib.util.spec_from_file_location(
+        _PKG_NAME,
+        _PKG_DIR / "__init__.py",
+        submodule_search_locations=[str(_PKG_DIR)],
+    )
+    assert _spec is not None and _spec.loader is not None
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules[_PKG_NAME] = _mod
+    _spec.loader.exec_module(_mod)
+
+fmxlib = importlib.import_module(f"{_PKG_NAME}.fmxlib")
+manifest = importlib.import_module(f"{_PKG_NAME}.manifest")
+fermix_pkg = importlib.import_module(f"{_PKG_NAME}.fermix_pkg")
+
+
+class TestFmxlibContainer(unittest.TestCase):
+    def _sample_inputs(self) -> tuple[bytes, dict[str, bytes]]:
+        header = b"#ifndef DEMO_H\n#define DEMO_H\nint demo_add(int a, int b);\n#endif\n"
+        objs = {
+            "x86_64-unknown-linux-gnu": b"\x7fELF\x02\x01\x01\x00x86_64-payload-bytes",
+            "aarch64-unknown-linux-gnu": b"\x7fELF\x02\x01\x01\x00aarch64-obj",
+        }
+        return header, objs
+
+    def test_multi_target_round_trip_and_ologn_lookup(self) -> None:
+        header, objs = self._sample_inputs()
+        packed = fmxlib.pack_fmxlib(
+            name="demo_lib",
+            version="0.2.1",
+            abi_version="1.0",
+            capabilities=["Mem", "Alloc"],
+            public_header=header,
+            objects=objs,
+        )
+
+        # File size and every payload offset must be 8-byte aligned
+        self.assertEqual(len(packed) % 8, 0)
+        archive, meta = fmxlib.verify_archive(
+            packed,
+            expected_target="x86_64-unknown-linux-gnu",
+            expected_abi_version="1.0",
+        )
+        self.assertEqual(meta["name"], "demo_lib")
+        self.assertEqual(meta["capabilities"], ["Alloc", "Mem"])
+        self.assertEqual(
+            meta["targets"],
+            ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"],
+        )
+
+        # Strictly sorted TOC and O(log N) binary search
+        names = [e.name for e in archive.entries]
+        self.assertEqual(names, sorted(names, key=lambda s: s.encode("utf-8")))
+        for idx, name in enumerate(names):
+            self.assertEqual(archive.lookup_index(name), idx)
+        self.assertIsNone(archive.lookup_index("obj/riscv64-unknown-linux-gnu.o"))
+
+        self.assertEqual(archive.read_entry("abi/public.h"), header)
+        for tgt, obj_bytes in objs.items():
+            with tempfile.TemporaryDirectory() as td:
+                out = Path(td) / f"{tgt}.o"
+                fmxlib.extract_object(packed, tgt, out, expected_abi_version="1.0")
+                self.assertEqual(out.read_bytes(), obj_bytes)
+
+    def test_bit_for_bit_determinism_independent_of_insertion_order(self) -> None:
+        header, objs = self._sample_inputs()
+        a = fmxlib.pack_fmxlib(
+            name="det_pkg",
+            version="1.0.0",
+            public_header=header,
+            objects={
+                "x86_64-unknown-linux-gnu": objs["x86_64-unknown-linux-gnu"],
+                "aarch64-unknown-linux-gnu": objs["aarch64-unknown-linux-gnu"],
+            },
+            capabilities=["NetCap", "Alloc"],
+            extra_entries={"extra/z.txt": b"zzz", "extra/a.txt": b"aaa"},
+        )
+        b = fmxlib.pack_fmxlib(
+            name="det_pkg",
+            version="1.0.0",
+            public_header=header,
+            objects={
+                "aarch64-unknown-linux-gnu": objs["aarch64-unknown-linux-gnu"],
+                "x86_64-unknown-linux-gnu": objs["x86_64-unknown-linux-gnu"],
+            },
+            capabilities=["Alloc", "NetCap"],
+            extra_entries={"extra/a.txt": b"aaa", "extra/z.txt": b"zzz"},
+        )
+        self.assertEqual(a, b)
+        self.assertEqual(fmxlib.sha256_hex(a), fmxlib.sha256_hex(b))
+
+    def test_rejects_header_crc_corruption(self) -> None:
+        header, objs = self._sample_inputs()
+        packed = bytearray(
+            fmxlib.pack_fmxlib(
+                name="demo_lib",
+                version="0.1.0",
+                public_header=header,
+                objects=objs,
+            )
+        )
+        # Flip a reserved bit in header flags
+        packed[12] ^= 0x01
+        with self.assertRaises(fmxlib.FmxPkgError):
+            fmxlib.verify_archive(bytes(packed))
+
+        # Flip header CRC directly
+        packed2 = bytearray(
+            fmxlib.pack_fmxlib(
+                name="demo_lib",
+                version="0.1.0",
+                public_header=header,
+                objects=objs,
+            )
+        )
+        packed2[39] ^= 0xFF
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "header CRC-32 mismatch"):
+            fmxlib.verify_archive(bytes(packed2))
+
+    def test_rejects_payload_crc_corruption(self) -> None:
+        header, objs = self._sample_inputs()
+        packed = bytearray(
+            fmxlib.pack_fmxlib(
+                name="demo_lib",
+                version="0.1.0",
+                public_header=header,
+                objects=objs,
+            )
+        )
+        archive = fmxlib.parse_archive(bytes(packed))
+        hdr_entry = archive.get_entry("abi/public.h")
+        packed[hdr_entry.payload_offset] ^= 0x01
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "CRC-32 mismatch"):
+            fmxlib.verify_archive(bytes(packed))
+
+    def test_rejects_manifest_sha256_tampering(self) -> None:
+        header, objs = self._sample_inputs()
+        bad_manifest = fmxlib.build_manifest(
+            name="demo_lib",
+            version="0.1.0",
+            targets=list(objs),
+            entries={
+                "abi/public.h": header,
+                **{f"obj/{t}.o": d for t, d in objs.items()},
+            },
+        )
+        # Tamper SHA-256 while keeping container CRC-32 valid
+        bad_manifest["entries"]["abi/public.h"]["sha256"] = "0" * 64
+        raw_entries = {
+            "abi/public.h": header,
+            "meta/manifest.json": fmxlib.canonical_json_bytes(bad_manifest),
+            **{f"obj/{t}.o": d for t, d in objs.items()},
+        }
+        tampered = fmxlib.pack_entries(raw_entries)
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "SHA-256 mismatch"):
+            fmxlib.verify_archive(tampered)
+
+    def test_rejects_missing_target_and_abi_mismatch(self) -> None:
+        header, objs = self._sample_inputs()
+        packed = fmxlib.pack_fmxlib(
+            name="demo_lib",
+            version="0.1.0",
+            abi_version="1.0",
+            public_header=header,
+            objects=objs,
+        )
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "target mismatch"):
+            fmxlib.verify_archive(packed, expected_target="wasm32-unknown-unknown")
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "ABI version mismatch"):
+            fmxlib.verify_archive(packed, expected_abi_version="2.0")
+
+    def test_rejects_path_traversal_on_pack_and_parse(self) -> None:
+        for bad_name in ("../evil", "abi/../evil.h", "/abs/path.h", "win\\path.h", "a//b", "a/./b"):
+            with self.assertRaises(fmxlib.FmxPkgError):
+                fmxlib.pack_entries({bad_name: b"bad"})
+
+        # Craft an archive with a valid header/CRC but a path-traversal entry in the string table
+        name_bytes = b"../pwn"
+        strtab = name_bytes + b"\x00"
+        strtab_pad = fmxlib.zero_pad8(fmxlib.HEADER_SIZE + fmxlib.TOC_ENTRY_SIZE + len(strtab))
+        data_offset = fmxlib.HEADER_SIZE + fmxlib.TOC_ENTRY_SIZE + len(strtab) + len(strtab_pad)
+        payload = b"12345678"
+        toc = struct.pack(
+            fmxlib.TOC_ENTRY_FMT,
+            0,
+            len(name_bytes),
+            fmxlib.crc32_u32(payload),
+            0,
+            data_offset,
+            len(payload),
+            0,
+        )
+        header_wo_crc = struct.pack(
+            fmxlib.HEADER_FMT,
+            fmxlib.MAGIC,
+            fmxlib.FORMAT_VERSION,
+            0,
+            1,
+            0,
+            fmxlib.HEADER_SIZE,
+            len(strtab),
+            0,
+        )[:36]
+        header = header_wo_crc + struct.pack("<I", fmxlib.crc32_u32(header_wo_crc))
+        crafted = header + toc + strtab + strtab_pad + payload
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "unsafe path segment"):
+            fmxlib.parse_archive(crafted)
+
+
+class TestManifestAndLock(unittest.TestCase):
+    def test_manifest_parse_lock_and_drift_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Create local path dependency
+            dep_dir = root / "deps" / "util"
+            dep_dir.mkdir(parents=True)
+            (dep_dir / "fermix.toml").write_text(
+                '[package]\nname = "util"\nversion = "0.3.0"\nabi_version = "1.0"\n',
+                encoding="utf-8",
+            )
+
+            # Create vendor .fmxlib dependency
+            vendor_dir = root / "vendor"
+            vendor_dir.mkdir(parents=True)
+            fmx_bytes = fmxlib.pack_fmxlib(
+                name="codec",
+                version="0.5.0",
+                abi_version="1.0",
+                public_header=b"void codec_init(void);\n",
+                objects={"x86_64-unknown-linux-gnu": b"\x7fELFcodec"},
+            )
+            (vendor_dir / "codec.fmxlib").write_bytes(fmx_bytes)
+
+            wheel_sha = "a" * 64
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                f"""
+[package]
+name = "app"
+version = "0.1.0"
+abi_version = "1.0"
+capabilities = ["Alloc"]
+
+[targets]
+default = "x86_64-unknown-linux-gnu"
+supported = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[dependencies]
+codec = {{ fmxlib = "vendor/codec.fmxlib", abi_version = "1.0" }}
+util = {{ path = "deps/util" }}
+math_wheel = {{ wheel = "fermix-math", version = "0.2.0", sha256 = "{wheel_sha}" }}
+""".lstrip(),
+                encoding="utf-8",
+            )
+
+            lock1 = manifest.generate_lockfile(manifest_path)
+            lock2 = manifest.generate_lockfile(manifest_path)
+            self.assertEqual(lock1, lock2)
+            self.assertIn(fmxlib.sha256_hex(fmx_bytes), lock1)
+            self.assertIn(wheel_sha, lock1)
+
+            lock_path = root / "fermix.lock"
+            lock_path.write_text(lock1, encoding="utf-8")
+            manifest.check_lockfile(manifest_path, lock_path)
+
+            # Mutating the local path dependency must trigger lockfile drift
+            (dep_dir / "fermix.toml").write_text(
+                '[package]\nname = "util"\nversion = "0.3.1"\nabi_version = "1.0"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "drift detected"):
+                manifest.check_lockfile(manifest_path, lock_path)
+
+    def test_rejects_malformed_manifests(self) -> None:
+        bad_cases = [
+            "not valid toml = [",
+            '[targets]\ndefault = "x86_64-unknown-linux-gnu"\n',
+            '[package]\nname = "app"\nversion = "0.1.0"\n[targets]\ndefault = "mips"\nsupported = ["x86_64-unknown-linux-gnu"]\n',
+            '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nbad = { path = "a", fmxlib = "b" }\n',
+            '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nbad = { wheel = "w" }\n',
+            '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nbad = { wheel = "w", version = "1.0", sha256 = "nothex" }\n',
+            '[package]\nname = "app"\nversion = "0.1.0"\n[extra]\nfoo = 1\n',
+        ]
+        for text in bad_cases:
+            with self.assertRaises(manifest.ManifestError):
+                manifest.parse_manifest_toml(text)
+
+    def test_cli_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            hdr = root / "public.h"
+            obj_x86 = root / "x86.o"
+            obj_arm = root / "arm.o"
+            out_lib = root / "libdemo.fmxlib"
+            extracted = root / "extracted_x86.o"
+
+            hdr.write_bytes(b"int answer(void);\n")
+            obj_x86.write_bytes(b"\x7fELFx86_64")
+            obj_arm.write_bytes(b"\x7fELFaa64")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = fermix_pkg.main(
+                    [
+                        "pack",
+                        "--name",
+                        "demo",
+                        "--version",
+                        "0.1.0",
+                        "--header",
+                        str(hdr),
+                        "--obj",
+                        f"x86_64-unknown-linux-gnu={obj_x86}",
+                        "--obj",
+                        f"aarch64-unknown-linux-gnu={obj_arm}",
+                        "--capability",
+                        "Alloc",
+                        "-o",
+                        str(out_lib),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = fermix_pkg.main(["inspect", str(out_lib)])
+            self.assertEqual(rc, 0)
+            inspected = json.loads(buf.getvalue())
+            self.assertEqual(inspected["format"], "FMXPKG1")
+            self.assertEqual(inspected["manifest"]["name"], "demo")
+
+            with redirect_stdout(io.StringIO()):
+                rc = fermix_pkg.main(
+                    ["verify", str(out_lib), "--target", "x86_64-unknown-linux-gnu", "--abi-version", "1.0"]
+                )
+            self.assertEqual(rc, 0)
+
+            with redirect_stderr(io.StringIO()):
+                rc = fermix_pkg.main(["verify", str(out_lib), "--abi-version", "9.9"])
+            self.assertEqual(rc, 1)
+
+            with redirect_stdout(io.StringIO()):
+                rc = fermix_pkg.main(
+                    ["extract-obj", str(out_lib), "--target", "x86_64-unknown-linux-gnu", "-o", str(extracted)]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(extracted.read_bytes(), obj_x86.read_bytes())
+
+            manifest_path = root / "fermix.toml"
+            lock_path = root / "fermix.lock"
+            manifest_path.write_text(
+                '[package]\nname = "consumer"\nversion = "0.1.0"\n'
+                '[dependencies]\ndemo = { fmxlib = "libdemo.fmxlib", abi_version = "1.0" }\n',
+                encoding="utf-8",
+            )
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(fermix_pkg.main(["check-manifest", str(manifest_path)]), 0)
+                self.assertEqual(fermix_pkg.main(["lock", str(manifest_path), "-o", str(lock_path)]), 0)
+                self.assertEqual(fermix_pkg.main(["lock", str(manifest_path), "-o", str(lock_path), "--check"]), 0)
+                self.assertEqual(
+                    fermix_pkg.main(
+                        ["check-manifest", str(manifest_path), "--check-lock", "--lockfile", str(lock_path)]
+                    ),
+                    0,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
