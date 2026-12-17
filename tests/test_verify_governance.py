@@ -84,6 +84,32 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
     def test_repo_workflows_pass_sha_pinning(self) -> None:
         self.assertEqual(gov.check_actions_sha_pinning(ROOT), [])
 
+    def test_repo_workflows_hardening_invariants(self) -> None:
+        wf_dir = ROOT / ".github" / "workflows"
+        # Redundant branch cleanup workflow must stay removed (delete_branch_on_merge is enabled).
+        self.assertFalse((wf_dir / "pr-cleanup.yml").exists())
+
+        # Top-level permissions must be read-only across workflows that write in jobs.
+        for name in ("pr-abi-comment.yml", "sync-agent-labels.yml", "sync-issue-checklist.yml", "seed-refresh.yml"):
+            wf_text = (wf_dir / name).read_text(encoding="utf-8")
+            top = wf_text.split("jobs:", 1)[0]
+            self.assertIn("contents: read", top, name)
+            self.assertNotIn(": write", top, name)
+
+        # ci.yml: pinned elan-init.sh + sha256sum and env-scoped ROUTE_MODE.
+        ci_text = (wf_dir / "ci.yml").read_text(encoding="utf-8")
+        self.assertNotIn("leanprover/elan/master/elan-init.sh", ci_text)
+        self.assertIn("leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh", ci_text)
+        self.assertIn("4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727  elan-init.sh", ci_text)
+        self.assertIn("sha256sum -c -", ci_text)
+        self.assertIn("ROUTE_MODE: ${{ needs.route.outputs.mode }}", ci_text)
+        self.assertNotIn("mode=${{ needs.route.outputs.mode }}", ci_text)
+
+        # release.yml: pinned @vscode/vsce version and Windows execution smoke test.
+        rel_text = (wf_dir / "release.yml").read_text(encoding="utf-8")
+        self.assertRegex(rel_text, r"npx --yes @vscode/vsce@\d+\.\d+\.\d+")
+        self.assertIn("stage-windows/fermix.exe --version", rel_text)
+
 
     def test_doc_ssot_invariants_pass_on_repo(self) -> None:
         self.assertEqual(gov.check_doc_ssot_invariants(ROOT), [])

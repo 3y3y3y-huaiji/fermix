@@ -282,6 +282,11 @@ class SeedRefreshWorkflowTests(unittest.TestCase):
         self.assertIn("gh label create seed-break-glass", text)
         self.assertIn("--label seed-break-glass", text)
         self.assertIn("--add-label seed-break-glass", text)
+        self.assertIn("secrets.FERMIX_ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN", text)
+        self.assertIn("git fetch origin chore/seed-refresh || true", text)
+        self.assertIn("git push --force-with-lease origin chore/seed-refresh", text)
+        self.assertNotIn("git push --force ", text)
+        self.assertIn("::warning::", text)
         self.assertIn("gh pr merge", text)
         self.assertIn("--auto --squash", text)
 

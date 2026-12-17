@@ -4,11 +4,6 @@ run-name: CI Refresh Open PRs · ${{ github.sha }}
 on:
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/pr-governance.yml'
-      - '.github/workflows/codeql.yml'
-      - 'scripts/verify-*.py'
   workflow_dispatch:
 
 permissions:
@@ -31,4 +26,4 @@ jobs:
       ci_workflow: ci.yml
       control_plane_ref: 1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c
     secrets:
-      ci_bot_token: ${{ secrets.CI_BOT_TOKEN }}
+      ci_bot_token: ${{ secrets.CI_BOT_TOKEN || secrets.FERMIX_ORG_SYNC_TOKEN }}

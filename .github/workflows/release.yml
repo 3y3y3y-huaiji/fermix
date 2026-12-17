@@ -62,7 +62,7 @@ jobs:
             (
               cd editors/vscode-fermix
               node --test test/*.test.mjs
-              npx --yes @vscode/vsce package --no-dependencies --out "../../dist/vscode-fermix-${vsix_version}.vsix"
+              npx --yes @vscode/vsce@3.9.2 package --no-dependencies --out "../../dist/vscode-fermix-${vsix_version}.vsix"
             )
           fi
 
@@ -100,6 +100,9 @@ jobs:
             runtime/fermix_std.c `
             -Iruntime `
             -o stage-windows/fermix.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          ./stage-windows/fermix.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item LICENSE, LICENSE-MULAN -Destination stage-windows/

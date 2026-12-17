@@ -417,8 +417,24 @@ class SemanticPrSummaryTests(unittest.TestCase):
         self.assertIn("github.event.workflow_run.event == 'pull_request'", comment_yml)
         self.assertIn("github.event.workflow_run.conclusion == 'success'", comment_yml)
         self.assertNotIn("actions/checkout", comment_yml)
+        # Top-level permissions must be read-only; write permissions scoped to job level.
+        top_section = comment_yml.split("jobs:", 1)[0]
+        self.assertIn("contents: read", top_section)
+        self.assertNotIn("pull-requests: write", top_section)
+        self.assertNotIn("issues: write", top_section)
+        job_section = comment_yml.split("jobs:", 1)[1]
+        self.assertIn("pull-requests: write", job_section)
+        self.assertIn("issues: write", job_section)
         self.assertIn("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333", comment_yml)
         self.assertIn("^[0-9]+$", comment_yml)
+        # Fail-closed workflow_run -> PR trust boundary verification before any write.
+        self.assertIn("WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}", comment_yml)
+        self.assertIn("WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", comment_yml)
+        self.assertIn('gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}"', comment_yml)
+        self.assertIn('gh api "repos/${REPO}/pulls/${PR_NUMBER}"', comment_yml)
+        verify_idx = comment_yml.index('gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}"')
+        write_idx = comment_yml.index("--method PATCH")
+        self.assertLess(verify_idx, write_idx)
         self.assertIn(abi_diff.STICKY_COMMENT_MARKER, comment_yml)
         self.assertIn("--method PATCH", comment_yml)
         self.assertIn("--method POST", comment_yml)

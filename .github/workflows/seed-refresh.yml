@@ -40,7 +40,8 @@ jobs:
 
       - name: Open or update seed refresh PR if changed
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.FERMIX_ORG_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          HAS_ORG_SYNC_TOKEN: ${{ secrets.FERMIX_ORG_SYNC_TOKEN != '' }}
           SOURCE_SHA: ${{ github.sha }}
           TRIGGER_EVENT: ${{ github.event_name }}
         run: |
@@ -57,10 +58,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           gh auth setup-git
+          git fetch origin chore/seed-refresh || true
           git checkout -B chore/seed-refresh
           git add bootstrap/seed/fermix1.c
           git commit -m "chore(seed): refresh bootstrap/seed/fermix1.c"
-          git push --force origin chore/seed-refresh
+          git push --force-with-lease origin chore/seed-refresh
 
           gh label create seed-break-glass \
             --description "Break-glass exemption allowing bootstrap/seed/fermix1.c edits" \
@@ -103,12 +105,20 @@ jobs:
               --add-label seed-break-glass
             pr_ref="$existing_pr"
           else
-            pr_ref="$(gh pr create \
+            pr_err="$(mktemp)"
+            trap 'rm -f "$pr_err"' EXIT
+            if ! pr_ref="$(gh pr create \
               --base main \
               --head chore/seed-refresh \
               --title "$pr_title" \
               --body-file /tmp/seed_refresh_pr_body.md \
-              --label seed-break-glass)"
+              --label seed-break-glass 2>"$pr_err")"; then
+              cat "$pr_err" >&2
+              if [ "${HAS_ORG_SYNC_TOKEN}" != "true" ]; then
+                echo "::warning::gh pr create failed without FERMIX_ORG_SYNC_TOKEN (GitHub Actions may be blocked from creating PRs with GITHUB_TOKEN). Branch chore/seed-refresh was pushed; configure FERMIX_ORG_SYNC_TOKEN or open the PR manually."
+              fi
+              exit 1
+            fi
           fi
 
           gh pr merge "$pr_ref" --auto --squash || true
