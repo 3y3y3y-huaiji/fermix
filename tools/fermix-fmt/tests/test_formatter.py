@@ -159,5 +159,111 @@ class FermixFmtContractTests(unittest.TestCase):
         self.assertIn("fermix-fmt", version_proc.stdout)
 
 
+
+    def test_canonicalizes_where_contract_parentheses(self) -> None:
+        source = (
+            "module contracts;\n"
+            "subscript at(self: RingBuf, idx: usize) -> i64\n"
+            "    where requires idx < self.len\n"
+            "{\n"
+            "    yield self.data[idx];\n"
+            "}\n"
+            "fn clamp(x: i64, y: i64) -> i64\n"
+            "    where static requires (x + y) > 0,\n"
+            "    ensures result >= 0 // non-negative\n"
+            "{\n"
+            "    var i: i64 = 0;\n"
+            "    while i < x invariant i <= x && i >= 0 {\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return i;\n"
+            "}\n"
+            "fn proto(p: Point) -> i64 where requires p == Point.{ x: 1, y: 2 };\n"
+            "fn already(x: i64) -> i64 where requires(x > 0), ensures(((result & 2) == 0) || (result > 4)) {\n"
+            "    return x;\n"
+            "}\n"
+        )
+        first = self.run_fmt([], source)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        out = first.stdout
+        self.assertIn("where requires(idx < self.len)\n", out)
+        self.assertIn("where static requires((x + y) > 0),\n", out)
+        self.assertIn("ensures(result >= 0) // non-negative\n", out)
+        self.assertIn("while i < x invariant(i <= x && i >= 0) {\n", out)
+        self.assertIn("fn proto(p: Point) -> i64 where requires(p == Point.{ x: 1, y: 2 });\n", out)
+        self.assertIn(
+            "fn already(x: i64) -> i64 where requires(x > 0), ensures(((result & 2) == 0) || (result > 4)) {\n",
+            out,
+        )
+        # Idempotency check
+        second = self.run_fmt([], out)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout, out)
+
+    def test_canonicalizes_strips_redundant_let_param_modifiers(self) -> None:
+        source = (
+            "module params;\n"
+            "fn atomic_worker(let counter: AtomicI64) {\n"
+            "    let local_val: i64 = 1;\n"
+            "    return;\n"
+            "}\n"
+            "fn multi[T](\n"
+            "    let a: T,\n"
+            "    in ref_v: BigStruct,\n"
+            "    inout b: i64,\n"
+            "    sink c: Buf,\n"
+            "    /* keep comment */ let d: fn(let k: i64) -> i64,\n"
+            ") -> i64 using (let alloc: Allocator, inout ring: IoRing) {\n"
+            "    let f = fn(let x: i64) -> i64 => x + 1;\n"
+            "    return f(b);\n"
+            "}\n"
+            "subscript get(let self: Vec[i64], let idx: usize) -> i64 where requires idx < self.len {\n"
+            "    yield self.data[idx];\n"
+            "}\n"
+        )
+        first = self.run_fmt([], source)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        out = first.stdout
+        self.assertIn("fn atomic_worker(counter: AtomicI64) {\n", out)
+        self.assertIn("    let local_val: i64 = 1;\n", out)
+        self.assertIn("    a: T,\n", out)
+        self.assertIn("    in ref_v: BigStruct,\n", out)
+        self.assertIn("    inout b: i64,\n", out)
+        self.assertIn("    sink c: Buf,\n", out)
+        self.assertIn("/* keep comment */ d: fn(k: i64) -> i64,\n", out)
+        self.assertIn(") -> i64 using (alloc: Allocator, inout ring: IoRing) {\n", out)
+        self.assertIn("    let f = fn(x: i64) -> i64 => x + 1;\n", out)
+        self.assertIn(
+            "subscript get(self: Vec[i64], idx: usize) -> i64 where requires(idx < self.len) {\n",
+            out,
+        )
+        # Idempotency check
+        second = self.run_fmt([], out)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout, out)
+
+    def test_check_rejects_non_canonical_e3_syntax_and_write_fixes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fermix_fmt_e3_") as tmp:
+            path = Path(tmp) / "legacy.fmx"
+            raw = (
+                "module legacy;\n"
+                "fn f(let x: i64) -> i64 where requires x > 0 {\n"
+                "    return x;\n"
+                "}\n"
+            )
+            path.write_text(raw, encoding="utf-8")
+
+            check_bad = self.run_fmt(["--check", str(path)])
+            self.assertEqual(check_bad.returncode, 1)
+
+            write_proc = self.run_fmt(["--write", str(path)])
+            self.assertEqual(write_proc.returncode, 0, write_proc.stderr)
+            formatted = path.read_text(encoding="utf-8")
+            self.assertIn("fn f(x: i64) -> i64 where requires(x > 0) {\n", formatted)
+
+            check_ok = self.run_fmt(["--check", str(path)])
+            self.assertEqual(check_ok.returncode, 0, check_ok.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@
 5. **Explicit Effects, Zero-Overhead Errors & Dual-Track Contracts:** Side-effectful resources (allocators, I/O rings, FFI contexts) are passed explicitly via `using(...)`. Recoverable failures use register-carried error returns (`! ErrorType`) with zero heap allocation and zero stack unwinding. `where` contracts explicitly distinguish prove-or-trap (`requires`) from compile-time-mandatory (`static requires`) (ADR-04).
 6. **ABI-Aware Data Layouts & Portable First-Class C23 Backend:** Memory layout stability (`struct`, `frozen struct`, `resilient struct`) is a first-class type property enforced at `export module ... abi("1.0")` and `export "C"` / `extern "C"` boundaries (ADR-05).
 7. **Readability & Local Explicitness First (E1):** Local `let`/`var` bindings may omit redundant `: T` annotations when the RHS type is uniquely determined (struct literals, typed calls, suffixed literals, etc.), and generic call sites may omit explicit `.[T]` arguments when type parameters are uniquely deduced from argument types. Function signatures, return types, ABI boundaries, and effect clauses remain 100% explicit; explicit `.[T]` call-site arguments remain available and canonical for disambiguation or high-assurance code.
-8. **One Canonical Form — No Implicit Variadic or Arity Overloading (E3):** Every form has exactly one canonical spelling: parenthesized `where requires(...)` / `where ensures(...)` contracts, default read-only parameters written as `x: T` without a `let` modifier, and built-in output strictly split into single-argument `@print(val)` and two-argument `@print_kv(label, val)`. Implicit variadic built-ins and arity-based overloading are forbidden; argument-count mismatches are compile-time errors (`E1007`).
+8. **One Canonical Form — No Implicit Variadic or Arity Overloading (E3):** Every form has exactly one canonical spelling: parenthesized `where requires(...)` / `where ensures(...)` / `invariant(...)` contracts, default read-only parameters written as `x: T` without a `let` modifier, and built-in output strictly split into single-argument `@print(val)` and two-argument `@print_kv(label, val)`. `fermix-fmt` mechanically normalizes legacy unparenthesized contracts and redundant `let` parameter modifiers to their canonical forms. Implicit variadic built-ins and arity-based overloading are forbidden; argument-count mismatches are compile-time errors (`E1007`).
 
 ---
 
@@ -78,13 +78,13 @@ Instead of `'a` lifetime annotations on return types, containers and views expos
 
 ```fermix
 subscript at(self: RingBuf, idx: usize) -> i64
-    where requires idx < self.len
+    where requires(idx < self.len)
 {
     yield self.data[idx];
 }
 
 subscript at_mut(inout self: RingBuf, idx: usize) -> inout i64
-    where requires idx < self.len
+    where requires(idx < self.len)
 {
     yield inout self.data[idx];
 }
@@ -113,7 +113,7 @@ fn submit_read(
 }
 ```
 
-- Capability parameters support `let` (default) and `inout` modes, and may be named (`ring: IoRing`) or anonymous (`Allocator`, `FFI`).
+- Capability parameters support default read-only (canonical form omits any `let` modifier) and `inout` modes, and may be named (`ring: IoRing`) or anonymous (`Allocator`, `FFI`).
 - Callers provide capabilities either implicitly from an enclosing `using(...)` scope or explicitly via a `with(...)` block.
 - Calling an `extern "C"` function requires `using(FFI)` (except in `main`, which implicitly holds top-level runtime capabilities).
 - Low-level escape hatches are capability-scoped rather than monolithic (ADR-09, ADR-11): bare `raw { ... }` is forbidden (`E2006`); callers must name explicit raw capabilities (`raw(Mem)`, `raw(Asm)`, `raw(FFI)`, or comma-separated combinations such as `raw(Mem, Asm)`) and declare all matching `using(Mem)` / `using(Asm)` / `using(FFI)` capabilities on the enclosing function (`E2007`). `Mem` and `Asm` are never granted implicitly, even to `main`.
@@ -144,13 +144,13 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - **Hot/cold branch codegen (ADR-13):** C23 codegen wraps `?` error-tag checks in `FMX_LIKELY` / `FMX_UNLIKELY` backed by `__builtin_expect_with_probability(!!(x), 1|0, 0.9999)` (with graceful fallback to `__builtin_expect`), keeping the `Ok` hot path straight-line and outlining the `Err` path cold rather than emitting branchless `cmov` speculation.
 
 ### 3.7 Dual-Track Contracts (`where`, ADR-04)
-`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates use parentheses (`where requires(x > 0)`, `where static requires(x > 0)`, `where ensures(result >= 0)`):
+`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates always use parentheses (`where requires(x > 0)`, `where static requires(x > 0)`, `where ensures(result >= 0)`, `invariant(i <= n)`); `fermix-fmt` normalizes legacy unparenthesized predicates to this form:
 
 - `T: InterfaceA + InterfaceB` — interface bound on type parameter `T` (checked at definition site and instantiation site).
 - `requires(<bool_expr>)` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
 - `static requires(<bool_expr>)` — **compile-time-mandatory** precondition: **must** be statically proven (`Proven`); if `Unknown` emits `E3007`, if `Violated` emits `E3004`. Never silently degrades to a runtime check.
 - `ensures(<bool_expr>)` / `static ensures(<bool_expr>)` — postconditions checked on normal return (same dual-track semantics).
-- `invariant <bool_expr>` — data-type invariant maintained across public operations.
+- `invariant(<bool_expr>)` — data-type or loop invariant maintained across public operations or loop iterations.
 - **Bitwise mask interval narrowing (ADR-13):** For any pure integer expression `x` and compile-time constant `c >= 0`, F-Core narrows `x & c` to `[0, c]` both inline and across immutable `let` bindings (e.g., `let idx = (base + i + 13) & 255; arr[idx]`), statically discharging bounds checks on fixed-size arrays `[T; N]` and slices `[T]` constrained by `where requires(arr.len == N)` / `where requires(arr.len >= N)` whenever `c < N`.
 
 ### 3.8 Memory Layouts, FFI & ABI Boundaries
@@ -399,16 +399,16 @@ GenericParam   = [ "comptime" ] Ident [ ":" TypeExpr ] ;
 
 ParamList      = Param { "," Param } [ "," ] ;
 Param          = [ ParamMode ] Ident ":" TypeExpr ;
-ParamMode      = "in" | "let" | "inout" | "sink" | "comptime" ;
+ParamMode      = "in" | "inout" | "sink" | "comptime" | "let" ; (* canonical read-only omits `let`; `fermix-fmt` strips redundant `let` *)
 
 UsingClause    = "using" "(" [ CapParam { "," CapParam } [ "," ] ] ")" ;
-CapParam       = [ "let" | "inout" ] ( Ident ":" TypeExpr | TypeExpr ) ;
+CapParam       = [ "inout" ] ( Ident ":" TypeExpr | TypeExpr ) ;
 
 WhereClause    = "where" WherePred { "," WherePred } [ "," ] ;
-WherePred      = "static" ( "requires" | "ensures" ) Expr
-               | "requires" Expr
-               | "ensures" Expr
-               | "invariant" Expr
+WherePred      = "static" ( "requires" | "ensures" ) "(" Expr ")"
+               | "requires" "(" Expr ")"
+               | "ensures" "(" Expr ")"
+               | "invariant" "(" Expr ")"
                | TypePath ":" TypeBound { "+" TypeBound } ;
 TypeBound      = TypePath ;
 
