@@ -73,6 +73,11 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
             self.assertEqual(crypto_registry.lookup_algorithm_by_name(display), alg)
 
         self.assertTrue(crypto_registry.lookup_algorithm_by_id(0x0003).default_for_fmxlib)
+        # Normative SM2 Z_A preprocessing defaults (GB/T 32918.2 / GM/T 0009) for 0x0005 & 0x0103
+        self.assertEqual(crypto_registry.SM2_DEFAULT_ID_A, b"1234567812345678")
+        self.assertEqual(len(crypto_registry.SM2_DEFAULT_ID_A), 16)
+        self.assertEqual(crypto_registry.SM2_DEFAULT_ENTL_A, 0x0080)
+        self.assertEqual(crypto_registry.SM2_DEFAULT_ENTL_A, len(crypto_registry.SM2_DEFAULT_ID_A) * 8)
 
         # Cross-validation mismatch fails closed
         with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "mismatch"):

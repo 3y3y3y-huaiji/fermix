@@ -1,10 +1,10 @@
 # RFC #98b: Interface Polymorphism (`dyn`), Escaping `sink` Closures, and Zero-Hidden-Alloc `async`/`await` State Machines
 
-> **Status: Phase 2 Design Specification & C23 / F-Core v2 Lowering Blueprint (`Refs: #98`, Milestone `#98b`, 2026-12-17).**
+> **Status: Shipped in Stage-1 (`#197`, `#203`, `#206`) & Consolidated into `docs/abi.md` (Fermix ABI v2) (`Refs: #98`, Milestone `#98b`, 2026-12-17).**
 >
-> **Boundary vs. Shipped Ground Truth:**
-> - **Shipped today (`#98a`, `#138`, `#171`–`#173`, `#185`):** F-Core v2 four-table schema, portable `Simd[T, N]` (`E6002`), pure math operator overloading, `interface`/`impl` with 40-byte `"FMX1"` `FmxPwtHeader` monotonic-prefix witness tables, non-escaping stack closures (`FmxClosure`, `E1004`), `errdefer`, `using(Spawn)` (`E5002`), and auto-`Send` (`E5001`).
-> - **Planned for Wave 2 (`#98b`, specified in this RFC):** Explicit `dyn Interface` fat-pointer syntax & capability subtyping, `sink`-captured escaping owned closures with deterministic `drop`, and structured zero-hidden-alloc `async`/`await` state machines with No-Self-Referential, `@max_future_bytes(N)`, and `NoAwait` safety gates. These surfaces are **not** yet enabled in `SPEC.md` or Stage-1 codegen; their C23 lowering ABI is mechanically verified by `tests/test_rfc_98_lowering_abi.py`.
+> **Shipped Ground Truth:**
+> - **Wave 1 (`#98a`, `#138`, `#171`–`#173`, `#185`):** F-Core v2 four-table schema, portable `Simd[T, N]` (`E6002`), pure math operator overloading, `interface`/`impl` with 40-byte `"FMX1"` `FmxPwtHeader` monotonic-prefix witness tables, non-escaping stack closures (`FmxClosure`, `E1004`), `errdefer`, `using(Spawn)` (`E5002`), and auto-`Send` (`E5001`).
+> - **Wave 2 (`#98b`, shipped in `#197`, `#203`, `#206` & consolidated into `docs/abi.md`):** Explicit `dyn Interface` 2-word fat pointers (`E1011`) & contravariant capability subtyping (`#197`), `sink fn` escaping owned closures (`E1002`/`E5001`) with deterministic LIFO `drop` vtables (`#203`), and module-internal zero-hidden-alloc `async fn`/`.await` state machines with No-Self-Referential (`E5003`), `@max_future_bytes(N)` (`E5004`), and `NoAwait` (`E5005`) safety gates (`#206`, intentionally non-binding to `export "C"`). Mechanically verified by Stage-1 tests and `tests/test_rfc_98_lowering_abi.py`.
 
 ---
 
