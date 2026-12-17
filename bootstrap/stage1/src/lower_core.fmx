@@ -3579,12 +3579,27 @@ const CORE_ERR_MALFORMED_STRUCT_LIT: i64 = 4;
 const CORE_ERR_INVALID_ARRAY_PARAM: i64 = 6;
 
 // ---- 4. Recursive Post-Order F-Core Closure Lifting & Capture Analysis ----
+fn core_skip_closure_using(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    var p: i64 = pos;
+    if tok_is_kw(toks, src, p, "using") {
+        p += 1;
+        if tok_kind(toks, p) == TOK_LPAREN {
+            return core_skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+        }
+        if tok_kind(toks, p) == TOK_IDENT {
+            return p + 1;
+        }
+    }
+    return pos;
+}
+
 fn core_skip_closure_end(toks: i64, src: i64, fn_pos: i64) -> i64 using (FFI) {
     while true {
         var p: i64 = core_skip_balanced(toks, fn_pos + 1, TOK_LPAREN, TOK_RPAREN);
         if tok_kind(toks, p) == TOK_ARROW {
             p = core_skip_type(toks, src, p + 1);
         }
+        p = core_skip_closure_using(toks, src, p);
         if tok_kind(toks, p) == TOK_LBRACE {
             return core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
         }
@@ -3936,6 +3951,7 @@ fn core_collect_closures_in_range(
                     ret_pos = after_cl + 1;
                     after_cl = core_skip_type(toks, src, ret_pos);
                 }
+                after_cl = core_skip_closure_using(toks, src, after_cl);
                 var is_block: i64 = 0;
                 var body_s: i64 = -1;
                 var body_e: i64 = -1;
@@ -4355,6 +4371,7 @@ fn core_validate_module_exprs(toks: i64, src: i64, errs_out: i64) -> i64 using (
                         if tok_kind(toks, after_cl) == TOK_ARROW {
                             after_cl = core_skip_type(toks, src, after_cl + 1);
                         }
+                        after_cl = core_skip_closure_using(toks, src, after_cl);
                         let has_body: bool = tok_kind(toks, after_cl) == TOK_LBRACE || (tok_kind(toks, after_cl) == TOK_EQ && tok_kind(toks, after_cl + 1) == TOK_GT);
                         let exp_sig: i64 = core_infer_closure_expected_sig(toks, src, bp);
                         var params_ok: bool = true;

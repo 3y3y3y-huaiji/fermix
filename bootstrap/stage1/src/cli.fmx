@@ -442,6 +442,14 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
             fmx_str_free(src);
             return -2;
         }
+        if check_owned_closure_alloc_contract(toks, src, mdiag, ctx) > 0 {
+            eprint_str_handle(mdiag);
+            fmx_str_free(mdiag);
+            free_ctx(ctx);
+            fmx_ast_free(toks);
+            fmx_str_free(src);
+            return -2;
+        }
         fmx_str_free(mdiag);
         let v2: FcoreV2Module = fcore_v2_build(toks, src, ctx);
         let emit_os_args: bool = (v2.scan_flags & FC2_SCAN_OS_ARGS) != 0;
@@ -553,6 +561,18 @@ fn compile_file_to_lib_with_provenance(in_path: str, out_prefix: str, profile: i
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, true, profile, c_std, in_path);
+        let cdiag: i64 = fmx_str_new();
+        if check_owned_closure_alloc_contract(toks, src, cdiag, ctx) > 0 {
+            eprint_str_handle(cdiag);
+            fmx_str_free(cdiag);
+            free_ctx(ctx);
+            fmx_str_free(h_out);
+            fmx_str_free(c_out);
+            fmx_ast_free(toks);
+            fmx_str_free(src);
+            return 1;
+        }
+        fmx_str_free(cdiag);
         let v2: FcoreV2Module = fcore_v2_build(toks, src, ctx);
         let emit_os_args: bool = (v2.scan_flags & FC2_SCAN_OS_ARGS) != 0;
 
@@ -566,6 +586,8 @@ fn compile_file_to_lib_with_provenance(in_path: str, out_prefix: str, profile: i
         fmx_str_free(base_h);
         if !ctx_is_freestanding(ctx) {
             fmx_str_push_cstr(c_out, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
+        } else if toks_has_owned_closure(toks, src) {
+            fmx_str_push_cstr(c_out, "extern void *malloc(size_t);\nextern void free(void *);\n");
         }
         fmx_str_push_cstr(c_out, "\n");
         emit_portable_macros(c_out, ctx);
