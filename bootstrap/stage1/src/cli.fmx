@@ -141,6 +141,9 @@ fn parse_profile_flag_val(val: str) -> i64 using (FFI) {
     if cstr_eq(val, "kernel") || cstr_eq(val, "fmx-kernel") {
         return PROFILE_KERNEL;
     }
+    if cstr_eq(val, "library") {
+        return PROFILE_LIBRARY;
+    }
     return -1;
 }
 
@@ -185,7 +188,7 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "emit") {
-        puts("Usage: fermix emit [options] <in.fmx> <out>\n\nEmit ISO C23/C99/C89 source, library (.h + .c), or Lean 4 proof obligations.\n\nOptions:\n  --lib                      Emit <out>.h and <out>.c library pair\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix emit [options] <in.fmx> <out>\n\nEmit ISO C23/C99/C89 source, library (.h + .c), or Lean 4 proof obligations.\n\nOptions:\n  --lib                      Emit <out>.h and <out>.c library pair\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "emit-lean") {
@@ -197,7 +200,7 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "build") {
-        puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --backend=<name>           Codegen backend: c23|experimental-native|experimental-native-O0 (default: c23)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --backend=<name>           Codegen backend: c23|experimental-native|experimental-native-O0 (default: c23)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "run") {
@@ -209,7 +212,7 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "export-h") {
-        puts("Usage: fermix export-h [options] <in.fmx> [-o <out.h>]\n\nEmit C23/C99/C89 public ABI header.\n\nOptions:\n  -o <out.h>                 Output header path (default: <stem>.h)\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify\n  --freestanding             Shorthand for --profile=freestanding\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix export-h [options] <in.fmx> [-o <out.h>]\n\nEmit C23/C99/C89 public ABI header.\n\nOptions:\n  -o <out.h>                 Output header path (default: <stem>.h)\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "bindgen-rust") {
@@ -995,6 +998,25 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
             i += 1;
             continue;
         }
+        if cstr_eq(arg, "--profile=library") || cstr_eq(arg, "--trap=hook") {
+            profile = PROFILE_LIBRARY;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--trap") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "emit");
+                return 2;
+            }
+            if cstr_eq(fermix_os_argv(i + 1), "hook") {
+                profile = PROFILE_LIBRARY;
+            } else {
+                eprint_cli_err("invalid trap mode '", fermix_os_argv(i + 1), "'", "emit");
+                return 2;
+            }
+            i += 2;
+            continue;
+        }
         if cstr_eq(arg, "--profile") {
             if i + 1 >= argc {
                 eprint_cli_err("missing value for option '", arg, "'", "emit");
@@ -1187,6 +1209,27 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
             profile = PROFILE_KERNEL;
             has_profile = true;
             i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=library") || cstr_eq(arg, "--trap=hook") {
+            profile = PROFILE_LIBRARY;
+            has_profile = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--trap") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "build");
+                return 2;
+            }
+            if cstr_eq(fermix_os_argv(i + 1), "hook") {
+                profile = PROFILE_LIBRARY;
+                has_profile = true;
+            } else {
+                eprint_cli_err("invalid trap mode '", fermix_os_argv(i + 1), "'", "build");
+                return 2;
+            }
+            i += 2;
             continue;
         }
         if cstr_eq(arg, "--profile") {
@@ -1830,6 +1873,25 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--profile=kernel") || cstr_eq(arg, "--profile=fmx-kernel") {
             profile = PROFILE_KERNEL;
             i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--profile=library") || cstr_eq(arg, "--trap=hook") {
+            profile = PROFILE_LIBRARY;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--trap") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "export-h");
+                return 2;
+            }
+            if cstr_eq(fermix_os_argv(i + 1), "hook") {
+                profile = PROFILE_LIBRARY;
+            } else {
+                eprint_cli_err("invalid trap mode '", fermix_os_argv(i + 1), "'", "export-h");
+                return 2;
+            }
+            i += 2;
             continue;
         }
         if cstr_eq(arg, "--profile") {

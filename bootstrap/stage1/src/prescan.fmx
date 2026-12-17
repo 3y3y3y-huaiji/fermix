@@ -28,6 +28,7 @@ const PROFILE_FREESTANDING: i64 = 1;
 const PROFILE_AUDIT: i64 = 2;
 const PROFILE_VERIFY: i64 = 3;
 const PROFILE_KERNEL: i64 = 4;
+const PROFILE_LIBRARY: i64 = 5;
 const C_STD_C23: i64 = 23;
 const C_STD_C99: i64 = 99;
 const C_STD_C89: i64 = 89;
@@ -967,6 +968,13 @@ fn ctx_is_audit(ctx: i64) -> bool using (FFI) {
         return false;
     }
     return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_AUDIT;
+}
+
+fn ctx_is_library(ctx: i64) -> bool using (FFI) {
+    if ctx < 0 {
+        return false;
+    }
+    return fmx_ast_tag(ctx, CTX_CONFIG) == PROFILE_LIBRARY;
 }
 
 fn ctx_c_std(ctx: i64) -> i64 using (FFI) {
