@@ -4,13 +4,13 @@
 
 ## 1. 八条绝对红线
 
-1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/pr-governance.yml` 在 **CI 中机械冻结**；所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py --with-stage0` 自举校验。
+1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/pr-governance.yml` 在 **CI 中机械冻结**；所有后续编译器特性、优化与修复工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py --with-stage0` 自举校验。
 2. **规范、ABI 快照与实现单一事实来源**：凡新增或修改语言语法、诊断码、ABI 规则或 CLI 契约，必须**同批**更新 [SPEC.md](SPEC.md) 与对应单测，禁止“代码漂移、文档滞后”或残留 Rust 术语（如 `let mut`）；**ABI v1.0.0-beta.1（`1.0.0-beta.1` / `"FMX1"`）** 已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py` / `tests/abi_v1_rc_golden/`）逐字节锁定，禁止无授权破坏性漂移。
 3. **跨平台工具链中性**：严禁在源码、测试或脚本中硬编码宿主机绝对路径（如 `/tmp/tools/gcc15`、`/usr/bin/as`）；C23 后端必须通过环境变量与 `PATH` 跨平台探测 `CC` / `gcc` / `clang` / `zig cc`。
 4. **编译管线语义顺序**：必须坚持**定义点泛型检查在单态化之前**（ADR-02）；禁止退回“先单态化再做类型检查”的 C++ 模板式延迟报错路径。
 5. **进度与基线治理**：禁止根目录 `TODO.md`（进度统一维护在 GitHub Issue / Discussion）；保持 `.gitattributes` 统一 `eol=lf`；PowerShell 写 UTF-8 禁用 `>` 重定向。
 6. **门禁与安全底线**：GitHub Actions 第三方 Action 必须锁定 40 位（SHA-1）或 64 位（SHA-256）完整 Commit SHA，最小权限 `permissions: contents: read`；禁止静默吞错或用 `#[ignore]` / 宽泛放宽掩盖失败测试。
-7. **分支与范围**：自动化与 AI Agent 仅可在独立分支（`agent/*`、`feat/*`、`exp/*`、`ci/*`）工作，严禁直推或擅自合并 `main`；PR 必须使用英文 Conventional Commits 标题并在顶部（`## Summary` 之前）使用原生 `## 简体中文` 章节（禁止套 `<details>` 折叠标签，避免 GitHub Mobile 强制折叠）。
+7. **分支与范围**：自动化与 AI Agent 仅可在独立分支（`agent/*`、`feat/*`、`fix/*`、`exp/*`、`ci/*`）工作，严禁直推或擅自合并 `main`；PR 必须使用英文 Conventional Commits 标题并在顶部（`## Summary` 之前）提供 `<details><summary>简体中文</summary>...</details>` 折叠中文摘要（与 `.github/PULL_REQUEST_TEMPLATE.md` 一致）。
 8. **双语文档与双协议**：面向用户的顶层文档（`README`、`CONTRIBUTING`、`docs/DECISIONS`、`docs/STAGE0_FREEZE`）保持中英文双语成对互链；仓库严格保留 `LICENSE`（Apache-2.0）与 `LICENSE-MULAN`（MulanPSL-2.0）。
 
 ## 1.5 组织级 Doc Tavern SSOT 与 4-Lane 协作入口
@@ -38,7 +38,7 @@
 
 ## 3. 子系统按需 SOP
 
-1. **自举 Stage-1 编译器（`bootstrap/stage1/`，活跃主开发目录）**：所有后续 `#52`、`#32` 剩余项、`#30`、`#31`、`#34`、`#35` 特性、后端优化与契约演进均在 `bootstrap/stage1/` 下推进；改动发射输出后须按 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 刷新 `bootstrap/seed/fermix1.c` 并通过 `python3 scripts/verify-bootstrap.py`（默认零 Rust 种子自举）与 `python3 scripts/verify-abi-v1-rc.py`。
+1. **自举 Stage-1 编译器（`bootstrap/stage1/`，活跃主开发目录）**：所有后续编译器特性、后端优化与契约演进均在 `bootstrap/stage1/` 下推进；常规 PR 严禁手动改动 `bootstrap/seed/fermix1.c`（未挂 `seed-break-glass` 标签将被 CI 拦截），须通过 `python3 scripts/verify-bootstrap.py --decoupled`（解耦自举不动点校验）与 `python3 scripts/verify-abi-v1-rc.py`；种子刷新统一由 `.github/workflows/seed-refresh.yml` 滚动 PR（或维护者加挂 `seed-break-glass` 标签后运行 `python3 scripts/verify-bootstrap.py --refresh-seed`）按 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 完成。
 2. **Rust Stage-0（`crates/`，CI 机械冻结，除 `crates/fermix-std/runtime/` 外禁止常规修改）**：
    - 仅限紧急安全补丁或工具链兼容修复，且必须由维护者附加 `stage0-break-glass` 标签以触发强制完整自举校验。
    - `resilient struct` 存在 `impl Drop` 时，必须置位 `ValueWitnessFlags::HAS_DESTRUCTOR` 并接入 `destroy_symbol`；VWT 魔数为 `"FMX1"`（`0x464D_5831`）。
@@ -48,7 +48,7 @@
 
 - **本地必跑门禁**：
   ```sh
-  python3 scripts/verify-bootstrap.py
+  python3 scripts/verify-bootstrap.py --decoupled
   python3 scripts/verify-abi-v1-rc.py
   python3 scripts/verify-governance.py
   python3 -m unittest discover -s tests -v

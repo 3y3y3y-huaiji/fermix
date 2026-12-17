@@ -86,7 +86,9 @@ jobs:
     steps:
       - name: Skip notice when Lean formal lane is not affected
         if: needs.route.outputs.lean_formal != 'true'
-        run: echo "CI route skipped lean_formal lane (mode=${{ needs.route.outputs.mode }})."
+        env:
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "CI route skipped lean_formal lane (mode=${ROUTE_MODE})."
 
       - name: Checkout
         if: needs.route.outputs.lean_formal == 'true'
@@ -106,8 +108,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.elan/bin/lean" ]; then
-            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh -o elan-init.sh
+            echo "4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727  elan-init.sh" | sha256sum -c -
+            sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.36.0
+            rm -f elan-init.sh
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
@@ -146,11 +150,15 @@ jobs:
       - name: Skip notice when Windows lanes are not affected
         if: runner.os == 'Windows' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true'
         shell: pwsh
-        run: Write-Host "CI route skipped Windows compiler/example lanes (mode=${{ needs.route.outputs.mode }})."
+        env:
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+        run: Write-Host "CI route skipped Windows compiler/example lanes (mode=$env:ROUTE_MODE)."
 
       - name: Skip notice when Linux test lanes are not affected
         if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_and_editor != 'true'
-        run: echo "CI route skipped all Linux test-matrix lanes (mode=${{ needs.route.outputs.mode }})."
+        env:
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "CI route skipped all Linux test-matrix lanes (mode=${ROUTE_MODE})."
 
       - name: Checkout
         if: |
