@@ -5,6 +5,51 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Portable C11/C17/C23 and MSVC shims for C23-only syntax. */
+#if defined(_MSC_VER)
+#if defined(__cplusplus)
+#define FERMIX_NORETURN [[noreturn]]
+#define FERMIX_CONSTEXPR constexpr
+#define FERMIX_NULLPTR nullptr
+#define FERMIX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define FERMIX_NORETURN __declspec(noreturn)
+#define FERMIX_CONSTEXPR const
+#define FERMIX_NULLPTR NULL
+#define FERMIX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#elif defined(__cplusplus)
+#define FERMIX_NORETURN [[noreturn]]
+#define FERMIX_CONSTEXPR constexpr
+#define FERMIX_NULLPTR nullptr
+#define FERMIX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define FERMIX_NORETURN [[noreturn]]
+#if defined(__clang__)
+/* Clang exposes C23 mode before implementing the constexpr keyword. */
+#define FERMIX_CONSTEXPR const
+#else
+#define FERMIX_CONSTEXPR constexpr
+#endif
+#define FERMIX_NULLPTR nullptr
+#define FERMIX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define FERMIX_NORETURN _Noreturn
+#define FERMIX_CONSTEXPR const
+#define FERMIX_NULLPTR NULL
+#define FERMIX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#elif defined(__GNUC__) || defined(__clang__)
+#define FERMIX_NORETURN __attribute__((noreturn))
+#define FERMIX_CONSTEXPR const
+#define FERMIX_NULLPTR NULL
+#define FERMIX_STATIC_ASSERT(cond, msg) typedef char fermix_static_assert_t[(cond) ? 1 : -1]
+#else
+#define FERMIX_NORETURN
+#define FERMIX_CONSTEXPR const
+#define FERMIX_NULLPTR NULL
+#define FERMIX_STATIC_ASSERT(cond, msg) typedef char fermix_static_assert_t[(cond) ? 1 : -1]
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,7 +58,13 @@ extern "C" {
  * Trap / Runtime Diagnostics
  * ========================================================================= */
 
-[[noreturn]] void fermix_trap(const char *msg);
+/*
+ * Managed runtime boundary: this header/library targets hosted C11+ runtimes.
+ * `fermix_trap` is the terminal failure path; embedders that install a custom
+ * trap hook (for example Stage-1 `--trap=hook` weak `fmx_trap_handler`) may
+ * intercept diagnostics at the generated-code boundary before calling it.
+ */
+FERMIX_NORETURN void fermix_trap(const char *msg);
 
 /* =========================================================================
  * Dynamic Vectors: FermixVecI64 & FermixVecF64

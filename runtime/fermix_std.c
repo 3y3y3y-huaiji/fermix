@@ -13,13 +13,13 @@
  * Internal Helpers
  * ========================================================================= */
 
-static constexpr uint32_t FERMIX_FREE_NONE = UINT32_MAX;
-static constexpr uint8_t FERMIX_SLOT_EMPTY = 0;
-static constexpr uint8_t FERMIX_SLOT_OCCUPIED = 1;
-static constexpr uint8_t FERMIX_SLOT_TOMBSTONE = 2;
+static FERMIX_CONSTEXPR uint32_t FERMIX_FREE_NONE = UINT32_MAX;
+static FERMIX_CONSTEXPR uint8_t FERMIX_SLOT_EMPTY = 0;
+static FERMIX_CONSTEXPR uint8_t FERMIX_SLOT_OCCUPIED = 1;
+static FERMIX_CONSTEXPR uint8_t FERMIX_SLOT_TOMBSTONE = 2;
 
-[[noreturn]] void fermix_trap(const char *msg) {
-    (void)fprintf(stderr, "fermix runtime trap: %s\n", msg != nullptr ? msg : "unknown error");
+FERMIX_NORETURN void fermix_trap(const char *msg) {
+    (void)fprintf(stderr, "fermix runtime trap: %s\n", msg != FERMIX_NULLPTR ? msg : "unknown error");
     abort();
 }
 
@@ -32,10 +32,10 @@ static size_t fermix_checked_mul(size_t a, size_t b, const char *msg) {
 
 static void *fermix_xmalloc(size_t bytes) {
     if (bytes == 0) {
-        return nullptr;
+        return FERMIX_NULLPTR;
     }
     void *ptr = malloc(bytes);
-    if (ptr == nullptr) {
+    if (ptr == FERMIX_NULLPTR) {
         fermix_trap("out of memory in malloc");
     }
     return ptr;
@@ -44,10 +44,10 @@ static void *fermix_xmalloc(size_t bytes) {
 static void *fermix_xrealloc(void *ptr, size_t bytes) {
     if (bytes == 0) {
         free(ptr);
-        return nullptr;
+        return FERMIX_NULLPTR;
     }
     void *next = realloc(ptr, bytes);
-    if (next == nullptr) {
+    if (next == FERMIX_NULLPTR) {
         fermix_trap("out of memory in realloc");
     }
     return next;
@@ -70,7 +70,7 @@ static uint32_t fermix_next_gen(uint32_t g) {
  * ========================================================================= */
 
 FermixVecI64 fermix_vec_i64_new(void) {
-    return (FermixVecI64){ .data = nullptr, .len = 0, .cap = 0 };
+    return (FermixVecI64){ .data = FERMIX_NULLPTR, .len = 0, .cap = 0 };
 }
 
 FermixVecI64 fermix_vec_i64_with_capacity(size_t cap) {
@@ -90,7 +90,7 @@ static void fermix_vec_i64_grow(FermixVecI64 *v) {
 }
 
 void fermix_vec_i64_push(FermixVecI64 *v, int64_t value) {
-    if (v == nullptr) {
+    if (v == FERMIX_NULLPTR) {
         fermix_trap("null FermixVecI64 pointer");
     }
     if (v->len == v->cap) {
@@ -100,40 +100,40 @@ void fermix_vec_i64_push(FermixVecI64 *v, int64_t value) {
 }
 
 int64_t fermix_vec_i64_pop(FermixVecI64 *v) {
-    if (v == nullptr || v->len == 0) {
+    if (v == FERMIX_NULLPTR || v->len == 0) {
         fermix_trap("FermixVecI64 pop on empty vector");
     }
     return v->data[--v->len];
 }
 
 int64_t fermix_vec_i64_get(const FermixVecI64 *v, size_t index) {
-    if (v == nullptr || index >= v->len) {
+    if (v == FERMIX_NULLPTR || index >= v->len) {
         fermix_trap("FermixVecI64 index out of bounds");
     }
     return v->data[index];
 }
 
 void fermix_vec_i64_set(FermixVecI64 *v, size_t index, int64_t value) {
-    if (v == nullptr || index >= v->len) {
+    if (v == FERMIX_NULLPTR || index >= v->len) {
         fermix_trap("FermixVecI64 index out of bounds");
     }
     v->data[index] = value;
 }
 
 size_t fermix_vec_i64_len(const FermixVecI64 *v) {
-    return (v != nullptr) ? v->len : 0;
+    return (v != FERMIX_NULLPTR) ? v->len : 0;
 }
 
 size_t fermix_vec_i64_cap(const FermixVecI64 *v) {
-    return (v != nullptr) ? v->cap : 0;
+    return (v != FERMIX_NULLPTR) ? v->cap : 0;
 }
 
 void fermix_vec_i64_free(FermixVecI64 *v) {
-    if (v == nullptr) {
+    if (v == FERMIX_NULLPTR) {
         return;
     }
     free(v->data);
-    v->data = nullptr;
+    v->data = FERMIX_NULLPTR;
     v->len = 0;
     v->cap = 0;
 }
@@ -143,7 +143,7 @@ void fermix_vec_i64_free(FermixVecI64 *v) {
  * ========================================================================= */
 
 FermixVecF64 fermix_vec_f64_new(void) {
-    return (FermixVecF64){ .data = nullptr, .len = 0, .cap = 0 };
+    return (FermixVecF64){ .data = FERMIX_NULLPTR, .len = 0, .cap = 0 };
 }
 
 FermixVecF64 fermix_vec_f64_with_capacity(size_t cap) {
@@ -163,7 +163,7 @@ static void fermix_vec_f64_grow(FermixVecF64 *v) {
 }
 
 void fermix_vec_f64_push(FermixVecF64 *v, double value) {
-    if (v == nullptr) {
+    if (v == FERMIX_NULLPTR) {
         fermix_trap("null FermixVecF64 pointer");
     }
     if (v->len == v->cap) {
@@ -173,40 +173,40 @@ void fermix_vec_f64_push(FermixVecF64 *v, double value) {
 }
 
 double fermix_vec_f64_pop(FermixVecF64 *v) {
-    if (v == nullptr || v->len == 0) {
+    if (v == FERMIX_NULLPTR || v->len == 0) {
         fermix_trap("FermixVecF64 pop on empty vector");
     }
     return v->data[--v->len];
 }
 
 double fermix_vec_f64_get(const FermixVecF64 *v, size_t index) {
-    if (v == nullptr || index >= v->len) {
+    if (v == FERMIX_NULLPTR || index >= v->len) {
         fermix_trap("FermixVecF64 index out of bounds");
     }
     return v->data[index];
 }
 
 void fermix_vec_f64_set(FermixVecF64 *v, size_t index, double value) {
-    if (v == nullptr || index >= v->len) {
+    if (v == FERMIX_NULLPTR || index >= v->len) {
         fermix_trap("FermixVecF64 index out of bounds");
     }
     v->data[index] = value;
 }
 
 size_t fermix_vec_f64_len(const FermixVecF64 *v) {
-    return (v != nullptr) ? v->len : 0;
+    return (v != FERMIX_NULLPTR) ? v->len : 0;
 }
 
 size_t fermix_vec_f64_cap(const FermixVecF64 *v) {
-    return (v != nullptr) ? v->cap : 0;
+    return (v != FERMIX_NULLPTR) ? v->cap : 0;
 }
 
 void fermix_vec_f64_free(FermixVecF64 *v) {
-    if (v == nullptr) {
+    if (v == FERMIX_NULLPTR) {
         return;
     }
     free(v->data);
-    v->data = nullptr;
+    v->data = FERMIX_NULLPTR;
     v->len = 0;
     v->cap = 0;
 }
@@ -216,7 +216,7 @@ void fermix_vec_f64_free(FermixVecF64 *v) {
  * ========================================================================= */
 
 FermixStr fermix_str_new(void) {
-    return (FermixStr){ .data = nullptr, .len = 0, .cap = 0 };
+    return (FermixStr){ .data = FERMIX_NULLPTR, .len = 0, .cap = 0 };
 }
 
 static void fermix_str_reserve(FermixStr *s, size_t additional) {
@@ -237,7 +237,7 @@ static void fermix_str_reserve(FermixStr *s, size_t additional) {
 
 FermixStr fermix_str_from_cstr(const char *src) {
     FermixStr s = fermix_str_new();
-    if (src == nullptr) {
+    if (src == FERMIX_NULLPTR) {
         return s;
     }
     size_t n = strlen(src);
@@ -251,19 +251,19 @@ FermixStr fermix_str_from_cstr(const char *src) {
 }
 
 size_t fermix_str_len(const FermixStr *s) {
-    return (s != nullptr) ? s->len : 0;
+    return (s != FERMIX_NULLPTR) ? s->len : 0;
 }
 
 void fermix_str_push_cstr(FermixStr *s, const char *suffix) {
-    if (s == nullptr) {
+    if (s == FERMIX_NULLPTR) {
         fermix_trap("null FermixStr pointer");
     }
-    if (suffix == nullptr) {
+    if (suffix == FERMIX_NULLPTR) {
         return;
     }
     size_t n = strlen(suffix);
     if (n == 0) {
-        if (s->data == nullptr) {
+        if (s->data == FERMIX_NULLPTR) {
             fermix_str_reserve(s, 0);
             s->data[0] = '\0';
         }
@@ -276,7 +276,7 @@ void fermix_str_push_cstr(FermixStr *s, const char *suffix) {
 }
 
 void fermix_str_push_i64(FermixStr *s, int64_t val) {
-    if (s == nullptr) {
+    if (s == FERMIX_NULLPTR) {
         fermix_trap("null FermixStr pointer");
     }
     char buf[32];
@@ -295,8 +295,8 @@ void fermix_str_push_i64(FermixStr *s, int64_t val) {
 }
 
 bool fermix_str_eq(const FermixStr *a, const FermixStr *b) {
-    size_t len_a = (a != nullptr) ? a->len : 0;
-    size_t len_b = (b != nullptr) ? b->len : 0;
+    size_t len_a = (a != FERMIX_NULLPTR) ? a->len : 0;
+    size_t len_b = (b != FERMIX_NULLPTR) ? b->len : 0;
     if (len_a != len_b) {
         return false;
     }
@@ -307,10 +307,10 @@ bool fermix_str_eq(const FermixStr *a, const FermixStr *b) {
 }
 
 bool fermix_str_contains(const FermixStr *haystack, const char *needle) {
-    if (needle == nullptr || needle[0] == '\0') {
+    if (needle == FERMIX_NULLPTR || needle[0] == '\0') {
         return true;
     }
-    if (haystack == nullptr || haystack->data == nullptr) {
+    if (haystack == FERMIX_NULLPTR || haystack->data == FERMIX_NULLPTR) {
         return false;
     }
     size_t needle_len = strlen(needle);
@@ -327,18 +327,18 @@ bool fermix_str_contains(const FermixStr *haystack, const char *needle) {
 }
 
 const char *fermix_str_as_cstr(const FermixStr *s) {
-    if (s == nullptr || s->data == nullptr) {
+    if (s == FERMIX_NULLPTR || s->data == FERMIX_NULLPTR) {
         return "";
     }
     return s->data;
 }
 
 void fermix_str_free(FermixStr *s) {
-    if (s == nullptr) {
+    if (s == FERMIX_NULLPTR) {
         return;
     }
     free(s->data);
-    s->data = nullptr;
+    s->data = FERMIX_NULLPTR;
     s->len = 0;
     s->cap = 0;
 }
@@ -348,7 +348,7 @@ void fermix_str_free(FermixStr *s) {
  * ========================================================================= */
 
 FermixHashMapI64 fermix_hashmap_i64_new(void) {
-    return (FermixHashMapI64){ .entries = nullptr, .len = 0, .tombstones = 0, .cap = 0 };
+    return (FermixHashMapI64){ .entries = FERMIX_NULLPTR, .len = 0, .tombstones = 0, .cap = 0 };
 }
 
 static void fermix_hashmap_i64_rehash(FermixHashMapI64 *m, size_t new_cap) {
@@ -379,7 +379,7 @@ static void fermix_hashmap_i64_rehash(FermixHashMapI64 *m, size_t new_cap) {
 }
 
 bool fermix_hashmap_i64_insert(FermixHashMapI64 *m, int64_t key, int64_t value) {
-    if (m == nullptr) {
+    if (m == FERMIX_NULLPTR) {
         fermix_trap("null FermixHashMapI64 pointer");
     }
     if (m->cap == 0) {
@@ -431,7 +431,7 @@ bool fermix_hashmap_i64_insert(FermixHashMapI64 *m, int64_t key, int64_t value) 
 }
 
 bool fermix_hashmap_i64_get(const FermixHashMapI64 *m, int64_t key, int64_t *out_value) {
-    if (m == nullptr || m->cap == 0 || m->len == 0) {
+    if (m == FERMIX_NULLPTR || m->cap == 0 || m->len == 0) {
         return false;
     }
     size_t mask = m->cap - 1;
@@ -443,7 +443,7 @@ bool fermix_hashmap_i64_get(const FermixHashMapI64 *m, int64_t key, int64_t *out
             return false;
         }
         if (entry->state == FERMIX_SLOT_OCCUPIED && entry->key == key) {
-            if (out_value != nullptr) {
+            if (out_value != FERMIX_NULLPTR) {
                 *out_value = entry->value;
             }
             return true;
@@ -454,7 +454,7 @@ bool fermix_hashmap_i64_get(const FermixHashMapI64 *m, int64_t key, int64_t *out
 }
 
 bool fermix_hashmap_i64_remove(FermixHashMapI64 *m, int64_t key) {
-    if (m == nullptr || m->cap == 0 || m->len == 0) {
+    if (m == FERMIX_NULLPTR || m->cap == 0 || m->len == 0) {
         return false;
     }
     size_t mask = m->cap - 1;
@@ -477,19 +477,19 @@ bool fermix_hashmap_i64_remove(FermixHashMapI64 *m, int64_t key) {
 }
 
 size_t fermix_hashmap_i64_len(const FermixHashMapI64 *m) {
-    return (m != nullptr) ? m->len : 0;
+    return (m != FERMIX_NULLPTR) ? m->len : 0;
 }
 
 size_t fermix_hashmap_i64_cap(const FermixHashMapI64 *m) {
-    return (m != nullptr) ? m->cap : 0;
+    return (m != FERMIX_NULLPTR) ? m->cap : 0;
 }
 
 void fermix_hashmap_i64_free(FermixHashMapI64 *m) {
-    if (m == nullptr) {
+    if (m == FERMIX_NULLPTR) {
         return;
     }
     free(m->entries);
-    m->entries = nullptr;
+    m->entries = FERMIX_NULLPTR;
     m->len = 0;
     m->tombstones = 0;
     m->cap = 0;
@@ -501,7 +501,7 @@ void fermix_hashmap_i64_free(FermixHashMapI64 *m) {
 
 FermixArena fermix_arena_new(void) {
     return (FermixArena){
-        .slots = nullptr,
+        .slots = FERMIX_NULLPTR,
         .len = 0,
         .cap = 0,
         .live_count = 0,
@@ -511,7 +511,7 @@ FermixArena fermix_arena_new(void) {
 }
 
 FermixHandle fermix_arena_alloc(FermixArena *a, int64_t value) {
-    if (a == nullptr) {
+    if (a == FERMIX_NULLPTR) {
         fermix_trap("null FermixArena pointer");
     }
     if (a->free_head != FERMIX_FREE_NONE) {
@@ -549,21 +549,21 @@ FermixHandle fermix_arena_alloc(FermixArena *a, int64_t value) {
 }
 
 bool fermix_arena_get(const FermixArena *a, FermixHandle h, int64_t *out_value) {
-    if (a == nullptr || (size_t)h.index >= a->len) {
+    if (a == FERMIX_NULLPTR || (size_t)h.index >= a->len) {
         return false;
     }
     const FermixArenaSlot *slot = &a->slots[h.index];
     if (!slot->occupied || slot->gen != h.gen) {
         return false;
     }
-    if (out_value != nullptr) {
+    if (out_value != FERMIX_NULLPTR) {
         *out_value = slot->value;
     }
     return true;
 }
 
 bool fermix_arena_set(FermixArena *a, FermixHandle h, int64_t value) {
-    if (a == nullptr || (size_t)h.index >= a->len) {
+    if (a == FERMIX_NULLPTR || (size_t)h.index >= a->len) {
         return false;
     }
     FermixArenaSlot *slot = &a->slots[h.index];
@@ -575,7 +575,7 @@ bool fermix_arena_set(FermixArena *a, FermixHandle h, int64_t value) {
 }
 
 bool fermix_arena_remove(FermixArena *a, FermixHandle h) {
-    if (a == nullptr || (size_t)h.index >= a->len) {
+    if (a == FERMIX_NULLPTR || (size_t)h.index >= a->len) {
         return false;
     }
     FermixArenaSlot *slot = &a->slots[h.index];
@@ -594,15 +594,15 @@ bool fermix_arena_remove(FermixArena *a, FermixHandle h) {
 }
 
 size_t fermix_arena_live_count(const FermixArena *a) {
-    return (a != nullptr) ? a->live_count : 0;
+    return (a != FERMIX_NULLPTR) ? a->live_count : 0;
 }
 
 size_t fermix_arena_capacity(const FermixArena *a) {
-    return (a != nullptr) ? a->cap : 0;
+    return (a != FERMIX_NULLPTR) ? a->cap : 0;
 }
 
 FermixArenaCompaction fermix_arena_compact(FermixArena *a) {
-    if (a == nullptr) {
+    if (a == FERMIX_NULLPTR) {
         fermix_trap("null FermixArena pointer");
     }
 
@@ -616,12 +616,12 @@ FermixArenaCompaction fermix_arena_compact(FermixArena *a) {
 
     if (live == 0) {
         free(a->slots);
-        a->slots = nullptr;
+        a->slots = FERMIX_NULLPTR;
         a->len = 0;
         a->cap = 0;
         a->free_head = FERMIX_FREE_NONE;
         return (FermixArenaCompaction){
-            .remaps = nullptr,
+            .remaps = FERMIX_NULLPTR,
             .count = 0,
             .old_capacity = old_cap,
             .new_capacity = 0,
@@ -672,11 +672,11 @@ FermixArenaCompaction fermix_arena_compact(FermixArena *a) {
 }
 
 void fermix_arena_compaction_free(FermixArenaCompaction *c) {
-    if (c == nullptr) {
+    if (c == FERMIX_NULLPTR) {
         return;
     }
     free(c->remaps);
-    c->remaps = nullptr;
+    c->remaps = FERMIX_NULLPTR;
     c->count = 0;
     c->old_capacity = 0;
     c->new_capacity = 0;
@@ -684,11 +684,11 @@ void fermix_arena_compaction_free(FermixArenaCompaction *c) {
 }
 
 void fermix_arena_free(FermixArena *a) {
-    if (a == nullptr) {
+    if (a == FERMIX_NULLPTR) {
         return;
     }
     free(a->slots);
-    a->slots = nullptr;
+    a->slots = FERMIX_NULLPTR;
     a->len = 0;
     a->cap = 0;
     a->live_count = 0;
@@ -702,18 +702,18 @@ void fermix_arena_free(FermixArena *a) {
 
 FermixUninitBuf fermix_uninit_buf_alloc_uninit(size_t cap) {
     /* Intentionally uses raw malloc without zero-filling (no calloc / memset). */
-    uint8_t *data = (cap > 0) ? (uint8_t *)fermix_xmalloc(cap) : nullptr;
+    uint8_t *data = (cap > 0) ? (uint8_t *)fermix_xmalloc(cap) : FERMIX_NULLPTR;
     return (FermixUninitBuf){ .data = data, .len_init = 0, .cap = cap };
 }
 
 bool fermix_uninit_buf_write_slice(FermixUninitBuf *b, const uint8_t *src, size_t len) {
-    if (b == nullptr) {
+    if (b == FERMIX_NULLPTR) {
         fermix_trap("null FermixUninitBuf pointer");
     }
     if (len == 0) {
         return true;
     }
-    if (src == nullptr || len > b->cap - b->len_init) {
+    if (src == FERMIX_NULLPTR || len > b->cap - b->len_init) {
         return false;
     }
     memcpy(b->data + b->len_init, src, len);
@@ -722,22 +722,22 @@ bool fermix_uninit_buf_write_slice(FermixUninitBuf *b, const uint8_t *src, size_
 }
 
 size_t fermix_uninit_buf_len_init(const FermixUninitBuf *b) {
-    return (b != nullptr) ? b->len_init : 0;
+    return (b != FERMIX_NULLPTR) ? b->len_init : 0;
 }
 
 size_t fermix_uninit_buf_cap(const FermixUninitBuf *b) {
-    return (b != nullptr) ? b->cap : 0;
+    return (b != FERMIX_NULLPTR) ? b->cap : 0;
 }
 
 uint8_t fermix_uninit_buf_read_byte(const FermixUninitBuf *b, size_t index) {
-    if (b == nullptr || index >= b->len_init) {
+    if (b == FERMIX_NULLPTR || index >= b->len_init) {
         fermix_trap("FermixUninitBuf read out of initialized bounds");
     }
     return b->data[index];
 }
 
 void fermix_uninit_buf_reset(FermixUninitBuf *b) {
-    if (b == nullptr) {
+    if (b == FERMIX_NULLPTR) {
         return;
     }
     /* Intentionally avoids zero-filling; resets initialized watermark only. */
@@ -745,11 +745,11 @@ void fermix_uninit_buf_reset(FermixUninitBuf *b) {
 }
 
 void fermix_uninit_buf_free(FermixUninitBuf *b) {
-    if (b == nullptr) {
+    if (b == FERMIX_NULLPTR) {
         return;
     }
     free(b->data);
-    b->data = nullptr;
+    b->data = FERMIX_NULLPTR;
     b->len_init = 0;
     b->cap = 0;
 }
@@ -759,11 +759,11 @@ void fermix_uninit_buf_free(FermixUninitBuf *b) {
  * ========================================================================= */
 
 bool fermix_io_write_file(const char *path, const char *data, size_t len) {
-    if (path == nullptr || (data == nullptr && len > 0)) {
+    if (path == FERMIX_NULLPTR || (data == FERMIX_NULLPTR && len > 0)) {
         return false;
     }
     FILE *fp = fopen(path, "wb");
-    if (fp == nullptr) {
+    if (fp == FERMIX_NULLPTR) {
         return false;
     }
     size_t written = (len > 0) ? fwrite(data, 1, len, fp) : 0;
@@ -775,14 +775,14 @@ bool fermix_io_write_file(const char *path, const char *data, size_t len) {
 }
 
 FermixStr fermix_io_read_file(const char *path, bool *out_ok) {
-    if (out_ok != nullptr) {
+    if (out_ok != FERMIX_NULLPTR) {
         *out_ok = false;
     }
-    if (path == nullptr) {
+    if (path == FERMIX_NULLPTR) {
         return fermix_str_new();
     }
     FILE *fp = fopen(path, "rb");
-    if (fp == nullptr) {
+    if (fp == FERMIX_NULLPTR) {
         return fermix_str_new();
     }
 
@@ -806,7 +806,7 @@ FermixStr fermix_io_read_file(const char *path, bool *out_ok) {
         }
     }
 
-    if (out.data == nullptr) {
+    if (out.data == FERMIX_NULLPTR) {
         fermix_str_reserve(&out, 0);
         out.data[0] = '\0';
     }
@@ -816,7 +816,7 @@ FermixStr fermix_io_read_file(const char *path, bool *out_ok) {
         return fermix_str_new();
     }
 
-    if (out_ok != nullptr) {
+    if (out_ok != FERMIX_NULLPTR) {
         *out_ok = true;
     }
     return out;
@@ -837,13 +837,14 @@ void fermix_io_println_f64(double value) {
 
 uint64_t fermix_os_time_ns(void) {
     struct timespec ts = { 0, 0 };
-#if !defined(_WIN32)
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+#if defined(_WIN32)
+    /* TIME_UTC shares the Unix epoch across Windows and POSIX. */
+    if (timespec_get(&ts, TIME_UTC) != 0) {
         return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }
-#endif
-#if !defined(__ANDROID__) || (defined(__ANDROID_API__) && __ANDROID_API__ >= 29)
-    if (timespec_get(&ts, TIME_UTC) != 0) {
+#else
+    /* CLOCK_REALTIME is available on POSIX and Android API < 29 and uses Unix epoch. */
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
         return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }
 #endif
@@ -851,17 +852,17 @@ uint64_t fermix_os_time_ns(void) {
 }
 
 FermixStr fermix_os_env_get(const char *name, bool *out_found) {
-    if (out_found != nullptr) {
+    if (out_found != FERMIX_NULLPTR) {
         *out_found = false;
     }
-    if (name == nullptr) {
+    if (name == FERMIX_NULLPTR) {
         return fermix_str_new();
     }
     const char *val = getenv(name);
-    if (val == nullptr) {
+    if (val == FERMIX_NULLPTR) {
         return fermix_str_new();
     }
-    if (out_found != nullptr) {
+    if (out_found != FERMIX_NULLPTR) {
         *out_found = true;
     }
     return fermix_str_from_cstr(val);
@@ -876,12 +877,12 @@ FermixStr fermix_os_env_get(const char *name, bool *out_found) {
 #endif
 
 static int g_fermix_argc = 0;
-static char **g_fermix_argv = nullptr;
+static char **g_fermix_argv = FERMIX_NULLPTR;
 
 void fermix_os_init_args(int argc, char **argv) {
-    if (argc <= 0 || argv == nullptr) {
+    if (argc <= 0 || argv == FERMIX_NULLPTR) {
         g_fermix_argc = 0;
-        g_fermix_argv = nullptr;
+        g_fermix_argv = FERMIX_NULLPTR;
         return;
     }
     g_fermix_argc = argc;
@@ -893,15 +894,15 @@ int64_t fermix_os_argc(void) {
 }
 
 const char *fermix_os_argv(int64_t idx) {
-    if (idx < 0 || idx >= (int64_t)g_fermix_argc || g_fermix_argv == nullptr) {
+    if (idx < 0 || idx >= (int64_t)g_fermix_argc || g_fermix_argv == FERMIX_NULLPTR) {
         return "";
     }
     const char *arg = g_fermix_argv[(size_t)idx];
-    return (arg != nullptr) ? arg : "";
+    return (arg != FERMIX_NULLPTR) ? arg : "";
 }
 
 int32_t fermix_os_exec(const char *cmd) {
-    if (cmd == nullptr) {
+    if (cmd == FERMIX_NULLPTR) {
         return -1;
     }
     int rc = system(cmd);
@@ -920,11 +921,11 @@ int32_t fermix_os_exec(const char *cmd) {
 }
 
 const char *fermix_os_getenv(const char *name) {
-    if (name == nullptr) {
+    if (name == FERMIX_NULLPTR) {
         return "";
     }
     const char *val = getenv(name);
-    return (val != nullptr) ? val : "";
+    return (val != FERMIX_NULLPTR) ? val : "";
 }
 
 /* =========================================================================
@@ -945,7 +946,7 @@ typedef struct FmxStrPool {
 } FmxStrPool;
 
 static FmxStrPool g_fmx_str_pool = {
-    .slots = nullptr,
+    .slots = FERMIX_NULLPTR,
     .len = 0,
     .cap = 0,
     .free_head = -1,
@@ -978,12 +979,12 @@ static int64_t fmx_str_pool_alloc(FermixStr initial) {
 }
 
 static FermixStr *fmx_str_pool_get(int64_t h) {
-    if (h <= 0) {
-        return nullptr;
+    if (h == 0) {
+        return FERMIX_NULLPTR;
     }
     size_t idx = (size_t)(h - 1);
     if (idx >= g_fmx_str_pool.len || !g_fmx_str_pool.slots[idx].alive) {
-        return nullptr;
+        return FERMIX_NULLPTR;
     }
     return &g_fmx_str_pool.slots[idx].str;
 }
@@ -998,12 +999,12 @@ int64_t fmx_str_from_cstr(const char *s) {
 
 int64_t fmx_str_len(int64_t h) {
     const FermixStr *s = fmx_str_pool_get(h);
-    return (s != nullptr) ? (int64_t)s->len : 0;
+    return (s != FERMIX_NULLPTR) ? (int64_t)s->len : 0;
 }
 
 int64_t fmx_str_byte_at(int64_t h, int64_t idx) {
     const FermixStr *s = fmx_str_pool_get(h);
-    if (s == nullptr || idx < 0 || (size_t)idx >= s->len) {
+    if (s == FERMIX_NULLPTR || idx < 0 || (size_t)idx >= s->len) {
         return -1;
     }
     return (int64_t)(unsigned char)s->data[(size_t)idx];
@@ -1011,7 +1012,7 @@ int64_t fmx_str_byte_at(int64_t h, int64_t idx) {
 
 void fmx_str_push_byte(int64_t h, int64_t byte_val) {
     FermixStr *s = fmx_str_pool_get(h);
-    if (s == nullptr) {
+    if (s == FERMIX_NULLPTR) {
         return;
     }
     fermix_str_reserve(s, 1);
@@ -1021,7 +1022,7 @@ void fmx_str_push_byte(int64_t h, int64_t byte_val) {
 
 void fmx_str_push_cstr(int64_t h, const char *s) {
     FermixStr *dst = fmx_str_pool_get(h);
-    if (dst == nullptr || s == nullptr) {
+    if (dst == FERMIX_NULLPTR || s == FERMIX_NULLPTR) {
         return;
     }
     fermix_str_push_cstr(dst, s);
@@ -1029,7 +1030,7 @@ void fmx_str_push_cstr(int64_t h, const char *s) {
 
 void fmx_str_push_i64(int64_t h, int64_t val) {
     FermixStr *dst = fmx_str_pool_get(h);
-    if (dst == nullptr) {
+    if (dst == FERMIX_NULLPTR) {
         return;
     }
     char buf[32];
@@ -1050,7 +1051,7 @@ void fmx_str_push_i64(int64_t h, int64_t val) {
 void fmx_str_push_handle(int64_t dst_h, int64_t src_h) {
     FermixStr *dst = fmx_str_pool_get(dst_h);
     const FermixStr *src = fmx_str_pool_get(src_h);
-    if (dst == nullptr || src == nullptr || src->len == 0) {
+    if (dst == FERMIX_NULLPTR || src == FERMIX_NULLPTR || src->len == 0) {
         return;
     }
     size_t src_len = src->len;
@@ -1069,7 +1070,7 @@ void fmx_str_push_handle(int64_t dst_h, int64_t src_h) {
 
 int64_t fmx_str_eq_cstr(int64_t h, const char *s) {
     const FermixStr *a = fmx_str_pool_get(h);
-    if (a == nullptr || s == nullptr) {
+    if (a == FERMIX_NULLPTR || s == FERMIX_NULLPTR) {
         return 0;
     }
     size_t slen = strlen(s);
@@ -1085,7 +1086,7 @@ int64_t fmx_str_eq_cstr(int64_t h, const char *s) {
 int64_t fmx_str_eq(int64_t a, int64_t b) {
     const FermixStr *sa = fmx_str_pool_get(a);
     const FermixStr *sb = fmx_str_pool_get(b);
-    if (sa == nullptr || sb == nullptr) {
+    if (sa == FERMIX_NULLPTR || sb == FERMIX_NULLPTR) {
         return 0;
     }
     return fermix_str_eq(sa, sb) ? 1 : 0;
@@ -1094,7 +1095,7 @@ int64_t fmx_str_eq(int64_t a, int64_t b) {
 int64_t fmx_str_slice(int64_t h, int64_t start, int64_t end) {
     const FermixStr *src = fmx_str_pool_get(h);
     FermixStr out = fermix_str_new();
-    if (src != nullptr) {
+    if (src != FERMIX_NULLPTR) {
         int64_t len = (int64_t)src->len;
         if (start < 0) {
             start = 0;
@@ -1119,7 +1120,7 @@ const char *fmx_str_as_cstr(int64_t h) {
 }
 
 void fmx_str_free(int64_t h) {
-    if (h <= 0) {
+    if (h == 0) {
         return;
     }
     size_t idx = (size_t)(h - 1);
@@ -1144,10 +1145,10 @@ int64_t fmx_file_read(const char *path) {
 
 int64_t fmx_file_write(const char *path, int64_t str_h) {
     const FermixStr *s = fmx_str_pool_get(str_h);
-    if (path == nullptr || s == nullptr) {
+    if (path == FERMIX_NULLPTR || s == FERMIX_NULLPTR) {
         return -1;
     }
-    const char *data = (s->data != nullptr) ? s->data : "";
+    const char *data = (s->data != FERMIX_NULLPTR) ? s->data : "";
     return fermix_io_write_file(path, data, s->len) ? 0 : -1;
 }
 
@@ -1178,27 +1179,27 @@ typedef struct FmxAstPool {
 } FmxAstPool;
 
 static FmxAstPool g_fmx_ast_pool = {
-    .arenas = nullptr,
+    .arenas = FERMIX_NULLPTR,
     .len = 0,
     .cap = 0,
     .free_head = -1,
 };
 
 static FmxAstArena *fmx_ast_pool_get(int64_t arena_h) {
-    if (arena_h <= 0) {
-        return nullptr;
+    if (arena_h == 0) {
+        return FERMIX_NULLPTR;
     }
     size_t idx = (size_t)(arena_h - 1);
     if (idx >= g_fmx_ast_pool.len || !g_fmx_ast_pool.arenas[idx].alive) {
-        return nullptr;
+        return FERMIX_NULLPTR;
     }
     return &g_fmx_ast_pool.arenas[idx];
 }
 
 static const FmxAstNode *fmx_ast_get_node(int64_t arena_h, int64_t node_id) {
     const FmxAstArena *arena = fmx_ast_pool_get(arena_h);
-    if (arena == nullptr || node_id < 0 || (size_t)node_id >= arena->len) {
-        return nullptr;
+    if (arena == FERMIX_NULLPTR || node_id < 0 || (size_t)node_id >= arena->len) {
+        return FERMIX_NULLPTR;
     }
     return &arena->nodes[(size_t)node_id];
 }
@@ -1208,7 +1209,7 @@ int64_t fmx_ast_new(void) {
         size_t idx = (size_t)g_fmx_ast_pool.free_head;
         g_fmx_ast_pool.free_head = g_fmx_ast_pool.arenas[idx].next_free;
         g_fmx_ast_pool.arenas[idx] = (FmxAstArena){
-            .nodes = nullptr,
+            .nodes = FERMIX_NULLPTR,
             .len = 0,
             .cap = 0,
             .alive = true,
@@ -1226,7 +1227,7 @@ int64_t fmx_ast_new(void) {
     }
     size_t idx = g_fmx_ast_pool.len++;
     g_fmx_ast_pool.arenas[idx] = (FmxAstArena){
-        .nodes = nullptr,
+        .nodes = FERMIX_NULLPTR,
         .len = 0,
         .cap = 0,
         .alive = true,
@@ -1237,7 +1238,7 @@ int64_t fmx_ast_new(void) {
 
 int64_t fmx_ast_push(int64_t arena_h, int64_t tag, int64_t a, int64_t b, int64_t c) {
     FmxAstArena *arena = fmx_ast_pool_get(arena_h);
-    if (arena == nullptr) {
+    if (arena == FERMIX_NULLPTR) {
         return -1;
     }
     if (arena->len == arena->cap) {
@@ -1260,26 +1261,26 @@ int64_t fmx_ast_push(int64_t arena_h, int64_t tag, int64_t a, int64_t b, int64_t
 
 int64_t fmx_ast_tag(int64_t arena_h, int64_t node_id) {
     const FmxAstNode *node = fmx_ast_get_node(arena_h, node_id);
-    return (node != nullptr) ? node->tag : -1;
+    return (node != FERMIX_NULLPTR) ? node->tag : -1;
 }
 
 int64_t fmx_ast_a(int64_t arena_h, int64_t node_id) {
     const FmxAstNode *node = fmx_ast_get_node(arena_h, node_id);
-    return (node != nullptr) ? node->a : -1;
+    return (node != FERMIX_NULLPTR) ? node->a : -1;
 }
 
 int64_t fmx_ast_b(int64_t arena_h, int64_t node_id) {
     const FmxAstNode *node = fmx_ast_get_node(arena_h, node_id);
-    return (node != nullptr) ? node->b : -1;
+    return (node != FERMIX_NULLPTR) ? node->b : -1;
 }
 
 int64_t fmx_ast_c(int64_t arena_h, int64_t node_id) {
     const FmxAstNode *node = fmx_ast_get_node(arena_h, node_id);
-    return (node != nullptr) ? node->c : -1;
+    return (node != FERMIX_NULLPTR) ? node->c : -1;
 }
 
 void fmx_ast_free(int64_t arena_h) {
-    if (arena_h <= 0) {
+    if (arena_h == 0) {
         return;
     }
     size_t idx = (size_t)(arena_h - 1);
@@ -1287,7 +1288,7 @@ void fmx_ast_free(int64_t arena_h) {
         return;
     }
     free(g_fmx_ast_pool.arenas[idx].nodes);
-    g_fmx_ast_pool.arenas[idx].nodes = nullptr;
+    g_fmx_ast_pool.arenas[idx].nodes = FERMIX_NULLPTR;
     g_fmx_ast_pool.arenas[idx].len = 0;
     g_fmx_ast_pool.arenas[idx].cap = 0;
     g_fmx_ast_pool.arenas[idx].alive = false;
@@ -1308,7 +1309,7 @@ void fmx_ast_free(int64_t arena_h) {
 #include <pthread.h>
 #endif
 
-static_assert(
+FERMIX_STATIC_ASSERT(
     sizeof(int64_t) >= sizeof(void *),
     "Fermix concurrency handles require sizeof(int64_t) >= sizeof(void *)"
 );
@@ -1361,7 +1362,7 @@ int64_t fmx_atomic_cas(int64_t h, int64_t expected, int64_t desired) {
 }
 
 void fmx_atomic_free(int64_t h) {
-    if (h <= 0) {
+    if (h == 0) {
         return;
     }
     FmxAtomicI64 *a = (FmxAtomicI64 *)(uintptr_t)h;
@@ -1391,7 +1392,7 @@ int64_t fmx_mutex_new(int64_t init) {
 #if defined(_WIN32)
     InitializeCriticalSection(&m->lock);
 #else
-    if (pthread_mutex_init(&m->lock, nullptr) != 0) {
+    if (pthread_mutex_init(&m->lock, FERMIX_NULLPTR) != 0) {
         free(m);
         fermix_trap("pthread_mutex_init failed");
     }
@@ -1446,7 +1447,7 @@ int64_t fmx_mutex_with_add(int64_t h, int64_t delta) {
 }
 
 void fmx_mutex_free(int64_t h) {
-    if (h <= 0) {
+    if (h == 0) {
         return;
     }
     FmxMutexI64 *m = (FmxMutexI64 *)(uintptr_t)h;
@@ -1497,18 +1498,18 @@ int64_t fmx_chan_new(int64_t capacity) {
     InitializeConditionVariable(&ch->not_full);
     InitializeConditionVariable(&ch->not_empty);
 #else
-    if (pthread_mutex_init(&ch->lock, nullptr) != 0) {
+    if (pthread_mutex_init(&ch->lock, FERMIX_NULLPTR) != 0) {
         free(buf);
         free(ch);
         fermix_trap("ChannelI64 pthread_mutex_init failed");
     }
-    if (pthread_cond_init(&ch->not_full, nullptr) != 0) {
+    if (pthread_cond_init(&ch->not_full, FERMIX_NULLPTR) != 0) {
         (void)pthread_mutex_destroy(&ch->lock);
         free(buf);
         free(ch);
         fermix_trap("ChannelI64 pthread_cond_init(not_full) failed");
     }
-    if (pthread_cond_init(&ch->not_empty, nullptr) != 0) {
+    if (pthread_cond_init(&ch->not_empty, FERMIX_NULLPTR) != 0) {
         (void)pthread_cond_destroy(&ch->not_full);
         (void)pthread_mutex_destroy(&ch->lock);
         free(buf);
@@ -1626,7 +1627,7 @@ void fmx_chan_close(int64_t h) {
 }
 
 void fmx_chan_free(int64_t h) {
-    if (h <= 0) {
+    if (h == 0) {
         return;
     }
     FmxChannelI64 *ch = (FmxChannelI64 *)(uintptr_t)h;
@@ -1662,7 +1663,7 @@ static DWORD WINAPI fmx_thread_trampoline(LPVOID raw) {
     void (*fn)(int64_t) = task->fn;
     int64_t arg = task->arg;
     free(task);
-    if (fn != nullptr) {
+    if (fn != FERMIX_NULLPTR) {
         fn(arg);
     }
     return 0;
@@ -1673,15 +1674,15 @@ static void *fmx_thread_trampoline(void *raw) {
     void (*fn)(int64_t) = task->fn;
     int64_t arg = task->arg;
     free(task);
-    if (fn != nullptr) {
+    if (fn != FERMIX_NULLPTR) {
         fn(arg);
     }
-    return nullptr;
+    return FERMIX_NULLPTR;
 }
 #endif
 
 int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
-    if (fn == nullptr) {
+    if (fn == FERMIX_NULLPTR) {
         fermix_trap("null thread entry function");
     }
     FmxThreadTask *task = (FmxThreadTask *)fermix_xmalloc(sizeof(FmxThreadTask));
@@ -1690,14 +1691,14 @@ int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
 
     FmxThreadHandle *th = (FmxThreadHandle *)fermix_xmalloc(sizeof(FmxThreadHandle));
 #if defined(_WIN32)
-    th->handle = CreateThread(nullptr, 0, fmx_thread_trampoline, task, 0, nullptr);
-    if (th->handle == nullptr) {
+    th->handle = CreateThread(FERMIX_NULLPTR, 0, fmx_thread_trampoline, task, 0, FERMIX_NULLPTR);
+    if (th->handle == FERMIX_NULLPTR) {
         free(task);
         free(th);
         fermix_trap("CreateThread failed");
     }
 #else
-    if (pthread_create(&th->thread, nullptr, fmx_thread_trampoline, task) != 0) {
+    if (pthread_create(&th->thread, FERMIX_NULLPTR, fmx_thread_trampoline, task) != 0) {
         free(task);
         free(th);
         fermix_trap("pthread_create failed");
@@ -1707,7 +1708,7 @@ int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
 }
 
 int64_t fmx_thread_join(int64_t tid) {
-    if (tid <= 0) {
+    if (tid == 0) {
         return -1;
     }
     FmxThreadHandle *th = (FmxThreadHandle *)(uintptr_t)tid;
@@ -1717,7 +1718,7 @@ int64_t fmx_thread_join(int64_t tid) {
     free(th);
     return (rc == WAIT_OBJECT_0) ? 0 : -1;
 #else
-    int rc = pthread_join(th->thread, nullptr);
+    int rc = pthread_join(th->thread, FERMIX_NULLPTR);
     free(th);
     return (rc == 0) ? 0 : -1;
 #endif
