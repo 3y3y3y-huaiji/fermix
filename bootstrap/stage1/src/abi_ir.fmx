@@ -4,6 +4,7 @@ import runtime;
 import lexer;
 import prescan;
 import emit_expr;
+import cache;
 
 // ============================================================================
 // Canonical ABI IR (`AbiModule` / `AbiTypeKind`) — Single Source of Truth (SSOT)
