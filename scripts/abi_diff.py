@@ -209,6 +209,12 @@ class PrSemanticReport:
     capability_tcb: CapabilityTcbSummary
     test_entropy: TestEntropySummary
     total_files: int
+    review_label: str = "review:standard"
+    impact_labels: tuple[str, ...] = ()
+
+    @property
+    def all_labels(self) -> tuple[str, ...]:
+        return (self.review_label, *self.impact_labels)
 
     @property
     def high_risk_files(self) -> tuple[str, ...]:
@@ -229,6 +235,11 @@ class PrSemanticReport:
             "base_ref": self.base_ref,
             "head_ref": self.head_ref,
             "total_files": self.total_files,
+            "labels": {
+                "review": self.review_label,
+                "impact": list(self.impact_labels),
+                "all": list(self.all_labels),
+            },
             "l1_contract_abi": {
                 "classification": self.abi.classification,
                 "touched_files": list(self.abi.touched_files),
@@ -933,6 +944,31 @@ def analyze_pr_diff(
     if other_count > 0:
         counts["other"] = other_count
 
+    impact_list: list[str] = []
+    if abi.classification != ABI_CLASS_NONE or abi.touched_files:
+        impact_list.append("impact:abi")
+    if capability_tcb.red_team_recommended:
+        impact_list.append("impact:tcb")
+    if any(fd.path == "bootstrap/seed/fermix1.c" for fd in file_diffs):
+        impact_list.append("impact:seed")
+
+    if (
+        abi.classification == ABI_CLASS_BREAKING
+        or capability_tcb.red_team_recommended
+        or assertions.net_delta < 0
+        or bool(naming_violations)
+    ):
+        review_label = "review:deep"
+    elif (
+        abi.classification == ABI_CLASS_NONE
+        and not impact_list
+        and len(file_diffs) > 0
+        and all(classify_subsystem(fd.path) in ("docs", "tests") for fd in file_diffs)
+    ):
+        review_label = "review:fast"
+    else:
+        review_label = "review:standard"
+
     return PrSemanticReport(
         base_ref=base_ref,
         head_ref=head_ref,
@@ -944,6 +980,8 @@ def analyze_pr_diff(
             subsystem_counts=counts,
         ),
         total_files=len(file_diffs),
+        review_label=review_label,
+        impact_labels=tuple(impact_list),
     )
 
 
@@ -954,6 +992,7 @@ def render_pr_summary_markdown(report: PrSemanticReport) -> str:
         "## Fermix PR ABI & Structured Diff Summary",
         "",
         f"Diff range: `{report.base_ref}...{report.head_ref}` ({report.total_files} file(s) changed | schema `{PR_DIFF_SCHEMA}`)",
+        "Auto labels: " + ", ".join(f"`{lbl}`" for lbl in report.all_labels),
         "",
         "### L1 · Contract & ABI Surface",
         f"- **Classification**: **{report.abi.classification}**",

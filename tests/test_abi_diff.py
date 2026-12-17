@@ -424,5 +424,48 @@ class SemanticPrSummaryTests(unittest.TestCase):
         self.assertIn("--method POST", comment_yml)
 
 
+
+    def test_review_and_impact_labels_and_comment_workflow_allowlist(self) -> None:
+        docs_diff = """diff --git a/docs/guide.md b/docs/guide.md
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -1 +1,2 @@
+ # Guide
++Extra line
+"""
+        fast_report = abi_diff.analyze_pr_diff(docs_diff)
+        self.assertEqual(fast_report.review_label, "review:fast")
+        self.assertEqual(fast_report.impact_labels, ())
+        self.assertEqual(fast_report.to_dict()["labels"]["all"], ["review:fast"])
+
+        seed_tcb_diff = """diff --git a/runtime/fermix_std.c b/runtime/fermix_std.c
+--- a/runtime/fermix_std.c
++++ b/runtime/fermix_std.c
+@@ -1 +1,2 @@
++// raw(Mem)
++int x = 1;
+diff --git a/bootstrap/seed/fermix1.c b/bootstrap/seed/fermix1.c
+--- a/bootstrap/seed/fermix1.c
++++ b/bootstrap/seed/fermix1.c
+@@ -1 +1,2 @@
++/* seed */
+"""
+        deep_report = abi_diff.analyze_pr_diff(seed_tcb_diff)
+        self.assertEqual(deep_report.review_label, "review:deep")
+        self.assertIn("impact:tcb", deep_report.impact_labels)
+        self.assertIn("impact:seed", deep_report.impact_labels)
+        md = abi_diff.render_pr_summary_markdown(deep_report)
+        self.assertIn("`review:deep`", md)
+        self.assertIn("`impact:tcb`", md)
+        self.assertIn("`impact:seed`", md)
+
+        wf_text = (Path(__file__).resolve().parents[1] / ".github/workflows/pr-abi-comment.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("issues: write", wf_text)
+        for lbl in ("review:fast", "review:standard", "review:deep", "impact:abi", "impact:tcb", "impact:seed"):
+            self.assertIn(lbl, wf_text)
+
+
 if __name__ == "__main__":
     unittest.main()

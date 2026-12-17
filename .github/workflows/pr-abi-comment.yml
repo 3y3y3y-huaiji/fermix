@@ -7,6 +7,7 @@ on:
 
 permissions:
   pull-requests: write
+  issues: write
   actions: read
 
 concurrency:
@@ -30,7 +31,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Validate artifact and upsert sticky PR comment
+      - name: Validate artifact, upsert sticky PR comment, and sync review/impact labels
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -55,4 +56,62 @@ jobs:
           else
             gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" \
               -F "body=@${SUMMARY_FILE}" > /dev/null
+          fi
+
+          REPORT_FILE="pr-diff-report/pr-diff-report.json"
+          if [ -s "$REPORT_FILE" ]; then
+            python3 - "$REPORT_FILE" "$REPO" "$PR_NUMBER" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          report_path, repo, pr_number = sys.argv[1], sys.argv[2], sys.argv[3]
+          MANAGED_LABELS = {
+              "review:fast": ("0E8A16", "Low-risk docs/tests change; fast-track review"),
+              "review:standard": ("1D76DB", "Standard code or workflow review"),
+              "review:deep": ("B60205", "High-risk ABI, TCB, or assertion-drop change; deep review required"),
+              "impact:abi": ("D93F0B", "Modifies public ABI, exports, or frozen/resilient layouts"),
+              "impact:tcb": ("E99695", "Touches high-risk core compiler/runtime/pkg paths or raw(...) capabilities"),
+              "impact:seed": ("FBCA04", "Modifies bootstrap/seed/fermix1.c"),
+          }
+          with open(report_path, encoding="utf-8") as fh:
+              data = json.load(fh)
+          raw_labels = data.get("labels", {}).get("all", [])
+          desired = sorted({lbl for lbl in raw_labels if isinstance(lbl, str) and lbl in MANAGED_LABELS})
+          if not desired:
+              sys.exit(0)
+
+          # Fetch current labels on PR
+          proc = subprocess.run(
+              ["gh", "api", f"repos/{repo}/issues/{pr_number}/labels", "--jq", ".[].name"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          current = {line.strip() for line in proc.stdout.splitlines() if line.strip()} if proc.returncode == 0 else set()
+
+          for lbl in desired:
+              color, desc = MANAGED_LABELS[lbl]
+              subprocess.run(
+                  ["gh", "label", "create", lbl, "--repo", repo, "--color", color, "--description", desc, "--force"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+
+          to_remove = sorted((current & set(MANAGED_LABELS)) - set(desired))
+          to_add = sorted(set(desired) - current)
+          for lbl in to_remove:
+              subprocess.run(
+                  ["gh", "pr", "edit", pr_number, "--repo", repo, "--remove-label", lbl],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+          if to_add:
+              cmd = ["gh", "pr", "edit", pr_number, "--repo", repo]
+              for lbl in to_add:
+                  cmd.extend(["--add-label", lbl])
+              subprocess.run(cmd, check=True)
+          PY
           fi
