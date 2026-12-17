@@ -446,8 +446,8 @@ math_wheel = {{ wheel = "fermix-math", version = "0.2.0", sha256 = "{wheel_sha}"
                 encoding="utf-8",
             )
             lock_text = manifest.generate_lockfile(manifest_path)
-            self.assertIn(fmxlib.sha256_hex(fmxpkg_content.encode("utf-8")), lock_text)
-            self.assertIn(fmxlib.sha256_hex(wheel_content.encode("utf-8")), lock_text)
+            self.assertIn(manifest._sha256_directory(crc_dir), lock_text)
+            self.assertIn(manifest._sha256_directory(legacy_dir), lock_text)
             self.assertIn('version = "0.1.0"', lock_text)
             self.assertIn('version = "0.0.0"', lock_text)
 
@@ -487,6 +487,152 @@ math_wheel = {{ wheel = "fermix-math", version = "0.2.0", sha256 = "{wheel_sha}"
                     fermix_pkg.main(["lock", str(crc_dir), "-o", str(root / "crc.lock")]),
                     0,
                 )
+
+    def test_transitive_dependency_allow_caps_and_cycle_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dep_b = root / "deps" / "b"
+            dep_a = root / "deps" / "a"
+            dep_b.mkdir(parents=True)
+            dep_a.mkdir(parents=True)
+            (dep_b / "fermix.toml").write_text(
+                '[package]\nname = "b"\nversion = "0.1.0"\ncapabilities = ["NetCap"]\n',
+                encoding="utf-8",
+            )
+            (dep_a / "fermix.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.1.0"\n'
+                '[dependencies]\nb = { path = "../b" }\n',
+                encoding="utf-8",
+            )
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nallow_caps = ["Alloc"]\n'
+                '[dependencies]\na = { path = "deps/a" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "not permitted by"):
+                manifest.generate_lockfile(manifest_path)
+
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nallow_caps = ["Alloc", "NetCap"]\n'
+                '[dependencies]\na = { path = "deps/a" }\n',
+                encoding="utf-8",
+            )
+            lock_text = manifest.generate_lockfile(manifest_path)
+            self.assertIn('name = "a"', lock_text)
+
+            # Dependency cycles must fail closed instead of recursing forever.
+            cyc_a = root / "cycles" / "a"
+            cyc_b = root / "cycles" / "b"
+            cyc_a.mkdir(parents=True)
+            cyc_b.mkdir(parents=True)
+            (cyc_a / "fermix.toml").write_text(
+                '[package]\nname = "ca"\nversion = "0.1.0"\n'
+                '[dependencies]\nb = { path = "../b" }\n',
+                encoding="utf-8",
+            )
+            (cyc_b / "fermix.toml").write_text(
+                '[package]\nname = "cb"\nversion = "0.1.0"\n'
+                '[dependencies]\na = { path = "../a" }\n',
+                encoding="utf-8",
+            )
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[dependencies]\na = { path = "cycles/a" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "cycle detected"):
+                manifest.generate_lockfile(manifest_path)
+
+    def test_path_dependency_lock_hashes_full_source_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dep_dir = root / "deps" / "util"
+            (dep_dir / "src").mkdir(parents=True)
+            (dep_dir / "fermix.toml").write_text(
+                '[package]\nname = "util"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (dep_dir / "src" / "lib.fmx").write_text("pub fn util() -> i64 { 1 }\n", encoding="utf-8")
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[dependencies]\nutil = { path = "deps/util" }\n',
+                encoding="utf-8",
+            )
+            lock_path = root / "fermix.lock"
+            lock_text = manifest.generate_lockfile(manifest_path)
+            self.assertIn(manifest._sha256_directory(dep_dir), lock_text)
+            lock_path.write_text(lock_text, encoding="utf-8")
+            manifest.check_lockfile(manifest_path, lock_path)
+
+            (dep_dir / "src" / "lib.fmx").write_text("pub fn util() -> i64 { 2 }\n", encoding="utf-8")
+            with self.assertRaisesRegex(manifest.ManifestError, "drift detected"):
+                manifest.check_lockfile(manifest_path, lock_path)
+
+    def test_check_manifest_validates_dependency_caps_and_extract_header(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            header = b"#ifndef DEMO_H\n#define DEMO_H\nint demo(void);\n#endif\n"
+            archive_path = root / "demo.fmxlib"
+            archive_path.write_bytes(
+                fmxlib.pack_fmxlib(
+                    name="demo",
+                    version="0.1.0",
+                    abi_version="1.0",
+                    capabilities=["Alloc"],
+                    public_header=header,
+                    objects={"x86_64-unknown-linux-gnu": b"\x7fELFdemo"},
+                )
+            )
+
+            out_header = root / "public.h"
+            with redirect_stdout(io.StringIO()):
+                rc = fermix_pkg.main(
+                    ["extract-header", str(archive_path), "--abi-version", "1.0", "-o", str(out_header)]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out_header.read_bytes(), header)
+
+            # Atomic write must replace a symlink rather than following it.
+            victim = root / "victim.txt"
+            victim.write_bytes(b"do-not-touch")
+            link = root / "linked.h"
+            try:
+                link.symlink_to(victim)
+            except OSError:
+                link = None
+            if link is not None:
+                with redirect_stdout(io.StringIO()):
+                    rc = fermix_pkg.main(["extract-header", str(archive_path), "-o", str(link)])
+                self.assertEqual(rc, 0)
+                self.assertEqual(victim.read_bytes(), b"do-not-touch")
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(link.read_bytes(), header)
+
+            net_archive = root / "net.fmxlib"
+            net_archive.write_bytes(
+                fmxlib.pack_fmxlib(
+                    name="net_mod",
+                    version="0.1.0",
+                    abi_version="1.0",
+                    capabilities=["NetCap"],
+                    public_header=b"void net_send(void);\n",
+                    objects={"x86_64-unknown-linux-gnu": b"\x7fELFnet"},
+                )
+            )
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\nname = "sandboxed"\nversion = "0.1.0"\n'
+                '[security]\nallow_caps = ["Alloc"]\n'
+                '[dependencies]\nnet_mod = { fmxlib = "net.fmxlib" }\n',
+                encoding="utf-8",
+            )
+            with redirect_stderr(io.StringIO()):
+                rc = fermix_pkg.main(["check-manifest", str(manifest_path)])
+            self.assertEqual(rc, 1)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Zero-dependency CLI for Fermix `.fmxlib` (`FMXPKG1`) and `fermix.toml` / `fermix.lock`.
 
-Subcommands: pack, inspect, verify, extract-obj, check-manifest, lock.
+Subcommands: pack, inspect, verify, extract-obj, extract-header, check-manifest, lock.
 """
 
 from __future__ import annotations
@@ -10,7 +10,9 @@ import argparse
 import importlib
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -121,10 +123,46 @@ def _cmd_extract_obj(args: argparse.Namespace) -> int:
     return 0
 
 
+def _atomic_write_bytes(output_path: Path, data: bytes) -> Path:
+    """Atomically write ``data`` without following symlinks at ``output_path``."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.",
+        suffix=".tmp",
+        dir=str(output_path.parent),
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, output_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return output_path
+
+
+def _cmd_extract_header(args: argparse.Namespace) -> int:
+    data = Path(args.archive).read_bytes()
+    archive, _manifest = fmxlib.verify_archive(
+        data,
+        expected_abi_version=args.abi_version,
+    )
+    header_bytes = archive.read_entry(fmxlib.PUBLIC_HEADER_ENTRY, verify_crc=True)
+    out_path = _atomic_write_bytes(Path(args.output), header_bytes)
+    print(f"extracted {fmxlib.PUBLIC_HEADER_ENTRY} -> {out_path}")
+    return 0
+
+
 def _cmd_check_manifest(args: argparse.Namespace) -> int:
     raw_path = Path(args.manifest)
     manifest_path = manifest.find_manifest_file(raw_path) if raw_path.is_dir() else raw_path
     parsed = manifest.load_manifest(manifest_path)
+    manifest.resolve_lock_entries(parsed, manifest_path.parent)
     if args.check_lock:
         lock_path = Path(args.lockfile) if args.lockfile else manifest_path.parent / "fermix.lock"
         manifest.check_lockfile(manifest_path, lock_path)
@@ -194,6 +232,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_extract.add_argument("--abi-version", default=None, help="Require exact ABI version.")
     p_extract.add_argument("-o", "--output", required=True, help="Output object file path.")
     p_extract.set_defaults(func=_cmd_extract_obj)
+
+    p_extract_header = sub.add_parser(
+        "extract-header", help="Verify and extract abi/public.h from a .fmxlib archive."
+    )
+    p_extract_header.add_argument("archive", help="Path to .fmxlib archive.")
+    p_extract_header.add_argument("--abi-version", default=None, help="Require exact ABI version.")
+    p_extract_header.add_argument("-o", "--output", required=True, help="Output header file path.")
+    p_extract_header.set_defaults(func=_cmd_extract_header)
 
     p_check = sub.add_parser("check-manifest", help="Parse and validate fermix.toml.")
     p_check.add_argument("manifest", nargs="?", default="fermix.toml", help="Path to fermix.toml.")
