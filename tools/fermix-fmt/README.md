@@ -6,6 +6,8 @@ Standalone pure-Fermix source formatter (zero Rust, sibling binary to `fermix`).
 
 - Canonical 4-space indentation per block brace level.
 - Normalizes token spacing (`x: i64 = 1;`, `->`, `!`, `.[T]`, `.inout.`, `*var T`).
+- Enforces E3 canonical syntax: parenthesizes `where requires(...)` / `ensures(...)` /
+  `invariant(...)` predicates and strips redundant `let` parameter modifiers (`x: T`).
 - Keeps block braces multiline while keeping struct literals inline (`Point.{ x: 1, y: 2 }`).
 - Preserves line comments, nested block comments, trailing comments, blank lines, and
   user line breaks (continuation lines re-indented).
