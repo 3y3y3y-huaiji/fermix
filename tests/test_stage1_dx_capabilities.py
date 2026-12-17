@@ -119,8 +119,11 @@ class Stage1DxCapabilitiesTests(unittest.TestCase):
             "test",
             "export-h",
             "explain-abi",
+            "import-h",
             "bindgen-rust",
             "emit-fmxi",
+            "emit-core",
+            "emit-fcore-v2",
             "capabilities",
             "version",
         ):
@@ -128,7 +131,7 @@ class Stage1DxCapabilitiesTests(unittest.TestCase):
 
         profiles = caps.get("profiles")
         self.assertIsInstance(profiles, list)
-        for prof in ("hosted", "freestanding", "audit", "verify", "library"):
+        for prof in ("hosted", "freestanding", "audit", "verify", "library", "kernel"):
             self.assertIn(prof, profiles)
 
         c_stds = caps.get("c_standards")

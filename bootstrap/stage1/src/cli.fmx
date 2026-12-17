@@ -355,7 +355,7 @@ fn run_capabilities_cmd(argc: i64) -> i32 using (FFI) {
         eprint_cli_err("unexpected argument '", arg, "' for 'capabilities'", "capabilities");
         return 2;
     }
-    puts("{\"schema\":\"fmx-capabilities-v1\",\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.1\",\"abi\":\"1.0.0-beta.1\",\"abi_protocol\":\"FMX1\",\"commands\":[\"check\",\"emit\",\"emit-lean\",\"emit-tv\",\"build\",\"run\",\"test\",\"export-h\",\"explain-abi\",\"bindgen-rust\",\"emit-fmxi\",\"capabilities\",\"cache\",\"version\",\"help\"],\"profiles\":[\"hosted\",\"freestanding\",\"audit\",\"verify\",\"library\"],\"c_standards\":[\"c23\",\"c99\",\"c89\"],\"features\":[\"dyn_interface\",\"escaping_closures\",\"async_await\",\"library_trap_hook\",\"json_diagnostics\",\"diagnostic_fix_ids\",\"explain_abi\",\"resilient_abi_vwt\",\"bindgen_rust\",\"emit_fmxi\"]}");
+    puts("{\"schema\":\"fmx-capabilities-v1\",\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.1\",\"abi\":\"1.0.0-beta.1\",\"abi_protocol\":\"FMX1\",\"commands\":[\"check\",\"emit\",\"emit-lean\",\"emit-tv\",\"build\",\"run\",\"test\",\"export-h\",\"explain-abi\",\"import-h\",\"bindgen-rust\",\"emit-fmxi\",\"emit-core\",\"emit-fcore-v2\",\"capabilities\",\"cache\",\"version\",\"help\"],\"profiles\":[\"hosted\",\"freestanding\",\"audit\",\"verify\",\"library\",\"kernel\"],\"c_standards\":[\"c23\",\"c99\",\"c89\"],\"features\":[\"dyn_interface\",\"escaping_closures\",\"async_await\",\"library_trap_hook\",\"json_diagnostics\",\"diagnostic_fix_ids\",\"explain_abi\",\"resilient_abi_vwt\",\"bindgen_rust\",\"emit_fmxi\"]}");
     return 0;
     }
     return 0;
@@ -1035,6 +1035,7 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
     while true {
     var lib_mode: bool = false;
     var profile: i64 = PROFILE_HOSTED;
+    var profile_explicit: bool = false;
     var c_std: i64 = C_STD_C23;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
     var with_provenance: bool = false;
@@ -1062,31 +1063,44 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
             profile = PROFILE_FREESTANDING;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=audit") {
             profile = PROFILE_AUDIT;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=verify") {
             profile = PROFILE_VERIFY;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=kernel") || cstr_eq(arg, "--profile=fmx-kernel") {
             profile = PROFILE_KERNEL;
+            profile_explicit = true;
             i += 1;
             continue;
         }
-        if cstr_eq(arg, "--profile=library") || cstr_eq(arg, "--trap=hook") {
+        if cstr_eq(arg, "--profile=library") {
             profile = PROFILE_LIBRARY;
+            profile_explicit = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--trap=hook") {
+            if !profile_explicit {
+                profile = PROFILE_LIBRARY;
+            }
             i += 1;
             continue;
         }
@@ -1096,7 +1110,9 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             if cstr_eq(fermix_os_argv(i + 1), "hook") {
-                profile = PROFILE_LIBRARY;
+                if !profile_explicit {
+                    profile = PROFILE_LIBRARY;
+                }
             } else {
                 eprint_cli_err("invalid trap mode '", fermix_os_argv(i + 1), "'", "emit");
                 return 2;
@@ -1115,6 +1131,7 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             profile = pv;
+            profile_explicit = true;
             i += 2;
             continue;
         }
@@ -1218,6 +1235,7 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     var no_cache: bool = false;
     var emit_c: bool = false;
     var profile: i64 = PROFILE_HOSTED;
+    var profile_explicit: bool = false;
     var has_profile: bool = false;
     var c_std: i64 = C_STD_C23;
     var has_c_std: bool = false;
@@ -1264,37 +1282,50 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
             profile = PROFILE_FREESTANDING;
+            profile_explicit = true;
             has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            profile_explicit = true;
             has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=audit") {
             profile = PROFILE_AUDIT;
+            profile_explicit = true;
             has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=verify") {
             profile = PROFILE_VERIFY;
+            profile_explicit = true;
             has_profile = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=kernel") || cstr_eq(arg, "--profile=fmx-kernel") {
             profile = PROFILE_KERNEL;
+            profile_explicit = true;
             has_profile = true;
             i += 1;
             continue;
         }
-        if cstr_eq(arg, "--profile=library") || cstr_eq(arg, "--trap=hook") {
+        if cstr_eq(arg, "--profile=library") {
             profile = PROFILE_LIBRARY;
+            profile_explicit = true;
             has_profile = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--trap=hook") {
+            if !profile_explicit {
+                profile = PROFILE_LIBRARY;
+            }
             i += 1;
             continue;
         }
@@ -1304,8 +1335,9 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             if cstr_eq(fermix_os_argv(i + 1), "hook") {
-                profile = PROFILE_LIBRARY;
-                has_profile = true;
+                if !profile_explicit {
+                    profile = PROFILE_LIBRARY;
+                }
             } else {
                 eprint_cli_err("invalid trap mode '", fermix_os_argv(i + 1), "'", "build");
                 return 2;
@@ -1324,6 +1356,7 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             profile = pv;
+            profile_explicit = true;
             has_profile = true;
             i += 2;
             continue;
@@ -1900,6 +1933,7 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     var out_path: str = "";
     var has_out: bool = false;
     var profile: i64 = PROFILE_HOSTED;
+    var profile_explicit: bool = false;
     var c_std: i64 = C_STD_C23;
     var with_provenance: bool = false;
     var explain_abi: bool = false;
@@ -1928,31 +1962,44 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
         }
         if cstr_eq(arg, "--freestanding") || cstr_eq(arg, "--profile=freestanding") {
             profile = PROFILE_FREESTANDING;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=hosted") {
             profile = PROFILE_HOSTED;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=audit") {
             profile = PROFILE_AUDIT;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=verify") {
             profile = PROFILE_VERIFY;
+            profile_explicit = true;
             i += 1;
             continue;
         }
         if cstr_eq(arg, "--profile=kernel") || cstr_eq(arg, "--profile=fmx-kernel") {
             profile = PROFILE_KERNEL;
+            profile_explicit = true;
             i += 1;
             continue;
         }
-        if cstr_eq(arg, "--profile=library") || cstr_eq(arg, "--trap=hook") {
+        if cstr_eq(arg, "--profile=library") {
             profile = PROFILE_LIBRARY;
+            profile_explicit = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--trap=hook") {
+            if !profile_explicit {
+                profile = PROFILE_LIBRARY;
+            }
             i += 1;
             continue;
         }
@@ -1962,7 +2009,9 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             if cstr_eq(fermix_os_argv(i + 1), "hook") {
-                profile = PROFILE_LIBRARY;
+                if !profile_explicit {
+                    profile = PROFILE_LIBRARY;
+                }
             } else {
                 eprint_cli_err("invalid trap mode '", fermix_os_argv(i + 1), "'", "export-h");
                 return 2;
@@ -1981,6 +2030,7 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
                 return 2;
             }
             profile = pv;
+            profile_explicit = true;
             i += 2;
             continue;
         }
