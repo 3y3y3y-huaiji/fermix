@@ -10,6 +10,7 @@ Specification: docs/specs/FMXLIB_AND_MANIFEST_RFC.md.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import tomllib
 from collections.abc import Sequence
@@ -18,13 +19,14 @@ from pathlib import Path
 from typing import Any
 
 from .crypto_registry import (
+    KERNEL_PRIVILEGED_CAPS,
     CryptoPolicyError,
     enforce_endorsement_policy,
     resolve_algorithm,
     resolve_hash_algorithm,
     validate_key_id_hex,
 )
-from .fmxlib import DEFAULT_ABI_VERSION, FmxPkgError, verify_archive
+from .fmxlib import DEFAULT_ABI_VERSION, MAGIC, FmxPkgError, verify_archive
 
 LOCK_VERSION = 1
 MANIFEST_FILENAMES: tuple[str, ...] = ("fermix.toml", "fmxpkg.toml", "wheel.toml")
@@ -119,6 +121,65 @@ class LockedDependency:
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _sha256_directory(root: Path) -> str:
+    """Compute a deterministic SHA-256 digest over every regular file in ``root``."""
+    if not root.is_dir():
+        raise ManifestError(f"path dependency directory not found: {root}")
+    entries: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        for filename in sorted(filenames):
+            file_path = Path(dirpath) / filename
+            if file_path.is_symlink() or not file_path.is_file():
+                continue
+            rel = file_path.relative_to(root).as_posix()
+            entries.append((rel, file_path))
+    entries.sort(key=lambda item: item[0].encode("utf-8"))
+    digest = hashlib.sha256()
+    for rel, file_path in entries:
+        rel_bytes = rel.encode("utf-8")
+        data = file_path.read_bytes()
+        digest.update(len(rel_bytes).to_bytes(8, "big"))
+        digest.update(rel_bytes)
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def _intersect_allow_caps(
+    parent: tuple[str, ...] | None,
+    child: tuple[str, ...] | None,
+) -> tuple[str, ...] | None:
+    if parent is None:
+        return child
+    if child is None:
+        return parent
+    return tuple(sorted(set(parent) & set(child)))
+
+
+def _enforce_capability_policy(
+    declared_caps: Sequence[str],
+    allow_caps: Sequence[str] | None,
+    alg_id: int | None,
+    *,
+    context: str,
+    defer_unpinned_privileged: bool = False,
+) -> None:
+    validate_capabilities_against_allowlist(declared_caps, allow_caps, context=context)
+    if alg_id is None:
+        privileged = sorted(set(declared_caps) & KERNEL_PRIVILEGED_CAPS)
+        if privileged and not defer_unpinned_privileged:
+            raise ManifestError(
+                f"{context}: fail-closed: privileged capability(ies) {privileged!r} require a "
+                "Core Mandatory signing alg_id (0x0002-0x0006); unsigned/unpinned declaration rejected"
+            )
+        return
+    try:
+        enforce_endorsement_policy(alg_id, declared_caps)
+    except CryptoPolicyError as exc:
+        raise ManifestError(f"{context}: {exc}") from exc
 
 
 def _toml_quote(value: str) -> str:
@@ -299,17 +360,33 @@ def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpe
         if not isinstance(entry, dict):
             raise ManifestError(f"{ctx}: dependency must be an inline or standard table")
 
-        present_kinds = [k for k in ("path", "fmxlib", "wheel") if k in entry]
-        if len(present_kinds) != 1:
+        if "wheel" in entry:
+            if "fmxlib" in entry:
+                raise ManifestError(
+                    f"{ctx}: 'wheel' dependency cannot be combined with 'fmxlib'"
+                )
+            kind = "wheel"
+            dep_source = _require_str(entry, "wheel", ctx)
+            dep_local_path = _optional_str(entry, "path", ctx)
+        elif "fmxlib" in entry:
+            if "path" in entry:
+                raise ManifestError(
+                    f"{ctx}: 'fmxlib' dependency cannot be combined with 'path'"
+                )
+            kind = "fmxlib"
+            dep_source = _require_str(entry, "fmxlib", ctx)
+            dep_local_path = None
+        elif "path" in entry:
+            kind = "path"
+            dep_source = _require_str(entry, "path", ctx)
+            dep_local_path = None
+        else:
             raise ManifestError(
-                f"{ctx}: must specify exactly one of 'path', 'fmxlib', or 'wheel' (got {present_kinds!r})"
+                f"{ctx}: must specify one of 'path', 'fmxlib', or 'wheel' (got none)"
             )
-        kind = present_kinds[0]
-        dep_source = _require_str(entry, kind, ctx)
         dep_version = _optional_str(entry, "version", ctx)
         dep_abi = _optional_str(entry, "abi_version", ctx)
         dep_sha = _optional_str(entry, "sha256", ctx)
-        dep_local_path = _optional_str(entry, "path", ctx) if kind == "wheel" else None
         dep_sig_alg, dep_alg_id, dep_key_id = _parse_sig_fields(entry, ctx)
 
         if dep_sha is not None and not _SHA256_RE.match(dep_sha):
@@ -335,7 +412,12 @@ def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpe
     return tuple(deps)
 
 
-def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixManifest:
+def parse_manifest_toml(
+    text: str,
+    *,
+    source: str = "fermix.toml",
+    defer_unpinned_privileged: bool = False,
+) -> FermixManifest:
     """Parse and validate a ``fermix.toml``, ``fmxpkg.toml``, or ``wheel.toml`` string."""
     try:
         raw = tomllib.loads(text)
@@ -405,16 +487,13 @@ def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixMani
     )
     targets = _parse_targets(raw, source)
     security = _parse_security(raw, source)
-    validate_capabilities_against_allowlist(
+    _enforce_capability_policy(
         package.capabilities,
         security.allow_caps,
+        security.alg_id,
         context=f"{source} [package]",
+        defer_unpinned_privileged=defer_unpinned_privileged,
     )
-    if security.alg_id is not None:
-        try:
-            enforce_endorsement_policy(security.alg_id, package.capabilities)
-        except CryptoPolicyError as exc:
-            raise ManifestError(f"{source} [security]: {exc}") from exc
 
     dependencies = _parse_dependencies(raw, source)
     return FermixManifest(
@@ -432,8 +511,140 @@ def load_manifest(manifest_path: Path) -> FermixManifest:
     return parse_manifest_toml(manifest_path.read_text(encoding="utf-8"), source=str(manifest_path))
 
 
+def _load_dependency_manifest(manifest_path: Path) -> FermixManifest:
+    """Load a dependency manifest, deferring unpinned privileged-cap checks to its consumer."""
+    if not manifest_path.is_file():
+        raise ManifestError(f"manifest not found: {manifest_path}")
+    return parse_manifest_toml(
+        manifest_path.read_text(encoding="utf-8"),
+        source=str(manifest_path),
+        defer_unpinned_privileged=True,
+    )
+
+
+def _effective_dependency_alg_id(
+    dep: DependencySpec,
+    manifest: FermixManifest,
+    inherited_alg_id: int | None,
+    dep_manifest: FermixManifest | None,
+) -> int | None:
+    if dep.alg_id is not None:
+        return dep.alg_id
+    if manifest.security.alg_id is not None:
+        return manifest.security.alg_id
+    if inherited_alg_id is not None:
+        return inherited_alg_id
+    if dep_manifest is not None and dep_manifest.security.alg_id is not None:
+        return dep_manifest.security.alg_id
+    return None
+
+
+def _validate_dependency_tree(
+    manifest: FermixManifest,
+    base_dir: Path,
+    *,
+    inherited_alg_id: int | None,
+    effective_allow_caps: tuple[str, ...] | None,
+    stack: tuple[Path, ...],
+) -> None:
+    """Recursively validate transitive dependency capabilities, signing policy, and cycles."""
+    for dep in sorted(manifest.dependencies, key=lambda d: d.name):
+        context = f"dependency {dep.name!r}"
+        dep_manifest: FermixManifest | None = None
+        dep_dir: Path | None = None
+
+        if dep.kind == "fmxlib":
+            artifact_path = base_dir / dep.source
+            if not artifact_path.is_file():
+                raise ManifestError(f"{context}: .fmxlib not found at {artifact_path}")
+            try:
+                _archive, pkg_manifest = verify_archive(
+                    artifact_path.read_bytes(),
+                    expected_abi_version=dep.abi_version,
+                )
+            except FmxPkgError as exc:
+                raise ManifestError(f"{context}: invalid .fmxlib {dep.source!r}: {exc}") from exc
+            dep_caps = tuple(pkg_manifest.get("capabilities", ()))
+        elif dep.kind == "path":
+            dep_dir = (base_dir / dep.source).resolve()
+            try:
+                dep_manifest_path = find_manifest_file(dep_dir)
+            except ManifestError as exc:
+                raise ManifestError(f"{context}: {exc}") from exc
+            dep_manifest = _load_dependency_manifest(dep_manifest_path)
+            dep_caps = dep_manifest.package.capabilities
+        elif dep.kind == "wheel":
+            dep_caps = ()
+            if dep.local_path is not None:
+                local = base_dir / dep.local_path
+                if local.is_dir():
+                    dep_dir = local.resolve()
+                    try:
+                        dep_manifest_path = find_manifest_file(dep_dir)
+                    except ManifestError as exc:
+                        raise ManifestError(f"{context}: {exc}") from exc
+                    dep_manifest = _load_dependency_manifest(dep_manifest_path)
+                    dep_caps = dep_manifest.package.capabilities
+                elif local.is_file():
+                    raw = local.read_bytes()
+                    if raw.startswith(MAGIC):
+                        try:
+                            _archive, pkg_manifest = verify_archive(
+                                raw,
+                                expected_abi_version=dep.abi_version,
+                            )
+                        except FmxPkgError as exc:
+                            raise ManifestError(
+                                f"{context}: invalid wheel archive {dep.local_path!r}: {exc}"
+                            ) from exc
+                        dep_caps = tuple(pkg_manifest.get("capabilities", ()))
+                else:
+                    raise ManifestError(f"{context}: wheel path not found at {local}")
+        else:
+            raise ManifestError(f"unsupported dependency kind: {dep.kind!r}")
+
+        effective_alg_id = _effective_dependency_alg_id(
+            dep, manifest, inherited_alg_id, dep_manifest
+        )
+        _enforce_capability_policy(
+            dep_caps,
+            effective_allow_caps,
+            effective_alg_id,
+            context=context,
+        )
+
+        if dep_dir is not None and dep_manifest is not None:
+            if dep_dir in stack:
+                chain = " -> ".join(str(path) for path in (*stack, dep_dir))
+                raise ManifestError(f"{context}: dependency cycle detected: {chain}")
+            child_allow_caps = _intersect_allow_caps(
+                effective_allow_caps, dep_manifest.security.allow_caps
+            )
+            child_inherited_alg_id = (
+                manifest.security.alg_id
+                if manifest.security.alg_id is not None
+                else inherited_alg_id
+            )
+            _validate_dependency_tree(
+                dep_manifest,
+                dep_dir,
+                inherited_alg_id=child_inherited_alg_id,
+                effective_allow_caps=child_allow_caps,
+                stack=(*stack, dep_dir),
+            )
+
+
 def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[LockedDependency, ...]:
     """Resolve every dependency to a pinned ``LockedDependency`` with exact SHA-256."""
+    root_dir = base_dir.resolve()
+    _validate_dependency_tree(
+        manifest,
+        base_dir,
+        inherited_alg_id=None,
+        effective_allow_caps=manifest.security.allow_caps,
+        stack=(root_dir,),
+    )
+
     locked: list[LockedDependency] = []
     for dep in sorted(manifest.dependencies, key=lambda d: d.name):
         if dep.kind == "fmxlib":
@@ -448,16 +659,6 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                 )
             except FmxPkgError as exc:
                 raise ManifestError(f"dependency {dep.name!r}: invalid .fmxlib {dep.source!r}: {exc}") from exc
-            validate_capabilities_against_allowlist(
-                pkg_manifest.get("capabilities", ()),
-                manifest.security.allow_caps,
-                context=f"dependency {dep.name!r}",
-            )
-            if dep.alg_id is not None:
-                try:
-                    enforce_endorsement_policy(dep.alg_id, pkg_manifest.get("capabilities", ()))
-                except CryptoPolicyError as exc:
-                    raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
             digest = hashlib.sha256(data).hexdigest()
             if dep.sha256 is not None and dep.sha256 != digest:
                 raise ManifestError(
@@ -478,25 +679,16 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                 )
             )
         elif dep.kind == "path":
+            dep_dir = base_dir / dep.source
             try:
-                dep_manifest_path = find_manifest_file(base_dir / dep.source)
+                dep_manifest_path = find_manifest_file(dep_dir)
             except ManifestError as exc:
                 raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
-            dep_manifest = load_manifest(dep_manifest_path)
-            validate_capabilities_against_allowlist(
-                dep_manifest.package.capabilities,
-                manifest.security.allow_caps,
-                context=f"dependency {dep.name!r}",
-            )
-            if dep.alg_id is not None:
-                try:
-                    enforce_endorsement_policy(dep.alg_id, dep_manifest.package.capabilities)
-                except CryptoPolicyError as exc:
-                    raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
-            digest = _sha256_file(dep_manifest_path)
+            dep_manifest = _load_dependency_manifest(dep_manifest_path)
+            digest = _sha256_directory(dep_dir)
             if dep.sha256 is not None and dep.sha256 != digest:
                 raise ManifestError(
-                    f"dependency {dep.name!r}: sha256 mismatch for {dep_manifest_path}: "
+                    f"dependency {dep.name!r}: sha256 mismatch for {dep_dir}: "
                     f"expected {dep.sha256}, got {digest}"
                 )
             locked.append(
@@ -516,10 +708,13 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
             if dep.sha256 is not None:
                 digest = dep.sha256
             elif dep.local_path is not None:
-                wheel_file = base_dir / dep.local_path
-                if not wheel_file.is_file():
-                    raise ManifestError(f"dependency {dep.name!r}: wheel file not found at {wheel_file}")
-                digest = _sha256_file(wheel_file)
+                wheel_path = base_dir / dep.local_path
+                if wheel_path.is_dir():
+                    digest = _sha256_directory(wheel_path)
+                elif wheel_path.is_file():
+                    digest = _sha256_file(wheel_path)
+                else:
+                    raise ManifestError(f"dependency {dep.name!r}: wheel path not found at {wheel_path}")
             else:
                 raise ManifestError(
                     f"dependency {dep.name!r}: 'wheel' dependency must declare 'sha256' or local 'path' to lock"

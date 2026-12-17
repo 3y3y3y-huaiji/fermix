@@ -525,6 +525,121 @@ class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
             with self.assertRaisesRegex(manifest.ManifestError, "not permitted by"):
                 manifest.generate_lockfile(manifest_path)
 
+    def test_privileged_caps_fail_closed_and_inherit_security_policy(self) -> None:
+        unsigned_root = (
+            '[package]\n'
+            'name = "kernel_mod"\n'
+            'version = "0.1.0"\n'
+            'capabilities = ["RING0_EXEC"]\n'
+            '[security]\n'
+            'allow_caps = ["RING0_EXEC"]\n'
+        )
+        with self.assertRaisesRegex(manifest.ManifestError, "fail-closed"):
+            manifest.parse_manifest_toml(unsigned_root)
+
+        signed_root = unsigned_root + 'sig_alg = "slh-dsa-sm3-128s"\n'
+        parsed_root = manifest.parse_manifest_toml(signed_root)
+        self.assertEqual(parsed_root.security.alg_id, 0x0006)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            priv_fmx = fmxlib.pack_fmxlib(
+                name="priv_mod",
+                version="0.1.0",
+                abi_version="1.0",
+                capabilities=["RING0_EXEC"],
+                public_header=b"void ring0(void);\n",
+                objects={"x86_64-unknown-linux-gnu": b"\x7fELFpriv"},
+            )
+            (root / "priv.fmxlib").write_bytes(priv_fmx)
+            manifest_path = root / "fermix.toml"
+
+            # Unsigned privileged dependency fails closed.
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[dependencies]\npriv_mod = { fmxlib = "priv.fmxlib" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "fail-closed"):
+                manifest.generate_lockfile(manifest_path)
+
+            # Dependency inherits the consumer [security] Core Mandatory policy.
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\npriv_mod = { fmxlib = "priv.fmxlib" }\n',
+                encoding="utf-8",
+            )
+            self.assertIn("priv_mod", manifest.generate_lockfile(manifest_path))
+
+            # Per-dependency legacy pin overrides inheritance and must fail.
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\npriv_mod = { fmxlib = "priv.fmxlib", sig_alg = "ecdsa-p256-raw" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "ineligible"):
+                manifest.generate_lockfile(manifest_path)
+
+            # Path and wheel dependencies share the same fail-closed gate.
+            priv_dir = root / "priv_path"
+            priv_dir.mkdir()
+            (priv_dir / "fermix.toml").write_text(
+                '[package]\nname = "priv_path"\nversion = "0.1.0"\ncapabilities = ["RING0_EXEC"]\n',
+                encoding="utf-8",
+            )
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[dependencies]\npriv_path = { path = "priv_path" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "fail-closed"):
+                manifest.generate_lockfile(manifest_path)
+
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\npriv_path = { path = "priv_path" }\n',
+                encoding="utf-8",
+            )
+            self.assertIn("priv_path", manifest.generate_lockfile(manifest_path))
+
+            wheel_dir = root / "priv_wheel"
+            wheel_dir.mkdir()
+            (wheel_dir / "fmxpkg.toml").write_text(
+                '[package]\nformat = "FMXPKG/1"\nname = "priv_wheel"\nversion = "0.1.0"\n'
+                '[capabilities]\nusing = ["RING0_EXEC"]\n',
+                encoding="utf-8",
+            )
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\npriv_wheel = { wheel = "priv_wheel", version = "0.1.0", path = "priv_wheel" }\n',
+                encoding="utf-8",
+            )
+            lock_text = manifest.generate_lockfile(manifest_path)
+            self.assertIn('kind = "wheel"', lock_text)
+            self.assertIn('name = "priv_wheel"', lock_text)
+
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[dependencies]\npriv_wheel = { wheel = "priv_wheel", version = "0.1.0", path = "priv_wheel" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "fail-closed"):
+                manifest.generate_lockfile(manifest_path)
+
+            # Wheel dependencies are subject to [security].allow_caps as well.
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nallow_caps = ["Alloc"]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\npriv_wheel = { wheel = "priv_wheel", version = "0.1.0", path = "priv_wheel" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "not permitted by"):
+                manifest.generate_lockfile(manifest_path)
+
     def test_manifest_rejects_excluded_and_unknown_sig_and_hash_algs(self) -> None:
         for bad_sec in (
             'sig_alg = "ecdsa-p256"\n',
