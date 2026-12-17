@@ -310,6 +310,7 @@ fn enforce_comptime_fuel_or_stderr(toks: i64, src: i64, base_path: str, fuel_lim
     let diag: i64 = fmx_str_new();
     var errs: i64 = check_comptime_fuel(toks, src, diag, fuel_limit);
     errs += check_embed_bytes(toks, src, base_path, diag);
+    errs += check_print_intrinsics(toks, src, diag);
     if errs > 0 {
         eprint_str_handle(diag);
         fmx_str_free(diag);
@@ -340,6 +341,16 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, false, profile, c_std, in_path);
+        let mdiag: i64 = fmx_str_new();
+        if check_method_call_modes(toks, src, mdiag, ctx) > 0 {
+            eprint_str_handle(mdiag);
+            fmx_str_free(mdiag);
+            free_ctx(ctx);
+            fmx_ast_free(toks);
+            fmx_str_free(src);
+            return -2;
+        }
+        fmx_str_free(mdiag);
         let v2: FcoreV2Module = fcore_v2_build(toks, src, ctx);
         let emit_os_args: bool = (v2.scan_flags & FC2_SCAN_OS_ARGS) != 0;
         emit_declarations_pass(toks, src, out, ctx, v2, emit_os_args);

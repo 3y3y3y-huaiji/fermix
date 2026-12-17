@@ -121,6 +121,6 @@ fn main() -> i32 using (Mem) {
     let t_ok: i64 = read_trace();
     @assert(t_ok == 531);
 
-    @print("stress_04_ok", t_fail);
+    @print_kv("stress_04_ok", t_fail);
     return 0;
 }

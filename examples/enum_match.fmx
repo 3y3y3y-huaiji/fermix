@@ -35,9 +35,9 @@ fn main() -> i32 {
     let c: Shape = Shape.Circle(5);
     let r: Shape = Shape.Rect(6, 7);
     let p: Shape = Shape.Point;
-    @print("circle_area", shape_area(c));
-    @print("rect_area", shape_area(r));
-    @print("point_area", shape_area(p));
-    @print("curved", shape_is_curved(Shape.Circle(3)));
+    @print_kv("circle_area", shape_area(c));
+    @print_kv("rect_area", shape_area(r));
+    @print_kv("point_area", shape_area(p));
+    @print_kv("curved", shape_is_curved(Shape.Circle(3)));
     return 0;
 }

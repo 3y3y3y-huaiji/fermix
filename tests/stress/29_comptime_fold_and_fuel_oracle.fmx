@@ -60,6 +60,6 @@ fn main() -> i32 {
     // sum_{i=0..11}(56i + 2) = 56*66 + 24 = 3696 + 24 = 3720
     @assert(acc == 3720);
 
-    @print("stress_29_comptime_ok", COMBINED);
+    @print_kv("stress_29_comptime_ok", COMBINED);
     return 0;
 }

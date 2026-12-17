@@ -1116,22 +1116,22 @@ def verify_defer_stmt_builtins(
         """module defer_builtins;
 
 fn test_defer_lifo() {
-    defer @print("single", 42);
-    defer { @print("block", 42); }
+    defer @print_kv("single", 42);
+    defer { @print_kv("block", 42); }
     defer {
         let x: i64 = 40;
         if x > 0 {
-            @print("compound", x + 2);
+            @print_kv("compound", x + 2);
         }
     }
     defer @assert(true);
     defer { @assert(true); }
-    @print("body", 1);
+    @print_kv("body", 1);
 }
 
 fn may_fail(should_fail: bool) -> i64 ! i32 {
-    errdefer @print("err_single", 99);
-    errdefer { @print("err_block", 88); }
+    errdefer @print_kv("err_single", 99);
+    errdefer { @print_kv("err_block", 88); }
     defer @assert(true);
     defer { @assert(true); }
     if should_fail {
@@ -1143,9 +1143,9 @@ fn may_fail(should_fail: bool) -> i64 ! i32 {
 fn main() -> i32 {
     test_defer_lifo();
     let ok_val: i64 = may_fail(false) catch -1;
-    @print("ok_path", ok_val);
+    @print_kv("ok_path", ok_val);
     let err_val: i64 = may_fail(true) catch -1;
-    @print("err_path", err_val);
+    @print_kv("err_path", err_val);
     return 0;
 }
 """,
@@ -1366,7 +1366,7 @@ fn main() -> i32 {
     if r1 != 1 || r2 != 0 || st.ok_runs != 1 || st.err_cleanups != 1 {
         return 1;
     }
-    @print("bug7_unit_errdefer_ok", st.err_cleanups);
+    @print_kv("bug7_unit_errdefer_ok", st.err_cleanups);
     return 0;
 }
 """
@@ -1449,7 +1449,7 @@ fn main() -> i32 {
     if b0 != 0 || b3 != 42 || rv != 777 || ring[5] != 777 {
         return 1;
     }
-    @print("bug89_flatten_const_bitmask_ok", rv);
+    @print_kv("bug89_flatten_const_bitmask_ok", rv);
     return 0;
 }
 """
@@ -1502,7 +1502,7 @@ fn main() -> i32 {
     if acc != 6 {
         return 1;
     }
-    @print("bug10_loop_pat_ok", acc);
+    @print_kv("bug10_loop_pat_ok", acc);
     return 0;
 }
 """

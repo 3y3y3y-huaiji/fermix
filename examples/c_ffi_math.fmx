@@ -8,6 +8,6 @@ fn hypotenuse(a: f64, b: f64) -> f64 using (FFI) {
 
 fn main() -> i32 using (FFI) {
     let h: f64 = hypotenuse(3.0, 4.0);
-    @print("hypot", h);
+    @print_kv("hypot", h);
     return 0;
 }

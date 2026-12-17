@@ -163,6 +163,6 @@ fn main() -> i32 {
     let final_score: i64 = state_score(st);
     @assert(final_score > 77);
 
-    @print("stress_03_ok", final_score);
+    @print_kv("stress_03_ok", final_score);
     return 0;
 }

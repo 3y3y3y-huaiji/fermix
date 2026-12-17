@@ -141,6 +141,6 @@ fn main() -> i32 {
     @assert(t1 == 42);
     @assert(t2 == (0xFF ^ 0x55));
 
-    @print("stress_21_slice_views_and_flat_branch_ok", ok_val);
+    @print_kv("stress_21_slice_views_and_flat_branch_ok", ok_val);
     return 0;
 }

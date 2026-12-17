@@ -539,7 +539,7 @@ fn core_lower_block(
         }
 
         // 9. `@asm(...)` / `@print(...)` -> CORE_EFFECT_CALL(ASM | IO)
-        if tok_kind(toks, p) == TOK_AT && (tok_is_kw(toks, src, p + 1, "asm") || tok_is_kw(toks, src, p + 1, "print")) {
+        if tok_kind(toks, p) == TOK_AT && (tok_is_kw(toks, src, p + 1, "asm") || tok_is_kw(toks, src, p + 1, "print") || tok_is_kw(toks, src, p + 1, "print_kv")) {
             let at_pos: i64 = p;
             var eff: i64 = CORE_EFF_IO;
             if tok_is_kw(toks, src, p + 1, "asm") {

@@ -126,6 +126,6 @@ fn main() -> i32 {
     @assert(channel5_weighted(in tiny) == 0);
     @assert(channel9_minmax_span(in tiny) == -1);
 
-    @print("stress_31_scalar_channels_ok", fold3);
+    @print_kv("stress_31_scalar_channels_ok", fold3);
     return 0;
 }

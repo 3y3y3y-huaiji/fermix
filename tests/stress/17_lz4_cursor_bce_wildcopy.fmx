@@ -130,6 +130,6 @@ fn main() -> i32 {
         @assert(dst5[2 + i] == src[4 + i]);
     }
 
-    @print("stress_17_ok", r4);
+    @print_kv("stress_17_ok", r4);
     return 0;
 }

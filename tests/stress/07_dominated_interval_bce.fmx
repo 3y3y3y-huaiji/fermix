@@ -89,6 +89,6 @@ fn main() -> i32 {
     @assert(bce_control_unguarded(data, 5, 10) == 105);
     @assert(bce_control_mutated_base(data, 5, 10) == 105);
 
-    @print("stress_07_ok", bce_sum_signed_guard(data, 5, 10));
+    @print_kv("stress_07_ok", bce_sum_signed_guard(data, 5, 10));
     return 0;
 }

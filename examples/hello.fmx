@@ -6,7 +6,7 @@ frozen struct Vec2 {
 }
 
 fn dot_scaled(a: Vec2, b: Vec2, scale: i64) -> i64
-    where requires scale > 0
+    where requires(scale > 0)
 {
     let prod: i64 = a.x * b.x + a.y * b.y;
     return prod * scale;
@@ -16,7 +16,7 @@ fn main() -> i32 {
     let p: Vec2 = Vec2.{ x: 3, y: 4 };
     let q: Vec2 = Vec2.{ x: 10, y: 20 };
     let res: i64 = dot_scaled(p, q, 2);
-    @print("dot_scaled", res);
+    @print_kv("dot_scaled", res);
 
     var acc: i64 = 0;
     var i: i64 = 1;
@@ -24,6 +24,6 @@ fn main() -> i32 {
         acc += i;
         i += 1;
     }
-    @print("sum_1_to_10", acc);
+    @print_kv("sum_1_to_10", acc);
     return 0;
 }

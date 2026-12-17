@@ -96,6 +96,6 @@ fn main() -> i32 {
     @assert(flatten_generic_fold(data, -1, 4) == -1);
     @assert(flatten_generic_fold(data, 14, 4) == -1);
 
-    @print("stress_19_flatten_ok", f1);
+    @print_kv("stress_19_flatten_ok", f1);
     return 0;
 }

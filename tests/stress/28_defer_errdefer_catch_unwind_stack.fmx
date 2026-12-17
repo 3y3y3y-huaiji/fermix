@@ -150,6 +150,6 @@ fn main() -> i32 using (Mem) {
 
     @assert(nested_catch_fallback(3) == 9990);
 
-    @print("stress_28_unwind_ok", r1);
+    @print_kv("stress_28_unwind_ok", r1);
     return 0;
 }

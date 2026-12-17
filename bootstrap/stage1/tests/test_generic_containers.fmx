@@ -272,25 +272,25 @@ fn test_drop_lifecycle_and_composite(cond: bool) -> i64 using (Mem) {
 fn main() -> i32 using (Mem) {
     let rc1: i64 = test_vec_i64_and_point();
     if rc1 != 0 {
-        @print("vec_fail", rc1);
+        @print_kv("vec_fail", rc1);
         return 1;
     }
     let rc2: i64 = test_hashmap_primitives_and_structs();
     if rc2 != 0 {
-        @print("hashmap_fail", rc2);
+        @print_kv("hashmap_fail", rc2);
         return 2;
     }
     let rc3: i64 = test_ringbuf_wraparound();
     if rc3 != 0 {
-        @print("ringbuf_fail", rc3);
+        @print_kv("ringbuf_fail", rc3);
         return 3;
     }
     let rc4: i64 = test_drop_lifecycle_and_composite(true);
     let rc5: i64 = test_drop_lifecycle_and_composite(false);
     if rc4 != 0 || rc5 != 0 {
-        @print("drop_fail", rc4 + rc5);
+        @print_kv("drop_fail", rc4 + rc5);
         return 4;
     }
-    @print("generic_containers_passed", 0);
+    @print_kv("generic_containers_passed", 0);
     return 0;
 }

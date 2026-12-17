@@ -29,6 +29,6 @@ fn main() -> i32 {
     if total != 110 {
         return 1;
     }
-    @print("stress25_c_keywords_ok", total);
+    @print_kv("stress25_c_keywords_ok", total);
     return 0;
 }

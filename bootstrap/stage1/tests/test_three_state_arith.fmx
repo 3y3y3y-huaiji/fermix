@@ -9,22 +9,22 @@ module three_state_arith;
 // ============================================================================
 
 export "C" fn pwm_boost_u8(duty: u8, delta: u8) -> u8
-    where ensures result >= 0,
-          ensures result <= 255
+    where ensures(result >= 0),
+          ensures(result <= 255)
 {
     return @sat_add.[u8](duty, delta);
 }
 
 export "C" fn pwm_clamp_u8(duty: u8) -> u8
-    where ensures result >= 10,
-          ensures result <= 200
+    where ensures(result >= 10),
+          ensures(result <= 200)
 {
     return @sat_clamp.[u8](duty, 10, 200);
 }
 
 export "C" fn wrap_counter_u8(cur: u8, step: u8) -> u8
-    where ensures result >= 0,
-          ensures result <= 255
+    where ensures(result >= 0),
+          ensures(result <= 255)
 {
     return @wrap_add.[u8](cur, step);
 }

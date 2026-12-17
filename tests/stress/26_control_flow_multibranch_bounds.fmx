@@ -135,6 +135,6 @@ fn main() -> i32 {
     @assert(branch_score(5) == -5);
     @assert(branch_score(11) == 100);
 
-    @print("stress_26_control_flow_ok", nested_scope_accumulate(1));
+    @print_kv("stress_26_control_flow_ok", nested_scope_accumulate(1));
     return 0;
 }

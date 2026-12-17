@@ -578,7 +578,7 @@ fn fc2_scan_tokens(inout m: FcoreV2Module, inout amod: AbiModule, toks: i64, src
                 || tok_is_kw(toks, src, p + 1, "copy_8")
                 || tok_is_kw(toks, src, p + 1, "copy_16") {
                 m.scan_flags = m.scan_flags | FC2_SCAN_SLICE_BULK;
-            } else if tok_is_kw(toks, src, p + 1, "print") {
+            } else if tok_is_kw(toks, src, p + 1, "print") || tok_is_kw(toks, src, p + 1, "print_kv") {
                 m.scan_flags = m.scan_flags | FC2_SCAN_PRINT;
             } else if tok_is_kw(toks, src, p + 1, "cpu_has") {
                 m.scan_flags = m.scan_flags | FC2_SCAN_CPU_HAS;

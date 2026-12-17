@@ -138,6 +138,7 @@ def _build_tasks(
         ("emit_tv_witness", lambda w: formal_and_syntax.verify_emit_tv_witness(stage1, root, w, env)),
         ("fcore_resilient_ghost", lambda w: formal_and_syntax.verify_fcore_resilient_ghost_contracts(stage1, cc, root, w, env, exe_suffix)),
         ("syntax_expressiveness_e2_e4", lambda w: formal_and_syntax.verify_syntax_expressiveness_e2_e4(stage1, cc, root, w, env, exe_suffix)),
+        ("syntax_ergonomics_e1_e2", lambda w: formal_and_syntax.verify_syntax_ergonomics_e1_e2(stage1, cc, root, w, env, exe_suffix)),
         ("json_diagnostics_hints", lambda w: formal_and_syntax.verify_json_diagnostics_and_hints(stage1, root, w, env)),
         ("unused_binding_resilient", lambda w: formal_and_syntax.verify_unused_binding_resilient_guard(stage1, cc, root, w, env, exe_suffix)),
         ("match_tuples_for_bce", lambda w: formal_and_syntax.verify_match_tuples_for_bce(stage1, cc, root, w, env, exe_suffix)),

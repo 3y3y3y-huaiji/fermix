@@ -76,6 +76,6 @@ fn main() -> i32 {
     // outer = 2*10 + 4*5 + 5*7 = 20+20+35 = 75 => total 133
     @assert(nested_generic_chain_u32(4) == 133);
 
-    @print("stress_32_nested_generics_ok", nested_generic_chain_i64(5));
+    @print_kv("stress_32_nested_generics_ok", nested_generic_chain_i64(5));
     return 0;
 }

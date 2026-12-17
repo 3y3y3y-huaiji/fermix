@@ -413,8 +413,8 @@ fn main() -> i32 using (FFI) {
     let rc1: i32 = write_elf64_file("/tmp/fermix-verify/out_sum45", in elf_sum);
     let rc2: i32 = write_elf64_file("/tmp/fermix-verify/out_arith42", in elf_arith);
 
-    @print("out_sum45_bytes", elf_sum.len);
-    @print("out_arith42_bytes", elf_arith.len);
+    @print_kv("out_sum45_bytes", elf_sum.len);
+    @print_kv("out_arith42_bytes", elf_arith.len);
     if rc1 != 0 || rc2 != 0 {
         return 1;
     }

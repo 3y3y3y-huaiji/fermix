@@ -8,7 +8,7 @@ frozen struct Quad {
 }
 
 subscript elem(q: Quad, idx: i64) -> i64
-    where requires idx >= 0, requires idx < 4
+    where requires(idx >= 0), requires(idx < 4)
 {
     if idx == 0 {
         yield q.a;
@@ -30,7 +30,7 @@ fn test_subscript_projection() -> bool {
 
 fn main() -> i32 {
     let q: Quad = Quad.{ a: 10, b: 20, c: 30, d: 40 };
-    @print("elem0", elem(q, 0));
-    @print("elem3", elem(q, 3));
+    @print_kv("elem0", elem(q, 0));
+    @print_kv("elem3", elem(q, 3));
     return 0;
 }

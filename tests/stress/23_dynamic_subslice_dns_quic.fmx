@@ -137,6 +137,6 @@ fn main() -> i32 {
     @assert(h_id == 3858);
     @assert(dns_header_early_exit_id(in wire[0..11]) == 0);
 
-    @print("stress_23_ok", q_chk + q_pos + d_chk + w_sum + h_id);
+    @print_kv("stress_23_ok", q_chk + q_pos + d_chk + w_sum + h_id);
     return 0;
 }

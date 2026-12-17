@@ -283,6 +283,6 @@ fn main() -> i32 using (Spawn, FFI) {
     if r4 != 0 {
         return r4 as i32;
     }
-    @print("adr12_all_passed", 1);
+    @print_kv("adr12_all_passed", 1);
     return 0;
 }

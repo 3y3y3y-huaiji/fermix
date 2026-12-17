@@ -125,6 +125,6 @@ fn main() -> i32 {
     // total = 0+4+23+35+1004+64+19 = 1149
     @assert(acc == 1149);
 
-    @print("stress_34_enum_dispatch_ok", acc);
+    @print_kv("stress_34_enum_dispatch_ok", acc);
     return 0;
 }

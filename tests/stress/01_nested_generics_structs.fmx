@@ -135,6 +135,6 @@ fn main() -> i32 using (Mem) {
     let full_epoch: i64 = stress_early_return_raii(false);
     @assert(full_epoch == 80);
 
-    @print("stress_01_ok", full_epoch);
+    @print_kv("stress_01_ok", full_epoch);
     return 0;
 }

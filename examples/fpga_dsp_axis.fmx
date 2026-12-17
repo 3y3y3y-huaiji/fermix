@@ -17,8 +17,8 @@ pub frozen struct AxisSample {
 
 @no_recursion
 export "C" fn dsp_clamp_gain(s: AxisSample, bias: i16) -> i16
-    where ensures result >= -2048,
-          ensures result <= 2047
+    where ensures(result >= -2048),
+          ensures(result <= 2047)
 {
     if !s.valid {
         return 0;
@@ -36,8 +36,8 @@ export "C" fn fir_window_mac(
     taps: i64,
 ) -> i16
     where requires(taps >= 1 && taps <= 64),
-          ensures result >= -2048,
-          ensures result <= 2047
+          ensures(result >= -2048),
+          ensures(result <= 2047)
 {
     if taps <= 0 || taps > 64 {
         return 0;
@@ -74,8 +74,8 @@ export "C" fn fir_window_mac(
 @no_recursion
 export "C" fn moving_avg_bce(samples: [i16], base: i64, count: i64) -> i16
     where requires(count >= 1 && count <= 64),
-          ensures result >= -2048,
-          ensures result <= 2047
+          ensures(result >= -2048),
+          ensures(result <= 2047)
 {
     if base < 0 || count <= 0 || count > 64 || base + count > (samples.len as i64) {
         return 0;

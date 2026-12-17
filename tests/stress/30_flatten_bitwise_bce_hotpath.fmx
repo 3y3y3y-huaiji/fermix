@@ -100,6 +100,6 @@ fn main() -> i32 {
     @assert(bounded_bit_scan(in data, 0, 9) == -1);
     @assert(bounded_bit_scan(in data, 5, 4) == -1);
 
-    @print("stress_30_flatten_bitwise_ok", s1);
+    @print_kv("stress_30_flatten_bitwise_ok", s1);
     return 0;
 }

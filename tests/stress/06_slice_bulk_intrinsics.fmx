@@ -76,6 +76,6 @@ fn main() -> i32 {
     var dst_i64: [i64; 8] = [0; 8];
     test_u32_and_i64_bulk_ops(inout dst_u32, inout dst_i64, src_i64);
 
-    @print("stress_06_ok", dst_i64[7]);
+    @print_kv("stress_06_ok", dst_i64[7]);
     return 0;
 }

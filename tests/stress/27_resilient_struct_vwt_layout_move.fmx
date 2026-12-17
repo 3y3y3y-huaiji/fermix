@@ -99,6 +99,6 @@ fn main() -> i32 {
     let step: i64 = resilient_state_step(inout s1, 5);
     @assert(step == 12 + 15 + 4);
 
-    @print("stress_27_resilient_ok", step);
+    @print_kv("stress_27_resilient_ok", step);
     return 0;
 }

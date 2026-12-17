@@ -16,20 +16,20 @@ const MUTEX_ITERS: i64 = 2000;
 const CHAN_CAP: i64 = 16;
 const CHAN_COUNT: i64 = 100;
 
-fn atomic_worker(let counter: AtomicI64) {
+fn atomic_worker(counter: AtomicI64) {
     for i in 0..ATOMIC_ITERS {
         atomic_fetch_add(counter, 1);
     }
 }
 
-fn mutex_worker(let lock: MutexI64) {
+fn mutex_worker(lock: MutexI64) {
     for i in 0..MUTEX_ITERS {
         var guard: MutexGuardI64 = mutex_lock(lock);
         guard.value += 1;
     }
 }
 
-fn chan_producer(let ch: ChannelI64) {
+fn chan_producer(ch: ChannelI64) {
     var v: i64 = 1;
     while v <= CHAN_COUNT {
         chan_send(ch, v);
