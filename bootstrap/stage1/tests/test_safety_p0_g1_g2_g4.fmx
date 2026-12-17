@@ -251,6 +251,6 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
         return 14;
     }
 
-    @print("p0_safety_g1_g2_g4_passed", d6);
+    @print_kv("p0_safety_g1_g2_g4_passed", d6);
     return 0;
 }

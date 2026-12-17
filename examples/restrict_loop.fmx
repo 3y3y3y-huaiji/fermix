@@ -20,18 +20,18 @@ fn main() -> i32 {
     var u: i64 = 11;
     var v: i64 = 99;
     swap(inout u, inout v);
-    @print("u_after_swap", u);
-    @print("v_after_swap", v);
+    @print_kv("u_after_swap", u);
+    @print_kv("v_after_swap", v);
 
     var p: Pair = Pair.{ a: 3, b: 5 };
     bump_pair(inout p, 10);
-    @print("pair_a", p.a);
-    @print("pair_b", p.b);
+    @print_kv("pair_a", p.a);
+    @print_kv("pair_b", p.b);
 
     var total: i64 = 0;
     for i in 0..1000 {
         total += i * 3 + 1;
     }
-    @print("for_total", total);
+    @print_kv("for_total", total);
     return 0;
 }

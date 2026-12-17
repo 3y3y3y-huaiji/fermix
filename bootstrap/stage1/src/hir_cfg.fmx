@@ -4565,7 +4565,7 @@ fn flatten_analyze_fn(
                 q += 2;
                 continue;
             }
-            if tok_is_kw(toks, src, q + 1, "print") || tok_is_kw(toks, src, q + 1, "println") {
+            if tok_is_kw(toks, src, q + 1, "print") || tok_is_kw(toks, src, q + 1, "print_kv") || tok_is_kw(toks, src, q + 1, "println") {
                 fa.effect_mask = fa.effect_mask | 16;
                 if fa.effect_tok < 0 { fa.effect_tok = q; }
                 q += 2;

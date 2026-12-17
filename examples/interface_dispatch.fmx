@@ -40,7 +40,7 @@ fn test_dispatch() -> bool {
 fn main() -> i32 {
     let sq: Square = Square.{ side: 6 };
     let rc: Rect = Rect.{ width: 4, height: 9 };
-    @print("square_area_x2", measure_scaled(sq, 2));
-    @print("rect_area_x3", measure_scaled(rc, 3));
+    @print_kv("square_area_x2", measure_scaled(sq, 2));
+    @print_kv("rect_area_x3", measure_scaled(rc, 3));
     return 0;
 }

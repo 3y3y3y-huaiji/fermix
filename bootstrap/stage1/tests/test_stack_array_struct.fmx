@@ -22,7 +22,7 @@ fn bst_new() -> StackBst {
     };
 }
 
-fn bst_insert(inout t: StackBst, key: i64) -> bool where requires t.count >= 0 {
+fn bst_insert(inout t: StackBst, key: i64) -> bool where requires(t.count >= 0) {
     if t.count >= 64 {
         return false;
     }
@@ -152,9 +152,9 @@ fn main() -> i32 {
         return 6;
     }
 
-    @print("stack_bst_count", tree.count);
-    @print("stack_bst_min", lo);
-    @print("stack_bst_max", hi);
-    @print("stack_bst_sum", sum);
+    @print_kv("stack_bst_count", tree.count);
+    @print_kv("stack_bst_min", lo);
+    @print_kv("stack_bst_max", hi);
+    @print_kv("stack_bst_sum", sum);
     return 0;
 }

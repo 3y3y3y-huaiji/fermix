@@ -111,6 +111,6 @@ fn main() -> i32 {
     let crc_b: u32 = abi_crc_roundtrip(in dst, 2166136261);
     @assert(crc_a != crc_b);
 
-    @print("stress_35_export_c_abi_ok", abi_header_validate(in h1));
+    @print_kv("stress_35_export_c_abi_ok", abi_header_validate(in h1));
     return 0;
 }

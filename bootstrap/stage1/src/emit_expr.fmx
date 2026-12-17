@@ -1323,6 +1323,78 @@ fn find_block_tail_expr_start(toks: i64, lb: i64, rb_end: i64) -> i64 using (FFI
     return tail_s;
 }
 
+
+fn infer_generic_ret_tp(toks: i64, src: i64, ctx: i64, fn_pos: i64, ta1: i64, ta2: i64) -> i64 using (FFI) {
+    let rtp: i64 = ctx_find_fn_ret(ctx, toks, src, fn_pos);
+    if rtp < 0 {
+        return -1;
+    }
+    let gi: i64 = ctx_find_generic_fn_idx(ctx, toks, src, fn_pos);
+    if gi < 0 {
+        return rtp;
+    }
+    let gf_arr: i64 = fmx_ast_tag(ctx, CTX_GENERIC_FNS);
+    let ftp1: i64 = fmx_ast_b(gf_arr, gi);
+    let ftp2: i64 = fmx_ast_c(gf_arr, gi);
+    return ctx_resolve_subst(toks, src, rtp, ftp1, ta1, ftp2, ta2);
+}
+
+fn infer_method_call_type_end(
+    toks: i64,
+    src: i64,
+    start: i64,
+    end: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64
+) -> i64 using (FFI) {
+    var recv_end: i64 = -1;
+    var mode: i64 = 0;
+    var method_pos: i64 = -1;
+    var lparen: i64 = -1;
+    if !find_method_suffix_simple(toks, src, start, inout recv_end, inout mode, inout method_pos, inout lparen) {
+        return -1;
+    }
+    if lparen >= end {
+        return -1;
+    }
+    let recv_tp: i64 = infer_expr_type_range(toks, src, start, recv_end, ctx, fc, locals_head);
+    let free_fn: i64 = prescan_find_method_free_fn(ctx, toks, src, recv_tp, method_pos);
+    if free_fn < 0 {
+        return -1;
+    }
+    let gi: i64 = ctx_find_generic_fn_idx(ctx, toks, src, free_fn);
+    if gi < 0 {
+        return ctx_find_fn_ret(ctx, toks, src, free_fn);
+    }
+    let rp: i64 = skip_balanced(toks, lparen, TOK_LPAREN, TOK_RPAREN);
+    let arg_tps: i64 = fmx_ast_new();
+    fmx_ast_push(arg_tps, recv_tp, 0, 0, 0);
+    var arg_n: i64 = 1;
+    var ap: i64 = lparen + 1;
+    while ap < rp - 1 && tok_kind(toks, ap) != TOK_EOF {
+        if tok_is_kw(toks, src, ap, "inout") || tok_is_kw(toks, src, ap, "in") || tok_is_kw(toks, src, ap, "sink") {
+            ap += 1;
+        }
+        let ae: i64 = prescan_find_arg_end(toks, ap, rp - 1);
+        let atp: i64 = infer_expr_type_range(toks, src, ap, ae, ctx, fc, locals_head);
+        fmx_ast_push(arg_tps, atp, 0, 0, 0);
+        arg_n += 1;
+        ap = ae;
+        if tok_kind(toks, ap) == TOK_COMMA {
+            ap += 1;
+        }
+    }
+    var ta1: i64 = -1;
+    var ta2: i64 = -1;
+    let ok: bool = deduce_generic_type_args(ctx, toks, src, free_fn, arg_tps, arg_n, -1, -1, -1, -1, inout ta1, inout ta2);
+    fmx_ast_free(arg_tps);
+    if !ok {
+        return -1;
+    }
+    return infer_generic_ret_tp(toks, src, ctx, free_fn, ta1, ta2);
+}
+
 fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64, locals_head: i64) -> i64 using (FFI) {
     while true {
     var p: i64 = start;
@@ -1333,6 +1405,44 @@ fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64,
         return -1;
     }
     let k: i64 = tok_kind(toks, p);
+    if k == TOK_IDENT {
+        let mtp: i64 = infer_method_call_type_end(toks, src, p, end, ctx, fc, locals_head);
+        if mtp >= 0 {
+            return mtp;
+        }
+        if tok_kind(toks, p + 1) == TOK_LPAREN && ctx_find_generic_fn_idx(ctx, toks, src, p) >= 0 {
+            let lparen: i64 = p + 1;
+            let rp: i64 = skip_balanced(toks, lparen, TOK_LPAREN, TOK_RPAREN);
+            if rp <= end {
+                let arg_tps: i64 = fmx_ast_new();
+                var arg_n: i64 = 0;
+                var ap: i64 = lparen + 1;
+                while ap < rp - 1 && tok_kind(toks, ap) != TOK_EOF {
+                    if tok_is_kw(toks, src, ap, "inout") || tok_is_kw(toks, src, ap, "in") || tok_is_kw(toks, src, ap, "sink") {
+                        ap += 1;
+                    }
+                    let ae: i64 = prescan_find_arg_end(toks, ap, rp - 1);
+                    let atp: i64 = infer_expr_type_range(toks, src, ap, ae, ctx, fc, locals_head);
+                    fmx_ast_push(arg_tps, atp, 0, 0, 0);
+                    arg_n += 1;
+                    ap = ae;
+                    if tok_kind(toks, ap) == TOK_COMMA {
+                        ap += 1;
+                    }
+                }
+                var ta1: i64 = -1;
+                var ta2: i64 = -1;
+                let ok: bool = deduce_generic_type_args(ctx, toks, src, p, arg_tps, arg_n, -1, -1, -1, -1, inout ta1, inout ta2);
+                fmx_ast_free(arg_tps);
+                if ok {
+                    let grtp: i64 = infer_generic_ret_tp(toks, src, ctx, p, ta1, ta2);
+                    if grtp >= 0 {
+                        return grtp;
+                    }
+                }
+            }
+        }
+    }
     if k == TOK_BANG {
         return INFER_TY_BOOL;
     }
@@ -1344,9 +1454,17 @@ fn infer_term_type(toks: i64, src: i64, start: i64, end: i64, ctx: i64, fc: i64,
         return -1;
     }
     if k == TOK_INT {
+        let sp: i64 = tok_num_suffix_pos(toks, src, p);
+        if sp >= 0 {
+            return sp;
+        }
         return INFER_TY_I64;
     }
     if k == TOK_FLOAT {
+        let sp: i64 = tok_num_suffix_pos(toks, src, p);
+        if sp >= 0 {
+            return sp;
+        }
         return INFER_TY_F64;
     }
     if k == TOK_STR {
@@ -2854,6 +2972,245 @@ fn emit_heap_alloc_realloc(
     return lp;
 }
 
+
+fn emit_generic_inferred_call(
+    toks: i64,
+    src: i64,
+    out: i64,
+    ident_pos: i64,
+    lparen_pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64
+) -> i64 using (FFI) {
+    if ctx < 0 {
+        return -1;
+    }
+    let gi: i64 = ctx_find_generic_fn_idx(ctx, toks, src, ident_pos);
+    if gi < 0 {
+        return -1;
+    }
+    let rp: i64 = skip_balanced(toks, lparen_pos, TOK_LPAREN, TOK_RPAREN);
+    let arg_tps: i64 = fmx_ast_new();
+    var arg_n: i64 = 0;
+    var ap: i64 = lparen_pos + 1;
+    while ap < rp - 1 && tok_kind(toks, ap) != TOK_EOF {
+        if tok_is_kw(toks, src, ap, "inout") || tok_is_kw(toks, src, ap, "in") || tok_is_kw(toks, src, ap, "sink") {
+            ap += 1;
+        }
+        let ae: i64 = prescan_find_arg_end(toks, ap, rp - 1);
+        let atp: i64 = infer_expr_type_range(toks, src, ap, ae, ctx, fc, locals_head);
+        fmx_ast_push(arg_tps, atp, 0, 0, 0);
+        arg_n += 1;
+        ap = ae;
+        if tok_kind(toks, ap) == TOK_COMMA {
+            ap += 1;
+        }
+    }
+    var ta1: i64 = -1;
+    var ta2: i64 = -1;
+    let ok: bool = deduce_generic_type_args(ctx, toks, src, ident_pos, arg_tps, arg_n, -1, -1, -1, -1, inout ta1, inout ta2);
+    fmx_ast_free(arg_tps);
+    if !ok {
+        return -1;
+    }
+    emit_mangled_name2(toks, src, out, ident_pos, ta1, ta2);
+    return emit_call_args(toks, src, out, lparen_pos, ctx, fc, locals_head, cur_top, ident_pos);
+}
+
+fn emit_simple_receiver(
+    toks: i64,
+    src: i64,
+    out: i64,
+    start: i64,
+    end_p: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    want_ptr: bool
+) -> bool using (FFI) {
+    if tok_kind(toks, start) != TOK_IDENT {
+        return false;
+    }
+    let ltag: i64 = if fc >= 0 { locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, start), fmx_ast_b(toks, start)) } else { -1 };
+    let pkind: i64 = local_tag_kind(ltag);
+    let next_is_dot: bool = start + 1 < end_p && tok_kind(toks, start + 1) == TOK_DOT;
+    if want_ptr {
+        if end_p == start + 1 && pkind == PARAM_INOUT {
+            fmx_str_push_cstr(out, "__fmx_inout_");
+            emit_tok_text(toks, src, out, start);
+            return true;
+        }
+        if end_p == start + 1 && pkind == PARAM_CONST_PTR {
+            emit_tok_text(toks, src, out, start);
+            return true;
+        }
+        fmx_str_push_cstr(out, "&(");
+    }
+    if pkind == PARAM_INOUT {
+        if next_is_dot {
+            fmx_str_push_cstr(out, "__fmx_inout_");
+            emit_tok_text(toks, src, out, start);
+        } else {
+            fmx_str_push_cstr(out, "(*__fmx_inout_");
+            emit_tok_text(toks, src, out, start);
+            fmx_str_push_cstr(out, ")");
+        }
+    } else if pkind == PARAM_CONST_PTR {
+        if next_is_dot {
+            emit_tok_text(toks, src, out, start);
+        } else {
+            fmx_str_push_cstr(out, "(*");
+            emit_tok_text(toks, src, out, start);
+            fmx_str_push_cstr(out, ")");
+        }
+    } else {
+        emit_c_ident(toks, src, out, start);
+    }
+    var q: i64 = start + 1;
+    while q < end_p {
+        let k: i64 = tok_kind(toks, q);
+        if k == TOK_LBRACKET {
+            fmx_str_push_cstr(out, "[");
+            let rp: i64 = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            emit_expr_ctx(toks, src, out, q + 1, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, "]");
+            q = rp;
+            continue;
+        }
+        if k == TOK_DOT && q + 1 < end_p && tok_kind(toks, q + 1) == TOK_IDENT {
+            if q == start + 1 && pkind == PARAM_INOUT {
+                fmx_str_push_cstr(out, "->");
+            } else if q == start + 1 && pkind == PARAM_CONST_PTR {
+                fmx_str_push_cstr(out, "->");
+            } else {
+                fmx_str_push_cstr(out, ".");
+            }
+            emit_c_ident(toks, src, out, q + 1);
+            q += 2;
+            continue;
+        }
+        return false;
+    }
+    if want_ptr {
+        fmx_str_push_cstr(out, ")");
+    }
+    return true;
+}
+
+fn emit_method_sugar(
+    toks: i64,
+    src: i64,
+    out: i64,
+    start: i64,
+    recv_end: i64,
+    mode: i64,
+    method_pos: i64,
+    lparen_pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64
+) -> i64 using (FFI) {
+    if ctx < 0 {
+        return -1;
+    }
+    let recv_tp: i64 = infer_expr_type_range(toks, src, start, recv_end, ctx, fc, locals_head);
+    let free_fn: i64 = prescan_find_method_free_fn(ctx, toks, src, recv_tp, method_pos);
+    if free_fn < 0 {
+        return -1;
+    }
+    let rp: i64 = skip_balanced(toks, lparen_pos, TOK_LPAREN, TOK_RPAREN);
+    let gi: i64 = ctx_find_generic_fn_idx(ctx, toks, src, free_fn);
+    if gi >= 0 {
+        let arg_tps: i64 = fmx_ast_new();
+        fmx_ast_push(arg_tps, recv_tp, 0, 0, 0);
+        var arg_n: i64 = 1;
+        var ap: i64 = lparen_pos + 1;
+        while ap < rp - 1 && tok_kind(toks, ap) != TOK_EOF {
+            if tok_is_kw(toks, src, ap, "inout") || tok_is_kw(toks, src, ap, "in") || tok_is_kw(toks, src, ap, "sink") {
+                ap += 1;
+            }
+            let ae: i64 = prescan_find_arg_end(toks, ap, rp - 1);
+            let atp: i64 = infer_expr_type_range(toks, src, ap, ae, ctx, fc, locals_head);
+            fmx_ast_push(arg_tps, atp, 0, 0, 0);
+            arg_n += 1;
+            ap = ae;
+            if tok_kind(toks, ap) == TOK_COMMA {
+                ap += 1;
+            }
+        }
+        var ta1: i64 = -1;
+        var ta2: i64 = -1;
+        let ok: bool = deduce_generic_type_args(ctx, toks, src, free_fn, arg_tps, arg_n, -1, -1, -1, -1, inout ta1, inout ta2);
+        fmx_ast_free(arg_tps);
+        if ok {
+            emit_mangled_name2(toks, src, out, free_fn, ta1, ta2);
+        } else {
+            emit_tok_text(toks, src, out, free_fn);
+        }
+    } else {
+        emit_tok_text(toks, src, out, free_fn);
+    }
+    fmx_str_push_cstr(out, "(");
+    if mode == 1 {
+        let okp: bool = emit_simple_receiver(toks, src, out, start, recv_end, ctx, fc, locals_head, cur_top, true);
+        if !okp {
+            fmx_str_push_cstr(out, "&(");
+            let tmp: i64 = fmx_str_new();
+            let _ep: i64 = emit_expr_ctx(toks, src, tmp, start, ctx, fc, locals_head, cur_top);
+            fmx_str_push_handle(out, tmp);
+            fmx_str_free(tmp);
+            fmx_str_push_cstr(out, ")");
+        }
+    } else if mode == 2 {
+        if recv_end == start + 1 && tok_kind(toks, start) == TOK_IDENT && fc >= 0 && is_drop_local(toks, src, fc_cleanups(fc), cur_top, start) {
+            fmx_str_push_cstr(out, "(_fmx_drop_");
+            emit_tok_text(toks, src, out, start);
+            fmx_str_push_cstr(out, " = false, ");
+            emit_tok_text(toks, src, out, start);
+            fmx_str_push_cstr(out, ")");
+        } else {
+            let oks: bool = emit_simple_receiver(toks, src, out, start, recv_end, ctx, fc, locals_head, cur_top, false);
+            if !oks {
+                let tmp: i64 = fmx_str_new();
+                let _ep: i64 = emit_expr_ctx(toks, src, tmp, start, ctx, fc, locals_head, cur_top);
+                fmx_str_push_handle(out, tmp);
+                fmx_str_free(tmp);
+            }
+        }
+    } else {
+        let oks0: bool = emit_simple_receiver(toks, src, out, start, recv_end, ctx, fc, locals_head, cur_top, false);
+        if !oks0 {
+            let tmp: i64 = fmx_str_new();
+            let _ep: i64 = emit_expr_ctx(toks, src, tmp, start, ctx, fc, locals_head, cur_top);
+            fmx_str_push_handle(out, tmp);
+            fmx_str_free(tmp);
+        }
+    }
+    var ap2: i64 = lparen_pos + 1;
+    while ap2 < rp - 1 && tok_kind(toks, ap2) != TOK_EOF {
+        fmx_str_push_cstr(out, ", ");
+        if tok_is_kw(toks, src, ap2, "inout") || tok_is_kw(toks, src, ap2, "in") {
+            let argp: i64 = ap2 + 1;
+            fmx_str_push_cstr(out, "&(");
+            ap2 = emit_expr_ctx(toks, src, out, argp, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, ")");
+        } else if tok_is_kw(toks, src, ap2, "sink") {
+            ap2 = emit_expr_ctx(toks, src, out, ap2 + 1, ctx, fc, locals_head, cur_top);
+        } else {
+            ap2 = emit_expr_ctx(toks, src, out, ap2, ctx, fc, locals_head, cur_top);
+        }
+        if tok_kind(toks, ap2) == TOK_COMMA {
+            ap2 += 1;
+        }
+    }
+    fmx_str_push_cstr(out, ")");
+    return rp;
+}
+
 fn emit_primary_ctx(
     toks: i64,
     src: i64,
@@ -3211,10 +3568,16 @@ fn emit_primary_ctx(
         if ctx >= 0 && ctx_is_c89(ctx) && iv > 2147483647 && iv <= 4294967295 {
             fmx_str_push_cstr(out, "UL");
         }
+        if tok_num_suffix_pos(toks, src, p) >= 0 {
+            return p + 2;
+        }
         return p + 1;
     }
     if k == TOK_FLOAT {
         emit_tok_text(toks, src, out, p);
+        if tok_num_suffix_pos(toks, src, p) >= 0 {
+            return p + 2;
+        }
         return p + 1;
     }
     if k == TOK_STR {
@@ -3236,6 +3599,22 @@ fn emit_primary_ctx(
     if k == TOK_IDENT {
         if tok_is_kw(toks, src, p, "if") {
             return emit_if_expr_ctx(toks, src, out, p, ctx, fc, locals_head, cur_top);
+        }
+        var ms_recv_end: i64 = -1;
+        var ms_mode: i64 = 0;
+        var ms_method: i64 = -1;
+        var ms_lparen: i64 = -1;
+        if find_method_suffix_simple(toks, src, p, inout ms_recv_end, inout ms_mode, inout ms_method, inout ms_lparen) {
+            let ms_next: i64 = emit_method_sugar(toks, src, out, p, ms_recv_end, ms_mode, ms_method, ms_lparen, ctx, fc, locals_head, cur_top);
+            if ms_next >= 0 {
+                return ms_next;
+            }
+        }
+        if tok_kind(toks, p + 1) == TOK_LPAREN {
+            let gi_next: i64 = emit_generic_inferred_call(toks, src, out, p, p + 1, ctx, fc, locals_head, cur_top);
+            if gi_next >= 0 {
+                return gi_next;
+            }
         }
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {
             let cl_next: i64 = emit_closure_literal_ctx(toks, src, out, p, ctx);

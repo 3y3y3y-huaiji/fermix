@@ -1,13 +1,13 @@
 module static_contracts;
 
 fn safe_scale(x: i64, factor: i64) -> i64
-    where static requires factor > 0
+    where static requires(factor > 0)
 {
     return x * factor;
 }
 
 fn runtime_checked_scale(x: i64, factor: i64) -> i64
-    where requires factor > 0
+    where requires(factor > 0)
 {
     return x * factor;
 }
@@ -24,6 +24,6 @@ fn compute(n: i64) -> i64 {
 }
 
 fn main() -> i32 {
-    @print("compute", compute(5));
+    @print_kv("compute", compute(5));
     return 0;
 }

@@ -13,6 +13,8 @@
 4. **Definition-Site Generic Verification:** Generic functions, structs, and enums are type-checked against their declared `where T: Interface` bounds **before** monomorphization (ADR-02), ensuring library code is independently checkable without instantiation-site template noise.
 5. **Explicit Effects, Zero-Overhead Errors & Dual-Track Contracts:** Side-effectful resources (allocators, I/O rings, FFI contexts) are passed explicitly via `using(...)`. Recoverable failures use register-carried error returns (`! ErrorType`) with zero heap allocation and zero stack unwinding. `where` contracts explicitly distinguish prove-or-trap (`requires`) from compile-time-mandatory (`static requires`) (ADR-04).
 6. **ABI-Aware Data Layouts & Portable First-Class C23 Backend:** Memory layout stability (`struct`, `frozen struct`, `resilient struct`) is a first-class type property enforced at `export module ... abi("1.0")` and `export "C"` / `extern "C"` boundaries (ADR-05).
+7. **Readability & Local Explicitness First (E1):** Local `let`/`var` bindings may omit redundant `: T` annotations when the RHS type is uniquely determined (struct literals, typed calls, suffixed literals, etc.), and generic call sites may omit explicit `.[T]` arguments when type parameters are uniquely deduced from argument types. Function signatures, return types, ABI boundaries, and effect clauses remain 100% explicit; explicit `.[T]` call-site arguments remain available and canonical for disambiguation or high-assurance code.
+8. **One Canonical Form — No Implicit Variadic or Arity Overloading (E3):** Every form has exactly one canonical spelling: parenthesized `where requires(...)` / `where ensures(...)` contracts, default read-only parameters written as `x: T` without a `let` modifier, and built-in output strictly split into single-argument `@print(val)` and two-argument `@print_kv(label, val)`. Implicit variadic built-ins and arity-based overloading are forbidden; argument-count mismatches are compile-time errors (`E1007`).
 
 ---
 
@@ -34,7 +36,7 @@ Source files are valid UTF-8. Byte offsets (`Span { start, end }`) are 0-based U
 
 ### 2.3 Literals & Identifiers
 - **Identifier:** `[A-Za-z_][A-Za-z0-9_]*` (excluding reserved keywords).
-- **Built-in Intrinsic / Attribute:** `@` followed immediately by an identifier (e.g., `@must_use`, `@size_of`, `@fields`, `@align`, `@repr`, `@compile_error`, `@print`).
+- **Built-in Intrinsic / Attribute:** `@` followed immediately by an identifier (e.g., `@must_use`, `@size_of`, `@fields`, `@align`, `@repr`, `@compile_error`, `@print(val)`, `@print_kv(label, val)`).
 - **Integer Literal:** Decimal (`42`, `1_000_000`), hex (`0xFF_u32`), binary (`0b1010_0101`), octal (`0o755`), with optional numeric type suffix (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`).
 - **Float Literal:** `3.14`, `1e-9`, `2.5e+4f64` (dot must be followed by an ASCII digit so `0..10` and `1.to_f64()` remain unambiguous).
 - **Character Literal:** `'a'`, `'\n'`, `'\x7F'`, `'\u{1F600}'`.
@@ -49,14 +51,15 @@ Every parameter in a function, method, or `subscript` signature has an explicit 
 
 | Mode | Syntax | Semantics | Call-Site Annotation |
 | :--- | :--- | :--- | :--- |
-| **Read-only borrow (default)** | `x: T` or `let x: T` | Immutable view of caller's value. No copy required; callee cannot mutate or store a reference. | `f(x)` |
+| **Read-only borrow (default)** | `x: T` | Immutable view of caller's value. No copy required; callee cannot mutate or store a reference. Canonical parameter syntax omits any `let` modifier. | `f(x)` |
 | **Exclusive mutable borrow** | `inout x: T` | Exclusive in-place mutable projection. Strictly **non-escaping**: cannot be returned, stored in a struct, or captured by an escaping closure. Law of Exclusivity forbids overlapping aliases at the call site. | `f(inout x)` |
 | **Ownership transfer** | `sink x: T` | Moves ownership of `x` into callee. Caller's binding becomes uninitialized after the call and is excluded from scope-exit `Drop`. | `f(sink x)` |
 | **Compile-time parameter** | `comptime N: usize` / `comptime T: Type` | Must be known at compile time; specialized/evaluated prior to codegen. | `f(64)` |
 
 Local bindings:
-- `let x: T = expr;` — immutable local value binding (type annotation optional if inferable).
-- `var x: T = expr;` — mutable local value binding (eligible for `inout x` projections and assignments). Note: Fermix uses `var` (and `*var T` for mutable raw pointers), never `let mut` or `*mut T`.
+- `let x: T = expr;` — immutable local value binding. The `: T` annotation may be omitted when the RHS type is uniquely determined (E1): struct literals (`let p = Point.{ x: 1, y: 2 };`), calls with an explicit concrete return type (`let n = count();`), suffixed literals (`let n = 42u64;`), explicit or inferred generic container calls (`let v = vec_new.[i64]();`), method-call results. Function parameters, return types, and ABI boundaries remain fully explicit.
+- `var x: T = expr;` — mutable local value binding (eligible for `inout x` projections and assignments); the same E1 inference boundary applies. Note: Fermix uses `var` (and `*var T` for mutable raw pointers), never `let mut` or `*mut T`.
+- Parameter modes are never inferred: default read-only parameters are written `x: T` (not `let x: T`), exclusive mutation as `inout x: T`, ownership transfer as `sink x: T`.
 
 ### 3.2 Deterministic `Drop`, `defer`, and `@must_use` (ADR-01)
 - **Built-in `Drop` interface:**
@@ -93,7 +96,7 @@ subscript at_mut(inout self: RingBuf, idx: usize) -> inout i64
 
 ### 3.4 Definition-Site Generic Verification & Interface Dispatch (ADR-02)
 - **Definition-site checking:** Generic functions (`fn f[T](x: T) where T: Area`) are statically verified against their declared `where T: Interface` bounds **prior to monomorphization**. Calling a method on `T` that is not declared in any bound interface emits `E3008` even if `f` is never instantiated.
-- **Explicit generic calls:** When explicit type arguments are supplied in expression position, callers write `f.[T](x)` (ADR-11).
+- **Explicit & inferred generic calls (E1):** Explicit type arguments in expression position are written `f.[T](x)` (ADR-11). When all type parameters can be uniquely deduced from argument types (e.g., `vec_push(inout s.metrics, m)` deducing `.[Metric]` from `Vec[Metric]`, or `hashmap_put(inout m, k, v)` deducing `.[K, V]`), callers may omit `.[T]`; explicit `.[T]` remains canonical whenever deduction is ambiguous or higher auditability is desired.
 - **Existential dynamic dispatch:** An `interface` name may appear directly as a parameter type (`fn measure(shape: Area) -> i64`). At call sites, concrete types implementing `Area` coerce into a two-word witness fat pointer `{ data_ptr, vtable_ptr }` lowered to static vtables in MIR/C23.
 
 ### 3.5 Explicit Capabilities (`using`)
@@ -118,6 +121,20 @@ fn submit_read(
 - **Capability Set Aliases (E4):** Reusable capability bundles are declared without new keywords via `type KernelCaps = using(Mem, Asm, FFI);` (and may compose other capability aliases such as `type BareMetal = using(Mem, Asm); type Kernel = using(BareMetal, FFI);`). Expanding aliases inside `using(...)` preserves full `E2007`/`E5002` capability checking and call-graph propagation.
 - **Non-Escaping Stack Closures (E2):** Anonymous stack closures (`fn(x: i64) -> i64 => x + offset` or block-bodied `fn(x: i64) -> i64 { ... }`, including arbitrarily nested closures lowered in post-order through F-Core) capture outer locals and enclosing closure parameters by MVS value snapshot into a stack-allocated environment fat pointer (`FmxClosure`) with zero heap allocation and zero `'a` lifetime annotations. Closure types `fn(T...) -> R` are strictly non-escaping (returning a closure, storing `fn(...)` in a `struct` field, or capturing `inout`/slice/fixed-array bindings by value is rejected with `E1004`); malformed closure expressions and unsupported pipe closures (`|x| ...`) are rejected at `check` time with `E1007`. Struct literals support both `Type.{ field: expr }` and single-line `Type { field: expr }` forms.
 
+### 3.5.1 Postfix Method-Call Sugar (`.inout.` / `.sink.`, E2 Option A)
+Fermix supports strictly left-associative postfix method-call sugar on receiver expressions, desugared in the frontend directly to existing free-function calls (zero C23 backend or ABI overhead):
+
+| Syntax | Receiver mode | Desugaring | Canonical C23/ABI effect |
+| :--- | :--- | :--- | :--- |
+| `expr.method(args...)` | read-only borrow | `type_method(expr, args...)` | Passes receiver by read-only value; no hidden mutation. |
+| `expr.inout.method(args...)` | exclusive mutable borrow | `type_method(inout expr, args...)` | Explicit call-site `inout` pointer/reference; preserves MVS auditability. |
+| `expr.sink.method(args...)` | ownership transfer | `type_method(sink expr, args...)` | Explicit ownership move; source binding becomes uninitialized. |
+
+- Arbitrary left-associative receiver chains are supported before the method suffix (e.g., `a.items[i].inout.push(m)` desugars to `vec_push(inout a.items[i], m)`).
+- Method resolution is type-directed: `method` on receiver type `T` binds to the unique free function `<type>_<method>` whose first parameter has receiver type `T` (e.g., `Vec[T]` + `push` -> `vec_push`, `HashMap[K, V]` + `put` -> `hashmap_put`, `StrView` + `len` -> `strview_len`).
+- Omitting a required `.inout.` or `.sink.` receiver mode on a mutating/consuming method, or supplying `.inout.` / `.sink.` to a method whose receiver parameter is not `inout` / `sink`, is rejected with a deterministic `E1007` diagnostic.
+- Existing `impl` / interface method calls (`expr.method(args...)` where a bound interface or `impl` defines the method) remain unchanged.
+
 ### 3.6 Register Error Returns (`! ErrorType`)
 Functions that can fail declare `! ErrorType` immediately after the return type (or after the parameter list when returning `unit`):
 - **ABI:** Lowered to a tagged multi-register return value, never heap-allocated and never unwound.
@@ -126,12 +143,12 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - **Hot/cold branch codegen (ADR-13):** C23 codegen wraps `?` error-tag checks in `FMX_LIKELY` / `FMX_UNLIKELY` backed by `__builtin_expect_with_probability(!!(x), 1|0, 0.9999)` (with graceful fallback to `__builtin_expect`), keeping the `Ok` hot path straight-line and outlining the `Err` path cold rather than emitting branchless `cmov` speculation.
 
 ### 3.7 Dual-Track Contracts (`where`, ADR-04)
-`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates omit outer parentheses (`where requires x > 0`, `where static requires x > 0`, ADR-11):
+`where` clauses attach both **type bounds** and **value contracts** to functions, subscripts, structs, enums, interfaces, and `impl` blocks. Canonical contract predicates use parentheses (`where requires(x > 0)`, `where static requires(x > 0)`, `where ensures(result >= 0)`):
 
 - `T: InterfaceA + InterfaceB` — interface bound on type parameter `T` (checked at definition site and instantiation site).
-- `requires <bool_expr>` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
-- `static requires <bool_expr>` — **compile-time-mandatory** precondition: **must** be statically proven (`Proven`); if `Unknown` emits `E3007`, if `Violated` emits `E3004`. Never silently degrades to a runtime check.
-- `ensures <bool_expr>` / `static ensures <bool_expr>` — postconditions checked on normal return (same dual-track semantics).
+- `requires(<bool_expr>)` — **prove-or-trap** precondition: statically eliminated when proven by the interval/relational domain, lowered to a deterministic runtime trap when `Unknown`, and rejected at compile time (`E3004`) when statically `Violated`.
+- `static requires(<bool_expr>)` — **compile-time-mandatory** precondition: **must** be statically proven (`Proven`); if `Unknown` emits `E3007`, if `Violated` emits `E3004`. Never silently degrades to a runtime check.
+- `ensures(<bool_expr>)` / `static ensures(<bool_expr>)` — postconditions checked on normal return (same dual-track semantics).
 - `invariant <bool_expr>` — data-type invariant maintained across public operations.
 - **Bitwise mask interval narrowing (ADR-13):** For any pure integer expression `x` and compile-time constant `c >= 0`, F-Core narrows `x & c` to `[0, c]` both inline and across immutable `let` bindings (e.g., `let idx = (base + i + 13) & 255; arr[idx]`), statically discharging bounds checks on fixed-size arrays `[T; N]` and slices `[T]` constrained by `where requires(arr.len == N)` / `where requires(arr.len >= N)` whenever `c < N`.
 
@@ -169,6 +186,7 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - *Saturating*: `@sat_add.[T](a, b) -> T`, `@sat_sub.[T](a, b) -> T`, `@sat_mul.[T](a, b) -> T`, `@sat_clamp.[T](x, lo, hi) -> T`.
   - *Wrapping*: `@wrap_add.[T](a, b) -> T`, `@wrap_sub.[T](a, b) -> T`, `@wrap_mul.[T](a, b) -> T`.
   - *Checked*: `@checked_add.[T](a, b, inout out) -> bool`, `@checked_sub.[T](a, b, inout out) -> bool`, `@checked_mul.[T](a, b, inout out) -> bool`, `@checked_div.[T](a, b, inout out) -> bool` (returns `true` on exact result; returns `false` on overflow, division by zero, or signed `T::MIN / -1` without UB; enforces `inout` mode `E1007`, mutability `E1008`, and non-aliasing `E1003`).
+- **Built-in Output Intrinsics (`@print` / `@print_kv`):** Output built-ins have strict fixed arities — `@print(val)` accepts exactly one argument and prints `val`; `@print_kv(label, val)` accepts exactly two arguments (`label` and `val`) and prints `label = val` using the value's canonical type. Passing any other argument count to either built-in is a compile-time `E1007` error; there is no variadic `@print` or arity-based overloading.
 - **Compact Packed Bitfields (`@bitfield` / `@bits` / `@bf_get` / `@bf_set`):**
   - `@bitfield(T)` structs (`T ∈ { u8, u16, u32, u64 }`) with `@bits(offset, width)` field annotations statically reject out-of-range offsets/widths, overlapping field ranges, and out-of-width constant initializers (`E3003`).
   - `@bf_get.[T](raw, offset, width) -> T` and `@bf_set.[T](raw, offset, width, val) -> T` perform deterministic shift/mask bitfield access with static offset/width and constant-value bounds checks (`E3003`), projecting bit-width range propositions to Lean 4 under `--profile=verify`.
@@ -465,7 +483,7 @@ ExprStmt       = Expr ( ";" | (* block-like expression without trailing semicolo
   13. Multiplicative:   *  /  %                                       (left-assoc)
   14. Cast:             expr as TypeExpr                              (left-assoc)
   15. Prefix Unary:     -  !  ~  *                                    (right-assoc)
-  16. Postfix:          .field  .[TypeArgs]  .method.[..](args)  [idx]  (args)  ?   (left-assoc)
+  16. Postfix:          .field  .[TypeArgs]  .method.[..](args)  .inout.method(args)  .sink.method(args)  [idx]  (args)  ?   (left-assoc)
   17. Primary:          literals, paths (Enum.Variant), StructLit, ArrayLit,
                         TupleLit, Block, If, While, For, Loop, Match,
                         With, Comptime, Raw, Parallel, ClosureExpr, Continue, @builtin(args)

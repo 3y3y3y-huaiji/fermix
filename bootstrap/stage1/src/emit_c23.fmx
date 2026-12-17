@@ -882,7 +882,8 @@ fn emit_print_stmt(
     fc: i64,
     locals_head: i64,
     cur_top: i64,
-    depth: i64
+    depth: i64,
+    is_kv: bool
 ) -> i64 using (FFI) {
     var p: i64 = pos + 2;
     if tok_kind(toks, p) == TOK_LPAREN {
@@ -890,7 +891,7 @@ fn emit_print_stmt(
     }
     let arg1_buf: i64 = fmx_str_new();
     p = emit_expr_ctx(toks, src, arg1_buf, p, ctx, fc, locals_head, cur_top);
-    if tok_kind(toks, p) == TOK_COMMA {
+    if is_kv && tok_kind(toks, p) == TOK_COMMA {
         p += 1;
         let arg2_buf: i64 = fmx_str_new();
         p = emit_expr_ctx(toks, src, arg2_buf, p, ctx, fc, locals_head, cur_top);
@@ -912,6 +913,18 @@ fn emit_print_stmt(
         fmx_str_push_cstr(out, ");\n");
     }
     fmx_str_free(arg1_buf);
+    // Skip any remaining tokens of the intrinsic argument list / statement terminator.
+    while tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_LPAREN {
+            p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+        } else if tok_kind(toks, p) == TOK_LBRACKET {
+            p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
+        } else if tok_kind(toks, p) == TOK_LBRACE {
+            p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+        } else {
+            p += 1;
+        }
+    }
     if tok_kind(toks, p) == TOK_RPAREN {
         p += 1;
     }
@@ -2176,9 +2189,9 @@ fn emit_stmt(
         return skip_stmt_tokens(toks, p + 1);
     }
 
-    // `@print(...)` intrinsic
-    if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "print") {
-        return emit_print_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth);
+    // `@print(val)` / `@print_kv(label, val)` intrinsics
+    if tok_kind(toks, p) == TOK_AT && (tok_is_kw(toks, src, p + 1, "print") || tok_is_kw(toks, src, p + 1, "print_kv")) {
+        return emit_print_stmt(toks, src, out, p, ctx, fc, locals_head, cur_top, depth, tok_is_kw(toks, src, p + 1, "print_kv"));
     }
     // `@assert(...)` and `@panic(...)` intrinsics
     if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "assert") {

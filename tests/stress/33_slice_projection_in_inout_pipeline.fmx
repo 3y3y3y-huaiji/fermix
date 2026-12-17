@@ -95,6 +95,6 @@ fn main() -> i32 {
     @assert(src[6] == 32);
     @assert(src[7] == 36);
 
-    @print("stress_33_slice_projection_ok", sub_sum);
+    @print_kv("stress_33_slice_projection_ok", sub_sum);
     return 0;
 }

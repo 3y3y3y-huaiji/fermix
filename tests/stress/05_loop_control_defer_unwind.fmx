@@ -124,6 +124,6 @@ fn main() -> i32 using (Mem) {
     @assert(read_defers() == 106);
     @assert(read_errdefers() == 0);
 
-    @print("stress_05_ok", read_defers());
+    @print_kv("stress_05_ok", read_defers());
     return 0;
 }

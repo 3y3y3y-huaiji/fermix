@@ -6,7 +6,7 @@ frozen struct Guard {
 
 impl Drop for Guard {
     fn drop(sink self: Guard) {
-        @print("drop_guard", self.id);
+        @print_kv("drop_guard", self.id);
     }
 }
 
@@ -29,7 +29,7 @@ fn test_drop_lifecycle() -> bool {
 fn main() -> i32 {
     let g1: Guard = acquire(10);
     let g2: Guard = acquire(20);
-    @print("g1", g1.id);
-    @print("g2", g2.id);
+    @print_kv("g1", g1.id);
+    @print_kv("g2", g2.id);
     return 0;
 }

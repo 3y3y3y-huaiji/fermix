@@ -46,7 +46,7 @@ fn ffi_scoped_add(x: i64) -> i64 using (FFI) {
     return out;
 }
 
-fn static_contract_boost(x: i64) -> i64 where static requires 10 > 0 {
+fn static_contract_boost(x: i64) -> i64 where static requires(10 > 0) {
     return x + BASE_OFFSET;
 }
 

@@ -54,7 +54,7 @@ fn bounded_and_while(limit: i64) -> i64 {
     return acc;
 }
 
-fn contracts_and_opt(x: i64) -> i64 where requires 2 + 3 == 5, requires x >= 0 {
+fn contracts_and_opt(x: i64) -> i64 where requires(2 + 3 == 5), requires(x >= 0) {
     let folded: i64 = 2 + 3 * 4;
     var out: i64 = folded;
     if 10 > 3 {

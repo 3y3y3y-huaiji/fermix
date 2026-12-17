@@ -32,31 +32,31 @@ frozen struct SliceRange {
 }
 
 pub fn slice_new(start: i64, len: i64) -> SliceRange
-    where requires start >= 0 && len >= 0
+    where requires(start >= 0 && len >= 0)
 {
     return SliceRange.{ start: start, len: len };
 }
 
 pub fn slice_is_empty(s: SliceRange) -> bool
-    where requires s.start >= 0 && s.len >= 0
+    where requires(s.start >= 0 && s.len >= 0)
 {
     return s.len == 0;
 }
 
 pub fn slice_end(s: SliceRange) -> i64
-    where requires s.start >= 0 && s.len >= 0
+    where requires(s.start >= 0 && s.len >= 0)
 {
     return s.start + s.len;
 }
 
 pub fn slice_contains(s: SliceRange, idx: i64) -> bool
-    where requires s.start >= 0 && s.len >= 0
+    where requires(s.start >= 0 && s.len >= 0)
 {
     return idx >= s.start && idx < s.start + s.len;
 }
 
 pub fn slice_subrange(s: SliceRange, rel_start: i64, rel_len: i64) -> SliceRange
-    where requires s.start >= 0 && s.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= s.len
+    where requires(s.start >= 0 && s.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= s.len)
 {
     return SliceRange.{
         start: s.start + rel_start,
@@ -74,7 +74,7 @@ frozen struct RingState {
 }
 
 pub fn ring_new(cap: i64) -> RingState
-    where requires cap > 0
+    where requires(cap > 0)
 {
     return RingState.{
         head: 0,
@@ -85,19 +85,19 @@ pub fn ring_new(cap: i64) -> RingState
 }
 
 pub fn ring_is_empty(r: RingState) -> bool
-    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap
+    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap)
 {
     return r.count == 0;
 }
 
 pub fn ring_is_full(r: RingState) -> bool
-    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap
+    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap)
 {
     return r.count == r.cap;
 }
 
 pub fn ring_push_slot(inout r: RingState) -> i64
-    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.tail >= 0 && r.tail < r.cap
+    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.tail >= 0 && r.tail < r.cap)
 {
     if r.count == r.cap {
         return -1;
@@ -109,7 +109,7 @@ pub fn ring_push_slot(inout r: RingState) -> i64
 }
 
 pub fn ring_pop_slot(inout r: RingState) -> i64
-    where requires r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.head >= 0 && r.head < r.cap
+    where requires(r.cap > 0 && r.count >= 0 && r.count <= r.cap && r.head >= 0 && r.head < r.cap)
 {
     if r.count == 0 {
         return -1;
@@ -123,7 +123,7 @@ pub fn ring_pop_slot(inout r: RingState) -> i64
 // ---- Pure-Fermix FNV-1a (32-bit, overflow-free in i64) and math helpers ----
 
 fn xor_u8(a: i64, b: i64) -> i64
-    where requires a >= 0 && a < 256 && b >= 0 && b < 256
+    where requires(a >= 0 && a < 256 && b >= 0 && b < 256)
 {
     var x: i64 = a;
     var y: i64 = b;
@@ -145,7 +145,7 @@ fn xor_u8(a: i64, b: i64) -> i64
 }
 
 pub fn fnv1a_step(hash: i64, byte_val: i64) -> i64
-    where requires hash >= 0 && hash < FNV1A_32_MOD && byte_val >= 0 && byte_val < 256
+    where requires(hash >= 0 && hash < FNV1A_32_MOD && byte_val >= 0 && byte_val < 256)
 {
     let low: i64 = hash % 256;
     let high: i64 = hash - low;
@@ -154,7 +154,7 @@ pub fn fnv1a_step(hash: i64, byte_val: i64) -> i64
 }
 
 pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64
-    where requires lo <= hi
+    where requires(lo <= hi)
 {
     if val < lo {
         return lo;
@@ -166,7 +166,7 @@ pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64
 }
 
 pub fn next_pow2(n: i64) -> i64
-    where requires n >= 0 && n <= MAX_POW2_I64
+    where requires(n >= 0 && n <= MAX_POW2_I64)
 {
     if n <= 1 {
         return 1;
@@ -187,7 +187,7 @@ pub frozen struct StrView {
 }
 
 pub fn strview_new(ptr: str, start: i64, len: i64) -> StrView
-    where requires start >= 0 && len >= 0
+    where requires(start >= 0 && len >= 0)
 {
     return StrView.{ ptr: ptr, start: start, len: len };
 }
@@ -203,19 +203,19 @@ pub fn strview_from_cstr(s: str) -> StrView using (FFI) {
 }
 
 pub fn strview_len(v: StrView) -> i64
-    where requires v.start >= 0 && v.len >= 0
+    where requires(v.start >= 0 && v.len >= 0)
 {
     return v.len;
 }
 
 pub fn strview_is_empty(v: StrView) -> bool
-    where requires v.start >= 0 && v.len >= 0
+    where requires(v.start >= 0 && v.len >= 0)
 {
     return v.len == 0;
 }
 
 pub fn strview_byte_at(v: StrView, idx: i64) -> i64 using (FFI)
-    where requires v.start >= 0 && v.len >= 0 && idx >= 0 && idx < v.len
+    where requires(v.start >= 0 && v.len >= 0 && idx >= 0 && idx < v.len)
 {
     var b: i64 = 0;
     raw(FFI) {
@@ -235,7 +235,7 @@ pub fn strview_try_byte_at(v: StrView, idx: i64) -> i64 ! StdErr using (FFI) {
 }
 
 pub fn strview_slice(v: StrView, rel_start: i64, rel_len: i64) -> StrView
-    where requires v.start >= 0 && v.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= v.len
+    where requires(v.start >= 0 && v.len >= 0 && rel_start >= 0 && rel_len >= 0 && rel_start + rel_len <= v.len)
 {
     return StrView.{
         ptr: v.ptr,
@@ -245,7 +245,7 @@ pub fn strview_slice(v: StrView, rel_start: i64, rel_len: i64) -> StrView
 }
 
 pub fn strview_equals(a: StrView, b: StrView) -> bool using (FFI)
-    where requires a.start >= 0 && a.len >= 0 && b.start >= 0 && b.len >= 0
+    where requires(a.start >= 0 && a.len >= 0 && b.start >= 0 && b.len >= 0)
 {
     if a.len != b.len {
         return false;
@@ -261,7 +261,7 @@ pub fn strview_equals(a: StrView, b: StrView) -> bool using (FFI)
 }
 
 pub fn strview_starts_with(v: StrView, prefix: StrView) -> bool using (FFI)
-    where requires v.start >= 0 && v.len >= 0 && prefix.start >= 0 && prefix.len >= 0
+    where requires(v.start >= 0 && v.len >= 0 && prefix.start >= 0 && prefix.len >= 0)
 {
     if prefix.len > v.len {
         return false;
@@ -277,7 +277,7 @@ pub fn strview_starts_with(v: StrView, prefix: StrView) -> bool using (FFI)
 }
 
 pub fn strview_hash(v: StrView) -> i64 using (FFI)
-    where requires v.start >= 0 && v.len >= 0
+    where requires(v.start >= 0 && v.len >= 0)
 {
     var h: i64 = FNV1A_32_OFFSET;
     var i: i64 = 0;
@@ -305,25 +305,25 @@ pub fn ringbuf_new() -> RingBuf {
 }
 
 pub fn ringbuf_len(r: RingBuf) -> i64
-    where requires r.len >= 0 && r.len <= STD_CAP
+    where requires(r.len >= 0 && r.len <= STD_CAP)
 {
     return r.len;
 }
 
 pub fn ringbuf_is_empty(r: RingBuf) -> bool
-    where requires r.len >= 0 && r.len <= STD_CAP
+    where requires(r.len >= 0 && r.len <= STD_CAP)
 {
     return r.len == 0;
 }
 
 pub fn ringbuf_is_full(r: RingBuf) -> bool
-    where requires r.len >= 0 && r.len <= STD_CAP
+    where requires(r.len >= 0 && r.len <= STD_CAP)
 {
     return r.len == STD_CAP;
 }
 
 pub fn ringbuf_push(inout r: RingBuf, val: i64) -> bool
-    where requires r.head >= 0 && r.head < STD_CAP && r.len >= 0 && r.len <= STD_CAP
+    where requires(r.head >= 0 && r.head < STD_CAP && r.len >= 0 && r.len <= STD_CAP)
 {
     if r.len == STD_CAP {
         return false;
@@ -335,7 +335,7 @@ pub fn ringbuf_push(inout r: RingBuf, val: i64) -> bool
 }
 
 pub fn ringbuf_pop(inout r: RingBuf) -> i64 ! StdErr
-    where requires r.head >= 0 && r.head < STD_CAP && r.len >= 0 && r.len <= STD_CAP
+    where requires(r.head >= 0 && r.head < STD_CAP && r.len >= 0 && r.len <= STD_CAP)
 {
     if r.len == 0 {
         fail StdErr.Empty;
@@ -347,13 +347,13 @@ pub fn ringbuf_pop(inout r: RingBuf) -> i64 ! StdErr
 }
 
 pub subscript ringbuf_at(r: RingBuf, idx: i64) -> i64
-    where requires r.head >= 0 && r.head < STD_CAP && idx >= 0 && idx < r.len
+    where requires(r.head >= 0 && r.head < STD_CAP && idx >= 0 && idx < r.len)
 {
     yield r.data[(r.head + idx) % STD_CAP];
 }
 
 pub subscript ringbuf_set_at(inout r: RingBuf, idx: i64, val: i64) -> i64
-    where requires r.head >= 0 && r.head < STD_CAP && idx >= 0 && idx < r.len
+    where requires(r.head >= 0 && r.head < STD_CAP && idx >= 0 && idx < r.len)
 {
     let slot: i64 = (r.head + idx) % STD_CAP;
     let prev: i64 = r.data[slot];
@@ -376,19 +376,19 @@ pub fn intvec_new() -> IntVec {
 }
 
 pub fn intvec_len(v: IntVec) -> i64
-    where requires v.len >= 0 && v.len <= STD_CAP
+    where requires(v.len >= 0 && v.len <= STD_CAP)
 {
     return v.len;
 }
 
 pub fn intvec_is_empty(v: IntVec) -> bool
-    where requires v.len >= 0 && v.len <= STD_CAP
+    where requires(v.len >= 0 && v.len <= STD_CAP)
 {
     return v.len == 0;
 }
 
 pub fn intvec_push(inout v: IntVec, val: i64) -> bool
-    where requires v.len >= 0 && v.len <= STD_CAP
+    where requires(v.len >= 0 && v.len <= STD_CAP)
 {
     if v.len == STD_CAP {
         return false;
@@ -399,7 +399,7 @@ pub fn intvec_push(inout v: IntVec, val: i64) -> bool
 }
 
 pub fn intvec_pop(inout v: IntVec) -> i64 ! StdErr
-    where requires v.len >= 0 && v.len <= STD_CAP
+    where requires(v.len >= 0 && v.len <= STD_CAP)
 {
     if v.len == 0 {
         fail StdErr.Empty;
@@ -409,13 +409,13 @@ pub fn intvec_pop(inout v: IntVec) -> i64 ! StdErr
 }
 
 pub fn intvec_get(v: IntVec, idx: i64) -> i64
-    where requires v.len >= 0 && v.len <= STD_CAP && idx >= 0 && idx < v.len
+    where requires(v.len >= 0 && v.len <= STD_CAP && idx >= 0 && idx < v.len)
 {
     return v.data[idx];
 }
 
 pub fn intvec_swap_at(inout v: IntVec, i: i64, j: i64)
-    where requires v.len >= 0 && v.len <= STD_CAP && i >= 0 && i < v.len && j >= 0 && j < v.len
+    where requires(v.len >= 0 && v.len <= STD_CAP && i >= 0 && i < v.len && j >= 0 && j < v.len)
 {
     let tmp: i64 = v.data[i];
     v.data[i] = v.data[j];
@@ -460,13 +460,13 @@ pub fn intmap_new() -> IntMap {
 }
 
 pub fn intmap_len(m: IntMap) -> i64
-    where requires m.len >= 0 && m.len <= STD_CAP
+    where requires(m.len >= 0 && m.len <= STD_CAP)
 {
     return m.len;
 }
 
 pub fn intmap_put(inout m: IntMap, key: i64, val: i64) -> bool
-    where requires m.len >= 0 && m.len <= STD_CAP
+    where requires(m.len >= 0 && m.len <= STD_CAP)
 {
     let start: i64 = intmap_bucket(key);
     var step: i64 = 0;
@@ -499,7 +499,7 @@ pub fn intmap_put(inout m: IntMap, key: i64, val: i64) -> bool
 }
 
 pub fn intmap_contains(m: IntMap, key: i64) -> bool
-    where requires m.len >= 0 && m.len <= STD_CAP
+    where requires(m.len >= 0 && m.len <= STD_CAP)
 {
     let start: i64 = intmap_bucket(key);
     var step: i64 = 0;
@@ -517,7 +517,7 @@ pub fn intmap_contains(m: IntMap, key: i64) -> bool
 }
 
 pub fn intmap_get(m: IntMap, key: i64) -> i64 ! StdErr
-    where requires m.len >= 0 && m.len <= STD_CAP
+    where requires(m.len >= 0 && m.len <= STD_CAP)
 {
     let start: i64 = intmap_bucket(key);
     var step: i64 = 0;

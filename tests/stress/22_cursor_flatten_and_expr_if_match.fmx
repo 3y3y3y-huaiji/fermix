@@ -116,6 +116,6 @@ fn main() -> i32 {
     @assert(match_return_block_arms(Pkt.Small(5)) == 17);
     @assert(match_return_block_arms(Pkt.Burst(6, 7)) == 42);
 
-    @print("stress_22_ok", total + s4);
+    @print_kv("stress_22_ok", total + s4);
     return 0;
 }

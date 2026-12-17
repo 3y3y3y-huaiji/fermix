@@ -91,9 +91,9 @@ fn main() -> i32 using (Spawn, Mem, FFI) {
         fmx_atomic_free(total_h);
     }
     if got != 31840 {
-        @print("tsan_generic_fail", got);
+        @print_kv("tsan_generic_fail", got);
         return 1;
     }
-    @print("tsan_generic_passed", got);
+    @print_kv("tsan_generic_passed", got);
     return 0;
 }

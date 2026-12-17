@@ -123,6 +123,6 @@ fn main() -> i32 {
     let ffi_val: i64 = ffi_fabric_generation(fab);
     @assert(ffi_val == 12 + 13 + 1);
 
-    @print("stress_02_ok", ffi_val);
+    @print_kv("stress_02_ok", ffi_val);
     return 0;
 }

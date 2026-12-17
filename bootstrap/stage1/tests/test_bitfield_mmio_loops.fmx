@@ -18,8 +18,8 @@ pub frozen struct MotorStatusBits {
 
 @no_recursion
 export "C" fn status_extract_mode(raw_reg: u8) -> u8
-    where ensures result >= 0,
-          ensures result <= 7
+    where ensures(result >= 0),
+          ensures(result <= 7)
 {
     return @bf_get.[u8](raw_reg, 1, 3);
 }

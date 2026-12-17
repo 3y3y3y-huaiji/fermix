@@ -87,6 +87,6 @@ fn main() -> i32 {
     }
     @assert(total == elf64_checksum_window(in parser, 0, 64) * 100);
 
-    @print("stress_20_in_readonly_borrow_ok", u16v);
+    @print_kv("stress_20_in_readonly_borrow_ok", u16v);
     return 0;
 }

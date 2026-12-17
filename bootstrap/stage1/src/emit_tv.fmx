@@ -386,7 +386,7 @@ fn tv_parse_one_stmt(arena: i64, toks: i64, src: i64, inout pos: i64, end_pos: i
             q += 1;
         }
         pos = q;
-        if tok_is_kw(toks, src, p + 1, "print") {
+        if tok_is_kw(toks, src, p + 1, "print") || tok_is_kw(toks, src, p + 1, "print_kv") {
             let pv: i64 = tv_eval_int(toks, src, p + 3, after_rp - 1);
             return fmx_ast_push(arena, TV_PRINT, pv, 0, 0);
         }

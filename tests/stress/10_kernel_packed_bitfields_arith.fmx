@@ -106,6 +106,6 @@ fn main() -> i32 {
     // rounds=50 capped by max=16 -> equals rounds=16
     @assert(bounded_wrapping_crc(42, 50) == bounded_wrapping_crc(42, 16));
 
-    @print("stress_10_ok", hdr.payload_len);
+    @print_kv("stress_10_ok", hdr.payload_len);
     return 0;
 }

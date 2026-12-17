@@ -1763,3 +1763,131 @@ def verify_const_bce_if_expr_diag(
 
     print("[PASS] stage1 #96 polish (const-bound BCE=0 traps, usize for-var, tri-state field/index infer, closure _param, if-expr, JSON severity/end_col, E3005 hint, text ^^^ caret)")
 
+
+
+def verify_syntax_ergonomics_e1_e2(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify E1 local/generic inference, E2 `.inout.`/`.sink.` method sugar, and @print/@print_kv arities."""
+    d = work / "syntax_ergonomics_e1_e2"
+    d.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(root / "bootstrap" / "stage1" / "stdlib_generic.fmx", d / "stdlib_generic.fmx")
+
+    pos_fmx = d / "ergonomics_pos.fmx"
+    pos_fmx.write_text(
+        """module ergonomics_pos;
+import "stdlib_generic.fmx";
+
+struct Metric { value: i64 }
+struct State { metrics: Vec[Metric] }
+struct BoxA { items: [Vec[Metric]; 2] }
+struct Bag { n: i64 }
+
+fn make_metric(v: i64) -> Metric { return Metric.{ value: v }; }
+fn bag_take(sink b: Bag) -> i64 { return b.n; }
+
+fn run(inout st: State, m: Metric) -> i64 using (Mem) {
+    vec_push(inout st.metrics, m);
+    st.metrics.inout.push(make_metric(7));
+    let got = st.metrics.inout.pop() catch _e => Metric.{ value: -1 };
+    let n = st.metrics.len;
+    let p = Metric.{ value: 3 };
+    let k = 42u64;
+    let q = make_metric(2);
+    let b = Bag.{ n: 11 };
+    let bt = b.sink.take();
+    if k != 42 || p.value != 3 || q.value != 2 || bt != 11 {
+        return -2;
+    }
+    return got.value + n;
+}
+
+fn run_chain(inout a: BoxA, m: Metric) -> i64 using (Mem) {
+    a.items[1].inout.push(m);
+    a.items[1].inout.push(Metric.{ value: 9 });
+    let got = a.items[1].inout.pop() catch _e => Metric.{ value: -1 };
+    return got.value + a.items[1].len;
+}
+
+fn main() -> i32 using (Mem) {
+    var st: State = State.{ metrics: vec_new.[Metric]() };
+    let r = run(inout st, Metric.{ value: 5 });
+    var a: BoxA = BoxA.{ items: [vec_new.[Metric](), vec_new.[Metric]()] };
+    let c = run_chain(inout a, Metric.{ value: 3 });
+    @print_kv("r", r);
+    @print_kv("c", c);
+    @print(7);
+    if r != 8 || c != 10 {
+        return 1;
+    }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(pos_fmx)], cwd=root, env=env, expect_success=True)
+    c_path = d / "ergonomics_pos.c"
+    run_cmd([str(stage1), "emit", str(pos_fmx), str(c_path)], cwd=root, env=env, expect_success=True)
+    c_text = c_path.read_text(encoding="utf-8")
+    for expected in ("vec_push__Metric", "vec_pop__Metric", "bag_take"):
+        if expected not in c_text:
+            raise RuntimeError(f"Expected E1/E2 lowered symbol `{expected}` missing in emitted C")
+    bin_path = d / f"ergonomics_pos{exe_suffix}"
+    run_cmd([cc, *C23_FLAGS, str(c_path), "-o", str(bin_path)], cwd=root, env=env, expect_success=True)
+    proc = run_cmd([str(bin_path)], cwd=root, env=env, expect_success=True)
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if lines != ["r = 8", "c = 10", "7"]:
+        raise RuntimeError(f"Unexpected E1/E2 runtime output: {lines!r}")
+
+    neg_cases = (
+        (
+            "print_two_args",
+            "module p1;\nfn main() -> i32 { @print(\"k\", 1); return 0; }\n",
+            "E1007",
+            "@print",
+        ),
+        (
+            "print_kv_one_arg",
+            "module p2;\nfn main() -> i32 { @print_kv(\"k\"); return 0; }\n",
+            "E1007",
+            "@print_kv",
+        ),
+        (
+            "missing_inout_mode",
+            "module e2a;\nimport \"stdlib_generic.fmx\";\nstruct Metric { value: i64 }\n"
+            "struct State { metrics: Vec[Metric] }\n"
+            "fn bad(inout st: State, m: Metric) using (Mem) { st.metrics.push(m); }\n",
+            "E1007",
+            ".inout.",
+        ),
+        (
+            "missing_sink_mode",
+            "module e2b;\nstruct Bag { n: i64 }\nfn bag_take(sink b: Bag) -> i64 { return b.n; }\n"
+            "fn bad(b: Bag) -> i64 { return b.take(); }\n",
+            "E1007",
+            ".sink.",
+        ),
+    )
+    for name, src_text, code, needle in neg_cases:
+        f = d / f"{name}.fmx"
+        f.write_text(src_text, encoding="utf-8")
+        check_proc = run_cmd([str(stage1), "check", "--format=json", str(f)], cwd=root, env=env, expect_success=False)
+        if check_proc.returncode == 0:
+            raise RuntimeError(f"Negative case `{name}` unexpectedly passed check")
+        items = json.loads(check_proc.stdout)
+        if not any(it.get("code") == code and needle in ((it.get("message") or "") + (it.get("hint") or "")) for it in items):
+            raise RuntimeError(f"Negative case `{name}` expected {code} mentioning `{needle}`, got: {items!r}")
+        if name.startswith("print_"):
+            emit_proc = run_cmd([str(stage1), "emit", str(f), str(d / f"{name}.c")], cwd=root, env=env, expect_success=False)
+            if emit_proc.returncode == 0:
+                raise RuntimeError(f"Negative case `{name}` unexpectedly emitted C despite arity error")
+
+    print(
+        f"[PASS] E1/E2 syntax ergonomics (inferred generic calls, .inout./.sink. chains, @print/@print_kv) "
+        f"(1 positive + {len(neg_cases)} negative cases)"
+    )
