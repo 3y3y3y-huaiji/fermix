@@ -1336,8 +1336,8 @@ def verify_cursor_flatten_sync_and_expr_if_match(
     run_cmd([str(stage1), "emit", str(pos_cursor), str(pos_cursor_c)], cwd=root, env=env)
     run_cmd(
         [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
-         str(pos_cursor_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
-         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_cursor_exe)],
+         str(pos_cursor_c), str(root / "runtime/fermix_std.c"),
+         "-I", str(root / "runtime"), "-o", str(pos_cursor_exe)],
         cwd=root,
         env=env,
     )
@@ -1419,8 +1419,8 @@ def verify_cursor_flatten_sync_and_expr_if_match(
         raise RuntimeError("Found forbidden GNU statement expression `({` in emitted C23!")
     run_cmd(
         [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
-         str(pos_expr_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
-         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_expr_exe)],
+         str(pos_expr_c), str(root / "runtime/fermix_std.c"),
+         "-I", str(root / "runtime"), "-o", str(pos_expr_exe)],
         cwd=root,
         env=env,
     )
@@ -1553,8 +1553,8 @@ def verify_dynamic_subslice_flatten_audit(
                 raise RuntimeError(f"Forbidden trap/check {forbidden} emitted in @flatten {fname}")
     run_cmd(
         [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
-         str(pos_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
-         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_exe)],
+         str(pos_c), str(root / "runtime/fermix_std.c"),
+         "-I", str(root / "runtime"), "-o", str(pos_exe)],
         cwd=root,
         env=env,
     )
@@ -1700,8 +1700,8 @@ def verify_early_exit_const_idx_and_fcore_funnel(
                 raise RuntimeError(f"Forbidden trap/check {forbidden} emitted in @flatten {fname}")
     run_cmd(
         [cc, "-std=c23", "-pedantic", "-O2", "-Wall", "-Wextra", "-Werror",
-         str(pos_c), str(root / "crates/fermix-std/runtime/fermix_std.c"),
-         "-I", str(root / "crates/fermix-std/runtime"), "-o", str(pos_exe)],
+         str(pos_c), str(root / "runtime/fermix_std.c"),
+         "-I", str(root / "runtime"), "-o", str(pos_exe)],
         cwd=root,
         env=env,
     )

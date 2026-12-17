@@ -59,8 +59,8 @@ class FcoreV2Wave2LoweringTests(unittest.TestCase):
                 "-Wextra",
                 "-Werror",
                 str(ROOT / "bootstrap" / "seed" / "fermix1.c"),
-                str(ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"),
-                f"-I{ROOT / 'crates' / 'fermix-std' / 'runtime'}",
+                str(ROOT / "runtime" / "fermix_std.c"),
+                f"-I{ROOT / 'runtime'}",
                 "-o",
                 str(cls.stage1),
             ],
@@ -93,8 +93,8 @@ class FcoreV2Wave2LoweringTests(unittest.TestCase):
             "-fsanitize=address,undefined",
             *(extra_cflags or []),
             str(out_c),
-            str(ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"),
-            f"-I{ROOT / 'crates' / 'fermix-std' / 'runtime'}",
+            str(ROOT / "runtime" / "fermix_std.c"),
+            f"-I{ROOT / 'runtime'}",
             "-o",
             str(out_bin),
         ]
@@ -289,8 +289,8 @@ fn main() -> i32 {
             cc_p = _run([
                 self.cc, "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror",
                 str(c_out),
-                str(ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"),
-                f"-I{ROOT / 'crates' / 'fermix-std' / 'runtime'}",
+                str(ROOT / "runtime" / "fermix_std.c"),
+                f"-I{ROOT / 'runtime'}",
                 "-o", str(bin_out),
             ])
             self.assertEqual(cc_p.returncode, 0, cc_p.stderr)

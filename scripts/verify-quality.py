@@ -238,7 +238,7 @@ def format_failure(cmd: Sequence[str], proc: subprocess.CompletedProcess[str]) -
 
 def build_seed_stage1(root: Path, cc: Sequence[str], work: Path, exe_suffix: str) -> Path:
     seed_c = root / "bootstrap" / "seed" / "fermix1.c"
-    std_dir = root / "crates" / "fermix-std" / "runtime"
+    std_dir = root / "runtime"
     std_c = std_dir / "fermix_std.c"
     if not seed_c.is_file():
         raise RuntimeError(f"Missing Stage-1 C seed: {seed_c}")
@@ -424,7 +424,7 @@ def run_check1_sanitizers(
         print(f"[FAIL] {err}", file=sys.stderr)
         result.details.append(err)
 
-    std_dir = root / "crates" / "fermix-std" / "runtime"
+    std_dir = root / "runtime"
     std_c = std_dir / "fermix_std.c"
     san_env = sanitizer_runtime_env()
     bin_dir = work / "san_bins"
@@ -590,7 +590,7 @@ def run_check3_c23_strictness(
         print(f"[FAIL] {err}", file=sys.stderr)
         result.details.append(err)
 
-    std_dir = root / "crates" / "fermix-std" / "runtime"
+    std_dir = root / "runtime"
     obj_dir = work / "strict_objs"
     obj_dir.mkdir(parents=True, exist_ok=True)
 
@@ -679,7 +679,7 @@ def run_check4_tsan(
         result.details.append(msg)
         return result
 
-    std_dir = root / "crates" / "fermix-std" / "runtime"
+    std_dir = root / "runtime"
     std_c = std_dir / "fermix_std.c"
     tsan_env = tsan_runtime_env()
     tsan_dir = work / "tsan_bins"

@@ -399,7 +399,7 @@ def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
     """Verify every `fmx_*(` runtime call emitted by Stage-1 C23 codegen exists in `fermix_std.h`."""
     errors: list[str] = []
     emit_path = root / "bootstrap" / "stage1" / "src" / "emit_c23.fmx"
-    runtime_hdr = root / "crates" / "fermix-std" / "runtime" / "fermix_std.h"
+    runtime_hdr = root / "runtime" / "fermix_std.h"
     if not emit_path.is_file() or not runtime_hdr.is_file():
         return ["Missing emit_c23.fmx or fermix_std.h for Stage-1 runtime ABI contract check."]
 
@@ -423,7 +423,7 @@ def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
     for sym in emitted:
         if sym not in defined:
             errors.append(
-                f"Stage-1 emit_c23.fmx emits runtime call `{sym}(...)` which is missing from crates/fermix-std/runtime/fermix_std.h"
+                f"Stage-1 emit_c23.fmx emits runtime call `{sym}(...)` which is missing from runtime/fermix_std.h"
             )
     return errors
 

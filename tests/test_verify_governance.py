@@ -176,12 +176,12 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "bootstrap" / "stage1" / "src").mkdir(parents=True)
-            (root / "crates" / "fermix-std" / "runtime").mkdir(parents=True)
+            (root / "runtime").mkdir(parents=True)
             (root / "bootstrap" / "stage1" / "src" / "emit_c23.fmx").write_text(
                 'emit("fmx_str_new(); fmx_ghost_runtime_fn();")\n',
                 encoding="utf-8",
             )
-            (root / "crates" / "fermix-std" / "runtime" / "fermix_std.h").write_text(
+            (root / "runtime" / "fermix_std.h").write_text(
                 "void fmx_str_new(void);\n",
                 encoding="utf-8",
             )

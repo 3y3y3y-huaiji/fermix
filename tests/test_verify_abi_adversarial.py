@@ -111,7 +111,7 @@ class VerifyAbiAdversarialWorkflowTests(unittest.TestCase):
         for required_path in (
             "bootstrap/stage1/**",
             "bootstrap/seed/fermix1.c",
-            "crates/fermix-std/runtime/**",
+            "runtime/**",
             "scripts/verify-abi-adversarial.py",
             ".github/workflows/abi-adversarial.yml",
         ):

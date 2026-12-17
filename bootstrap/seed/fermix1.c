@@ -42803,7 +42803,7 @@ FMX_MAYBE_UNUSED static int32_t build_file_to_bin_ex(const char * in_path, const
     }
     fmx_str_push_handle(cmd, c_path);
     if (link_std) {
-        fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");
+        fmx_str_push_cstr(cmd, " runtime/fermix_std.c -Iruntime");
     }
     fmx_str_push_cstr(cmd, " -o ");
     fmx_str_push_cstr(cmd, out_bin);
@@ -43727,7 +43727,7 @@ FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc) {
         fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
         fmx_str_push_handle(cmd, c_path);
         if (link_std) {
-            fmx_str_push_cstr(cmd, " crates/fermix-std/runtime/fermix_std.c -Icrates/fermix-std/runtime");
+            fmx_str_push_cstr(cmd, " runtime/fermix_std.c -Iruntime");
         }
         fmx_str_push_cstr(cmd, " -o ");
         fmx_str_push_handle(cmd, tmp_bin);

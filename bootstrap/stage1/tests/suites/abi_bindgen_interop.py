@@ -53,8 +53,8 @@ class TestAbiBindgenRustExportH142(unittest.TestCase):
             return
 
         seed = ROOT / "bootstrap" / "seed" / "fermix1.c"
-        std_c = ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-        std_inc = ROOT / "crates" / "fermix-std" / "runtime"
+        std_c = ROOT / "runtime" / "fermix_std.c"
+        std_inc = ROOT / "runtime"
         exe = ".exe" if os.name == "nt" else ""
         cls.stage1 = cls.work_dir / f"stage1_seed{exe}"
 
@@ -288,7 +288,7 @@ pub fn safe_call_check_flag(flag: u32) -> core::result::Result<(), fmx::CalcErr>
                 "-c",
                 f"{lib_prefix}.c",
                 f"-I{self.work_dir}",
-                f"-I{ROOT / 'crates' / 'fermix-std' / 'runtime'}",
+                f"-I{ROOT / 'runtime'}",
                 "-o",
                 str(lib_obj),
             ]

@@ -373,8 +373,8 @@ def audit_exported_symbols(
 
 def build_stage1_compiler(cc: str, work_dir: Path) -> Path:
     seed = ROOT / "bootstrap" / "seed" / "fermix1.c"
-    std_c = ROOT / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
-    std_inc = ROOT / "crates" / "fermix-std" / "runtime"
+    std_c = ROOT / "runtime" / "fermix_std.c"
+    std_inc = ROOT / "runtime"
     exe = ".exe" if os.name == "nt" else ""
     out_bin = work_dir / f"fermix1_abi{exe}"
     run_cmd(

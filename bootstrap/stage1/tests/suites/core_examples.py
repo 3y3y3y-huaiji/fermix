@@ -112,7 +112,7 @@ def verify_emit_compile_run(
     env: dict[str, str],
     exe_suffix: str,
 ) -> None:
-    std_dir = root / "crates" / "fermix-std" / "runtime"
+    std_dir = root / "runtime"
     std_c = std_dir / "fermix_std.c"
     if not std_c.is_file():
         raise RuntimeError(f"Missing Fermix runtime C source: {std_c}")
