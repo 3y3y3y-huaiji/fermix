@@ -166,18 +166,77 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
                         ext_id, [priv_cap], allowed_extension_ids={ext_id}
                     )
 
+    def test_sm3_gb_t_32905_official_test_vectors(self) -> None:
+        # GB/T 32905 official vectors (and empty-message vector)
+        vectors = (
+            (
+                b"abc",
+                "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0",
+            ),
+            (
+                b"abcd" * 16,
+                "debe9ff92275b8a138604889c18e5a4d6fdb70e5387e5765293dcba39c0c5732",
+            ),
+            (
+                b"",
+                "1ab21d8355cfa17f8e61194831e81a8f22bec8c728fefb747ed035eb5082aa2b",
+            ),
+        )
+        for msg, expected in vectors:
+            self.assertEqual(crypto_registry.sm3_hexdigest(msg), expected)
+            self.assertEqual(crypto_registry.sm3_digest(msg).hex(), expected)
+            self.assertEqual(
+                crypto_registry.compute_hash_digest(msg, 0x02),
+                crypto_registry.sm3_digest(msg),
+            )
+            # hash_id 0x02 must never silently downgrade to SHA-256
+            self.assertNotEqual(
+                crypto_registry.compute_hash_digest(msg, 0x02),
+                crypto_registry.compute_hash_digest(msg, 0x01),
+            )
+
+    def test_alg_hash_pair_and_fixed_signature_lengths(self) -> None:
+        # SM3-only families reject SHA-256 transcripts (and vice versa)
+        for alg_id in (0x0005, 0x0006, 0x0103):
+            with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
+                crypto_registry.validate_alg_hash_pair(alg_id, 0x01)
+        for alg_id in (0x0004, 0x0101, 0x0102):
+            with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
+                crypto_registry.validate_alg_hash_pair(alg_id, 0x02)
+        crypto_registry.validate_alg_hash_pair(0x0103, 0x02)
+        crypto_registry.validate_alg_hash_pair(0x0003, 0x01)
+
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0103), 64)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0101), 64)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0102), 384)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0002), 3309)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0003), 3373)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0005), 3373)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0004), 7856)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0006), 7856)
+
+        # Packing with a mismatched fixed sig_len fails closed
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "invalid sig_len"):
+            crypto_registry.pack_inline_envelope(
+                alg_id=0x0103, hash_id=0x02, key_id=b"k" * 8, sig_bytes=b"\x00" * 63
+            )
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
+            crypto_registry.pack_inline_envelope(
+                alg_id=0x0103, hash_id=0x01, key_id=b"k" * 8, sig_bytes=b"\x00" * 64
+            )
+
     def test_inline_signing_envelope_round_trip_and_transcript(self) -> None:
         key_id = bytes.fromhex("0123456789abcdef")
         sig_bytes = b"\xab" * 64
         raw = crypto_registry.pack_inline_envelope(
-            alg_id=0x0005,
+            alg_id=0x0103,
             hash_id=0x02,
             key_id=key_id,
             sig_bytes=sig_bytes,
         )
         self.assertEqual(len(raw), 16 + len(sig_bytes))
         env = crypto_registry.parse_inline_envelope(raw)
-        self.assertEqual(env.alg_id, 0x0005)
+        self.assertEqual(env.alg_id, 0x0103)
         self.assertEqual(env.hash_id, 0x02)
         self.assertEqual(env.sig_len, len(sig_bytes))
         self.assertEqual(env.key_id, key_id)
@@ -193,40 +252,145 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
         with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
             crypto_registry.parse_inline_envelope(bad_hash_env)
 
+        # Negative envelope framing tests
+        # Non-zero flags / reserved
+        for flags, reserved in ((1, 0), (0, 1), (0xFF, 0xFFFF)):
+            bad_fields = (
+                struct.pack("<HHBBH8s", 0x0103, 64, 0x02, flags, reserved, key_id)
+                + b"\x00" * 64
+            )
+            with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "non-zero"):
+                crypto_registry.parse_inline_envelope(bad_fields)
+
+        # Zero-length signature
+        zero_len = struct.pack("<HHBBH8s", 0x0103, 0, 0x02, 0, 0, key_id)
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "zero-length"):
+            crypto_registry.parse_inline_envelope(zero_len)
+
+        # Wrong fixed signature length for known alg_id
+        wrong_len = struct.pack("<HHBBH8s", 0x0103, 63, 0x02, 0, 0, key_id) + b"\x00" * 63
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "invalid sig_len"):
+            crypto_registry.parse_inline_envelope(wrong_len)
+
+        # Truncated buffer (header-only and header+partial signature)
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "too short"):
+            crypto_registry.parse_inline_envelope(raw[:8])
+        truncated = struct.pack("<HHBBH8s", 0x0103, 64, 0x02, 0, 0, key_id) + b"\x00" * 10
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "length mismatch"):
+            crypto_registry.parse_inline_envelope(truncated)
+
+        # Illegal (alg_id, hash_id) pair (SM3-only 0x0103 with SHA-256)
+        bad_pair = (
+            struct.pack("<HHBBH8s", 0x0103, 64, 0x01, 0, 0, key_id) + b"\x00" * 64
+        )
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
+            crypto_registry.parse_inline_envelope(bad_pair)
+
         # Transcript is deterministic and sensitive to all binding fields + hash_id
         h1 = "1" * 64
         h2 = "2" * 64
         t_a = crypto_registry.compute_signing_transcript(
-            payload_sha256=h1,
+            payload_digest=h1,
             fmx1_abi_hash=h2,
             has_untrusted_asm=False,
             declared_caps=["Mem", "Alloc"],
+            alg_id=0x0003,
+            key_id=key_id,
             hash_id=0x01,
         )
         t_b = crypto_registry.compute_signing_transcript(
-            payload_sha256=h1,
+            payload_digest=h1,
             fmx1_abi_hash=h2,
             has_untrusted_asm=False,
             declared_caps=["Alloc", "Mem"],
+            alg_id=0x0003,
+            key_id=key_id,
             hash_id=0x01,
         )
         t_sm3 = crypto_registry.compute_signing_transcript(
-            payload_sha256=h1,
+            payload_digest=h1,
             fmx1_abi_hash=h2,
             has_untrusted_asm=False,
             declared_caps=["Alloc", "Mem"],
+            alg_id=0x0003,
+            key_id=key_id,
             hash_id=0x02,
         )
         t_asm = crypto_registry.compute_signing_transcript(
-            payload_sha256=h1,
+            payload_digest=h1,
             fmx1_abi_hash=h2,
             has_untrusted_asm=True,
             declared_caps=["Alloc", "Mem"],
+            alg_id=0x0003,
+            key_id=key_id,
             hash_id=0x01,
         )
         self.assertEqual(t_a, t_b)
         self.assertNotEqual(t_a, t_sm3)
         self.assertNotEqual(t_a, t_asm)
+        self.assertEqual(len(t_sm3), 32)
+
+        # Binding alg_id / key_id changes transcript; hybrid suites are domain-separated
+        t_alg = crypto_registry.compute_signing_transcript(
+            payload_digest=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Alloc", "Mem"],
+            alg_id=0x0002,
+            key_id=key_id,
+            hash_id=0x01,
+        )
+        self.assertNotEqual(t_a, t_alg)
+        t_hybrid = crypto_registry.compute_signing_transcript(
+            payload_digest=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Alloc", "Mem"],
+            alg_id=0x0005,
+            key_id=key_id,
+            hash_id=0x02,
+        )
+        t_pq_only = crypto_registry.compute_signing_transcript(
+            payload_digest=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Alloc", "Mem"],
+            alg_id=0x0002,
+            key_id=key_id,
+            hash_id=0x02,
+        )
+        self.assertNotEqual(t_hybrid, t_pq_only)
+        t_key2 = crypto_registry.compute_signing_transcript(
+            payload_digest=h1,
+            fmx1_abi_hash=h2,
+            has_untrusted_asm=False,
+            declared_caps=["Alloc", "Mem"],
+            alg_id=0x0005,
+            key_id=bytes.fromhex("fedcba9876543210"),
+            hash_id=0x02,
+        )
+        self.assertNotEqual(t_hybrid, t_key2)
+        self.assertEqual(len(t_hybrid), 32)
+
+        # Non-zero flags/reserved and invalid key_id fail closed in transcript
+        for kwargs in (
+            {"flags": 1},
+            {"reserved": 1},
+            {"key_id": b"short"},
+            {"key_id": "not-hex"},
+        ):
+            args = {
+                "payload_digest": h1,
+                "fmx1_abi_hash": h2,
+                "has_untrusted_asm": False,
+                "declared_caps": ["Alloc"],
+                "alg_id": 0x0003,
+                "key_id": key_id,
+                "hash_id": 0x01,
+            }
+            args.update(kwargs)
+            with self.assertRaises(crypto_registry.CryptoPolicyError):
+                crypto_registry.compute_signing_transcript(**args)
 
 
 class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
@@ -297,7 +461,7 @@ class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
 
         # Legacy classical interop cannot endorse RING0_EXEC or BRIDGE_CTL in manifest
         for priv_cap in ("RING0_EXEC", "BRIDGE_CTL"):
-            for legacy_alg in ("ecdsa-p256-raw", "rsa-pss-3072"):
+            for legacy_alg in ("ecdsa-p256-raw", "rsa-pss-3072", "sm2-sm3-raw"):
                 bad_priv = (
                     '[package]\n'
                     'name = "priv_mod"\n'

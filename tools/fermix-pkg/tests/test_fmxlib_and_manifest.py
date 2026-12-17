@@ -187,6 +187,117 @@ class TestFmxlibContainer(unittest.TestCase):
         with self.assertRaisesRegex(fmxlib.FmxPkgError, "ABI version mismatch"):
             fmxlib.verify_archive(packed, expected_abi_version="2.0")
 
+    def test_rejects_strtab_gaps_and_hidden_payload(self) -> None:
+        name_bytes = b"abi/public.h"
+        strtab = name_bytes + b"\x00" + b"HIDDENPAYLOAD"
+        strtab_pad = fmxlib.zero_pad8(
+            fmxlib.HEADER_SIZE + fmxlib.TOC_ENTRY_SIZE + len(strtab)
+        )
+        data_offset = (
+            fmxlib.HEADER_SIZE + fmxlib.TOC_ENTRY_SIZE + len(strtab) + len(strtab_pad)
+        )
+        payload = b"12345678"
+        toc = struct.pack(
+            fmxlib.TOC_ENTRY_FMT,
+            0,
+            len(name_bytes),
+            fmxlib.crc32_u32(payload),
+            0,
+            data_offset,
+            len(payload),
+            0,
+        )
+        header_wo_crc = struct.pack(
+            fmxlib.HEADER_FMT,
+            fmxlib.MAGIC,
+            fmxlib.FORMAT_VERSION,
+            0,
+            1,
+            0,
+            fmxlib.HEADER_SIZE,
+            len(strtab),
+            0,
+        )[:36]
+        header = header_wo_crc + struct.pack("<I", fmxlib.crc32_u32(header_wo_crc))
+        crafted = header + toc + strtab + strtab_pad + payload
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "trailing bytes outside TOC"):
+            fmxlib.parse_archive(crafted)
+
+        # Leading gap: TOC name_offset points past a hidden prefix
+        strtab2 = b"HIDE" + name_bytes + b"\x00"
+        strtab2_pad = fmxlib.zero_pad8(
+            fmxlib.HEADER_SIZE + fmxlib.TOC_ENTRY_SIZE + len(strtab2)
+        )
+        data_offset2 = (
+            fmxlib.HEADER_SIZE + fmxlib.TOC_ENTRY_SIZE + len(strtab2) + len(strtab2_pad)
+        )
+        toc2 = struct.pack(
+            fmxlib.TOC_ENTRY_FMT,
+            4,
+            len(name_bytes),
+            fmxlib.crc32_u32(payload),
+            0,
+            data_offset2,
+            len(payload),
+            0,
+        )
+        header_wo_crc2 = struct.pack(
+            fmxlib.HEADER_FMT,
+            fmxlib.MAGIC,
+            fmxlib.FORMAT_VERSION,
+            0,
+            1,
+            0,
+            fmxlib.HEADER_SIZE,
+            len(strtab2),
+            0,
+        )[:36]
+        header2 = header_wo_crc2 + struct.pack("<I", fmxlib.crc32_u32(header_wo_crc2))
+        crafted2 = header2 + toc2 + strtab2 + strtab2_pad + payload
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "no gaps or overlaps"):
+            fmxlib.parse_archive(crafted2)
+
+    def test_signature_envelope_reserved_slot_excluded_from_manifest(self) -> None:
+        crypto_registry = importlib.import_module(f"{_PKG_NAME}.crypto_registry")
+        header, objs = self._sample_inputs()
+        key_id = bytes.fromhex("0123456789abcdef")
+        envelope = crypto_registry.pack_inline_envelope(
+            alg_id=0x0103,
+            hash_id=0x02,
+            key_id=key_id,
+            sig_bytes=b"\x5a" * 64,
+        )
+        packed = fmxlib.pack_fmxlib(
+            name="signed_lib",
+            version="1.0.0",
+            public_header=header,
+            objects=objs,
+            extra_entries={fmxlib.SIGNATURE_ENVELOPE_ENTRY: envelope},
+        )
+        archive, manifest = fmxlib.verify_archive(packed)
+        self.assertEqual(archive.read_entry(fmxlib.SIGNATURE_ENVELOPE_ENTRY), envelope)
+        self.assertNotIn(fmxlib.SIGNATURE_ENVELOPE_ENTRY, manifest["entries"])
+
+        # Invalid envelope payload at the reserved slot fails closed
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "invalid meta/signature.fmxenv"):
+            fmxlib.pack_fmxlib(
+                name="bad_signed_lib",
+                version="1.0.0",
+                public_header=header,
+                objects=objs,
+                extra_entries={fmxlib.SIGNATURE_ENVELOPE_ENTRY: b"garbage"},
+            )
+
+        # Invalid capability identifiers are rejected on build and manifest read
+        with self.assertRaisesRegex(fmxlib.FmxPkgError, "invalid capability name"):
+            fmxlib.pack_fmxlib(
+                name="bad_cap_lib",
+                version="1.0.0",
+                capabilities=["bad cap!"],
+                public_header=header,
+                objects=objs,
+            )
+
     def test_rejects_path_traversal_on_pack_and_parse(self) -> None:
         for bad_name in ("../evil", "abi/../evil.h", "/abs/path.h", "win\\path.h", "a//b", "a/./b"):
             with self.assertRaises(fmxlib.FmxPkgError):
