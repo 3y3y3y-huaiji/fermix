@@ -1,0 +1,103 @@
+{
+  "schema": "fermix-ci-routes-v1",
+  "always_full_events": [
+    "push",
+    "merge_group",
+    "workflow_dispatch"
+  ],
+  "always_full_paths": [
+    ".github/ci-routes.json",
+    "scripts/ci_router.py",
+    ".github/workflows/ci.yml"
+  ],
+  "known_top_level_paths": [
+    ".gitattributes",
+    ".github",
+    ".gitignore",
+    ".trae",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.en.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "LICENSE-MULAN",
+    "README.md",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "SPEC.md",
+    "backends",
+    "bootstrap",
+    "docs",
+    "editors",
+    "examples",
+    "install.sh",
+    "runtime",
+    "rustfmt.toml",
+    "scripts",
+    "ssot",
+    "std",
+    "tests",
+    "tools"
+  ],
+  "lanes": {
+    "governance": {
+      "always": true,
+      "description": "Repository governance, unit tests, and seed packaging dry-run (always runs)",
+      "patterns": []
+    },
+    "compiler_bootstrap": {
+      "always": false,
+      "description": "Stage-1 C23 seed bootstrap and compiler quality gates",
+      "patterns": [
+        "bootstrap/**",
+        "runtime/**",
+        "std/**",
+        "scripts/verify-bootstrap.py",
+        "scripts/verify-quality.py"
+      ]
+    },
+    "abi_and_examples": {
+      "always": false,
+      "description": "ABI v1 RC golden checks, hot-upgrade, motor_ctrl, and example verification",
+      "patterns": [
+        "bootstrap/**",
+        "runtime/**",
+        "tests/abi_v1_rc_golden/**",
+        "examples/**",
+        "docs/abi.md",
+        "scripts/verify-abi-*.py"
+      ]
+    },
+    "stress_and_asm": {
+      "always": false,
+      "description": "Stage-1 adversarial stress suite and @flatten assembly gate",
+      "patterns": [
+        "bootstrap/stage1/src/**",
+        "runtime/**",
+        "scripts/verify-stress.py",
+        "scripts/verify-flatten-asm.py"
+      ]
+    },
+    "lean_formal": {
+      "always": false,
+      "description": "Lean 4.36 triple-check and translation validation gates",
+      "patterns": [
+        "bootstrap/**",
+        "runtime/**",
+        "std/**",
+        "SPEC.md",
+        "scripts/verify-lean-triple-check.py",
+        "scripts/verify-translation-validation.py"
+      ]
+    },
+    "tools_and_editor": {
+      "always": false,
+      "description": "Standalone fermix-fmt, fermix-lsp, vscode-fermix, and tooling scripts",
+      "patterns": [
+        "tools/**",
+        "editors/vscode-fermix/**",
+        "scripts/**"
+      ]
+    }
+  }
+}
