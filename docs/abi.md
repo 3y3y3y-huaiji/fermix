@@ -266,5 +266,5 @@ For multi-target precompiled distribution (`tools/fermix-pkg/`, full specificati
 - **O(1) Zero-Heap Attenuation Lattice (`fermix-formal/FermixFormal/CapAttenuation.lean`)**:
   - Across trust rings L1–L5, effective authority is computed in `O(1)` time with zero heap allocation over the product lattice `Perm × Scope` via:
     $$\mathrm{attenuate}(p, ev, r) = p \cap \mathrm{Ceiling}(ev) \cap r$$
-    where `p` is the caller's held capability, `Ceiling(ev)` is the maximum privilege ceiling endorsed by cryptographic evidence `ev` (e.g., capping `0x0100–0x01FF` legacy classical signatures to Ring 3-B and permitting `RING0_EXEC` / `BRIDGE_CTL` only for Core Mandatory PQ/Hybrid `0x0002–0x0006`), and `r` is the requested scope/permission mask.
+    where `p` is the caller's held capability, `Ceiling(ev)` is the maximum privilege ceiling endorsed by cryptographic evidence `ev` (e.g., capping `0x0100–0x01FF` legacy classical signatures to Ring 3-B and permitting `RING0_EXEC` / `BRIDGE_CTL` only for Core Mandatory PQ/Hybrid `0x0002–0x0009`), and `r` is the requested scope/permission mask.
   - **Cross-Guest Isolation Invariant**: Distinct guest scopes satisfy $\mathrm{Guest}(a) \cap \mathrm{Guest}(b) = \mathrm{None}$ for $a \neq b$, and monotonicity ($\mathrm{attenuate}(p, ev, r) \le p$) is mechanically proven in `fermix-formal/FermixFormal/CapAttenuation.lean`.

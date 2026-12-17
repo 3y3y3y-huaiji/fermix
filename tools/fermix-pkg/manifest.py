@@ -40,7 +40,17 @@ _ALLOWED_FMXPKG_TOP_KEYS = frozenset(
     {"package", "entrypoints", "capabilities", "targets", "security", "dependencies"}
 )
 _ALLOWED_WHEEL_TOP_KEYS = frozenset({"wheel"})
-_ALLOWED_SECURITY_KEYS = frozenset({"allow_caps", "hash_alg", "hash_id", "sig_alg", "alg_id", "key_id"})
+_ALLOWED_SECURITY_KEYS = frozenset(
+    {
+        "allow_caps",
+        "hash_alg",
+        "hash_id",
+        "sig_alg",
+        "alg_id",
+        "key_id",
+        "allow_deprecated_legacy",
+    }
+)
 
 
 class ManifestError(ValueError):
@@ -76,6 +86,7 @@ class SecurityMeta:
     sig_alg: str | None = None
     alg_id: int | None = None
     key_id: str | None = None
+    allow_deprecated_legacy: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,6 +177,7 @@ def _enforce_capability_policy(
     *,
     context: str,
     defer_unpinned_privileged: bool = False,
+    allow_deprecated_legacy: bool = False,
 ) -> None:
     validate_capabilities_against_allowlist(declared_caps, allow_caps, context=context)
     if alg_id is None:
@@ -173,11 +185,13 @@ def _enforce_capability_policy(
         if privileged and not defer_unpinned_privileged:
             raise ManifestError(
                 f"{context}: fail-closed: privileged capability(ies) {privileged!r} require a "
-                "Core Mandatory signing alg_id (0x0002-0x0006); unsigned/unpinned declaration rejected"
+                "Core Mandatory signing alg_id (0x0002-0x0009); unsigned/unpinned declaration rejected"
             )
         return
     try:
-        enforce_endorsement_policy(alg_id, declared_caps)
+        enforce_endorsement_policy(
+            alg_id, declared_caps, allow_deprecated_legacy=allow_deprecated_legacy
+        )
     except CryptoPolicyError as exc:
         raise ManifestError(f"{context}: {exc}") from exc
 
@@ -248,6 +262,8 @@ def validate_capabilities_against_allowlist(
 def _parse_sig_fields(
     mapping: dict[str, Any],
     context: str,
+    *,
+    allow_deprecated_legacy: bool = False,
 ) -> tuple[str | None, int | None, str | None]:
     sig_alg_raw = _optional_str(mapping, "sig_alg", context)
     alg_id_raw = _optional_u16(mapping, "alg_id", context)
@@ -257,7 +273,11 @@ def _parse_sig_fields(
     alg_id: int | None = None
     if sig_alg_raw is not None or alg_id_raw is not None:
         try:
-            resolved = resolve_algorithm(sig_alg=sig_alg_raw, alg_id=alg_id_raw)
+            resolved = resolve_algorithm(
+                sig_alg=sig_alg_raw,
+                alg_id=alg_id_raw,
+                allow_deprecated_legacy=allow_deprecated_legacy,
+            )
         except CryptoPolicyError as exc:
             raise ManifestError(f"{context}: {exc}") from exc
         sig_alg = resolved.name
@@ -335,7 +355,13 @@ def _parse_security(raw: dict[str, Any], source: str) -> SecurityMeta:
         hash_alg = resolved_hash.name
         hash_id = resolved_hash.hash_id
 
-    sig_alg, alg_id, key_id = _parse_sig_fields(sec_raw, ctx)
+    allow_deprecated_raw = sec_raw.get("allow_deprecated_legacy", False)
+    if not isinstance(allow_deprecated_raw, bool):
+        raise ManifestError(f"{ctx}: field 'allow_deprecated_legacy' must be a boolean")
+
+    sig_alg, alg_id, key_id = _parse_sig_fields(
+        sec_raw, ctx, allow_deprecated_legacy=allow_deprecated_raw
+    )
     return SecurityMeta(
         allow_caps=allow_caps,
         hash_alg=hash_alg,
@@ -343,10 +369,16 @@ def _parse_security(raw: dict[str, Any], source: str) -> SecurityMeta:
         sig_alg=sig_alg,
         alg_id=alg_id,
         key_id=key_id,
+        allow_deprecated_legacy=allow_deprecated_raw,
     )
 
 
-def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpec, ...]:
+def _parse_dependencies(
+    raw: dict[str, Any],
+    source: str,
+    *,
+    allow_deprecated_legacy: bool = False,
+) -> tuple[DependencySpec, ...]:
     deps_raw = raw.get("dependencies", {})
     if not isinstance(deps_raw, dict):
         raise ManifestError(f"{source}: [dependencies] must be a table")
@@ -387,7 +419,9 @@ def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpe
         dep_version = _optional_str(entry, "version", ctx)
         dep_abi = _optional_str(entry, "abi_version", ctx)
         dep_sha = _optional_str(entry, "sha256", ctx)
-        dep_sig_alg, dep_alg_id, dep_key_id = _parse_sig_fields(entry, ctx)
+        dep_sig_alg, dep_alg_id, dep_key_id = _parse_sig_fields(
+            entry, ctx, allow_deprecated_legacy=allow_deprecated_legacy
+        )
 
         if dep_sha is not None and not _SHA256_RE.match(dep_sha):
             raise ManifestError(f"{ctx}: invalid sha256 digest {dep_sha!r} (expected 64 lowercase hex chars)")
@@ -493,9 +527,12 @@ def parse_manifest_toml(
         security.alg_id,
         context=f"{source} [package]",
         defer_unpinned_privileged=defer_unpinned_privileged,
+        allow_deprecated_legacy=security.allow_deprecated_legacy,
     )
 
-    dependencies = _parse_dependencies(raw, source)
+    dependencies = _parse_dependencies(
+        raw, source, allow_deprecated_legacy=security.allow_deprecated_legacy
+    )
     return FermixManifest(
         package=package,
         targets=targets,
@@ -611,6 +648,14 @@ def _validate_dependency_tree(
             effective_allow_caps,
             effective_alg_id,
             context=context,
+            allow_deprecated_legacy=(
+                manifest.security.allow_deprecated_legacy
+                or (
+                    dep_manifest.security.allow_deprecated_legacy
+                    if dep_manifest is not None
+                    else False
+                )
+            ),
         )
 
         if dep_dir is not None and dep_manifest is not None:

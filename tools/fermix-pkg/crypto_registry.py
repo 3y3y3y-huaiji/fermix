@@ -33,6 +33,9 @@ ALG_ID_ED25519_ML_DSA_65 = 0x0003
 ALG_ID_SLH_DSA_SHA2_128S = 0x0004
 ALG_ID_SM2_SM3_ML_DSA_65 = 0x0005
 ALG_ID_SLH_DSA_SM3_128S = 0x0006
+ALG_ID_ML_DSA_87 = 0x0007
+ALG_ID_ECDSA_P384_ML_DSA_87 = 0x0008
+ALG_ID_ED448_ML_DSA_87 = 0x0009
 DEFAULT_CORE_ALG_ID = ALG_ID_ED25519_ML_DSA_65
 
 # Legacy Classical Low-Privilege Interop Band (0x0100-0x01FF: Ring 3-B only; NEVER RING0_EXEC or BRIDGE_CTL)
@@ -52,6 +55,9 @@ EXPECTED_SIG_LENGTHS: dict[int, int] = {
     ALG_ID_SLH_DSA_SHA2_128S: 7856,
     ALG_ID_SM2_SM3_ML_DSA_65: 64 + 3309,
     ALG_ID_SLH_DSA_SM3_128S: 7856,
+    ALG_ID_ML_DSA_87: 4627,
+    ALG_ID_ECDSA_P384_ML_DSA_87: 96 + 4627,
+    ALG_ID_ED448_ML_DSA_87: 114 + 4627,
     ALG_ID_ECDSA_P256_RAW: 64,
     ALG_ID_RSA_PSS_3072: 384,
     ALG_ID_SM2_SM3_RAW: 64,
@@ -65,6 +71,9 @@ ALLOWED_HASH_IDS: dict[int, frozenset[int]] = {
     ALG_ID_SLH_DSA_SHA2_128S: frozenset({HASH_ID_SHA256}),
     ALG_ID_SM2_SM3_ML_DSA_65: frozenset({HASH_ID_SM3}),
     ALG_ID_SLH_DSA_SM3_128S: frozenset({HASH_ID_SM3}),
+    ALG_ID_ML_DSA_87: frozenset({HASH_ID_SHA256, HASH_ID_SM3}),
+    ALG_ID_ECDSA_P384_ML_DSA_87: frozenset({HASH_ID_SHA256}),
+    ALG_ID_ED448_ML_DSA_87: frozenset({HASH_ID_SHA256}),
     ALG_ID_ECDSA_P256_RAW: frozenset({HASH_ID_SHA256}),
     ALG_ID_RSA_PSS_3072: frozenset({HASH_ID_SHA256}),
     ALG_ID_SM2_SM3_RAW: frozenset({HASH_ID_SM3}),
@@ -74,6 +83,8 @@ ALLOWED_HASH_IDS: dict[int, frozenset[int]] = {
 HYBRID_COMPONENT_DOMAINS: dict[int, tuple[str, str]] = {
     ALG_ID_ED25519_ML_DSA_65: ("ed25519", "ml-dsa-65"),
     ALG_ID_SM2_SM3_ML_DSA_65: ("sm2(sm3)", "ml-dsa-65"),
+    ALG_ID_ECDSA_P384_ML_DSA_87: ("ecdsa-p384", "ml-dsa-87"),
+    ALG_ID_ED448_ML_DSA_87: ("ed448", "ml-dsa-87"),
 }
 
 # ---------------------------------------------------------------------------
@@ -184,9 +195,14 @@ def expected_sig_len_for_alg(
     alg_id: int,
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> int | None:
     """Return the fixed signature length for ``alg_id``, or ``None`` for extensions."""
-    lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
+    lookup_algorithm_by_id(
+        alg_id,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     return EXPECTED_SIG_LENGTHS.get(alg_id)
 
 
@@ -195,9 +211,14 @@ def validate_alg_hash_pair(
     hash_id: int,
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> None:
     """Fail closed unless ``(alg_id, hash_id)`` is a permitted combination."""
-    alg = lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
+    alg = lookup_algorithm_by_id(
+        alg_id,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     lookup_hash_by_id(hash_id)
     if alg.alg_id in ALLOWED_HASH_IDS:
         allowed = ALLOWED_HASH_IDS[alg.alg_id]
@@ -230,7 +251,13 @@ EXCLUDED_CORE_ALGORITHMS: frozenset[str] = frozenset(
         "ecdsa-p256-der",
         "ecdsa-asn1",
         "secp256r1",
+        "p384",
+        "ecdsa-p384",
+        "secp384r1",
         "ed25519",
+        "x25519",
+        "ed448",
+        "x448",
         "rsa",
         "rsa-pss",
         "rsa-pkcs1v15",
@@ -279,6 +306,7 @@ class SignatureAlgorithm:
     bridge_eligible: bool
     ceiling_tier: str  # "ring0_and_bridge" | "ring3b_userspace"
     default_for_fmxlib: bool = False
+    deprecated: bool = False
 
     @property
     def kernel_eligible(self) -> bool:
@@ -391,6 +419,45 @@ CORE_ALGORITHMS: dict[int, SignatureAlgorithm] = {
         ceiling_tier="ring0_and_bridge",
         default_for_fmxlib=False,
     ),
+    ALG_ID_ML_DSA_87: SignatureAlgorithm(
+        alg_id=ALG_ID_ML_DSA_87,
+        name="ml-dsa-87",
+        display_name="ML-DSA-87",
+        standard="NIST FIPS 204 (Level 5 / CNSA 2.0)",
+        band="core",
+        is_core=True,
+        is_pq=True,
+        ring0_eligible=True,
+        bridge_eligible=True,
+        ceiling_tier="ring0_and_bridge",
+        default_for_fmxlib=False,
+    ),
+    ALG_ID_ECDSA_P384_ML_DSA_87: SignatureAlgorithm(
+        alg_id=ALG_ID_ECDSA_P384_ML_DSA_87,
+        name="ecdsa-p384+ml-dsa-87",
+        display_name="ECDSA-P384 + ML-DSA-87",
+        standard="RFC 6979 deterministic ECDSA-P384 raw 96B + NIST FIPS 204 ML-DSA-87 (AND hybrid)",
+        band="core",
+        is_core=True,
+        is_pq=True,
+        ring0_eligible=True,
+        bridge_eligible=True,
+        ceiling_tier="ring0_and_bridge",
+        default_for_fmxlib=False,
+    ),
+    ALG_ID_ED448_ML_DSA_87: SignatureAlgorithm(
+        alg_id=ALG_ID_ED448_ML_DSA_87,
+        name="ed448+ml-dsa-87",
+        display_name="Ed448 + ML-DSA-87",
+        standard="RFC 8032 Ed448 raw 114B + NIST FIPS 204 ML-DSA-87 (AND hybrid)",
+        band="core",
+        is_core=True,
+        is_pq=True,
+        ring0_eligible=True,
+        bridge_eligible=True,
+        ceiling_tier="ring0_and_bridge",
+        default_for_fmxlib=False,
+    ),
 }
 
 LEGACY_INTEROP_ALGORITHMS: dict[int, SignatureAlgorithm] = {
@@ -406,6 +473,7 @@ LEGACY_INTEROP_ALGORITHMS: dict[int, SignatureAlgorithm] = {
         bridge_eligible=False,
         ceiling_tier="ring3b_userspace",
         default_for_fmxlib=False,
+        deprecated=True,
     ),
     ALG_ID_RSA_PSS_3072: SignatureAlgorithm(
         alg_id=ALG_ID_RSA_PSS_3072,
@@ -509,16 +577,30 @@ def alg_id_range_kind(alg_id: int) -> str:
     return "org_plugin"
 
 
+def _check_not_deprecated(
+    alg: SignatureAlgorithm, *, allow_deprecated_legacy: bool
+) -> SignatureAlgorithm:
+    if alg.deprecated and not allow_deprecated_legacy:
+        raise CryptoPolicyError(
+            f"fail-closed: deprecated legacy algorithm 0x{alg.alg_id:04x} ({alg.name}) is "
+            "disabled by default; explicitly opt in with allow_deprecated_legacy=True "
+            "(remains strictly capped at Ring 3-B)"
+        )
+    return alg
+
+
 def lookup_algorithm_by_id(
     alg_id: int,
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> SignatureAlgorithm:
     """Resolve ``alg_id`` under fail-closed policy.
 
-    - ``0x0002-0x0006``: Core Mandatory PQ/Hybrid registry (Ring 0 & Bridge eligible).
+    - ``0x0002-0x0009``: Core Mandatory PQ/Hybrid registry (Ring 0 & Bridge eligible).
     - ``0x0101-0x0103``: Legacy Classical Low-Privilege Interop (capped at Ring 3-B;
-      NEVER eligible for ``RING0_EXEC`` or ``BRIDGE_CTL``).
+      NEVER eligible for ``RING0_EXEC`` or ``BRIDGE_CTL``; deprecated entries such as
+      ``0x0101`` fail closed unless ``allow_deprecated_legacy=True``).
     - ``0x0200-0xFFFF``: Future standards / org plugins; rejected unless explicitly
       present in ``allowed_extension_ids``, and NEVER eligible for ``RING0_EXEC`` or
       ``BRIDGE_CTL``.
@@ -526,7 +608,10 @@ def lookup_algorithm_by_id(
     """
     kind = alg_id_range_kind(alg_id)
     if alg_id in REGISTERED_ALGORITHMS:
-        return REGISTERED_ALGORITHMS[alg_id]
+        return _check_not_deprecated(
+            REGISTERED_ALGORITHMS[alg_id],
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
     if kind in ("future_standard", "org_plugin") and alg_id in allowed_extension_ids:
         return SignatureAlgorithm(
             alg_id=alg_id,
@@ -547,7 +632,9 @@ def lookup_algorithm_by_id(
     )
 
 
-def lookup_algorithm_by_name(name: str) -> SignatureAlgorithm:
+def lookup_algorithm_by_name(
+    name: str, *, allow_deprecated_legacy: bool = False
+) -> SignatureAlgorithm:
     """Resolve a registered signing algorithm name under fail-closed policy.
 
     Excluded / banned algorithms (standalone ``ed25519``, standalone ``sm2``,
@@ -562,7 +649,10 @@ def lookup_algorithm_by_name(name: str) -> SignatureAlgorithm:
             f"fail-closed: excluded/banned algorithm {name!r} is strictly rejected"
         )
     if normalized in _REGISTERED_BY_NAME:
-        return _REGISTERED_BY_NAME[normalized]
+        return _check_not_deprecated(
+            _REGISTERED_BY_NAME[normalized],
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
     raise CryptoPolicyError(
         f"fail-closed: unknown or policy-disallowed signature algorithm {name!r}; "
         "no silent downgrade permitted"
@@ -574,13 +664,22 @@ def resolve_algorithm(
     sig_alg: str | None = None,
     alg_id: int | None = None,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> SignatureAlgorithm:
     """Resolve and cross-validate optional ``sig_alg`` and/or ``alg_id`` fields."""
     if sig_alg is None and alg_id is None:
         raise CryptoPolicyError("at least one of 'sig_alg' or 'alg_id' must be provided")
-    by_name = lookup_algorithm_by_name(sig_alg) if sig_alg is not None else None
+    by_name = (
+        lookup_algorithm_by_name(sig_alg, allow_deprecated_legacy=allow_deprecated_legacy)
+        if sig_alg is not None
+        else None
+    )
     by_id = (
-        lookup_algorithm_by_id(alg_id, allowed_extension_ids=allowed_extension_ids)
+        lookup_algorithm_by_id(
+            alg_id,
+            allowed_extension_ids=allowed_extension_ids,
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
         if alg_id is not None
         else None
     )
@@ -598,13 +697,18 @@ def _resolve_specifier(
     alg: SignatureAlgorithm | int | str,
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> SignatureAlgorithm:
     if isinstance(alg, SignatureAlgorithm):
-        return alg
+        return _check_not_deprecated(alg, allow_deprecated_legacy=allow_deprecated_legacy)
     if isinstance(alg, int) and not isinstance(alg, bool):
-        return lookup_algorithm_by_id(alg, allowed_extension_ids=allowed_extension_ids)
+        return lookup_algorithm_by_id(
+            alg,
+            allowed_extension_ids=allowed_extension_ids,
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
     if isinstance(alg, str):
-        return lookup_algorithm_by_name(alg)
+        return lookup_algorithm_by_name(alg, allow_deprecated_legacy=allow_deprecated_legacy)
     raise CryptoPolicyError(f"unsupported algorithm specifier: {alg!r}")
 
 
@@ -612,14 +716,19 @@ def is_kernel_endorsement_eligible(
     alg: SignatureAlgorithm | int | str,
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> bool:
     """Return True iff ``alg`` is eligible for ``RING0_EXEC`` and ``BRIDGE_CTL`` endorsement.
 
-    Only Core Mandatory PQ/Hybrid algorithms (``0x0002-0x0006``) return ``True``.
+    Only Core Mandatory PQ/Hybrid algorithms (``0x0002-0x0009``) return ``True``.
     Legacy classical interop (``0x0101``, ``0x0102``, ``0x0103``) and extension plugins return
-    ``False``. Unknown or excluded algorithms fail closed.
+    ``False``. Unknown, excluded, or deprecated-by-default algorithms fail closed.
     """
-    resolved = _resolve_specifier(alg, allowed_extension_ids=allowed_extension_ids)
+    resolved = _resolve_specifier(
+        alg,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     return resolved.is_core and resolved.is_pq and resolved.ring0_eligible and resolved.bridge_eligible
 
 
@@ -628,9 +737,14 @@ def enforce_endorsement_policy(
     declared_caps: Sequence[str],
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> SignatureAlgorithm:
     """Validate that ``alg`` is permitted to endorse ``declared_caps`` in ``Ceiling(ev)``."""
-    resolved = _resolve_specifier(alg, allowed_extension_ids=allowed_extension_ids)
+    resolved = _resolve_specifier(
+        alg,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     privileged = sorted(set(declared_caps) & KERNEL_PRIVILEGED_CAPS)
     if privileged and not (
         resolved.is_core and resolved.is_pq and resolved.ring0_eligible and resolved.bridge_eligible
@@ -666,13 +780,23 @@ def pack_inline_envelope(
     sig_bytes: bytes,
     hash_id: int = DEFAULT_HASH_ID,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> bytes:
     """Pack a validated crypto-agile inline signing envelope (``<HHBBH8s`` + ``sig_bytes``)."""
-    validate_alg_hash_pair(alg_id, hash_id, allowed_extension_ids=allowed_extension_ids)
+    validate_alg_hash_pair(
+        alg_id,
+        hash_id,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     key_bytes = _normalize_key_id(key_id)
     if not isinstance(sig_bytes, (bytes, bytearray)) or not (1 <= len(sig_bytes) <= 0xFFFF):
         raise CryptoPolicyError("sig_bytes must be non-empty and at most 65535 bytes")
-    expected_len = expected_sig_len_for_alg(alg_id, allowed_extension_ids=allowed_extension_ids)
+    expected_len = expected_sig_len_for_alg(
+        alg_id,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     if expected_len is not None and len(sig_bytes) != expected_len:
         raise CryptoPolicyError(
             f"invalid sig_len for alg_id 0x{alg_id:04x}: expected {expected_len} bytes, "
@@ -694,6 +818,7 @@ def parse_inline_envelope(
     data: bytes,
     *,
     allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
 ) -> InlineSignatureEnvelope:
     """Parse and fail-closed validate an inline signing envelope."""
     if not isinstance(data, (bytes, bytearray, memoryview)):
@@ -711,10 +836,19 @@ def parse_inline_envelope(
         raise CryptoPolicyError(
             f"inline signing envelope has non-zero reserved/flags fields (flags=0x{flags:02x}, reserved=0x{reserved:04x})"
         )
-    validate_alg_hash_pair(alg_id, hash_id, allowed_extension_ids=allowed_extension_ids)
+    validate_alg_hash_pair(
+        alg_id,
+        hash_id,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     if sig_len == 0:
         raise CryptoPolicyError("inline signing envelope has zero-length signature")
-    expected_len = expected_sig_len_for_alg(alg_id, allowed_extension_ids=allowed_extension_ids)
+    expected_len = expected_sig_len_for_alg(
+        alg_id,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
     if expected_len is not None and sig_len != expected_len:
         raise CryptoPolicyError(
             f"invalid sig_len for alg_id 0x{alg_id:04x}: expected {expected_len} bytes, got {sig_len}"
@@ -744,16 +878,19 @@ def compute_signing_transcript(
     hash_id: int = DEFAULT_HASH_ID,
     flags: int = 0,
     reserved: int = 0,
+    allow_deprecated_legacy: bool = False,
 ) -> bytes:
     """Compute the canonical domain-separated signing transcript.
 
     Binds ``alg_id``, ``hash_id``, ``flags``, ``reserved``, and ``key_id`` alongside
     the four #209 payload/ABI/asm/capability fields. For AND-hybrid suites
-    (``0x0003``, ``0x0005``) each component receives an explicit domain-separated
-    sub-digest so a stripped classical or post-quantum half cannot replay across
-    suites.
+    (``0x0003``, ``0x0005``, ``0x0008``, ``0x0009``) each component receives an explicit
+    domain-separated sub-digest so a stripped classical or post-quantum half cannot replay
+    across suites.
     """
-    validate_alg_hash_pair(alg_id, hash_id)
+    validate_alg_hash_pair(
+        alg_id, hash_id, allow_deprecated_legacy=allow_deprecated_legacy
+    )
     if not isinstance(flags, int) or isinstance(flags, bool) or not (0 <= flags <= 0xFF):
         raise CryptoPolicyError(f"flags must be an unsigned 8-bit integer, got {flags!r}")
     if not isinstance(reserved, int) or isinstance(reserved, bool) or not (0 <= reserved <= 0xFFFF):

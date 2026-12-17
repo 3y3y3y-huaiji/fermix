@@ -59,6 +59,9 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
             0x0004: ("slh-dsa-sha2-128s", "SLH-DSA-SHA2-128s"),
             0x0005: ("sm2(sm3)+ml-dsa-65", "SM2(SM3) + ML-DSA-65"),
             0x0006: ("slh-dsa-sm3-128s", "SLH-DSA-SM3-128s"),
+            0x0007: ("ml-dsa-87", "ML-DSA-87"),
+            0x0008: ("ecdsa-p384+ml-dsa-87", "ECDSA-P384 + ML-DSA-87"),
+            0x0009: ("ed448+ml-dsa-87", "Ed448 + ML-DSA-87"),
         }
         for alg_id, (canonical, display) in expected_core.items():
             alg = crypto_registry.lookup_algorithm_by_id(alg_id)
@@ -84,32 +87,58 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
             crypto_registry.resolve_algorithm(sig_alg="ml-dsa-65", alg_id=0x0003)
 
     def test_legacy_classical_low_privilege_interop_band(self) -> None:
-        for alg_id, name in (
-            (0x0101, "ECDSA-P256-Raw"),
-            (0x0102, "RSA-PSS-3072"),
-            (0x0103, "SM2-SM3-Raw"),
+        # 0x0101 (ECDSA-P256-Raw) is deprecated and fails closed by default
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "deprecated"):
+            crypto_registry.lookup_algorithm_by_id(0x0101)
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "deprecated"):
+            crypto_registry.lookup_algorithm_by_name("ECDSA-P256-Raw")
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "deprecated"):
+            crypto_registry.pack_inline_envelope(
+                alg_id=0x0101, hash_id=0x01, key_id=b"k" * 8, sig_bytes=b"\x00" * 64
+            )
+
+        for alg_id, name, needs_opt_in in (
+            (0x0101, "ECDSA-P256-Raw", True),
+            (0x0102, "RSA-PSS-3072", False),
+            (0x0103, "SM2-SM3-Raw", False),
         ):
-            alg = crypto_registry.lookup_algorithm_by_id(alg_id)
+            alg = crypto_registry.lookup_algorithm_by_id(
+                alg_id, allow_deprecated_legacy=needs_opt_in
+            )
             self.assertEqual(alg.band, "legacy_interop")
             self.assertEqual(alg.ceiling_tier, "ring3b_userspace")
+            self.assertEqual(alg.deprecated, needs_opt_in)
             self.assertFalse(alg.is_core)
             self.assertFalse(alg.is_pq)
             self.assertFalse(alg.ring0_eligible)
             self.assertFalse(alg.bridge_eligible)
-            self.assertFalse(crypto_registry.is_kernel_endorsement_eligible(alg_id))
-            self.assertEqual(crypto_registry.lookup_algorithm_by_name(name), alg)
+            self.assertFalse(
+                crypto_registry.is_kernel_endorsement_eligible(
+                    alg_id, allow_deprecated_legacy=needs_opt_in
+                )
+            )
+            self.assertEqual(
+                crypto_registry.lookup_algorithm_by_name(
+                    name, allow_deprecated_legacy=needs_opt_in
+                ),
+                alg,
+            )
 
             # Valid ONLY for low-privilege Ring 3-B user-space interop
-            resolved = crypto_registry.enforce_endorsement_policy(alg_id, ["Alloc", "Mem"])
+            resolved = crypto_registry.enforce_endorsement_policy(
+                alg_id, ["Alloc", "Mem"], allow_deprecated_legacy=needs_opt_in
+            )
             self.assertEqual(resolved.alg_id, alg_id)
 
-            # Strictly ineligible for BOTH RING0_EXEC and BRIDGE_CTL
+            # Strictly ineligible for BOTH RING0_EXEC and BRIDGE_CTL even with opt-in
             for priv_cap in ("RING0_EXEC", "BRIDGE_CTL"):
                 with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "ineligible"):
-                    crypto_registry.enforce_endorsement_policy(alg_id, [priv_cap])
+                    crypto_registry.enforce_endorsement_policy(
+                        alg_id, [priv_cap], allow_deprecated_legacy=needs_opt_in
+                    )
 
     def test_fail_closed_on_unknown_and_excluded_algorithms(self) -> None:
-        for bad_id in (0x0000, 0x0001, 0x0007, 0x00FF, 0x0100, 0x0104, 0x01FF, 0x0200, 0x7FFF, 0x8000, 0xFFFF):
+        for bad_id in (0x0000, 0x0001, 0x000A, 0x00FF, 0x0100, 0x0104, 0x01FF, 0x0200, 0x7FFF, 0x8000, 0xFFFF):
             with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
                 crypto_registry.lookup_algorithm_by_id(bad_id)
 
@@ -123,7 +152,13 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
             "ecdsa-p256-der",
             "ecdsa-asn1",
             "secp256r1",
+            "p384",
+            "ecdsa-p384",
+            "secp384r1",
             "ed25519",
+            "x25519",
+            "ed448",
+            "x448",
             "rsa",
             "rsa-pkcs1v15",
             "ecdsa",
@@ -144,7 +179,7 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
 
     def test_kernel_and_bridge_endorsement_ceiling_ev(self) -> None:
         # All 5 Core Mandatory PQ/Hybrid algorithms may endorse RING0_EXEC and BRIDGE_CTL
-        for core_id in (0x0002, 0x0003, 0x0004, 0x0005, 0x0006):
+        for core_id in (0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x0009):
             self.assertTrue(crypto_registry.is_kernel_endorsement_eligible(core_id))
             resolved = crypto_registry.enforce_endorsement_policy(
                 core_id, ["Alloc", "RING0_EXEC", "BRIDGE_CTL"]
@@ -200,20 +235,31 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
         for alg_id in (0x0005, 0x0006, 0x0103):
             with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
                 crypto_registry.validate_alg_hash_pair(alg_id, 0x01)
-        for alg_id in (0x0004, 0x0101, 0x0102):
+        for alg_id in (0x0004, 0x0008, 0x0009, 0x0102):
             with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
                 crypto_registry.validate_alg_hash_pair(alg_id, 0x02)
+        with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "does not permit"):
+            crypto_registry.validate_alg_hash_pair(0x0101, 0x02, allow_deprecated_legacy=True)
         crypto_registry.validate_alg_hash_pair(0x0103, 0x02)
         crypto_registry.validate_alg_hash_pair(0x0003, 0x01)
+        crypto_registry.validate_alg_hash_pair(0x0007, 0x01)
+        crypto_registry.validate_alg_hash_pair(0x0007, 0x02)
+        crypto_registry.validate_alg_hash_pair(0x0008, 0x01)
+        crypto_registry.validate_alg_hash_pair(0x0009, 0x01)
 
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0103), 64)
-        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0101), 64)
+        self.assertEqual(
+            crypto_registry.expected_sig_len_for_alg(0x0101, allow_deprecated_legacy=True), 64
+        )
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0102), 384)
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0002), 3309)
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0003), 3373)
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0005), 3373)
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0004), 7856)
         self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0006), 7856)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0007), 4627)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0008), 4723)
+        self.assertEqual(crypto_registry.expected_sig_len_for_alg(0x0009), 4741)
 
         # Packing with a mismatched fixed sig_len fails closed
         with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "invalid sig_len"):
@@ -423,6 +469,7 @@ class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
                 'sig_alg = "sm2(sm3)+ml-dsa-65"\n'
                 'alg_id = 5\n'
                 'key_id = "0123456789abcdef"\n'
+                'allow_deprecated_legacy = true\n'
                 '\n'
                 '[dependencies]\n'
                 'codec = { fmxlib = "vendor/codec.fmxlib", abi_version = "1.0", '
@@ -469,6 +516,7 @@ class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
                     f'capabilities = ["{priv_cap}"]\n'
                     '[security]\n'
                     f'allow_caps = ["{priv_cap}"]\n'
+                    'allow_deprecated_legacy = true\n'
                     f'sig_alg = "{legacy_alg}"\n'
                 )
                 with self.assertRaisesRegex(manifest.ManifestError, "ineligible"):
@@ -572,10 +620,20 @@ class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
             )
             self.assertIn("priv_mod", manifest.generate_lockfile(manifest_path))
 
-            # Per-dependency legacy pin overrides inheritance and must fail.
+            # Per-dependency deprecated ecdsa-p256-raw fails closed by default...
             manifest_path.write_text(
                 '[package]\nname = "app"\nversion = "0.1.0"\n'
                 '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\npriv_mod = { fmxlib = "priv.fmxlib", sig_alg = "ecdsa-p256-raw" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "deprecated"):
+                manifest.generate_lockfile(manifest_path)
+
+            # ...and even with allow_deprecated_legacy = true, it remains ineligible for RING0_EXEC.
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\nallow_deprecated_legacy = true\n'
                 '[dependencies]\npriv_mod = { fmxlib = "priv.fmxlib", sig_alg = "ecdsa-p256-raw" }\n',
                 encoding="utf-8",
             )
