@@ -9,10 +9,13 @@ import {
 } from "./diagnostics";
 import {
   FermixLspClient,
+  LspCodeAction,
   LspCompletionItem,
   LspDiagnostic,
+  LspDocumentSymbol,
   LspHover,
   LspLocation,
+  LspPosition,
   LspRange
 } from "./lspClient";
 
@@ -85,6 +88,107 @@ function toVsCodeRange(range: LspRange): vscode.Range {
     new vscode.Position(range.start.line, range.start.character),
     new vscode.Position(range.end.line, range.end.character)
   );
+}
+
+function toLspPosition(position: vscode.Position): LspPosition {
+  return { line: position.line, character: position.character };
+}
+
+function toLspRange(range: vscode.Range): LspRange {
+  return {
+    start: toLspPosition(range.start),
+    end: toLspPosition(range.end)
+  };
+}
+
+function mapLspCompletionKind(kind: number | undefined): vscode.CompletionItemKind {
+  switch (kind) {
+    case 2:
+      return vscode.CompletionItemKind.Method;
+    case 3:
+      return vscode.CompletionItemKind.Function;
+    case 4:
+      return vscode.CompletionItemKind.Constructor;
+    case 5:
+      return vscode.CompletionItemKind.Field;
+    case 6:
+      return vscode.CompletionItemKind.Variable;
+    case 7:
+      return vscode.CompletionItemKind.Class;
+    case 8:
+      return vscode.CompletionItemKind.Interface;
+    case 9:
+      return vscode.CompletionItemKind.Module;
+    case 10:
+      return vscode.CompletionItemKind.Property;
+    case 14:
+      return vscode.CompletionItemKind.Keyword;
+    case 15:
+      return vscode.CompletionItemKind.Snippet;
+    default:
+      return vscode.CompletionItemKind.Text;
+  }
+}
+
+function mapLspSymbolKind(kind: number | undefined): vscode.SymbolKind {
+  switch (kind) {
+    case 1:
+      return vscode.SymbolKind.File;
+    case 2:
+      return vscode.SymbolKind.Module;
+    case 3:
+      return vscode.SymbolKind.Namespace;
+    case 4:
+      return vscode.SymbolKind.Package;
+    case 5:
+      return vscode.SymbolKind.Class;
+    case 6:
+      return vscode.SymbolKind.Method;
+    case 7:
+      return vscode.SymbolKind.Property;
+    case 8:
+      return vscode.SymbolKind.Field;
+    case 9:
+      return vscode.SymbolKind.Constructor;
+    case 10:
+      return vscode.SymbolKind.Enum;
+    case 11:
+      return vscode.SymbolKind.Interface;
+    case 12:
+      return vscode.SymbolKind.Function;
+    case 13:
+      return vscode.SymbolKind.Variable;
+    case 14:
+      return vscode.SymbolKind.Constant;
+    case 22:
+      return vscode.SymbolKind.EnumMember;
+    case 23:
+      return vscode.SymbolKind.Struct;
+    case 24:
+      return vscode.SymbolKind.Event;
+    case 25:
+      return vscode.SymbolKind.Operator;
+    case 26:
+      return vscode.SymbolKind.TypeParameter;
+    default:
+      return vscode.SymbolKind.Variable;
+  }
+}
+
+function toVsCodeDocumentSymbol(symbol: LspDocumentSymbol): vscode.DocumentSymbol {
+  const range = toVsCodeRange(symbol.range);
+  const selectionRange = toVsCodeRange(symbol.selectionRange || symbol.range);
+  const converted = new vscode.DocumentSymbol(
+    symbol.name,
+    symbol.detail ?? "",
+    mapLspSymbolKind(symbol.kind),
+    range,
+    selectionRange
+  );
+  if (symbol.children && symbol.children.length > 0) {
+    converted.children = symbol.children.map(toVsCodeDocumentSymbol);
+  }
+  return converted;
 }
 
 function computeRange(doc: vscode.TextDocument, lineOneBased: number, colOneBased: number): vscode.Range {
@@ -442,7 +546,10 @@ class FermixService implements vscode.Disposable {
     }
     const rawItems = Array.isArray(result) ? result : result.items ?? [];
     return rawItems.map((entry) => {
-      const item = new vscode.CompletionItem(entry.label, vscode.CompletionItemKind.Method);
+      const item = new vscode.CompletionItem(
+        entry.label,
+        mapLspCompletionKind(entry.kind)
+      );
       if (entry.detail !== undefined) {
         item.detail = entry.detail;
       }
@@ -453,13 +560,74 @@ class FermixService implements vscode.Disposable {
           item.documentation = entry.documentation.value;
         }
       }
-      if (entry.insertText !== undefined) {
+      if (entry.insertTextFormat === 2) {
+        item.insertText = new vscode.SnippetString(entry.insertText ?? entry.label);
+      } else if (entry.insertText !== undefined) {
         item.insertText = entry.insertText;
       }
       if (entry.sortText !== undefined) {
         item.sortText = entry.sortText;
       }
       return item;
+    });
+  }
+
+  public async provideDocumentSymbols(
+    document: vscode.TextDocument
+  ): Promise<vscode.DocumentSymbol[]> {
+    if (!isFermixDocument(document)) {
+      return [];
+    }
+    const result = await this.lspRequest<LspDocumentSymbol[] | null>("textDocument/documentSymbol", {
+      textDocument: { uri: document.uri.toString() }
+    });
+    if (!Array.isArray(result)) {
+      return [];
+    }
+    return result.map(toVsCodeDocumentSymbol);
+  }
+
+  public async provideCodeActions(
+    document: vscode.TextDocument,
+    range: vscode.Range,
+    context: vscode.CodeActionContext
+  ): Promise<vscode.CodeAction[]> {
+    if (!isFermixDocument(document)) {
+      return [];
+    }
+    const diagnostics = context.diagnostics.map((diag) => ({
+      range: toLspRange(diag.range),
+      severity: diag.severity,
+      code: diag.code,
+      source: diag.source,
+      message: diag.message
+    }));
+    const result = await this.lspRequest<LspCodeAction[] | null>("textDocument/codeAction", {
+      textDocument: { uri: document.uri.toString() },
+      range: toLspRange(range),
+      context: { diagnostics }
+    });
+    if (!Array.isArray(result)) {
+      return [];
+    }
+    return result.map((entry) => {
+      const kind =
+        entry.kind === "quickfix" ? vscode.CodeActionKind.QuickFix : undefined;
+      const action = new vscode.CodeAction(entry.title, kind);
+      if (entry.isPreferred !== undefined) {
+        action.isPreferred = entry.isPreferred;
+      }
+      if (entry.edit && entry.edit.changes) {
+        const workspaceEdit = new vscode.WorkspaceEdit();
+        for (const [uriString, edits] of Object.entries(entry.edit.changes)) {
+          const uri = vscode.Uri.parse(uriString);
+          for (const textEdit of edits) {
+            workspaceEdit.replace(uri, toVsCodeRange(textEdit.range), textEdit.newText);
+          }
+        }
+        action.edit = workspaceEdit;
+      }
+      return action;
     });
   }
 
@@ -641,6 +809,13 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.languages.registerDocumentFormattingEditProvider(selector, {
       provideDocumentFormattingEdits: (document) => service.provideFormattingEdits(document)
+    }),
+    vscode.languages.registerDocumentSymbolProvider(selector, {
+      provideDocumentSymbols: (document) => service.provideDocumentSymbols(document)
+    }),
+    vscode.languages.registerCodeActionProvider(selector, {
+      provideCodeActions: (document, range, context) =>
+        service.provideCodeActions(document, range, context)
     }),
     vscode.workspace.onDidOpenTextDocument((doc) => service.onDocumentOpened(doc)),
     vscode.workspace.onDidSaveTextDocument((doc) => service.onDocumentSaved(doc)),

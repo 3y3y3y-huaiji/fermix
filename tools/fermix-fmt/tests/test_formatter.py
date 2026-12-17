@@ -242,6 +242,59 @@ class FermixFmtContractTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(second.stdout, out)
 
+    def test_multi_file_check_and_write(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fermix_fmt_multi_") as tmp:
+            first = Path(tmp) / "first.fmx"
+            second = Path(tmp) / "second.fmx"
+            first.write_text("module a;\nfn a()->i32{return 0;}\n", encoding="utf-8")
+            second.write_text("module b;\nfn b()->i32{return 1;}\n", encoding="utf-8")
+
+            check_bad = self.run_fmt(["--check", str(first), str(second)])
+            self.assertEqual(check_bad.returncode, 1)
+            self.assertIn(str(first), check_bad.stdout)
+            self.assertIn(str(second), check_bad.stdout)
+
+            write_proc = self.run_fmt(["-w", str(first), str(second)])
+            self.assertEqual(write_proc.returncode, 0, write_proc.stderr)
+            self.assertIn("fn a() -> i32 {\n", first.read_text(encoding="utf-8"))
+            self.assertIn("fn b() -> i32 {\n", second.read_text(encoding="utf-8"))
+
+            check_ok = self.run_fmt(["--check", str(first), str(second)])
+            self.assertEqual(check_ok.returncode, 0, check_ok.stderr)
+            self.assertEqual(check_ok.stdout, "")
+
+    def test_diff_mode_prints_line_diff_and_exits_one(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fermix_fmt_diff_") as tmp:
+            path = Path(tmp) / "sample.fmx"
+            raw = "module m;\nfn main()->i32{return 0;}\n"
+            path.write_text(raw, encoding="utf-8")
+
+            diff_proc = self.run_fmt(["--diff", str(path)])
+            self.assertEqual(diff_proc.returncode, 1)
+            self.assertIn("-fn main()->i32{return 0;}", diff_proc.stdout)
+            self.assertIn("+fn main() -> i32 {", diff_proc.stdout)
+            self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
+            write_proc = self.run_fmt(["-w", str(path)])
+            self.assertEqual(write_proc.returncode, 0, write_proc.stderr)
+            clean_diff = self.run_fmt(["--diff", str(path)])
+            self.assertEqual(clean_diff.returncode, 0, clean_diff.stderr)
+            self.assertEqual(clean_diff.stdout, "")
+
+    def test_idempotent_on_examples_and_std(self) -> None:
+        repo_root = TOOL_DIR.parent.parent
+        targets = sorted(
+            p for p in (repo_root / "examples").rglob("*.fmx")
+        ) + sorted((repo_root / "std").rglob("*.fmx"))
+        self.assertTrue(targets, "expected .fmx files under examples/ and std/")
+        for path in targets:
+            source = path.read_text(encoding="utf-8")
+            first = self.run_fmt([], source)
+            self.assertEqual(first.returncode, 0, f"{path}: {first.stderr}")
+            second = self.run_fmt([], first.stdout)
+            self.assertEqual(second.returncode, 0, f"{path}: {second.stderr}")
+            self.assertEqual(second.stdout, first.stdout, f"{path} is not idempotent")
+
     def test_check_rejects_non_canonical_e3_syntax_and_write_fixes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fermix_fmt_e3_") as tmp:
             path = Path(tmp) / "legacy.fmx"

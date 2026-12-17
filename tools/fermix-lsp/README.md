@@ -16,10 +16,14 @@ Standalone pure-Fermix Language Server Protocol server over JSON-RPC 2.0 stdio
   type aliases, constants, locals, parameters, and fields (including open sibling docs).
 - **`textDocument/hover`**: renders function signatures and binding types (explicit
   annotations and simple inferred types such as `vec_new.[T]()`).
-- **`textDocument/completion`**: after typing `vec.` (or any binding typed `Vec[...]`),
-  offers `.inout.` mutating methods (`inout.push`, `inout.pop`, `inout.get`,
-  `inout.set`, `inout.swap`, `inout.clear`, `inout.len`, `inout.cap`,
-  `inout.is_empty`) and the `.sink.` consuming `sink.drop` method.
+- **`textDocument/completion`**: infers receiver types through `ls_infer_expr_type`
+  (explicit annotations and `vec_new` / `hashmap_new` / `ringbuf_new` initializers)
+  and offers `.inout.` mutating methods plus `.sink.drop` for `Vec`, `HashMap`, and
+  `RingBuf`, along with fields for user-defined `struct` types in the current document.
+- **`textDocument/documentSymbol`**: lists top-level `fn`, `struct`, `enum`, `interface`,
+  `const`, and `type` declarations with ranges and selection ranges.
+- **`textDocument/codeAction`**: offers Quick Fix `.inout.` / `.sink.` receiver-mode
+  insertions for `E1007` diagnostics.
 
 ## Build & Test
 

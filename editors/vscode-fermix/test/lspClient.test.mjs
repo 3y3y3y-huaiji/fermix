@@ -20,6 +20,14 @@ function frame(message) {
   ]);
 }
 
+test("compiled extension wires snippet completions, document symbols, and code actions", () => {
+  const source = fs.readFileSync(path.join(EXT_ROOT, "out/extension.js"), "utf8");
+  assert.match(source, /new vscode\.SnippetString\(/);
+  assert.match(source, /mapLspCompletionKind/);
+  assert.match(source, /registerDocumentSymbolProvider/);
+  assert.match(source, /registerCodeActionProvider/);
+});
+
 test("extension package manifests declare standalone LSP and formatter integration", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "package.json"), "utf8"));
   const props = pkg.contributes.configuration.properties;

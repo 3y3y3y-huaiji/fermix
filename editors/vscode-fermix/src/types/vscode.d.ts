@@ -45,6 +45,11 @@ declare module "vscode" {
     constructor(value?: string);
   }
 
+  export class SnippetString {
+    value: string;
+    constructor(value?: string);
+  }
+
   export class Hover {
     contents: MarkdownString | string;
     range?: Range;
@@ -71,7 +76,7 @@ declare module "vscode" {
     kind?: CompletionItemKind;
     detail?: string;
     documentation?: string | MarkdownString;
-    insertText?: string;
+    insertText?: string | SnippetString;
     sortText?: string;
     filterText?: string;
     constructor(label: string, kind?: CompletionItemKind);
@@ -138,6 +143,91 @@ declare module "vscode" {
       options: unknown,
       token: CancellationToken
     ): ProviderResult<TextEdit[]>;
+  }
+
+  export enum SymbolKind {
+    File = 0,
+    Module = 1,
+    Namespace = 2,
+    Package = 3,
+    Class = 4,
+    Method = 5,
+    Property = 6,
+    Field = 7,
+    Constructor = 8,
+    Enum = 9,
+    Interface = 10,
+    Function = 11,
+    Variable = 12,
+    Constant = 13,
+    String = 14,
+    Number = 15,
+    Boolean = 16,
+    Array = 17,
+    Object = 18,
+    Key = 19,
+    Null = 20,
+    EnumMember = 21,
+    Struct = 22,
+    Event = 23,
+    Operator = 24,
+    TypeParameter = 25
+  }
+
+  export class DocumentSymbol {
+    name: string;
+    detail?: string;
+    kind: SymbolKind;
+    range: Range;
+    selectionRange: Range;
+    children?: DocumentSymbol[];
+    constructor(
+      name: string,
+      detail: string,
+      kind: SymbolKind,
+      range: Range,
+      selectionRange: Range
+    );
+  }
+
+  export interface DocumentSymbolProvider {
+    provideDocumentSymbols(
+      document: TextDocument,
+      token: CancellationToken
+    ): ProviderResult<DocumentSymbol[]>;
+  }
+
+  export class WorkspaceEdit {
+    replace(uri: Uri, range: Range, newText: string): void;
+  }
+
+  export class CodeActionKind {
+    static readonly QuickFix: CodeActionKind;
+    readonly value: string;
+    constructor(value: string);
+  }
+
+  export class CodeAction {
+    title: string;
+    kind?: CodeActionKind;
+    edit?: WorkspaceEdit;
+    diagnostics?: Diagnostic[];
+    isPreferred?: boolean;
+    constructor(title: string, kind?: CodeActionKind);
+  }
+
+  export interface CodeActionContext {
+    readonly diagnostics: readonly Diagnostic[];
+    readonly only?: readonly CodeActionKind[];
+  }
+
+  export interface CodeActionProvider {
+    provideCodeActions(
+      document: TextDocument,
+      range: Range,
+      context: CodeActionContext,
+      token: CancellationToken
+    ): ProviderResult<CodeAction[]>;
   }
 
   export enum DiagnosticSeverity {
@@ -242,6 +332,14 @@ declare module "vscode" {
     export function registerDocumentFormattingEditProvider(
       selector: DocumentSelector,
       provider: DocumentFormattingEditProvider
+    ): Disposable;
+    export function registerDocumentSymbolProvider(
+      selector: DocumentSelector,
+      provider: DocumentSymbolProvider
+    ): Disposable;
+    export function registerCodeActionProvider(
+      selector: DocumentSelector,
+      provider: CodeActionProvider
     ): Disposable;
   }
 

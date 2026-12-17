@@ -81,6 +81,12 @@ class FermixLspClient {
                                 snippetSupport: true,
                                 documentationFormat: ["markdown", "plaintext"]
                             }
+                        },
+                        documentSymbol: {},
+                        codeAction: {
+                            codeActionLiteralSupport: {
+                                codeActionKind: { valueSet: ["quickfix"] }
+                            }
                         }
                     }
                 }
