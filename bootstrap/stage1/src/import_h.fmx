@@ -1,0 +1,1441 @@
+module import_h;
+
+import runtime;
+import lexer;
+import loader;
+import cache;
+
+// ============================================================================
+// C Header Importer (`import-h`, fermix-lang/fermix#84)
+//
+// Invokes host `clang -Xclang -ast-dump=json -fsyntax-only <header.h>` and
+// translates a deterministic core subset of C headers into valid Fermix:
+//   - Complete & opaque `struct` RecordDecl  -> `frozen struct Name { ... }`
+//   - `FunctionDecl`                         -> `extern "C" fn ... using(FFI);`
+//   - `EnumDecl` / `EnumConstantDecl`        -> `type Enum = i32;` + `const NAME: i32 = <val>;`
+//   - Simple integer `#define` macros        -> `const NAME: i32|i64 = <val>;`
+//   - Primitive & alias `TypedefDecl`        -> `type Alias = T;` (deduplicated)
+// ============================================================================
+
+// ---- String & Set Helpers ----
+
+fn ih_is_ws(c: i64) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+fn ih_is_ident_start(c: i64) -> bool {
+    return is_alpha(c) || c == 95;
+}
+
+fn ih_is_ident_cont(c: i64) -> bool {
+    return is_alnum(c) || c == 95;
+}
+
+fn ih_str_trim(s: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(s);
+    var lo: i64 = 0;
+    while lo < n && ih_is_ws(fmx_str_byte_at(s, lo)) {
+        lo += 1;
+    }
+    var hi: i64 = n;
+    while hi > lo && ih_is_ws(fmx_str_byte_at(s, hi - 1)) {
+        hi -= 1;
+    }
+    return fmx_str_slice(s, lo, hi);
+}
+
+fn ih_str_starts_with(s: i64, prefix: str) -> bool using (FFI) {
+    let p: i64 = fmx_str_from_cstr(prefix);
+    let sn: i64 = fmx_str_len(s);
+    let pn: i64 = fmx_str_len(p);
+    var ok: bool = sn >= pn;
+    var i: i64 = 0;
+    while ok && i < pn {
+        if fmx_str_byte_at(s, i) != fmx_str_byte_at(p, i) {
+            ok = false;
+        }
+        i += 1;
+    }
+    fmx_str_free(p);
+    return ok;
+}
+
+fn ih_str_ends_with(s: i64, suffix: str) -> bool using (FFI) {
+    let suf: i64 = fmx_str_from_cstr(suffix);
+    let sn: i64 = fmx_str_len(s);
+    let tn: i64 = fmx_str_len(suf);
+    var ok: bool = sn >= tn;
+    var i: i64 = 0;
+    while ok && i < tn {
+        if fmx_str_byte_at(s, sn - tn + i) != fmx_str_byte_at(suf, i) {
+            ok = false;
+        }
+        i += 1;
+    }
+    fmx_str_free(suf);
+    return ok;
+}
+
+fn ih_str_contains_cstr(s: i64, needle: str) -> bool using (FFI) {
+    let nd: i64 = fmx_str_from_cstr(needle);
+    let sn: i64 = fmx_str_len(s);
+    let nn: i64 = fmx_str_len(nd);
+    var found: bool = false;
+    if nn == 0 {
+        fmx_str_free(nd);
+        return true;
+    }
+    var i: i64 = 0;
+    while i + nn <= sn {
+        var j: i64 = 0;
+        var eq: bool = true;
+        while j < nn {
+            if fmx_str_byte_at(s, i + j) != fmx_str_byte_at(nd, j) {
+                eq = false;
+                break;
+            }
+            j += 1;
+        }
+        if eq {
+            found = true;
+            break;
+        }
+        i += 1;
+    }
+    fmx_str_free(nd);
+    return found;
+}
+
+fn ih_str_eq_handle(a: i64, b: i64) -> bool using (FFI) {
+    let an: i64 = fmx_str_len(a);
+    let bn: i64 = fmx_str_len(b);
+    if an != bn {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < an {
+        if fmx_str_byte_at(a, i) != fmx_str_byte_at(b, i) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// Newline-delimited string set: stores `\nitem1\nitem2\n`.
+fn ih_set_contains(set_h: i64, item_h: i64) -> bool using (FFI) {
+    let sn: i64 = fmx_str_len(set_h);
+    let in_len: i64 = fmx_str_len(item_h);
+    if in_len == 0 || sn == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < sn {
+        let start: i64 = i;
+        while i < sn && fmx_str_byte_at(set_h, i) != 10 {
+            i += 1;
+        }
+        if i - start == in_len {
+            var j: i64 = 0;
+            var eq: bool = true;
+            while j < in_len {
+                if fmx_str_byte_at(set_h, start + j) != fmx_str_byte_at(item_h, j) {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn ih_set_add(set_h: i64, item_h: i64) using (FFI) {
+    if !ih_set_contains(set_h, item_h) {
+        fmx_str_push_handle(set_h, item_h);
+        fmx_str_push_byte(set_h, 10);
+    }
+}
+
+fn ih_is_fmx_keyword(name_h: i64) -> bool using (FFI) {
+    if fmx_str_eq_cstr(name_h, "fn") != 0 || fmx_str_eq_cstr(name_h, "let") != 0 || fmx_str_eq_cstr(name_h, "var") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "const") != 0 || fmx_str_eq_cstr(name_h, "static") != 0 || fmx_str_eq_cstr(name_h, "struct") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "enum") != 0 || fmx_str_eq_cstr(name_h, "type") != 0 || fmx_str_eq_cstr(name_h, "module") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "import") != 0 || fmx_str_eq_cstr(name_h, "export") != 0 || fmx_str_eq_cstr(name_h, "extern") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "pub") != 0 || fmx_str_eq_cstr(name_h, "if") != 0 || fmx_str_eq_cstr(name_h, "else") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "while") != 0 || fmx_str_eq_cstr(name_h, "for") != 0 || fmx_str_eq_cstr(name_h, "loop") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "return") != 0 || fmx_str_eq_cstr(name_h, "break") != 0 || fmx_str_eq_cstr(name_h, "continue") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "match") != 0 || fmx_str_eq_cstr(name_h, "in") != 0 || fmx_str_eq_cstr(name_h, "as") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "mut") != 0 || fmx_str_eq_cstr(name_h, "ref") != 0 || fmx_str_eq_cstr(name_h, "inout") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "true") != 0 || fmx_str_eq_cstr(name_h, "false") != 0 || fmx_str_eq_cstr(name_h, "bool") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "using") != 0 || fmx_str_eq_cstr(name_h, "frozen") != 0 || fmx_str_eq_cstr(name_h, "resilient") != 0 {
+        return true;
+    }
+    if fmx_str_eq_cstr(name_h, "str") != 0 || fmx_str_eq_cstr(name_h, "self") != 0 || fmx_str_eq_cstr(name_h, "defer") != 0 {
+        return true;
+    }
+    return false;
+}
+
+fn ih_push_sanitized_ident(out: i64, name_h: i64) using (FFI) {
+    fmx_str_push_handle(out, name_h);
+    if ih_is_fmx_keyword(name_h) {
+        fmx_str_push_byte(out, 95);
+    }
+}
+
+fn ih_is_valid_ident(s: i64) -> bool using (FFI) {
+    let n: i64 = fmx_str_len(s);
+    if n == 0 {
+        return false;
+    }
+    if !ih_is_ident_start(fmx_str_byte_at(s, 0)) {
+        return false;
+    }
+    var i: i64 = 1;
+    while i < n {
+        if !ih_is_ident_cont(fmx_str_byte_at(s, i)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn ih_derive_module_name(in_path: str) -> i64 using (FFI) {
+    let base: i64 = path_basename(in_path);
+    let n: i64 = fmx_str_len(base);
+    var end: i64 = n;
+    var i: i64 = n - 1;
+    while i >= 0 {
+        if fmx_str_byte_at(base, i) == 46 {
+            end = i;
+            break;
+        }
+        i -= 1;
+    }
+    let out: i64 = fmx_str_new();
+    var j: i64 = 0;
+    while j < end {
+        let c: i64 = fmx_str_byte_at(base, j);
+        if ih_is_ident_cont(c) {
+            fmx_str_push_byte(out, c);
+        } else {
+            fmx_str_push_byte(out, 95);
+        }
+        j += 1;
+    }
+    fmx_str_free(base);
+    if fmx_str_len(out) == 0 || !ih_is_ident_start(fmx_str_byte_at(out, 0)) || ih_is_fmx_keyword(out) {
+        let prefixed: i64 = fmx_str_from_cstr("c_");
+        fmx_str_push_handle(prefixed, out);
+        fmx_str_free(out);
+        return prefixed;
+    }
+    return out;
+}
+
+// ---- Minimal Streaming JSON Cursor ----
+
+fn jh_skip_ws(j: i64, pos: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(j);
+    var p: i64 = pos;
+    while p < n && ih_is_ws(fmx_str_byte_at(j, p)) {
+        p += 1;
+    }
+    return p;
+}
+
+fn jh_skip_string(j: i64, pos: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(j);
+    if pos >= n || fmx_str_byte_at(j, pos) != 34 {
+        return pos;
+    }
+    var p: i64 = pos + 1;
+    while p < n {
+        let c: i64 = fmx_str_byte_at(j, p);
+        if c == 92 {
+            p += 2;
+            continue;
+        }
+        if c == 34 {
+            return p + 1;
+        }
+        p += 1;
+    }
+    return n;
+}
+
+fn jh_skip_value(j: i64, pos: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(j);
+    var p: i64 = jh_skip_ws(j, pos);
+    if p >= n {
+        return n;
+    }
+    let c0: i64 = fmx_str_byte_at(j, p);
+    if c0 == 34 {
+        return jh_skip_string(j, p);
+    }
+    if c0 == 123 || c0 == 91 {
+        var depth: i64 = 0;
+        while p < n {
+            let c: i64 = fmx_str_byte_at(j, p);
+            if c == 34 {
+                p = jh_skip_string(j, p);
+                continue;
+            }
+            if c == 123 || c == 91 {
+                depth += 1;
+            } else if c == 125 || c == 93 {
+                depth -= 1;
+                if depth == 0 {
+                    return p + 1;
+                }
+            }
+            p += 1;
+        }
+        return n;
+    }
+    while p < n {
+        let c: i64 = fmx_str_byte_at(j, p);
+        if ih_is_ws(c) || c == 44 || c == 125 || c == 93 {
+            break;
+        }
+        p += 1;
+    }
+    return p;
+}
+
+fn jh_read_string(j: i64, pos: i64) -> i64 using (FFI) {
+    let out: i64 = fmx_str_new();
+    let n: i64 = fmx_str_len(j);
+    var p: i64 = jh_skip_ws(j, pos);
+    if p >= n || fmx_str_byte_at(j, p) != 34 {
+        return out;
+    }
+    p += 1;
+    while p < n {
+        let c: i64 = fmx_str_byte_at(j, p);
+        if c == 34 {
+            break;
+        }
+        if c == 92 && p + 1 < n {
+            let nx: i64 = fmx_str_byte_at(j, p + 1);
+            if nx == 110 {
+                fmx_str_push_byte(out, 10);
+            } else if nx == 116 {
+                fmx_str_push_byte(out, 9);
+            } else if nx == 114 {
+                fmx_str_push_byte(out, 13);
+            } else {
+                fmx_str_push_byte(out, nx);
+            }
+            p += 2;
+            continue;
+        }
+        fmx_str_push_byte(out, c);
+        p += 1;
+    }
+    return out;
+}
+
+fn jh_str_eq(j: i64, pos: i64, lit: str) -> bool using (FFI) {
+    let s: i64 = jh_read_string(j, pos);
+    let eq: bool = fmx_str_eq_cstr(s, lit) != 0;
+    fmx_str_free(s);
+    return eq;
+}
+
+fn jh_is_true(j: i64, pos: i64) -> bool using (FFI) {
+    let p: i64 = jh_skip_ws(j, pos);
+    let n: i64 = fmx_str_len(j);
+    if p + 4 > n {
+        return false;
+    }
+    return fmx_str_byte_at(j, p) == 116 && fmx_str_byte_at(j, p + 1) == 114 && fmx_str_byte_at(j, p + 2) == 117 && fmx_str_byte_at(j, p + 3) == 101;
+}
+
+fn jh_obj_find(j: i64, obj_pos: i64, key: str) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(j);
+    var p: i64 = jh_skip_ws(j, obj_pos);
+    if p >= n || fmx_str_byte_at(j, p) != 123 {
+        return -1;
+    }
+    p = jh_skip_ws(j, p + 1);
+    while p < n && fmx_str_byte_at(j, p) != 125 {
+        if fmx_str_byte_at(j, p) != 34 {
+            break;
+        }
+        let key_start: i64 = p;
+        p = jh_skip_string(j, p);
+        p = jh_skip_ws(j, p);
+        if p >= n || fmx_str_byte_at(j, p) != 58 {
+            break;
+        }
+        p = jh_skip_ws(j, p + 1);
+        let val_pos: i64 = p;
+        if jh_str_eq(j, key_start, key) {
+            return val_pos;
+        }
+        p = jh_skip_value(j, val_pos);
+        p = jh_skip_ws(j, p);
+        if p < n && fmx_str_byte_at(j, p) == 44 {
+            p = jh_skip_ws(j, p + 1);
+        }
+    }
+    return -1;
+}
+
+// ---- C-to-Fermix Type Mapper ----
+
+fn ih_strip_leading_word(s: i64, word: str) -> i64 using (FFI) {
+    if ih_str_starts_with(s, word) {
+        let w: i64 = fmx_str_from_cstr(word);
+        let wn: i64 = fmx_str_len(w);
+        fmx_str_free(w);
+        let sn: i64 = fmx_str_len(s);
+        if sn > wn && ih_is_ws(fmx_str_byte_at(s, wn)) {
+            let tail: i64 = fmx_str_slice(s, wn, sn);
+            let trimmed: i64 = ih_str_trim(tail);
+            fmx_str_free(tail);
+            return trimmed;
+        }
+    }
+    return fmx_str_slice(s, 0, fmx_str_len(s));
+}
+
+fn ih_strip_trailing_word(s: i64, word: str) -> i64 using (FFI) {
+    if ih_str_ends_with(s, word) {
+        let w: i64 = fmx_str_from_cstr(word);
+        let wn: i64 = fmx_str_len(w);
+        fmx_str_free(w);
+        let sn: i64 = fmx_str_len(s);
+        if sn > wn {
+            let prev: i64 = fmx_str_byte_at(s, sn - wn - 1);
+            if ih_is_ws(prev) || prev == 42 {
+                let head: i64 = fmx_str_slice(s, 0, sn - wn);
+                let trimmed: i64 = ih_str_trim(head);
+                fmx_str_free(head);
+                return trimmed;
+            }
+        }
+    }
+    return fmx_str_slice(s, 0, fmx_str_len(s));
+}
+
+fn ih_map_primitive(s: i64) -> i64 using (FFI) {
+    if fmx_str_eq_cstr(s, "int8_t") != 0 || fmx_str_eq_cstr(s, "signed char") != 0 {
+        return fmx_str_from_cstr("i8");
+    }
+    if fmx_str_eq_cstr(s, "uint8_t") != 0 || fmx_str_eq_cstr(s, "unsigned char") != 0 || fmx_str_eq_cstr(s, "char") != 0 {
+        return fmx_str_from_cstr("u8");
+    }
+    if fmx_str_eq_cstr(s, "int16_t") != 0 || fmx_str_eq_cstr(s, "short") != 0 || fmx_str_eq_cstr(s, "short int") != 0 || fmx_str_eq_cstr(s, "signed short") != 0 || fmx_str_eq_cstr(s, "signed short int") != 0 {
+        return fmx_str_from_cstr("i16");
+    }
+    if fmx_str_eq_cstr(s, "uint16_t") != 0 || fmx_str_eq_cstr(s, "unsigned short") != 0 || fmx_str_eq_cstr(s, "unsigned short int") != 0 {
+        return fmx_str_from_cstr("u16");
+    }
+    if fmx_str_eq_cstr(s, "int32_t") != 0 || fmx_str_eq_cstr(s, "int") != 0 || fmx_str_eq_cstr(s, "signed") != 0 || fmx_str_eq_cstr(s, "signed int") != 0 {
+        return fmx_str_from_cstr("i32");
+    }
+    if fmx_str_eq_cstr(s, "uint32_t") != 0 || fmx_str_eq_cstr(s, "unsigned") != 0 || fmx_str_eq_cstr(s, "unsigned int") != 0 {
+        return fmx_str_from_cstr("u32");
+    }
+    if fmx_str_eq_cstr(s, "int64_t") != 0 || fmx_str_eq_cstr(s, "long") != 0 || fmx_str_eq_cstr(s, "long int") != 0 || fmx_str_eq_cstr(s, "signed long") != 0 || fmx_str_eq_cstr(s, "signed long int") != 0 || fmx_str_eq_cstr(s, "long long") != 0 || fmx_str_eq_cstr(s, "long long int") != 0 || fmx_str_eq_cstr(s, "signed long long") != 0 || fmx_str_eq_cstr(s, "signed long long int") != 0 {
+        return fmx_str_from_cstr("i64");
+    }
+    if fmx_str_eq_cstr(s, "uint64_t") != 0 || fmx_str_eq_cstr(s, "unsigned long") != 0 || fmx_str_eq_cstr(s, "unsigned long int") != 0 || fmx_str_eq_cstr(s, "unsigned long long") != 0 || fmx_str_eq_cstr(s, "unsigned long long int") != 0 {
+        return fmx_str_from_cstr("u64");
+    }
+    if fmx_str_eq_cstr(s, "size_t") != 0 || fmx_str_eq_cstr(s, "uintptr_t") != 0 {
+        return fmx_str_from_cstr("usize");
+    }
+    if fmx_str_eq_cstr(s, "ssize_t") != 0 || fmx_str_eq_cstr(s, "ptrdiff_t") != 0 || fmx_str_eq_cstr(s, "intptr_t") != 0 {
+        return fmx_str_from_cstr("isize");
+    }
+    if fmx_str_eq_cstr(s, "float") != 0 {
+        return fmx_str_from_cstr("f32");
+    }
+    if fmx_str_eq_cstr(s, "double") != 0 || fmx_str_eq_cstr(s, "long double") != 0 {
+        return fmx_str_from_cstr("f64");
+    }
+    if fmx_str_eq_cstr(s, "bool") != 0 || fmx_str_eq_cstr(s, "_Bool") != 0 {
+        return fmx_str_from_cstr("bool");
+    }
+    if fmx_str_eq_cstr(s, "void") != 0 {
+        return fmx_str_from_cstr("void");
+    }
+    return fmx_str_new();
+}
+
+fn ih_map_c_type_inner(qual_raw: i64, desug_raw: i64, depth: i64) -> i64 using (FFI) {
+    if depth > 8 {
+        return fmx_str_from_cstr("*u8");
+    }
+    let s0: i64 = ih_str_trim(qual_raw);
+    if fmx_str_len(s0) == 0 {
+        fmx_str_free(s0);
+        return fmx_str_from_cstr("i64");
+    }
+    // Function pointers like `void (*)(uint8_t *)` -> `*u8`
+    if ih_str_contains_cstr(s0, "(*") {
+        fmx_str_free(s0);
+        return fmx_str_from_cstr("*u8");
+    }
+    // Fixed-size array like `uint8_t[32]` -> `[u8; 32]`
+    let n0: i64 = fmx_str_len(s0);
+    if n0 >= 3 && fmx_str_byte_at(s0, n0 - 1) == 93 {
+        var lb: i64 = n0 - 2;
+        while lb >= 0 && fmx_str_byte_at(s0, lb) != 91 {
+            lb -= 1;
+        }
+        if lb > 0 {
+            let elem_raw: i64 = fmx_str_slice(s0, 0, lb);
+            let len_raw: i64 = fmx_str_slice(s0, lb + 1, n0 - 1);
+            let len_t: i64 = ih_str_trim(len_raw);
+            fmx_str_free(len_raw);
+            let empty_h: i64 = fmx_str_new();
+            let elem_fmx: i64 = ih_map_c_type_inner(elem_raw, empty_h, depth + 1);
+            fmx_str_free(empty_h);
+            fmx_str_free(elem_raw);
+            let res: i64 = fmx_str_new();
+            if fmx_str_len(len_t) > 0 {
+                fmx_str_push_byte(res, 91);
+                fmx_str_push_handle(res, elem_fmx);
+                fmx_str_push_cstr(res, "; ");
+                fmx_str_push_handle(res, len_t);
+                fmx_str_push_byte(res, 93);
+            } else {
+                fmx_str_push_cstr(res, "*var ");
+                fmx_str_push_handle(res, elem_fmx);
+            }
+            fmx_str_free(elem_fmx);
+            fmx_str_free(len_t);
+            fmx_str_free(s0);
+            return res;
+        }
+    }
+
+    // Strip trailing pointer qualifiers (`restrict`, `__restrict`, `__restrict__`, `volatile`, `const`)
+    var s: i64 = s0;
+    var stripped_pass: i64 = 0;
+    while stripped_pass < 3 {
+        let s1: i64 = ih_strip_trailing_word(s, "restrict");
+        fmx_str_free(s);
+        let s2: i64 = ih_strip_trailing_word(s1, "__restrict");
+        fmx_str_free(s1);
+        let s3: i64 = ih_strip_trailing_word(s2, "__restrict__");
+        fmx_str_free(s2);
+        let s4: i64 = ih_strip_trailing_word(s3, "volatile");
+        fmx_str_free(s3);
+        let s5: i64 = ih_strip_trailing_word(s4, "const");
+        fmx_str_free(s4);
+        s = s5;
+        stripped_pass += 1;
+    }
+
+    // Pointer type: ends with `*`
+    let sn: i64 = fmx_str_len(s);
+    if sn > 0 && fmx_str_byte_at(s, sn - 1) == 42 {
+        let base_raw: i64 = fmx_str_slice(s, 0, sn - 1);
+        let base_t: i64 = ih_str_trim(base_raw);
+        fmx_str_free(base_raw);
+        fmx_str_free(s);
+
+        var is_const: bool = false;
+        var inner_t: i64 = base_t;
+        if ih_str_starts_with(inner_t, "const") {
+            let tmp_c: i64 = ih_strip_leading_word(inner_t, "const");
+            if fmx_str_len(tmp_c) < fmx_str_len(inner_t) {
+                is_const = true;
+            }
+            fmx_str_free(inner_t);
+            inner_t = tmp_c;
+        }
+        if ih_str_ends_with(inner_t, "const") {
+            let tmp_c2: i64 = ih_strip_trailing_word(inner_t, "const");
+            if fmx_str_len(tmp_c2) < fmx_str_len(inner_t) {
+                is_const = true;
+            }
+            fmx_str_free(inner_t);
+            inner_t = tmp_c2;
+        }
+        let tmp_v: i64 = ih_strip_leading_word(inner_t, "volatile");
+        fmx_str_free(inner_t);
+        inner_t = tmp_v;
+
+        let res: i64 = fmx_str_new();
+        if fmx_str_eq_cstr(inner_t, "void") != 0 {
+            if is_const {
+                fmx_str_push_cstr(res, "*u8");
+            } else {
+                fmx_str_push_cstr(res, "*var u8");
+            }
+            fmx_str_free(inner_t);
+            return res;
+        }
+
+        let empty_h: i64 = fmx_str_new();
+        let inner_fmx: i64 = ih_map_c_type_inner(inner_t, empty_h, depth + 1);
+        fmx_str_free(empty_h);
+        fmx_str_free(inner_t);
+
+        if is_const {
+            fmx_str_push_byte(res, 42);
+        } else {
+            fmx_str_push_cstr(res, "*var ");
+        }
+        fmx_str_push_handle(res, inner_fmx);
+        fmx_str_free(inner_fmx);
+        return res;
+    }
+
+    // Non-pointer: strip leading `const` / `volatile`
+    let c1: i64 = ih_strip_leading_word(s, "const");
+    fmx_str_free(s);
+    let c2: i64 = ih_strip_leading_word(c1, "volatile");
+    fmx_str_free(c1);
+    s = c2;
+
+    if ih_str_starts_with(s, "enum ") {
+        fmx_str_free(s);
+        return fmx_str_from_cstr("i32");
+    }
+    if ih_str_starts_with(s, "struct ") {
+        let st: i64 = ih_strip_leading_word(s, "struct");
+        fmx_str_free(s);
+        s = st;
+    }
+
+    let prim: i64 = ih_map_primitive(s);
+    if fmx_str_len(prim) > 0 {
+        fmx_str_free(s);
+        return prim;
+    }
+    fmx_str_free(prim);
+
+    if ih_is_valid_ident(s) {
+        return s;
+    }
+
+    if fmx_str_len(desug_raw) > 0 && !ih_str_eq_handle(s, desug_raw) {
+        fmx_str_free(s);
+        let empty_h: i64 = fmx_str_new();
+        let fb: i64 = ih_map_c_type_inner(desug_raw, empty_h, depth + 1);
+        fmx_str_free(empty_h);
+        return fb;
+    }
+
+    fmx_str_free(s);
+    return fmx_str_from_cstr("i64");
+}
+
+fn ih_map_node_type(j: i64, node_pos: i64) -> i64 using (FFI) {
+    let type_pos: i64 = jh_obj_find(j, node_pos, "type");
+    if type_pos < 0 {
+        return fmx_str_from_cstr("i64");
+    }
+    let q_pos: i64 = jh_obj_find(j, type_pos, "qualType");
+    let d_pos: i64 = jh_obj_find(j, type_pos, "desugaredQualType");
+    let q_h: i64 = fmx_str_new();
+    let d_h: i64 = fmx_str_new();
+    if q_pos >= 0 {
+        let qs: i64 = jh_read_string(j, q_pos);
+        fmx_str_push_handle(q_h, qs);
+        fmx_str_free(qs);
+    }
+    if d_pos >= 0 {
+        let ds: i64 = jh_read_string(j, d_pos);
+        fmx_str_push_handle(d_h, ds);
+        fmx_str_free(ds);
+    }
+    let mapped: i64 = ih_map_c_type_inner(q_h, d_h, 0);
+    fmx_str_free(q_h);
+    fmx_str_free(d_h);
+    return mapped;
+}
+
+// ---- Header Path Matching ----
+
+fn ih_file_matches_target(cur_file: i64, target_path: i64, target_base: i64) -> bool using (FFI) {
+    if fmx_str_len(cur_file) == 0 {
+        return false;
+    }
+    if ih_str_eq_handle(cur_file, target_path) {
+        return true;
+    }
+    if ih_str_eq_handle(cur_file, target_base) {
+        return true;
+    }
+    let slash_base: i64 = fmx_str_from_cstr("/");
+    fmx_str_push_handle(slash_base, target_base);
+    let ok: bool = ih_str_ends_with(cur_file, fmx_str_as_cstr(slash_base));
+    fmx_str_free(slash_base);
+    return ok;
+}
+
+fn ih_update_cur_file(j: i64, node_pos: i64, cur_file: i64) -> i64 using (FFI) {
+    let loc_pos: i64 = jh_obj_find(j, node_pos, "loc");
+    if loc_pos < 0 {
+        return cur_file;
+    }
+    var file_pos: i64 = jh_obj_find(j, loc_pos, "file");
+    if file_pos < 0 {
+        let exp_pos: i64 = jh_obj_find(j, loc_pos, "expansionLoc");
+        if exp_pos >= 0 {
+            file_pos = jh_obj_find(j, exp_pos, "file");
+        }
+    }
+    if file_pos >= 0 {
+        fmx_str_free(cur_file);
+        return jh_read_string(j, file_pos);
+    }
+    return cur_file;
+}
+
+// ---- `#define` Integer Macro Scanner ----
+
+fn ih_is_hex_digit(c: i64) -> bool {
+    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+fn ih_scan_define_macros(hdr_src: i64, out: i64, emitted_consts: i64) using (FFI) {
+    let n: i64 = fmx_str_len(hdr_src);
+    var i: i64 = 0;
+    while i < n {
+        let line_start: i64 = i;
+        while i < n && fmx_str_byte_at(hdr_src, i) != 10 {
+            i += 1;
+        }
+        let line_end: i64 = i;
+        if i < n {
+            i += 1;
+        }
+
+        var p: i64 = line_start;
+        while p < line_end && (fmx_str_byte_at(hdr_src, p) == 32 || fmx_str_byte_at(hdr_src, p) == 9) {
+            p += 1;
+        }
+        if p >= line_end || fmx_str_byte_at(hdr_src, p) != 35 {
+            continue;
+        }
+        p += 1;
+        while p < line_end && (fmx_str_byte_at(hdr_src, p) == 32 || fmx_str_byte_at(hdr_src, p) == 9) {
+            p += 1;
+        }
+        // Expect `define`
+        if p + 6 >= line_end {
+            continue;
+        }
+        let kw: i64 = fmx_str_slice(hdr_src, p, p + 6);
+        let is_def: bool = fmx_str_eq_cstr(kw, "define") != 0;
+        fmx_str_free(kw);
+        if !is_def {
+            continue;
+        }
+        p += 6;
+        if p >= line_end || (fmx_str_byte_at(hdr_src, p) != 32 && fmx_str_byte_at(hdr_src, p) != 9) {
+            continue;
+        }
+        while p < line_end && (fmx_str_byte_at(hdr_src, p) == 32 || fmx_str_byte_at(hdr_src, p) == 9) {
+            p += 1;
+        }
+        if p >= line_end || !ih_is_ident_start(fmx_str_byte_at(hdr_src, p)) {
+            continue;
+        }
+        let name_start: i64 = p;
+        while p < line_end && ih_is_ident_cont(fmx_str_byte_at(hdr_src, p)) {
+            p += 1;
+        }
+        let name_end: i64 = p;
+        // Function-like macro `#define FOO(x)` -> skip
+        if p >= line_end || (fmx_str_byte_at(hdr_src, p) != 32 && fmx_str_byte_at(hdr_src, p) != 9) {
+            continue;
+        }
+        while p < line_end && (fmx_str_byte_at(hdr_src, p) == 32 || fmx_str_byte_at(hdr_src, p) == 9) {
+            p += 1;
+        }
+        if p >= line_end {
+            continue;
+        }
+
+        // Parse simple integer literal: optional `-`, then decimal or 0xHEX, optional u/U/l/L suffix
+        let val_start: i64 = p;
+        if fmx_str_byte_at(hdr_src, p) == 45 {
+            p += 1;
+        }
+        var digits_ok: bool = false;
+        if p + 2 <= line_end && fmx_str_byte_at(hdr_src, p) == 48 && (fmx_str_byte_at(hdr_src, p + 1) == 120 || fmx_str_byte_at(hdr_src, p + 1) == 88) {
+            p += 2;
+            let hex_start: i64 = p;
+            while p < line_end && ih_is_hex_digit(fmx_str_byte_at(hdr_src, p)) {
+                p += 1;
+            }
+            digits_ok = p > hex_start;
+        } else {
+            let dec_start: i64 = p;
+            while p < line_end && is_digit(fmx_str_byte_at(hdr_src, p)) {
+                p += 1;
+            }
+            digits_ok = p > dec_start;
+        }
+        if !digits_ok {
+            continue;
+        }
+        let val_end: i64 = p;
+        while p < line_end {
+            let sc: i64 = fmx_str_byte_at(hdr_src, p);
+            if sc == 117 || sc == 85 || sc == 108 || sc == 76 {
+                p += 1;
+            } else {
+                break;
+            }
+        }
+        while p < line_end && (fmx_str_byte_at(hdr_src, p) == 32 || fmx_str_byte_at(hdr_src, p) == 9 || fmx_str_byte_at(hdr_src, p) == 13) {
+            p += 1;
+        }
+        // Allow end-of-line or trailing comment (`//` or `/*`)
+        var trail_ok: bool = p >= line_end;
+        if !trail_ok && p + 1 < line_end && fmx_str_byte_at(hdr_src, p) == 47 {
+            let nc: i64 = fmx_str_byte_at(hdr_src, p + 1);
+            if nc == 47 || nc == 42 {
+                trail_ok = true;
+            }
+        }
+        if !trail_ok {
+            continue;
+        }
+
+        let name_h: i64 = fmx_str_slice(hdr_src, name_start, name_end);
+        if !ih_is_fmx_keyword(name_h) && !ih_set_contains(emitted_consts, name_h) {
+            let val_h: i64 = fmx_str_slice(hdr_src, val_start, val_end);
+            fmx_str_push_cstr(out, "const ");
+            fmx_str_push_handle(out, name_h);
+            fmx_str_push_cstr(out, ": i32 = ");
+            fmx_str_push_handle(out, val_h);
+            fmx_str_push_cstr(out, ";\n");
+            ih_set_add(emitted_consts, name_h);
+            fmx_str_free(val_h);
+        }
+        fmx_str_free(name_h);
+    }
+}
+
+// ---- AST Node Emitters ----
+
+fn ih_emit_record_decl(j: i64, node_pos: i64, name_h: i64, out: i64, emitted_structs: i64) using (FFI) {
+    if fmx_str_len(name_h) == 0 || ih_set_contains(emitted_structs, name_h) {
+        return;
+    }
+    fmx_str_push_cstr(out, "frozen struct ");
+    ih_push_sanitized_ident(out, name_h);
+    fmx_str_push_cstr(out, " {\n");
+
+    var field_count: i64 = 0;
+    let inner_pos: i64 = jh_obj_find(j, node_pos, "inner");
+    if inner_pos >= 0 {
+        let n: i64 = fmx_str_len(j);
+        var p: i64 = jh_skip_ws(j, inner_pos);
+        if p < n && fmx_str_byte_at(j, p) == 91 {
+            p = jh_skip_ws(j, p + 1);
+            while p < n && fmx_str_byte_at(j, p) != 93 {
+                let ch_pos: i64 = p;
+                let kind_pos: i64 = jh_obj_find(j, ch_pos, "kind");
+                if kind_pos >= 0 && jh_str_eq(j, kind_pos, "FieldDecl") {
+                    let fname_pos: i64 = jh_obj_find(j, ch_pos, "name");
+                    let fname_h: i64 = fmx_str_new();
+                    if fname_pos >= 0 {
+                        let fn_s: i64 = jh_read_string(j, fname_pos);
+                        fmx_str_push_handle(fname_h, fn_s);
+                        fmx_str_free(fn_s);
+                    }
+                    if fmx_str_len(fname_h) == 0 {
+                        fmx_str_push_cstr(fname_h, "_field_");
+                        fmx_str_push_i64(fname_h, field_count);
+                    }
+                    let ftype_h: i64 = ih_map_node_type(j, ch_pos);
+                    fmx_str_push_cstr(out, "    ");
+                    ih_push_sanitized_ident(out, fname_h);
+                    fmx_str_push_cstr(out, ": ");
+                    fmx_str_push_handle(out, ftype_h);
+                    fmx_str_push_cstr(out, ",\n");
+                    fmx_str_free(fname_h);
+                    fmx_str_free(ftype_h);
+                    field_count += 1;
+                }
+                p = jh_skip_value(j, ch_pos);
+                p = jh_skip_ws(j, p);
+                if p < n && fmx_str_byte_at(j, p) == 44 {
+                    p = jh_skip_ws(j, p + 1);
+                }
+            }
+        }
+    }
+    if field_count == 0 {
+        fmx_str_push_cstr(out, "    _opaque: u8,\n");
+    }
+    fmx_str_push_cstr(out, "}\n\n");
+    ih_set_add(emitted_structs, name_h);
+}
+
+fn ih_parse_signed_i64(s: i64) -> i64 using (FFI) {
+    let n: i64 = fmx_str_len(s);
+    if n == 0 {
+        return 0;
+    }
+    var i: i64 = 0;
+    var neg: bool = false;
+    if fmx_str_byte_at(s, i) == 45 {
+        neg = true;
+        i += 1;
+    }
+    var acc: i64 = 0;
+    while i < n && is_digit(fmx_str_byte_at(s, i)) {
+        acc = acc * 10 + (fmx_str_byte_at(s, i) - 48);
+        i += 1;
+    }
+    if neg {
+        return 0 - acc;
+    }
+    return acc;
+}
+
+fn ih_emit_enum_decl(j: i64, node_pos: i64, out: i64, emitted_consts: i64, emitted_typedefs: i64) using (FFI) {
+    let ename_pos: i64 = jh_obj_find(j, node_pos, "name");
+    if ename_pos >= 0 {
+        let ename_h: i64 = jh_read_string(j, ename_pos);
+        if fmx_str_len(ename_h) > 0 && !ih_set_contains(emitted_typedefs, ename_h) {
+            fmx_str_push_cstr(out, "type ");
+            ih_push_sanitized_ident(out, ename_h);
+            fmx_str_push_cstr(out, " = i32;\n");
+            ih_set_add(emitted_typedefs, ename_h);
+        }
+        fmx_str_free(ename_h);
+    }
+
+    let inner_pos: i64 = jh_obj_find(j, node_pos, "inner");
+    if inner_pos < 0 {
+        return;
+    }
+    let n: i64 = fmx_str_len(j);
+    var p: i64 = jh_skip_ws(j, inner_pos);
+    if p >= n || fmx_str_byte_at(j, p) != 91 {
+        return;
+    }
+    p = jh_skip_ws(j, p + 1);
+    var next_val: i64 = 0;
+    while p < n && fmx_str_byte_at(j, p) != 93 {
+        let ch_pos: i64 = p;
+        let kind_pos: i64 = jh_obj_find(j, ch_pos, "kind");
+        if kind_pos >= 0 && jh_str_eq(j, kind_pos, "EnumConstantDecl") {
+            let cname_pos: i64 = jh_obj_find(j, ch_pos, "name");
+            var val: i64 = next_val;
+            // Check explicit ConstantExpr / IntegerLiteral in inner[0]
+            let c_inner: i64 = jh_obj_find(j, ch_pos, "inner");
+            if c_inner >= 0 {
+                let cp: i64 = jh_skip_ws(j, c_inner);
+                if cp < n && fmx_str_byte_at(j, cp) == 91 {
+                    let elem0: i64 = jh_skip_ws(j, cp + 1);
+                    let val_pos: i64 = jh_obj_find(j, elem0, "value");
+                    if val_pos >= 0 {
+                        let vs: i64 = jh_read_string(j, val_pos);
+                        val = ih_parse_signed_i64(vs);
+                        fmx_str_free(vs);
+                    }
+                }
+            }
+            next_val = val + 1;
+            if cname_pos >= 0 {
+                let cname_h: i64 = jh_read_string(j, cname_pos);
+                if fmx_str_len(cname_h) > 0 && !ih_is_fmx_keyword(cname_h) && !ih_set_contains(emitted_consts, cname_h) {
+                    fmx_str_push_cstr(out, "const ");
+                    fmx_str_push_handle(out, cname_h);
+                    fmx_str_push_cstr(out, ": i32 = ");
+                    fmx_str_push_i64(out, val);
+                    fmx_str_push_cstr(out, ";\n");
+                    ih_set_add(emitted_consts, cname_h);
+                }
+                fmx_str_free(cname_h);
+            }
+        }
+        p = jh_skip_value(j, ch_pos);
+        p = jh_skip_ws(j, p);
+        if p < n && fmx_str_byte_at(j, p) == 44 {
+            p = jh_skip_ws(j, p + 1);
+        }
+    }
+}
+
+fn ih_fn_has_body(j: i64, node_pos: i64) -> bool using (FFI) {
+    let inner_pos: i64 = jh_obj_find(j, node_pos, "inner");
+    if inner_pos < 0 {
+        return false;
+    }
+    let n: i64 = fmx_str_len(j);
+    var p: i64 = jh_skip_ws(j, inner_pos);
+    if p >= n || fmx_str_byte_at(j, p) != 91 {
+        return false;
+    }
+    p = jh_skip_ws(j, p + 1);
+    while p < n && fmx_str_byte_at(j, p) != 93 {
+        let ch_pos: i64 = p;
+        let k_pos: i64 = jh_obj_find(j, ch_pos, "kind");
+        if k_pos >= 0 && jh_str_eq(j, k_pos, "CompoundStmt") {
+            return true;
+        }
+        p = jh_skip_value(j, ch_pos);
+        p = jh_skip_ws(j, p);
+        if p < n && fmx_str_byte_at(j, p) == 44 {
+            p = jh_skip_ws(j, p + 1);
+        }
+    }
+    return false;
+}
+
+fn ih_extract_fn_ret_type(j: i64, node_pos: i64) -> i64 using (FFI) {
+    let type_pos: i64 = jh_obj_find(j, node_pos, "type");
+    if type_pos < 0 {
+        return fmx_str_from_cstr("void");
+    }
+    let q_pos: i64 = jh_obj_find(j, type_pos, "qualType");
+    if q_pos < 0 {
+        return fmx_str_from_cstr("void");
+    }
+    let q_h: i64 = jh_read_string(j, q_pos);
+    let qn: i64 = fmx_str_len(q_h);
+    var paren: i64 = qn;
+    var i: i64 = 0;
+    while i < qn {
+        if fmx_str_byte_at(q_h, i) == 40 {
+            paren = i;
+            break;
+        }
+        i += 1;
+    }
+    let ret_raw: i64 = fmx_str_slice(q_h, 0, paren);
+    fmx_str_free(q_h);
+    let empty_h: i64 = fmx_str_new();
+    let ret_fmx: i64 = ih_map_c_type_inner(ret_raw, empty_h, 0);
+    fmx_str_free(empty_h);
+    fmx_str_free(ret_raw);
+    return ret_fmx;
+}
+
+fn ih_emit_fn_decl(j: i64, node_pos: i64, out: i64, emitted_fns: i64) using (FFI) {
+    let sc_pos: i64 = jh_obj_find(j, node_pos, "storageClass");
+    if sc_pos >= 0 && jh_str_eq(j, sc_pos, "static") {
+        return;
+    }
+    if ih_fn_has_body(j, node_pos) {
+        return;
+    }
+    let name_pos: i64 = jh_obj_find(j, node_pos, "name");
+    if name_pos < 0 {
+        return;
+    }
+    let name_h: i64 = jh_read_string(j, name_pos);
+    if fmx_str_len(name_h) == 0 || ih_str_starts_with(name_h, "__") || ih_set_contains(emitted_fns, name_h) {
+        fmx_str_free(name_h);
+        return;
+    }
+
+    let ret_fmx: i64 = ih_extract_fn_ret_type(j, node_pos);
+    fmx_str_push_cstr(out, "extern \"C\" fn ");
+    fmx_str_push_handle(out, name_h);
+    fmx_str_push_byte(out, 40);
+
+    var param_idx: i64 = 0;
+    let inner_pos: i64 = jh_obj_find(j, node_pos, "inner");
+    if inner_pos >= 0 {
+        let n: i64 = fmx_str_len(j);
+        var p: i64 = jh_skip_ws(j, inner_pos);
+        if p < n && fmx_str_byte_at(j, p) == 91 {
+            p = jh_skip_ws(j, p + 1);
+            while p < n && fmx_str_byte_at(j, p) != 93 {
+                let ch_pos: i64 = p;
+                let k_pos: i64 = jh_obj_find(j, ch_pos, "kind");
+                if k_pos >= 0 && jh_str_eq(j, k_pos, "ParmVarDecl") {
+                    if param_idx > 0 {
+                        fmx_str_push_cstr(out, ", ");
+                    }
+                    let pname_pos: i64 = jh_obj_find(j, ch_pos, "name");
+                    let pname_h: i64 = fmx_str_new();
+                    if pname_pos >= 0 {
+                        let ps: i64 = jh_read_string(j, pname_pos);
+                        fmx_str_push_handle(pname_h, ps);
+                        fmx_str_free(ps);
+                    }
+                    if fmx_str_len(pname_h) == 0 {
+                        fmx_str_push_cstr(pname_h, "arg");
+                        fmx_str_push_i64(pname_h, param_idx);
+                    }
+                    let ptype_h: i64 = ih_map_node_type(j, ch_pos);
+                    ih_push_sanitized_ident(out, pname_h);
+                    fmx_str_push_cstr(out, ": ");
+                    fmx_str_push_handle(out, ptype_h);
+                    fmx_str_free(pname_h);
+                    fmx_str_free(ptype_h);
+                    param_idx += 1;
+                }
+                p = jh_skip_value(j, ch_pos);
+                p = jh_skip_ws(j, p);
+                if p < n && fmx_str_byte_at(j, p) == 44 {
+                    p = jh_skip_ws(j, p + 1);
+                }
+            }
+        }
+    }
+
+    fmx_str_push_byte(out, 41);
+    if fmx_str_eq_cstr(ret_fmx, "void") == 0 {
+        fmx_str_push_cstr(out, " -> ");
+        fmx_str_push_handle(out, ret_fmx);
+    }
+    fmx_str_push_cstr(out, " using(FFI);\n");
+    ih_set_add(emitted_fns, name_h);
+    fmx_str_free(ret_fmx);
+    fmx_str_free(name_h);
+}
+
+// ---- Main Clang AST Translator ----
+
+fn translate_clang_ast_json(j: i64, hdr_src: i64, in_path: str, out: i64) -> bool using (FFI) {
+    let root_pos: i64 = jh_skip_ws(j, 0);
+    let inner_pos: i64 = jh_obj_find(j, root_pos, "inner");
+    if inner_pos < 0 {
+        return false;
+    }
+
+    let target_path: i64 = fmx_str_from_cstr(in_path);
+    let target_base: i64 = path_basename(in_path);
+    let mod_name: i64 = ih_derive_module_name(in_path);
+
+    fmx_str_push_cstr(out, "// Generated by fermix1 import-h\nmodule ");
+    fmx_str_push_handle(out, mod_name);
+    fmx_str_push_cstr(out, ";\n\n");
+    fmx_str_free(mod_name);
+
+    let complete_structs: i64 = fmx_str_new();
+    let emitted_structs: i64 = fmx_str_new();
+    let emitted_consts: i64 = fmx_str_new();
+    let emitted_typedefs: i64 = fmx_str_new();
+    let emitted_fns: i64 = fmx_str_new();
+
+    // Pass 0: `#define` integer macros directly from target header source
+    ih_scan_define_macros(hdr_src, out, emitted_consts);
+
+    let jn: i64 = fmx_str_len(j);
+
+    // Pass 1: Collect names of complete `struct` RecordDecls in target header
+    var cur_file: i64 = fmx_str_new();
+    var p: i64 = jh_skip_ws(j, inner_pos);
+    if p < jn && fmx_str_byte_at(j, p) == 91 {
+        p = jh_skip_ws(j, p + 1);
+        while p < jn && fmx_str_byte_at(j, p) != 93 {
+            let node_pos: i64 = p;
+            cur_file = ih_update_cur_file(j, node_pos, cur_file);
+            if ih_file_matches_target(cur_file, target_path, target_base) {
+                let k_pos: i64 = jh_obj_find(j, node_pos, "kind");
+                if k_pos >= 0 && jh_str_eq(j, k_pos, "RecordDecl") {
+                    let cd_pos: i64 = jh_obj_find(j, node_pos, "completeDefinition");
+                    let n_pos: i64 = jh_obj_find(j, node_pos, "name");
+                    if cd_pos >= 0 && jh_is_true(j, cd_pos) && n_pos >= 0 {
+                        let rn: i64 = jh_read_string(j, n_pos);
+                        if fmx_str_len(rn) > 0 {
+                            ih_set_add(complete_structs, rn);
+                        }
+                        fmx_str_free(rn);
+                    }
+                }
+            }
+            p = jh_skip_value(j, node_pos);
+            p = jh_skip_ws(j, p);
+            if p < jn && fmx_str_byte_at(j, p) == 44 {
+                p = jh_skip_ws(j, p + 1);
+            }
+        }
+    }
+    fmx_str_free(cur_file);
+
+    // Pass 2: Translate target header declarations in source order
+    cur_file = fmx_str_new();
+    var last_anon_record_pos: i64 = -1;
+    p = jh_skip_ws(j, inner_pos);
+    if p < jn && fmx_str_byte_at(j, p) == 91 {
+        p = jh_skip_ws(j, p + 1);
+        while p < jn && fmx_str_byte_at(j, p) != 93 {
+            let node_pos: i64 = p;
+            cur_file = ih_update_cur_file(j, node_pos, cur_file);
+            let imp_pos: i64 = jh_obj_find(j, node_pos, "isImplicit");
+            let is_imp: bool = imp_pos >= 0 && jh_is_true(j, imp_pos);
+
+            if !is_imp && ih_file_matches_target(cur_file, target_path, target_base) {
+                let k_pos: i64 = jh_obj_find(j, node_pos, "kind");
+                if k_pos >= 0 {
+                    if jh_str_eq(j, k_pos, "RecordDecl") {
+                        let tag_pos: i64 = jh_obj_find(j, node_pos, "tagUsed");
+                        let is_struct: bool = tag_pos < 0 || jh_str_eq(j, tag_pos, "struct");
+                        if is_struct {
+                            let cd_pos: i64 = jh_obj_find(j, node_pos, "completeDefinition");
+                            let is_complete: bool = cd_pos >= 0 && jh_is_true(j, cd_pos);
+                            let n_pos: i64 = jh_obj_find(j, node_pos, "name");
+                            let rn: i64 = fmx_str_new();
+                            if n_pos >= 0 {
+                                let rs: i64 = jh_read_string(j, n_pos);
+                                fmx_str_push_handle(rn, rs);
+                                fmx_str_free(rs);
+                            }
+                            if is_complete {
+                                if fmx_str_len(rn) > 0 {
+                                    ih_emit_record_decl(j, node_pos, rn, out, emitted_structs);
+                                    last_anon_record_pos = -1;
+                                } else {
+                                    last_anon_record_pos = node_pos;
+                                }
+                            } else if fmx_str_len(rn) > 0 && !ih_set_contains(complete_structs, rn) && !ih_set_contains(emitted_structs, rn) {
+                                // Opaque forward-declared struct
+                                fmx_str_push_cstr(out, "frozen struct ");
+                                ih_push_sanitized_ident(out, rn);
+                                fmx_str_push_cstr(out, " {\n    _opaque: u8,\n}\n\n");
+                                ih_set_add(emitted_structs, rn);
+                            }
+                            fmx_str_free(rn);
+                        }
+                    } else if jh_str_eq(j, k_pos, "EnumDecl") {
+                        last_anon_record_pos = -1;
+                        ih_emit_enum_decl(j, node_pos, out, emitted_consts, emitted_typedefs);
+                    } else if jh_str_eq(j, k_pos, "TypedefDecl") {
+                        let n_pos: i64 = jh_obj_find(j, node_pos, "name");
+                        if n_pos >= 0 {
+                            let tname: i64 = jh_read_string(j, n_pos);
+                            let type_pos: i64 = jh_obj_find(j, node_pos, "type");
+                            let qt: i64 = fmx_str_new();
+                            if type_pos >= 0 {
+                                let qp: i64 = jh_obj_find(j, type_pos, "qualType");
+                                if qp >= 0 {
+                                    let qs: i64 = jh_read_string(j, qp);
+                                    fmx_str_push_handle(qt, qs);
+                                    fmx_str_free(qs);
+                                }
+                            }
+                            if last_anon_record_pos >= 0 && ih_str_starts_with(qt, "struct ") {
+                                ih_emit_record_decl(j, last_anon_record_pos, tname, out, emitted_structs);
+                                last_anon_record_pos = -1;
+                            } else if ih_str_starts_with(qt, "enum ") {
+                                last_anon_record_pos = -1;
+                                if fmx_str_len(tname) > 0 && !ih_set_contains(emitted_typedefs, tname) && !ih_set_contains(emitted_structs, tname) {
+                                    fmx_str_push_cstr(out, "type ");
+                                    ih_push_sanitized_ident(out, tname);
+                                    fmx_str_push_cstr(out, " = i32;\n");
+                                    ih_set_add(emitted_typedefs, tname);
+                                }
+                            } else {
+                                last_anon_record_pos = -1;
+                                let mapped: i64 = ih_map_node_type(j, node_pos);
+                                if fmx_str_len(tname) > 0 && !ih_str_eq_handle(tname, mapped) && !ih_set_contains(emitted_typedefs, tname) && !ih_set_contains(emitted_structs, tname) {
+                                    fmx_str_push_cstr(out, "type ");
+                                    ih_push_sanitized_ident(out, tname);
+                                    fmx_str_push_cstr(out, " = ");
+                                    fmx_str_push_handle(out, mapped);
+                                    fmx_str_push_cstr(out, ";\n");
+                                    ih_set_add(emitted_typedefs, tname);
+                                }
+                                fmx_str_free(mapped);
+                            }
+                            fmx_str_free(qt);
+                            fmx_str_free(tname);
+                        }
+                    } else if jh_str_eq(j, k_pos, "FunctionDecl") {
+                        last_anon_record_pos = -1;
+                        ih_emit_fn_decl(j, node_pos, out, emitted_fns);
+                    } else {
+                        last_anon_record_pos = -1;
+                    }
+                }
+            }
+
+            p = jh_skip_value(j, node_pos);
+            p = jh_skip_ws(j, p);
+            if p < jn && fmx_str_byte_at(j, p) == 44 {
+                p = jh_skip_ws(j, p + 1);
+            }
+        }
+    }
+
+    fmx_str_free(cur_file);
+    fmx_str_free(complete_structs);
+    fmx_str_free(emitted_structs);
+    fmx_str_free(emitted_consts);
+    fmx_str_free(emitted_typedefs);
+    fmx_str_free(emitted_fns);
+    fmx_str_free(target_path);
+    fmx_str_free(target_base);
+    return true;
+}
+
+// ---- CLI Entrypoint (`fermix import-h <header.h> [out.fmx]`) ----
+
+fn print_import_h_help() using (FFI) {
+    puts("Usage: fermix import-h [options] <header.h> [out.fmx | -o <out.fmx>]\n\nTranslate a C header into Fermix extern \"C\" declarations via host clang JSON AST.\n\nOptions:\n  -o <out.fmx>               Output Fermix file path (default: stdout)\n  -h, --help                 Show this help message");
+}
+
+fn run_import_h_cmd(argc: i64) -> i32 using (FFI) {
+    while true {
+    if argc < 3 {
+        eprint_cli_err("missing required header file for 'import-h'", "", "", "import-h");
+        return 2;
+    }
+    var in_path: str = "";
+    var has_in: bool = false;
+    var out_path: str = "";
+    var has_out: bool = false;
+
+    var i: i64 = 2;
+    while i < argc {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
+            print_import_h_help();
+            return 0;
+        }
+        if cstr_eq(arg, "-o") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "import-h");
+                return 2;
+            }
+            out_path = fermix_os_argv(i + 1);
+            has_out = true;
+            i += 2;
+            continue;
+        }
+        if cstr_starts_with_dash(arg) {
+            eprint_cli_err("unknown option '", arg, "' for 'import-h'", "import-h");
+            return 2;
+        }
+        if !has_in {
+            in_path = arg;
+            has_in = true;
+        } else if !has_out {
+            out_path = arg;
+            has_out = true;
+        } else {
+            eprint_cli_err("unexpected argument '", arg, "' for 'import-h'", "import-h");
+            return 2;
+        }
+        i += 1;
+    }
+
+    if !has_in {
+        eprint_cli_err("missing required header file for 'import-h'", "", "", "import-h");
+        return 2;
+    }
+
+    let hdr_src: i64 = fmx_file_read(in_path);
+    if hdr_src < 0 {
+        eprint_cli_err("cannot read header file '", in_path, "'", "import-h");
+        return 3;
+    }
+
+    // Build temp path for clang JSON AST dump
+    let tmp_dir_env: str = fermix_os_getenv("TMPDIR");
+    let tmp_json: i64 = fmx_str_new();
+    if !cstr_eq(tmp_dir_env, "") {
+        fmx_str_push_cstr(tmp_json, tmp_dir_env);
+        let tn: i64 = fmx_str_len(tmp_json);
+        if tn > 0 && fmx_str_byte_at(tmp_json, tn - 1) != 47 {
+            fmx_str_push_byte(tmp_json, 47);
+        }
+    } else {
+        fmx_str_push_cstr(tmp_json, "/tmp/");
+    }
+    let h_hex: i64 = cache_hash_content(hdr_src, in_path, "import-h");
+    fmx_str_push_cstr(tmp_json, "fermix_importh_");
+    fmx_str_push_handle(tmp_json, h_hex);
+    fmx_str_push_cstr(tmp_json, ".json");
+    fmx_str_free(h_hex);
+
+    let cmd: i64 = fmx_str_from_cstr("clang -Xclang -ast-dump=json -fsyntax-only ");
+    shell_push_quoted_cstr(cmd, in_path);
+    fmx_str_push_cstr(cmd, " > ");
+    shell_push_quoted_handle(cmd, tmp_json);
+    fmx_str_push_cstr(cmd, " 2>/dev/null");
+    let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
+    fmx_str_free(cmd);
+
+    let json_h: i64 = fmx_file_read(fmx_str_as_cstr(tmp_json));
+
+    let rm_cmd: i64 = fmx_str_from_cstr("rm -f ");
+    shell_push_quoted_handle(rm_cmd, tmp_json);
+    let rm_rc: i32 = fermix_os_exec(fmx_str_as_cstr(rm_cmd));
+    let rm_unused: i32 = rm_rc;
+    fmx_str_free(rm_cmd);
+    fmx_str_free(tmp_json);
+
+    if rc != 0 || json_h < 0 || rm_unused < -999999 {
+        if json_h >= 0 {
+            fmx_str_free(json_h);
+        }
+        fmx_str_free(hdr_src);
+        eprint_cli_err("clang failed to parse C header '", in_path, "'", "import-h");
+        return 3;
+    }
+
+    let fmx_out: i64 = fmx_str_new();
+    let ok: bool = translate_clang_ast_json(json_h, hdr_src, in_path, fmx_out);
+    fmx_str_free(json_h);
+    fmx_str_free(hdr_src);
+
+    if !ok {
+        fmx_str_free(fmx_out);
+        eprint_cli_err("failed to parse clang JSON AST for '", in_path, "'", "import-h");
+        return 3;
+    }
+
+    if has_out {
+        let wr: i64 = fmx_file_write(out_path, fmx_out);
+        fmx_str_free(fmx_out);
+        if wr != 0 {
+            eprint_cli_err("failed to write output file '", out_path, "'", "import-h");
+            return 4;
+        }
+        return 0;
+    }
+
+    // Write to stdout cleanly (trim single trailing newline since `puts` appends one)
+    let on: i64 = fmx_str_len(fmx_out);
+    if on > 0 && fmx_str_byte_at(fmx_out, on - 1) == 10 {
+        let trimmed_out: i64 = fmx_str_slice(fmx_out, 0, on - 1);
+        puts(fmx_str_as_cstr(trimmed_out));
+        fmx_str_free(trimmed_out);
+    } else {
+        puts(fmx_str_as_cstr(fmx_out));
+    }
+    fmx_str_free(fmx_out);
+    return 0;
+    }
+    return 0;
+}

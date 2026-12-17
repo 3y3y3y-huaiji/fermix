@@ -17,7 +17,7 @@
 | `[]T` / `[]mut T` / `[mut] T` | `[T]` or `Slice[T]` / `Slice[var T]` | Legacy slice syntax rejected (**`E1005`**) |
 | `where requires x > 0` | `where requires(x > 0)` | Canonical contracts use parens (`requires(...)`, `ensures(...)`, `invariant(...)`); `fermix-fmt` normalizes |
 | `fn f(let x: T)` | `fn f(x: T)` | Read-only borrow is default; omit `let` on params (keep `inout` / `sink`) |
-| `using(FFI)` when body does no FFI | Remove unused capability | Strict-by-default unused capability (**`E2008`**; `--relaxed` downgrades to warning) |
+| `using(FFI)` when body does no FFI | Remove unused capability | Strict unused-capability enforcement (**`E2008`**, always a compile-time error) |
 | `raw { ... }` | `raw(Mem) { ... }` + `using(Mem)` | Bare `raw` is **`E2006`**; missing matching `using(...)` is **`E2007`** |
 | `addr as *T` / `ptr as usize` | `@int_to_ptr.[*T](addr)` / `@ptr_to_int(ptr)` | Integer↔pointer `as` cast forbidden (**`E1006`**); use `raw(Mem)` intrinsics |
 | `\|x\| x + 1` (pipe closure) | `fn(x: i64) -> i64 => x + 1` | Pipe closures rejected (**`E1007`**); stack closures are non-escaping (**`E1004`**) |
@@ -121,7 +121,7 @@ Verified against `SPEC.md` §5 and `bootstrap/stage1/src/checker.fmx`.
 | `E2005` | Resource Safety | Discarded `@must_use` return value |
 | `E2006` | Effects | Unscoped `raw { ... }` or unknown capability in `raw(...)` |
 | `E2007` | Effects | `raw(Cap)` used without matching `using(Cap)` |
-| `E2008` | Effects | Unused capability in `using(...)` (strict by default; `--relaxed` warns) |
+| `E2008` | Effects | Unused capability in `using(...)` (always a compile-time error; no global opt-out) |
 | `E3001`–`E3003` | Init / Bounds | Uninit `UninitBuf` read/freeze (`3001`/`3002`), static OOB / bad bitfield / loop bound (`3003`) |
 | `E3004` / `E3007` | Contracts | `where` statically `Violated` / `@no_recursion` cycle (`3004`); `static requires` `Unknown` (`3007`) |
 | `E3005` / `E3006` | Match / Impl | Non-exhaustive `match` (`3005`); missing/mismatched `impl` method (`3006`, *Stage-0 only*) |
@@ -136,7 +136,7 @@ Verified against `SPEC.md` §5 and `bootstrap/stage1/src/checker.fmx`.
 ### Stage-1 Compiler (`fermix` / `fermix1`, `bootstrap/stage1/fermix1.fmx`)
 ```sh
 # Semantic / safety check (JSON ideal for agents)
-fermix1 check --format=json [--relaxed] [--comptime-fuel=1000000] <in.fmx> [diag_out.txt]
+fermix1 check --format=json [--comptime-fuel=1000000] <in.fmx> [diag_out.txt]
 
 # Emit C23/C99/C89 source, library pair (<out>.h + <out>.c), or Lean 4 obligations
 fermix1 emit [--lib] [--profile=hosted|freestanding|audit|verify] [--c-std=c23|c99|c89] <in.fmx> <out>

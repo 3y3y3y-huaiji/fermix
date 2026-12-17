@@ -39,6 +39,7 @@ import src.lower_core;
 import src.hir_cfg;
 import src.emit_tv;
 import src.fcore_v2;
+import src.import_h;
 
 fn main() -> i32 using (FFI) {
     while true {
@@ -80,8 +81,17 @@ fn main() -> i32 using (FFI) {
     if cstr_eq(cmd, "test") {
         return run_test_cmd(arg_count);
     }
+    if cstr_eq(cmd, "capabilities") {
+        return run_capabilities_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "explain-abi") {
+        return run_explain_abi_cmd(arg_count);
+    }
     if cstr_eq(cmd, "export-h") {
         return run_export_h_cmd(arg_count);
+    }
+    if cstr_eq(cmd, "import-h") {
+        return run_import_h_cmd(arg_count);
     }
     if cstr_eq(cmd, "bindgen-rust") {
         return run_bindgen_rust_cmd(arg_count);
