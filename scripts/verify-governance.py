@@ -133,27 +133,17 @@ def check_stage0_freeze_artifacts() -> list[str]:
 
 
 def check_zero_external_deps() -> list[str]:
+    """Verify zero-Rust main repo invariant (Stage-0 archived in fermix-lang/fermix-stage0-archive)."""
     errors: list[str] = []
-    crates_dir = ROOT / "crates"
-    if not crates_dir.is_dir():
-        return ["Missing crates/ directory."]
-
-    for cargo_toml in sorted(crates_dir.glob("*/Cargo.toml")):
-        in_deps = False
-        for lineno, raw in enumerate(cargo_toml.read_text(encoding="utf-8").splitlines(), start=1):
-            line = raw.split("#", 1)[0].strip()
-            if not line:
-                continue
-            if line.startswith("["):
-                in_deps = line in ("[dependencies]", "[dev-dependencies]", "[build-dependencies]")
-                continue
-            if in_deps and "=" in line:
-                dep_name, rhs = [part.strip() for part in line.split("=", 1)]
-                if "path" not in rhs or "../" not in rhs:
-                    rel = cargo_toml.relative_to(ROOT).as_posix()
-                    errors.append(
-                        f"{rel}:{lineno}: external dependency `{dep_name}` violates ADR-05 zero-external-dep rule"
-                    )
+    for retired in ("Cargo.toml", "Cargo.lock", "crates"):
+        if (ROOT / retired).exists():
+            errors.append(
+                f"Legacy Stage-0 Rust path `{retired}` must not exist in fermix main "
+                "(archived in fermix-lang/fermix-stage0-archive)."
+            )
+    for req in ("runtime/fermix_std.c", "runtime/fermix_std.h"):
+        if not (ROOT / req).is_file():
+            errors.append(f"Missing required pure-C runtime file: {req}")
     return errors
 
 
@@ -436,23 +426,24 @@ def check_binary_size_budget_doc(root: Path = ROOT) -> list[str]:
     text = budget_doc.read_text(encoding="utf-8")
     if "FERMIX1_SIZE_LIMIT_BYTES" not in text:
         return [
-            "docs/BINARY_SIZE_BUDGET.md must reference `FERMIX1_SIZE_LIMIT_BYTES` "
-            "(budget SSOT in scripts/verify-bootstrap.py)."
+            (
+                "docs/BINARY_SIZE_BUDGET.md must reference `FERMIX1_SIZE_LIMIT_BYTES` "
+                "(budget SSOT in scripts/verify-bootstrap.py)."
+            )
         ]
     return []
 
 
 def check_spec_diagnostic_codes(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    diag_rs = root / "crates" / "fermix-check" / "src" / "diag.rs"
     spec_md = root / "SPEC.md"
-    if not diag_rs.is_file() or not spec_md.is_file():
-        return ["Missing diag.rs or SPEC.md for diagnostic sync audit."]
+    checker_fmx = root / "bootstrap" / "stage1" / "src" / "checker.fmx"
+    if not spec_md.is_file() or not checker_fmx.is_file():
+        return ["Missing checker.fmx or SPEC.md for diagnostic sync audit."]
 
     spec_text = spec_md.read_text(encoding="utf-8")
     sources: tuple[tuple[str, Path], ...] = (
-        ("crates/fermix-check/src/diag.rs", diag_rs),
-        ("bootstrap/stage1/src/checker.fmx", root / "bootstrap" / "stage1" / "src" / "checker.fmx"),
+        ("bootstrap/stage1/src/checker.fmx", checker_fmx),
         ("bootstrap/stage1/src/hir_cfg.fmx", root / "bootstrap" / "stage1" / "src" / "hir_cfg.fmx"),
         ("scripts/verify-stress.py", root / "scripts" / "verify-stress.py"),
     )

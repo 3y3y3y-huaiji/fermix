@@ -1,7 +1,0 @@
-[package]
-name = "fermix-syntax"
-version = "0.2.0"
-edition = "2024"
-description = "Lexer, recursive-descent parser, AST, and diagnostics for Fermix v0.1"
-
-[dependencies]

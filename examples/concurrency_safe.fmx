@@ -1,7 +1,7 @@
 module concurrency_safe;
 
-import "../crates/fermix-std/std/sync.fmx";
-import "../crates/fermix-std/std/collections.fmx";
+import "../std/sync.fmx";
+import "../std/collections.fmx";
 
 // Demonstrates ADR-11 + ADR-12: zero-data-race, zero raw FFI blocks, no FFI capability
 // leakage, and strongly typed worker function pointers using safe RAII standard library modules

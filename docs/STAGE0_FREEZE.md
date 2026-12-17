@@ -1,4 +1,7 @@
 **When to read**: Read before modifying `crates/`, updating the Stage-1 self-hosting compiler under `bootstrap/stage1/`, or refreshing the zero-Rust C23 bootstrap seed.
+
+> **Archived (Zero-Rust Main Repository)**: Legacy Stage-0 Rust (`Cargo.toml`, `Cargo.lock`, and `crates/*`) has been moved to **[fermix-lang/fermix-stage0-archive](https://github.com/fermix-lang/fermix-stage0-archive)** and removed from `fermix-lang/fermix`. The pure-C23 runtime now lives in `runtime/fermix_std.{c,h}` and standard library modules live in `std/`.
+
 **Single source of truth**: Architecture rationale lives in [ADR-10](DECISIONS.en.md#adr-10); language grammar and diagnostics live in [SPEC.md](../SPEC.md); operational red lines live in [AGENTS.md](../AGENTS.md).
 **Maintenance boundary**: Keep this document synchronized with `scripts/verify-bootstrap.py`, `scripts/verify-abi-v1-rc.py`, `scripts/check_stage0_freeze.py`, `scripts/verify-quality.py`, and `scripts/verify-governance.py` whenever the Stage-1 bootstrap chain, freeze gate, ABI snapshot gate, quality gates, or seed refresh procedure changes.
 
