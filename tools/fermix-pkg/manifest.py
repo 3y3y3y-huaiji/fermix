@@ -1,6 +1,8 @@
 """Lightweight ``fermix.toml`` parser, validator, and deterministic ``fermix.lock`` tool.
 
 Pure Python 3 standard library implementation (``tomllib``, ADR-05 zero-dep).
+Supports canonical ``fermix.toml`` with fallback to ``fermix-wheels`` manifests
+(``fmxpkg.toml`` and ``wheel.toml``).
 Specification: docs/specs/FMXLIB_AND_MANIFEST_RFC.md.
 """
 
@@ -16,11 +18,14 @@ from typing import Any
 from .fmxlib import DEFAULT_ABI_VERSION, FmxPkgError, verify_archive
 
 LOCK_VERSION = 1
+MANIFEST_FILENAMES: tuple[str, ...] = ("fermix.toml", "fmxpkg.toml", "wheel.toml")
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ALLOWED_TOP_KEYS = frozenset({"package", "targets", "dependencies"})
+_ALLOWED_FMXPKG_TOP_KEYS = frozenset({"package", "entrypoints", "capabilities", "targets", "dependencies"})
+_ALLOWED_WHEEL_TOP_KEYS = frozenset({"wheel"})
 
 
 class ManifestError(ValueError):
@@ -61,7 +66,7 @@ class DependencySpec:
 
 @dataclass(frozen=True)
 class FermixManifest:
-    """Fully parsed and validated ``fermix.toml`` manifest."""
+    """Fully parsed and validated manifest (``fermix.toml``, ``fmxpkg.toml``, or ``wheel.toml``)."""
 
     package: PackageMeta
     targets: TargetsMeta
@@ -111,36 +116,21 @@ def _optional_str_list(mapping: dict[str, Any], key: str, context: str) -> tuple
     return tuple(val)
 
 
-def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixManifest:
-    """Parse and validate a ``fermix.toml`` string."""
-    try:
-        raw = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise ManifestError(f"{source}: invalid TOML syntax: {exc}") from exc
+def find_manifest_file(package_dir: Path) -> Path:
+    """Return the highest-priority manifest file in ``package_dir``.
 
-    unknown_top = set(raw) - _ALLOWED_TOP_KEYS
-    if unknown_top:
-        raise ManifestError(f"{source}: unknown top-level section(s): {sorted(unknown_top)}")
-
-    pkg_raw = raw.get("package")
-    if not isinstance(pkg_raw, dict):
-        raise ManifestError(f"{source}: missing required [package] table")
-
-    pkg_name = _require_str(pkg_raw, "name", f"{source} [package]")
-    if not _NAME_RE.match(pkg_name):
-        raise ManifestError(f"{source} [package]: invalid package name {pkg_name!r}")
-    pkg_version = _require_str(pkg_raw, "version", f"{source} [package]")
-    pkg_abi = _optional_str(pkg_raw, "abi_version", f"{source} [package]") or DEFAULT_ABI_VERSION
-    pkg_edition = _optional_str(pkg_raw, "edition", f"{source} [package]") or "2026"
-    pkg_caps = tuple(sorted(set(_optional_str_list(pkg_raw, "capabilities", f"{source} [package]"))))
-    package = PackageMeta(
-        name=pkg_name,
-        version=pkg_version,
-        abi_version=pkg_abi,
-        edition=pkg_edition,
-        capabilities=pkg_caps,
+    Resolution order: ``fermix.toml`` -> ``fmxpkg.toml`` -> ``wheel.toml``.
+    """
+    for filename in MANIFEST_FILENAMES:
+        candidate = package_dir / filename
+        if candidate.is_file():
+            return candidate
+    raise ManifestError(
+        f"missing manifest in {package_dir} (expected one of: {', '.join(MANIFEST_FILENAMES)})"
     )
 
+
+def _parse_targets(raw: dict[str, Any], source: str) -> TargetsMeta:
     tgt_raw = raw.get("targets", {})
     if not isinstance(tgt_raw, dict):
         raise ManifestError(f"{source}: [targets] must be a table")
@@ -155,8 +145,10 @@ def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixMani
         raise ManifestError(
             f"{source} [targets]: default target {tgt_default!r} must be in supported list {list(tgt_supported)!r}"
         )
-    targets = TargetsMeta(default=tgt_default, supported=tgt_supported)
+    return TargetsMeta(default=tgt_default, supported=tgt_supported)
 
+
+def _parse_dependencies(raw: dict[str, Any], source: str) -> tuple[DependencySpec, ...]:
     deps_raw = raw.get("dependencies", {})
     if not isinstance(deps_raw, dict):
         raise ManifestError(f"{source}: [dependencies] must be a table")
@@ -199,12 +191,83 @@ def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixMani
                 local_path=dep_local_path,
             )
         )
+    return tuple(deps)
 
-    return FermixManifest(package=package, targets=targets, dependencies=tuple(deps))
+
+def parse_manifest_toml(text: str, *, source: str = "fermix.toml") -> FermixManifest:
+    """Parse and validate a ``fermix.toml``, ``fmxpkg.toml``, or ``wheel.toml`` string."""
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ManifestError(f"{source}: invalid TOML syntax: {exc}") from exc
+
+    source_name = Path(source).name
+
+    if source_name == "wheel.toml" or (
+        source_name != "fermix.toml" and "wheel" in raw and "package" not in raw
+    ):
+        unknown_top = set(raw) - _ALLOWED_WHEEL_TOP_KEYS
+        if unknown_top:
+            raise ManifestError(f"{source}: unknown top-level section(s): {sorted(unknown_top)}")
+        wheel_raw = raw.get("wheel")
+        if not isinstance(wheel_raw, dict):
+            raise ManifestError(f"{source}: missing required [wheel] table")
+        pkg_name = _require_str(wheel_raw, "name", f"{source} [wheel]")
+        if not _NAME_RE.match(pkg_name):
+            raise ManifestError(f"{source} [wheel]: invalid package name {pkg_name!r}")
+        pkg_version = _optional_str(wheel_raw, "version", f"{source} [wheel]") or "0.0.0"
+        pkg_abi = _optional_str(wheel_raw, "abi_version", f"{source} [wheel]") or DEFAULT_ABI_VERSION
+        pkg_edition = _optional_str(wheel_raw, "edition", f"{source} [wheel]") or "2026"
+        return FermixManifest(
+            package=PackageMeta(
+                name=pkg_name,
+                version=pkg_version,
+                abi_version=pkg_abi,
+                edition=pkg_edition,
+            ),
+            targets=TargetsMeta(),
+            dependencies=(),
+        )
+
+    is_fmxpkg = source_name == "fmxpkg.toml"
+    allowed_top = _ALLOWED_FMXPKG_TOP_KEYS if is_fmxpkg else _ALLOWED_TOP_KEYS
+    unknown_top = set(raw) - allowed_top
+    if unknown_top:
+        raise ManifestError(f"{source}: unknown top-level section(s): {sorted(unknown_top)}")
+
+    pkg_raw = raw.get("package")
+    if not isinstance(pkg_raw, dict):
+        raise ManifestError(f"{source}: missing required [package] table")
+
+    pkg_name = _require_str(pkg_raw, "name", f"{source} [package]")
+    if not _NAME_RE.match(pkg_name):
+        raise ManifestError(f"{source} [package]: invalid package name {pkg_name!r}")
+    pkg_version = _require_str(pkg_raw, "version", f"{source} [package]")
+    pkg_abi = _optional_str(pkg_raw, "abi_version", f"{source} [package]") or DEFAULT_ABI_VERSION
+    pkg_edition = _optional_str(pkg_raw, "edition", f"{source} [package]") or "2026"
+
+    caps_list = list(_optional_str_list(pkg_raw, "capabilities", f"{source} [package]"))
+    if is_fmxpkg and "capabilities" in raw:
+        caps_raw = raw["capabilities"]
+        if not isinstance(caps_raw, dict):
+            raise ManifestError(f"{source}: [capabilities] must be a table")
+        caps_list.extend(_optional_str_list(caps_raw, "using", f"{source} [capabilities]"))
+    pkg_caps = tuple(sorted(set(caps_list)))
+
+    package = PackageMeta(
+        name=pkg_name,
+        version=pkg_version,
+        abi_version=pkg_abi,
+        edition=pkg_edition,
+        capabilities=pkg_caps,
+    )
+    targets = _parse_targets(raw, source)
+    dependencies = _parse_dependencies(raw, source)
+    return FermixManifest(package=package, targets=targets, dependencies=dependencies)
 
 
 def load_manifest(manifest_path: Path) -> FermixManifest:
-    """Load and validate a ``fermix.toml`` file from disk."""
+    """Load and validate a manifest file (``fermix.toml``, ``fmxpkg.toml``, or ``wheel.toml``) from disk."""
     if not manifest_path.is_file():
         raise ManifestError(f"manifest not found: {manifest_path}")
     return parse_manifest_toml(manifest_path.read_text(encoding="utf-8"), source=str(manifest_path))
@@ -243,11 +306,10 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
                 )
             )
         elif dep.kind == "path":
-            dep_manifest_path = base_dir / dep.source / "fermix.toml"
-            if not dep_manifest_path.is_file():
-                raise ManifestError(
-                    f"dependency {dep.name!r}: missing fermix.toml at {dep_manifest_path}"
-                )
+            try:
+                dep_manifest_path = find_manifest_file(base_dir / dep.source)
+            except ManifestError as exc:
+                raise ManifestError(f"dependency {dep.name!r}: {exc}") from exc
             dep_manifest = load_manifest(dep_manifest_path)
             digest = _sha256_file(dep_manifest_path)
             if dep.sha256 is not None and dep.sha256 != digest:
@@ -316,7 +378,7 @@ def render_lockfile(manifest: FermixManifest, locked: tuple[LockedDependency, ..
 
 
 def generate_lockfile(manifest_path: Path) -> str:
-    """Load ``fermix.toml``, resolve dependencies, and render deterministic ``fermix.lock``."""
+    """Load manifest, resolve dependencies, and render deterministic ``fermix.lock``."""
     manifest = load_manifest(manifest_path)
     locked = resolve_lock_entries(manifest, manifest_path.parent)
     return render_lockfile(manifest, locked)

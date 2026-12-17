@@ -184,6 +184,8 @@ Validation rules:
   - `fmxlib`: path to a local `.fmxlib` archive file.
   - `wheel`: package name from `fermix-wheels` (requires `version`; accepts optional `sha256` or `path`).
 
+**Manifest Resolution Order (`fermix-wheels` Compatibility):** When resolving a `path` dependency (or invoking `check-manifest` / `lock` on a package directory), `fermix-pkg` searches for a manifest in strict priority order: `fermix.toml` (canonical strict schema) -> `fmxpkg.toml` (`FMXPKG/1` schema with `[package]`, optional `[entrypoints]` and `[capabilities]` with `using = [...]`) -> `wheel.toml` (legacy `[wheel]` schema; `version` defaults to `"0.0.0"` when omitted). Whichever file matches first has its exact bytes hashed into `fermix.lock`.
+
 ### 3.2 `fermix.lock` (Deterministic Lockfile)
 
 `fermix.lock` is generated deterministically in sorted dependency order (`name` ascending) and records exact SHA-256 digests:
@@ -204,7 +206,7 @@ version = "0.1.0"
 
 SHA-256 resolution rules:
 - `fmxlib`: exact SHA-256 of the `.fmxlib` archive bytes (also validated as a valid `FMXPKG1` container).
-- `path`: SHA-256 of the target dependency's `fermix.toml` bytes (or canonical listing if present).
+- `path`: SHA-256 of the resolved manifest file bytes (using the fallback resolution order below).
 - `wheel`: declared `sha256` (validated as 64 lowercase hex chars), or SHA-256 of a local `path` archive if provided.
 
 Drift detection (`lock --check`) recomputes the expected lockfile from `fermix.toml` and fails if the on-disk `fermix.lock` differs in any byte.
