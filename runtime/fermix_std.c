@@ -842,9 +842,11 @@ uint64_t fermix_os_time_ns(void) {
         return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }
 #endif
+#if !defined(__ANDROID__) || (defined(__ANDROID_API__) && __ANDROID_API__ >= 29)
     if (timespec_get(&ts, TIME_UTC) != 0) {
         return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }
+#endif
     return 0ULL;
 }
 
