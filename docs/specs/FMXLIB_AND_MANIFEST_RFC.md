@@ -237,6 +237,12 @@ Algorithms in `0x0100–0x01FF` are **plain classical** algorithms retained stri
 | `0x0102` | `rsa-pss-3072` | **RSA-PSS-3072** | Plain RSA-PSS-3072 for legacy enterprise PKI/HSM. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x0103` | `sm2-sm3-raw` | **SM2-SM3-Raw** | Plain 64-byte raw `r\|\|s` SM2 with SM3 (no ASN.1) for legacy Chinese SM2 HSM/UKey hardware. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 
+**Normative SM2 `Z_A` Preprocessing (`0x0005` & `0x0103`, GB/T 32918.2 / GM/T 0009):**
+For both `0x0005` (`SM2(SM3) + ML-DSA-65`) and `0x0103` (`SM2-SM3-Raw`), the SM2 `Z_A` preprocessing user identifier is normatively locked to the GB/T 32918.2 / GM/T 0009 default so all legacy Chinese UKeys, HSMs, OpenSSL, and GmSSL implementations interoperate deterministically without `Z_A` mismatch:
+- `ID_A = "1234567812345678"` (16 bytes ASCII: `0x31 0x32 0x33 0x34 0x35 0x36 0x37 0x38 0x31 0x32 0x33 0x34 0x35 0x36 0x37 0x38`)
+- `ENTL_A = 0x0080` (2-byte big-endian bit length, 128 bits)
+- `Z_A = SM3(ENTL_A || ID_A || a || b || x_G || y_G || x_A || y_A)` (GB/T 32918.2 §5.5), and `e = SM3(Z_A || M)`.
+
 ### 3.5 Excluded from Core / Banned Algorithms
 
 The following algorithms are **excluded from core** and rejected by core/kernel verifiers:
