@@ -476,6 +476,41 @@ fn toks_uses_dyn_iface(toks: i64, src: i64, iname_pos: i64) -> bool using (FFI) 
     return false;
 }
 
+fn is_owned_closure_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    return pos >= 0 && tok_is_kw(toks, src, pos, "sink") && tok_is_kw(toks, src, pos + 1, "fn") && tok_kind(toks, pos + 2) == TOK_LPAREN;
+}
+
+fn owned_closure_fn_pos(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    if pos < 0 || !tok_is_kw(toks, src, pos, "sink") {
+        return -1;
+    }
+    if tok_is_kw(toks, src, pos + 1, "fn") && tok_kind(toks, pos + 2) == TOK_LPAREN {
+        return pos + 1;
+    }
+    if tok_kind(toks, pos + 1) == TOK_LBRACKET {
+        let rb: i64 = skip_balanced(toks, pos + 1, TOK_LBRACKET, TOK_RBRACKET);
+        if tok_is_kw(toks, src, rb, "fn") && tok_kind(toks, rb + 1) == TOK_LPAREN {
+            return rb;
+        }
+    }
+    return -1;
+}
+
+fn is_owned_closure_expr(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    return owned_closure_fn_pos(toks, src, pos) >= 0;
+}
+
+fn toks_has_owned_closure(toks: i64, src: i64) -> bool using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if is_owned_closure_type(toks, src, p) || is_owned_closure_expr(toks, src, p) {
+            return true;
+        }
+        p += 1;
+    }
+    return false;
+}
+
 fn is_slice_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_kind(toks, pos) == TOK_LBRACKET {
         if parse_fixed_array_len(toks, pos) >= 0 {
@@ -1412,7 +1447,7 @@ fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c
                     var tp_pos: i64 = -1;
                     if pp < end_par - 1 {
                         tp_pos = pp;
-                        if !is_generic && tok_kind(toks, pp) == TOK_IDENT && !is_export && !(lib_mode && is_pub) && !is_mut_or_sink && !is_dyn_iface_type(toks, src, pp) && !(tok_is_kw(toks, src, pp, "fn") && tok_kind(toks, pp + 1) == TOK_LPAREN) {
+                        if !is_generic && tok_kind(toks, pp) == TOK_IDENT && !is_export && !(lib_mode && is_pub) && !is_mut_or_sink && !is_dyn_iface_type(toks, src, pp) && !is_owned_closure_type(toks, src, pp) && !(tok_is_kw(toks, src, pp, "fn") && tok_kind(toks, pp + 1) == TOK_LPAREN) {
                             pflags = pflags | 1;
                         }
                     }

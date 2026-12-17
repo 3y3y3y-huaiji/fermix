@@ -4714,6 +4714,162 @@ fn check_closures_and_aliases(toks: i64, src: i64, diag_out: i64) -> i64 using (
     return errs;
 }
 
+// Check 10b: Escaping `sink fn` Closure Capture Analysis (`E1002` use-after-sink, `E5001` non-Send)
+fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+            let fname: i64 = p + 1;
+            var q: i64 = p + 2;
+            if tok_kind(toks, q) == TOK_LBRACKET {
+                q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, q) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            let plp: i64 = q;
+            let prp: i64 = skip_balanced(toks, plp, TOK_LPAREN, TOK_RPAREN);
+            q = prp;
+            while tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
+                q += 1;
+            }
+            if tok_kind(toks, q) == TOK_LBRACE {
+                let brb: i64 = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                let locals: i64 = fmx_ast_new();
+                var loc_n: i64 = 0;
+                var pp: i64 = plp + 1;
+                while pp < prp - 1 {
+                    if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                        pp += 1;
+                    }
+                    if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
+                        let is_ptr: i64 = if tok_kind(toks, pp + 2) == TOK_STAR { 1 } else { 0 };
+                        fmx_ast_push(locals, is_ptr, pp, pp + 2, 0);
+                        loc_n += 1;
+                        pp = skip_c_type_tokens(toks, src, pp + 2);
+                    } else {
+                        pp += 1;
+                    }
+                }
+                let moved: i64 = fmx_ast_new();
+                var moved_n: i64 = 0;
+                var bp: i64 = q + 1;
+                while bp < brb - 1 {
+                    if (tok_is_kw(toks, src, bp, "let") || tok_is_kw(toks, src, bp, "var")) && tok_kind(toks, bp + 1) == TOK_IDENT && tok_kind(toks, bp + 2) == TOK_COLON {
+                        let is_ptr: i64 = if tok_kind(toks, bp + 3) == TOK_STAR { 1 } else { 0 };
+                        fmx_ast_push(locals, is_ptr, bp + 1, bp + 3, 0);
+                        loc_n += 1;
+                    }
+                    if is_owned_closure_expr(toks, src, bp) {
+                        let fn_tok: i64 = owned_closure_fn_pos(toks, src, bp);
+                        let cl_end: i64 = core_skip_closure_end(toks, src, fn_tok);
+                        let cap_s: i64 = if tok_kind(toks, bp + 1) == TOK_LBRACKET { bp + 2 } else { -1 };
+                        let cap_e: i64 = if cap_s >= 0 { fn_tok - 1 } else { -1 };
+                        var has_non_send: bool = false;
+                        if cap_s >= 0 {
+                            var cp: i64 = cap_s;
+                            while cp < cap_e {
+                                if tok_kind(toks, cp) == TOK_IDENT {
+                                    var mi: i64 = 0;
+                                    while mi < moved_n {
+                                        if tok_eq_tok(toks, src, fmx_ast_a(moved, mi), cp) {
+                                            emit_diag_ident(diag_out, src, toks, cp, "E1002", fname, "use of moved value `", cp, "` captured by `sink fn`");
+                                            errs += 1;
+                                            break;
+                                        }
+                                        mi += 1;
+                                    }
+                                    var li: i64 = loc_n - 1;
+                                    while li >= 0 {
+                                        if tok_eq_tok(toks, src, fmx_ast_a(locals, li), cp) {
+                                            if fmx_ast_tag(locals, li) != 0 {
+                                                has_non_send = true;
+                                            }
+                                            fmx_ast_push(moved, 1, cp, 0, 0);
+                                            moved_n += 1;
+                                            break;
+                                        }
+                                        li -= 1;
+                                    }
+                                }
+                                cp += 1;
+                            }
+                        }
+                        let bstart: i64 = fn_tok + 1;
+                        let crp: i64 = skip_balanced(toks, bstart, TOK_LPAREN, TOK_RPAREN);
+                        var bt: i64 = crp;
+                        while bt < cl_end {
+                            if tok_kind(toks, bt) == TOK_IDENT && (bt == crp || tok_kind(toks, bt - 1) != TOK_DOT) {
+                                var is_param: bool = false;
+                                var cp2: i64 = bstart + 1;
+                                while cp2 < crp - 1 {
+                                    if tok_kind(toks, cp2) == TOK_IDENT && tok_kind(toks, cp2 + 1) == TOK_COLON && tok_eq_tok(toks, src, cp2, bt) {
+                                        is_param = true;
+                                        break;
+                                    }
+                                    cp2 += 1;
+                                }
+                                if !is_param {
+                                    var li2: i64 = loc_n - 1;
+                                    while li2 >= 0 {
+                                        if tok_eq_tok(toks, src, fmx_ast_a(locals, li2), bt) {
+                                            if fmx_ast_tag(locals, li2) != 0 {
+                                                has_non_send = true;
+                                            }
+                                            var already_m: bool = false;
+                                            var mi2: i64 = 0;
+                                            while mi2 < moved_n {
+                                                if tok_eq_tok(toks, src, fmx_ast_a(moved, mi2), bt) {
+                                                    already_m = true;
+                                                    break;
+                                                }
+                                                mi2 += 1;
+                                            }
+                                            if !already_m {
+                                                fmx_ast_push(moved, 1, bt, 0, 0);
+                                                moved_n += 1;
+                                            }
+                                            break;
+                                        }
+                                        li2 -= 1;
+                                    }
+                                }
+                            }
+                            bt += 1;
+                        }
+                        if has_non_send && bp >= 2 && (tok_is_kw(toks, src, bp - 2, "spawn") || tok_is_kw(toks, src, bp - 2, "parallel")) {
+                            emit_diag(diag_out, src, toks, bp, "E5001", fname, "non-Send capture in escaping `sink fn` closure cannot cross thread boundary");
+                            errs += 1;
+                        }
+                        bp = cl_end;
+                        continue;
+                    }
+                    if tok_kind(toks, bp) == TOK_IDENT && moved_n > 0 && (bp == q + 1 || tok_kind(toks, bp - 1) != TOK_DOT) {
+                        var mi3: i64 = 0;
+                        while mi3 < moved_n {
+                            if tok_eq_tok(toks, src, fmx_ast_a(moved, mi3), bp) {
+                                emit_diag_ident(diag_out, src, toks, bp, "E1002", fname, "use of moved value `", bp, "` after `sink fn` capture");
+                                errs += 1;
+                                break;
+                            }
+                            mi3 += 1;
+                        }
+                    }
+                    bp += 1;
+                }
+                fmx_ast_free(moved);
+                fmx_ast_free(locals);
+                p = brb;
+                continue;
+            }
+        }
+        p += 1;
+    }
+    return errs;
+}
+
 // ============================================================================
 // Check 11: Deterministic Comptime / Constant-Evaluation Fuel Budget (`E0401`)
 // ============================================================================
@@ -7220,6 +7376,7 @@ fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_ou
         errs += check_simd_surface_and_abi(toks, src, diag_out);
         errs += check_operator_overloads(toks, src, diag_out);
         errs += check_dyn_interfaces(toks, src, diag_out, ctx);
+        errs += check_owned_closures(toks, src, diag_out);
         errs += check_ghost_purity(toks, src, diag_out);
         errs += check_embed_bytes(toks, src, base_path, diag_out);
         errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);
