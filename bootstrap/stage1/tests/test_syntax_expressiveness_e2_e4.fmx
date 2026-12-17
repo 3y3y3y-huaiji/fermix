@@ -10,6 +10,8 @@ struct Point2D {
     y: i64,
 }
 
+extern "C" fn abs(x: i32) -> i32;
+
 type PhysAddr = u64;
 type BareMetal = using(Mem, Asm);
 type KernelCaps = using(BareMetal, FFI);
@@ -28,7 +30,8 @@ fn kernel_step(addr: PhysAddr) -> PhysAddr using (KernelCaps) {
     raw(Asm) {
         @asm("pause");
     }
-    return next + 4;
+    let sign: i64 = abs(-1) as i64;
+    return next + 4 + (sign - 1);
 }
 
 fn apply_i64(x: i64, f: fn(i64) -> i64) -> i64 {

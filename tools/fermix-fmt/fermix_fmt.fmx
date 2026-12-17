@@ -80,7 +80,7 @@ fn is_hex(c: i64) -> bool {
     return c >= 97 && c <= 102;
 }
 
-fn push_range(out: i64, src: i64, s: i64, e: i64) using (FFI, Mem) {
+fn push_range(out: i64, src: i64, s: i64, e: i64) using (FFI) {
     var i: i64 = s;
     while i < e {
         fmx_str_push_byte(out, fmx_str_byte_at(src, i));
@@ -88,7 +88,7 @@ fn push_range(out: i64, src: i64, s: i64, e: i64) using (FFI, Mem) {
     }
 }
 
-fn cstr_eq(a: str, b: str) -> bool using (FFI, Mem) {
+fn cstr_eq(a: str, b: str) -> bool using (FFI) {
     var na: i64 = 0;
     var nb: i64 = 0;
     raw(FFI) {
@@ -108,7 +108,7 @@ fn cstr_eq(a: str, b: str) -> bool using (FFI, Mem) {
     return true;
 }
 
-fn cstr_starts_with(s: str, prefix: str) -> bool using (FFI, Mem) {
+fn cstr_starts_with(s: str, prefix: str) -> bool using (FFI) {
     var ns: i64 = 0;
     var np: i64 = 0;
     raw(FFI) {
@@ -158,14 +158,14 @@ fn tok_eq(idx: i64, lit: str) -> bool using (FFI, Mem) {
 // Lexer
 // ---------------------------------------------------------------------------
 
-fn match3(src: i64, n: i64, i: i64, a: i64, b: i64, c: i64) -> bool using (FFI, Mem) {
+fn match3(src: i64, n: i64, i: i64, a: i64, b: i64, c: i64) -> bool using (FFI) {
     if i + 2 >= n {
         return false;
     }
     return fmx_str_byte_at(src, i) == a && fmx_str_byte_at(src, i + 1) == b && fmx_str_byte_at(src, i + 2) == c;
 }
 
-fn match2(src: i64, n: i64, i: i64, a: i64, b: i64) -> bool using (FFI, Mem) {
+fn match2(src: i64, n: i64, i: i64, a: i64, b: i64) -> bool using (FFI) {
     if i + 1 >= n {
         return false;
     }
@@ -498,7 +498,7 @@ fn space_between(p: i64, c: i64, last_prefix: bool) -> bool using (FFI, Mem) {
 // Output helpers
 // ---------------------------------------------------------------------------
 
-fn newline_to(out: i64, inout line_start: bool, inout line_indent: i64, ind: i64) using (FFI, Mem) {
+fn newline_to(out: i64, inout line_start: bool, inout line_indent: i64, ind: i64) using (FFI) {
     if line_start {
         line_indent = ind;
     } else {
@@ -508,7 +508,7 @@ fn newline_to(out: i64, inout line_start: bool, inout line_indent: i64, ind: i64
     }
 }
 
-fn write_indent(out: i64, n: i64) using (FFI, Mem) {
+fn write_indent(out: i64, n: i64) using (FFI) {
     var i: i64 = 0;
     while i < n * 4 {
         fmx_str_push_byte(out, 32);
@@ -806,7 +806,7 @@ fn format_source(src: i64) -> i64 using (FFI, Mem) {
 // CLI / IO
 // ---------------------------------------------------------------------------
 
-fn read_stdin() -> i64 using (FFI, Mem) {
+fn read_stdin() -> i64 using (FFI) {
     let h: i64 = fmx_str_new();
     while true {
         var c: i32 = 0;
@@ -821,7 +821,7 @@ fn read_stdin() -> i64 using (FFI, Mem) {
     return h;
 }
 
-fn write_stdout(h: i64) using (FFI, Mem) {
+fn write_stdout(h: i64) using (FFI) {
     let n: i64 = fmx_str_len(h);
     var i: i64 = 0;
     while i < n {
@@ -832,7 +832,7 @@ fn write_stdout(h: i64) using (FFI, Mem) {
     }
 }
 
-fn write_stderr_cstr(s: str) using (FFI, Mem) {
+fn write_stderr_cstr(s: str) using (FFI) {
     let h: i64 = fmx_str_new();
     fmx_str_push_cstr(h, s);
     if fmx_file_write("/dev/stderr", h) != 0 {
@@ -842,11 +842,11 @@ fn write_stderr_cstr(s: str) using (FFI, Mem) {
     fmx_str_free(h);
 }
 
-fn print_help() using (FFI, Mem) {
+fn print_help() using (FFI) {
     write_stdout_help();
 }
 
-fn write_stdout_help() using (FFI, Mem) {
+fn write_stdout_help() using (FFI) {
     let h: i64 = fmx_str_new();
     fmx_str_push_cstr(h, "fermix-fmt — pure Fermix source formatter\n\nUsage:\n  fermix-fmt [--check] [--write|-w] [file.fmx]\n  fermix-fmt --version | --help\n\nOptions:\n  --check        Exit 1 if the input is not already formatted (no write)\n  --write, -w    Format the file in place\n  -              Read from stdin (default when no file is given)\n");
     write_stdout(h);

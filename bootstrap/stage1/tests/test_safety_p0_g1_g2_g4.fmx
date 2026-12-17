@@ -146,7 +146,18 @@ fn asm_mid(x: i64) -> i64 using (Asm) {
     return asm_leaf(x);
 }
 
+fn spawn_worker(x: i64) -> i64 {
+    return x;
+}
+
+fn spawn(f: fn(i64) -> i64, arg: i64) -> i64 {
+    return f(arg);
+}
+
 fn spawn_leaf(x: i64) -> i64 using (Spawn) {
+    if spawn(spawn_worker, x) < 0 {
+        return 0;
+    }
     return x + 3;
 }
 

@@ -900,7 +900,7 @@ fn ls_offset_to_pos(src: i64, off: i64, inout line_out: i64, inout char_out: i64
     char_out = col;
 }
 
-fn ls_tok_at(inout st: LspState, pos: i64) -> i64 using (FFI) {
+fn ls_tok_at(inout st: LspState, pos: i64) -> i64 {
     var i: i64 = 0;
     while i < st.ntoks {
         if !ls_is_comment(inout st, i) {
