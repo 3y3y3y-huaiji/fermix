@@ -106,6 +106,7 @@ def _build_tasks(
         ("defer_stmt_builtins", lambda w: safety_and_types.verify_defer_stmt_builtins(stage1, cc, root, w, env, exe_suffix)),
         ("strict_ll2_ffi_main", lambda w: safety_and_types.verify_strict_ll2_and_ffi_main_guard(stage1, root, w, env)),
         ("unit_fallible_loop_move", lambda w: safety_and_types.verify_unit_fallible_underflow_loop_move(stage1, cc, root, w, env, exe_suffix)),
+        ("closure_dyn_capability_contracts", lambda w: safety_and_types.verify_closure_and_dyn_capability_contracts(stage1, cc, root, w, env, exe_suffix)),
         # bce_and_flatten
         ("slice_views_bce", lambda w: bce_and_flatten.verify_slice_views_and_bounds_elim(stage1, cc, root, w, env, exe_suffix)),
         ("cli_bitmask_bce_fuel", lambda w: bce_and_flatten.verify_cli_ux_bitmask_bce_and_comptime_fuel(stage1, cc, root, w, env, exe_suffix)),
@@ -127,6 +128,7 @@ def _build_tasks(
         ("os_primitives_p1", lambda w: abi_and_baremetal.verify_os_primitives_p1_and_lib_headers(stage1, cc, root, w, env, exe_suffix)),
         ("naked_global_asm", lambda w: abi_and_baremetal.verify_naked_global_asm_and_imm(stage1, cc, root, w, env, exe_suffix)),
         ("bare_metal_errdefer_abi", lambda w: abi_and_baremetal.verify_bare_metal_errdefer_abi(stage1, cc, root, w, env, exe_suffix)),
+        ("import_h_safety_contracts", lambda w: abi_and_baremetal.verify_import_h_safety_contracts(stage1, cc, root, w, env, exe_suffix)),
         ("abi_bindgen_interop", lambda _w: _run_unittest_module(abi_bindgen_interop, "ABI bindgen-rust & export-h interop contracts")),
         ("c_abi_contracts", lambda _w: _run_unittest_module(c_abi_contracts, "C ABI void/opaque/E4001/trap/BCE contracts")),
         # formal_and_syntax

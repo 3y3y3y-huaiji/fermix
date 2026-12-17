@@ -120,6 +120,7 @@ fn submit_read(
 - Thread spawning requires the explicit `Spawn` capability (`using(Spawn)`, ADR-12): spawning threads without `using(Spawn)` emits `E5002`. Alongside `Mem` and `Asm`, `Spawn` is never granted implicitly, even to `main`.
 - **Capability Set Aliases (E4):** Reusable capability bundles are declared without new keywords via `type KernelCaps = using(Mem, Asm, FFI);` (and may compose other capability aliases such as `type BareMetal = using(Mem, Asm); type Kernel = using(BareMetal, FFI);`). Expanding aliases inside `using(...)` preserves full `E2007`/`E5002` capability checking and call-graph propagation.
 - **Unused Capability Strict Enforcement (`E2008`):** Every function/subscript that declares `using(...)` must consume each declared capability in its body or transitive call subtree (including expanded capability aliases). Any declared capability that is never used is always rejected at compile time with `E2008` plus a `hint:` naming the redundant capability/capabilities to remove; Fermix provides no global relaxed-mode opt-out.
+- **Escaping `sink fn` Capture Boxing & Contravariant Capabilities (`E2001`):** Escaping `sink fn` closures with captures are heap-boxed only when the enclosing function declares `using(Alloc)` (including `IO`, `FsCap`, and `NetCap` capability tracking); missing `Alloc` is rejected in hosted and freestanding profiles rather than silently dropping captures. Capabilities required by `sink` parameters/local `Drop` values, closure-level `using(...)` clauses, and generic `impl` methods dispatched through `dyn Interface` must be declared by the enclosing function or covered contravariantly by the interface method or `dyn Interface using(...)` clause.
 - **Non-Escaping Stack Closures (E2):** Anonymous stack closures (`fn(x: i64) -> i64 => x + offset` or block-bodied `fn(x: i64) -> i64 { ... }`, including arbitrarily nested closures lowered in post-order through F-Core) capture outer locals and enclosing closure parameters by MVS value snapshot into a stack-allocated environment fat pointer (`FmxClosure`) with zero heap allocation and zero `'a` lifetime annotations. Closure types `fn(T...) -> R` are strictly non-escaping (returning a closure, storing `fn(...)` in a `struct` field, or capturing `inout`/slice/fixed-array bindings by value is rejected with `E1004`); malformed closure expressions and unsupported pipe closures (`|x| ...`) are rejected at `check` time with `E1007`. Struct literals support both `Type.{ field: expr }` and single-line `Type { field: expr }` forms.
 
 ### 3.5.1 Postfix Method-Call Sugar (`.inout.` / `.sink.`, E2 Option A)
@@ -170,6 +171,7 @@ Functions that can fail declare `! ErrorType` immediately after the return type 
 - `export module pkg.path abi("1.0");` — versioned Fermix ABI module boundary.
 - `export "C" fn ...` / `export abi("1.0") fn ...` — exported symbol linkage (`"C"` = unmangled C ABI; `abi("1.0")` = versioned SHA-256 mangled Fermix ABI).
 - `extern "C" fn ...;` — foreign C ABI declaration (must terminate with `;`, no body).
+- `import-h` translates C headers fail-closed: bitfields, packed/aligned/`#pragma pack` records, unions/anonymous nested records, flexible array members, and unrecognized C types are rejected with diagnostics instead of emitting corrupted layouts; 64-bit integer macros preserve accurate widths, and clang is invoked with `--` before input paths plus unique temporary files.
 
 ### 3.9 Compile-Time Evaluation (`comptime`)
 - `comptime fn`, `comptime const`, `comptime { ... }`, `comptime if`, `comptime for` execute deterministically under explicit fuel and recursion limits.
@@ -575,7 +577,7 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E1009` | Projection | Invalid `yield` placement or mode mismatch with `subscript` signature |
 | `E1010` | Control Flow | `break` or `continue` used outside an enclosing `while` / `for` / `loop` |
 | `E1011` | Interfaces | Non-dyn-compatible `interface` used as `dyn Interface` (missing `self` receiver, method-level generics, or bare `Self` in non-receiver position) |
-| `E2001` | Effects | Missing required `using(...)` capability *(Stage-0 only)* |
+| `E2001` | Effects | Missing required `using(...)` capability (including escaping `sink fn` capture boxing `Alloc` and contravariant `Drop`/closure/`dyn Interface` checks) |
 | `E2002` | Errors | Unhandled fallible value (`! E`) discarded |
 | `E2003` | Errors | Invalid `?` error propagation in non-fallible or incompatible function *(Stage-0 only)* |
 | `E2004` | Effects | Calling `extern "C"` without `using(FFI)` capability |

@@ -5553,6 +5553,56 @@ fn emit_protos_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Module, 
     fmx_str_push_cstr(out, "\n");
 }
 
+fn emit_using_clause_has_ident(toks: i64, src: i64, using_pos: i64, cap: str) -> bool using (FFI) {
+    if !tok_is_kw(toks, src, using_pos, "using") {
+        return false;
+    }
+    var p: i64 = using_pos + 1;
+    if tok_kind(toks, p) == TOK_LPAREN {
+        let rp: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+        p += 1;
+        while p < rp - 1 && tok_kind(toks, p) != TOK_EOF {
+            if tok_kind(toks, p) == TOK_IDENT && tok_is_kw(toks, src, p, cap) {
+                return true;
+            }
+            p += 1;
+        }
+        return false;
+    }
+    return tok_kind(toks, p) == TOK_IDENT && tok_is_kw(toks, src, p, cap);
+}
+
+fn emit_closure_enclosing_fn_using_pos(toks: i64, src: i64, cl_pos: i64) -> i64 using (FFI) {
+    var best_using: i64 = -1;
+    var best_span: i64 = -1;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let using_pos: i64 = skip_fn_ret(toks, src, rp);
+                let lb: i64 = skip_where_clause(toks, src, skip_using_clause(toks, src, using_pos));
+                if tok_kind(toks, lb) == TOK_LBRACE {
+                    let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
+                    if cl_pos > lb && cl_pos < rb {
+                        let span: i64 = rb - lb;
+                        if best_span < 0 || span < best_span {
+                            best_span = span;
+                            best_using = using_pos;
+                        }
+                    }
+                }
+            }
+        }
+        p += 1;
+    }
+    return best_using;
+}
+
 fn emit_fcore_lifted_closure(
     toks: i64,
     src: i64,
@@ -5584,6 +5634,11 @@ fn emit_fcore_lifted_closure(
         let ctype: i64 = fmx_ast_b(cl_caps_all, c_start + ci);
         fmx_ast_push(caps, 1, cname, ctype, 0);
         ci += 1;
+    }
+    let encl_using_pos: i64 = emit_closure_enclosing_fn_using_pos(toks, src, cl_pos);
+    let has_alloc: bool = emit_using_clause_has_ident(toks, src, encl_using_pos, "Alloc");
+    if is_owned && cap_n > 0 && !has_alloc {
+        fmx_str_push_cstr(out, "#error \"fermix: escaping sink fn closure with captures requires using(Alloc)\"\n");
     }
 
     // Emit capture env struct if captures > 0
@@ -5714,7 +5769,7 @@ fn emit_fcore_lifted_closure(
                 }
                 di -= 1;
             }
-            if !ctx_is_freestanding(ctx) {
+            if has_alloc {
                 fmx_str_push_cstr(out, "    if (__fmx_env->_fmx_heap_backed) { free(__fmx_env); }\n");
             } else {
                 fmx_str_push_cstr(out, "    (void)__fmx_env;\n");
@@ -5755,7 +5810,7 @@ fn emit_fcore_lifted_closure(
                 ci += 1;
             }
             fmx_str_push_cstr(out, ") {\n");
-            if !ctx_is_freestanding(ctx) {
+            if has_alloc {
                 fmx_str_push_cstr(out, "    __fmx_cenv_");
                 fmx_str_push_i64(out, cl_pos);
                 fmx_str_push_cstr(out, " *__fmx_e = (__fmx_cenv_");
@@ -6436,7 +6491,12 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mo
     }
     fmx_str_push_cstr(out, "#include <stddef.h>\n#include <stdint.h>\n");
     if !ctx_is_freestanding(ctx) {
-        fmx_str_push_cstr(out, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
+        if !ctx_is_library(ctx) || (v2.scan_flags & FC2_SCAN_PRINT) != 0 {
+            fmx_str_push_cstr(out, "#include <stdio.h>\n");
+        }
+        fmx_str_push_cstr(out, "#include <stdlib.h>\n#include <string.h>\n");
+    } else if toks_has_owned_closure(toks, src) {
+        fmx_str_push_cstr(out, "extern void *malloc(size_t);\nextern void free(void *);\n");
     }
     fmx_str_push_cstr(out, "\n");
     emit_portable_macros(out, ctx);

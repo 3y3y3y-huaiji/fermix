@@ -36,11 +36,11 @@ fn make_tok(id: i64) -> Token {
     return Token.{ id: id };
 }
 
-fn consume_tok(sink t: Token) -> i64 {
+fn consume_tok(sink t: Token) -> i64 using (Mem) {
     return t.id * 10;
 }
 
-fn early_return_sink_ok(flag: bool) -> i64 {
+fn early_return_sink_ok(flag: bool) -> i64 using (Mem) {
     let t = make_tok(7);
     if flag {
         let r: i64 = consume_tok(sink t);
@@ -50,7 +50,7 @@ fn early_return_sink_ok(flag: bool) -> i64 {
     return t.id + 100;
 }
 
-fn branch_reinit_ok(flag: bool) -> i64 {
+fn branch_reinit_ok(flag: bool) -> i64 using (Mem) {
     var t: Token = make_tok(3);
     if flag {
         let _a: i64 = consume_tok(sink t);
@@ -63,7 +63,7 @@ fn branch_reinit_ok(flag: bool) -> i64 {
     return t.id;
 }
 
-fn match_early_return_sink_ok(sel: i64) -> i64 {
+fn match_early_return_sink_ok(sel: i64) -> i64 using (Mem) {
     let t = make_tok(5);
     match sel {
         0 => {
@@ -78,7 +78,7 @@ fn match_early_return_sink_ok(sel: i64) -> i64 {
     return t.id + 50;
 }
 
-fn loop_reinit_ok(n: i64) -> i64 {
+fn loop_reinit_ok(n: i64) -> i64 using (Mem) {
     var t: Token = make_tok(1);
     var acc: i64 = 0;
     var i: i64 = 0;
@@ -91,7 +91,7 @@ fn loop_reinit_ok(n: i64) -> i64 {
     return acc + t.id;
 }
 
-fn loop_break_after_sink_ok() -> i64 {
+fn loop_break_after_sink_ok() -> i64 using (Mem) {
     var t: Token = make_tok(9);
     var out: i64 = 0;
     var i: i64 = 0;
@@ -102,7 +102,7 @@ fn loop_break_after_sink_ok() -> i64 {
     return out;
 }
 
-fn lexical_shadow_sink_ok() -> i64 {
+fn lexical_shadow_sink_ok() -> i64 using (Mem) {
     let x = make_tok(11);
     {
         let x = make_tok(22);

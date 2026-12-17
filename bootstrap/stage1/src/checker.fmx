@@ -304,6 +304,18 @@ fn resolve_cap_ident_flags(toks: i64, src: i64, ident_pos: i64, depth: i64) -> i
     if tok_is_kw(toks, src, ident_pos, "Avx2") {
         return 16;
     }
+    if tok_is_kw(toks, src, ident_pos, "Alloc") {
+        return 32;
+    }
+    if tok_is_kw(toks, src, ident_pos, "IO") {
+        return 64;
+    }
+    if tok_is_kw(toks, src, ident_pos, "FsCap") {
+        return 128;
+    }
+    if tok_is_kw(toks, src, ident_pos, "NetCap") {
+        return 256;
+    }
     if depth >= 8 || tok_kind(toks, ident_pos) != TOK_IDENT {
         return 0;
     }
@@ -378,6 +390,84 @@ fn has_flag_spawn(flags: i64) -> bool {
 
 fn has_flag_avx2(flags: i64) -> bool {
     return ((flags / 16) % 2) != 0;
+}
+
+fn has_flag_alloc(flags: i64) -> bool {
+    return ((flags / 32) % 2) != 0;
+}
+
+fn has_flag_io(flags: i64) -> bool {
+    return ((flags / 64) % 2) != 0;
+}
+
+fn has_flag_fs(flags: i64) -> bool {
+    return ((flags / 128) % 2) != 0;
+}
+
+fn has_flag_net(flags: i64) -> bool {
+    return ((flags / 256) % 2) != 0;
+}
+
+fn cap_flags_missing(req: i64, have: i64) -> i64 {
+    var miss: i64 = 0;
+    if has_flag_ffi(req) && !has_flag_ffi(have) { miss = miss | 1; }
+    if has_flag_raw_mem(req) && !has_flag_raw_mem(have) { miss = miss | 2; }
+    if has_flag_asm(req) && !has_flag_asm(have) { miss = miss | 4; }
+    if has_flag_spawn(req) && !has_flag_spawn(have) { miss = miss | 8; }
+    if has_flag_avx2(req) && !has_flag_avx2(have) { miss = miss | 16; }
+    if has_flag_alloc(req) && !has_flag_alloc(have) { miss = miss | 32; }
+    if has_flag_io(req) && !has_flag_io(have) { miss = miss | 64; }
+    if has_flag_fs(req) && !has_flag_fs(have) { miss = miss | 128; }
+    if has_flag_net(req) && !has_flag_net(have) { miss = miss | 256; }
+    return miss;
+}
+
+fn cap_append_one(out: i64, name: str, first: bool) using (FFI) {
+    if !first {
+        fmx_str_push_cstr(out, ", ");
+    }
+    fmx_str_push_cstr(out, "`");
+    fmx_str_push_cstr(out, name);
+    fmx_str_push_cstr(out, "`");
+}
+
+fn cap_flags_label(flags: i64, out: i64) using (FFI) {
+    var first: bool = true;
+    if has_flag_ffi(flags) { cap_append_one(out, "FFI", first); first = false; }
+    if has_flag_raw_mem(flags) { cap_append_one(out, "Mem", first); first = false; }
+    if has_flag_asm(flags) { cap_append_one(out, "Asm", first); first = false; }
+    if has_flag_spawn(flags) { cap_append_one(out, "Spawn", first); first = false; }
+    if has_flag_avx2(flags) { cap_append_one(out, "Avx2", first); first = false; }
+    if has_flag_alloc(flags) { cap_append_one(out, "Alloc", first); first = false; }
+    if has_flag_io(flags) { cap_append_one(out, "IO", first); first = false; }
+    if has_flag_fs(flags) { cap_append_one(out, "FsCap", first); first = false; }
+    if has_flag_net(flags) { cap_append_one(out, "NetCap", first); }
+}
+
+fn emit_missing_cap_diag(
+    diag_out: i64,
+    src: i64,
+    toks: i64,
+    pos: i64,
+    fn_pos: i64,
+    missing: i64,
+    subject: str
+) -> i64 using (FFI) {
+    if missing == 0 {
+        return 0;
+    }
+    let msg: i64 = fmx_str_new();
+    fmx_str_push_cstr(msg, subject);
+    fmx_str_push_cstr(msg, " requires capability not declared in `using(...)`: ");
+    cap_flags_label(missing, msg);
+    let hint: i64 = fmx_str_new();
+    fmx_str_push_cstr(hint, "add ");
+    cap_flags_label(missing, hint);
+    fmx_str_push_cstr(hint, " to the enclosing `using(...)` clause");
+    emit_diag_core(diag_out, src, toks, pos, "error", "E2001", fn_pos, fmx_str_as_cstr(msg), -1, "", "", hint);
+    fmx_str_free(msg);
+    fmx_str_free(hint);
+    return 1;
 }
 
 fn cpu_has_discharged_flags(toks: i64, src: i64, cond_start: i64, cond_end: i64) -> i64 using (FFI) {
@@ -888,6 +978,9 @@ fn check_unused_capabilities(toks: i64, src: i64, diag_out: i64) -> i64 using (F
     let fn_direct: i64 = fmx_ast_new();
     let adj_heads: i64 = fmx_ast_new();
     let edges: i64 = fmx_ast_new();
+    let udrop_names: i64 = fmx_ast_new();
+    let udrop_flags: i64 = fmx_ast_new();
+    let udrop_n: i64 = collect_drop_map(toks, src, udrop_names, udrop_flags);
     var fi: i64 = 0;
     while fi < fn_count {
         let name_pos: i64 = fmx_ast_a(fn_meta, fi);
@@ -902,9 +995,37 @@ fn check_unused_capabilities(toks: i64, src: i64, diag_out: i64) -> i64 using (F
             }
             sig_q += 1;
         }
+        var ulp: i64 = name_pos + 1;
+        if tok_kind(toks, ulp) == TOK_LBRACKET {
+            ulp = skip_balanced(toks, ulp, TOK_LBRACKET, TOK_RBRACKET);
+        }
+        if tok_kind(toks, ulp) == TOK_LPAREN {
+            let urp: i64 = skip_balanced(toks, ulp, TOK_LPAREN, TOK_RPAREN);
+            var upp: i64 = ulp + 1;
+            while upp < urp - 1 {
+                var usink: bool = false;
+                if tok_is_kw(toks, src, upp, "sink") {
+                    usink = true;
+                }
+                if tok_is_kw(toks, src, upp, "inout") || tok_is_kw(toks, src, upp, "in") || tok_is_kw(toks, src, upp, "sink") || tok_is_kw(toks, src, upp, "let") || tok_is_kw(toks, src, upp, "var") {
+                    upp += 1;
+                }
+                if tok_kind(toks, upp) == TOK_IDENT && tok_kind(toks, upp + 1) == TOK_COLON {
+                    if usink {
+                        df = df | drop_flags_for_type(udrop_names, udrop_flags, udrop_n, toks, src, upp + 2);
+                    }
+                    upp = skip_c_type_tokens(toks, src, upp + 2);
+                } else {
+                    upp += 1;
+                }
+            }
+        }
         var local_head: i64 = -1;
         var q: i64 = body_lb + 1;
         while q < body_end - 1 && tok_kind(toks, q) != TOK_EOF {
+            if (tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var")) && tok_kind(toks, q + 1) == TOK_IDENT && tok_kind(toks, q + 2) == TOK_COLON {
+                df = df | drop_flags_for_type(udrop_names, udrop_flags, udrop_n, toks, src, q + 3);
+            }
             if tok_kind(toks, q) == TOK_AT && tok_kind(toks, q + 1) == TOK_IDENT {
                 if tok_is_kw(toks, src, q + 1, "asm") || tok_is_kw(toks, src, q + 1, "global_asm") {
                     df = df | 4;
@@ -1053,6 +1174,8 @@ fn check_unused_capabilities(toks: i64, src: i64, diag_out: i64) -> i64 using (F
     fmx_ast_free(fn_direct);
     fmx_ast_free(fn_end);
     fmx_ast_free(fn_meta);
+    fmx_ast_free(udrop_flags);
+    fmx_ast_free(udrop_names);
     fmx_ast_free(cap_env);
     fmx_ast_free(ext_env);
     return errs;
@@ -4708,9 +4831,158 @@ fn check_closures_and_aliases(toks: i64, src: i64, diag_out: i64) -> i64 using (
     return errs;
 }
 
+fn cap_map_lookup(names: i64, flags_arr: i64, n: i64, toks: i64, src: i64, tok_pos: i64) -> i64 using (FFI) {
+    var i: i64 = n - 1;
+    while i >= 0 {
+        if tok_eq_tok(toks, src, fmx_ast_a(names, i), tok_pos) {
+            return fmx_ast_tag(flags_arr, i);
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+fn collect_cap_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 using (FFI) {
+    var n: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+            let name_pos: i64 = p + 1;
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let up: i64 = skip_fn_ret(toks, src, rp);
+                var fl: i64 = parse_using_flags(toks, src, up);
+                if (p >= 1 && tok_is_kw(toks, src, p - 1, "extern")) || (p >= 2 && tok_kind(toks, p - 1) == TOK_STR && tok_is_kw(toks, src, p - 2, "extern")) {
+                    fl = fl | 1;
+                }
+                fmx_ast_push(names, 0, name_pos, 0, 0);
+                fmx_ast_push(flags_arr, fl, 0, 0, 0);
+                n += 1;
+            }
+        }
+        p += 1;
+    }
+    return n;
+}
+
+fn collect_drop_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 using (FFI) {
+    var n: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "impl") {
+            var trait_pos: i64 = -1;
+            var itype: i64 = -1;
+            var lb: i64 = -1;
+            if impl_parse_header(toks, src, p, inout trait_pos, inout itype, inout lb) {
+                if trait_pos >= 0 && tok_is_kw(toks, src, trait_pos, "Drop") {
+                    let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
+                    var dp: i64 = lb + 1;
+                    while dp < rb - 1 && tok_kind(toks, dp) != TOK_EOF {
+                        if tok_is_kw(toks, src, dp, "fn") && tok_is_kw(toks, src, dp + 1, "drop") && tok_kind(toks, dp + 2) == TOK_LPAREN {
+                            let rp: i64 = skip_balanced(toks, dp + 2, TOK_LPAREN, TOK_RPAREN);
+                            let up: i64 = skip_fn_ret(toks, src, rp);
+                            let fl: i64 = parse_using_flags(toks, src, up);
+                            fmx_ast_push(names, 0, itype, 0, 0);
+                            fmx_ast_push(flags_arr, fl, 0, 0, 0);
+                            n += 1;
+                            break;
+                        }
+                        dp += 1;
+                    }
+                    p = rb;
+                    continue;
+                }
+            }
+        }
+        p += 1;
+    }
+    return n;
+}
+
+fn drop_flags_for_type(
+    drop_names: i64,
+    drop_flags_arr: i64,
+    drop_n: i64,
+    toks: i64,
+    src: i64,
+    type_pos: i64
+) -> i64 using (FFI) {
+    if type_pos < 0 || tok_kind(toks, type_pos) != TOK_IDENT {
+        return 0;
+    }
+    var i: i64 = drop_n - 1;
+    while i >= 0 {
+        if tok_eq_tok(toks, src, fmx_ast_a(drop_names, i), type_pos) {
+            return fmx_ast_tag(drop_flags_arr, i);
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+fn scan_closure_body_caps(
+    toks: i64,
+    src: i64,
+    start_q: i64,
+    end_q: i64,
+    cap_names: i64,
+    cap_flags_arr: i64,
+    cap_n: i64
+) -> i64 using (FFI) {
+    var req: i64 = 0;
+    var t: i64 = start_q;
+    while t < end_q && tok_kind(toks, t) != TOK_EOF {
+        if tok_is_kw(toks, src, t, "raw") && tok_kind(toks, t + 1) == TOK_LPAREN {
+            req = req | parse_raw_cap_flags(toks, src, t);
+        }
+        if tok_kind(toks, t) == TOK_AT && tok_kind(toks, t + 1) == TOK_IDENT {
+            if tok_is_kw(toks, src, t + 1, "heap_alloc")
+                || tok_is_kw(toks, src, t + 1, "heap_realloc")
+                || tok_is_kw(toks, src, t + 1, "heap_free")
+                || tok_is_kw(toks, src, t + 1, "mmio_read")
+                || tok_is_kw(toks, src, t + 1, "mmio_write")
+                || tok_is_kw(toks, src, t + 1, "ptr_of")
+                || tok_is_kw(toks, src, t + 1, "ptr_mut")
+                || tok_is_kw(toks, src, t + 1, "ptr_to_int")
+                || tok_is_kw(toks, src, t + 1, "atomic_fence")
+                || tok_is_kw(toks, src, t + 1, "atomic_load")
+                || tok_is_kw(toks, src, t + 1, "atomic_store")
+                || tok_is_kw(toks, src, t + 1, "atomic_fetch_add") {
+                req = req | 2;
+            } else if tok_is_kw(toks, src, t + 1, "asm") || tok_is_kw(toks, src, t + 1, "global_asm") {
+                req = req | 4;
+            } else if tok_is_kw(toks, src, t + 1, "cpu_has") && tok_kind(toks, t + 3) == TOK_IDENT && tok_is_kw(toks, src, t + 3, "Avx2") {
+                req = req | 16;
+            }
+        }
+        if tok_is_kw(toks, src, t, "parallel") && tok_kind(toks, t + 1) == TOK_LBRACE {
+            req = req | 8;
+        }
+        if tok_kind(toks, t) == TOK_IDENT && (t == 0 || tok_kind(toks, t - 1) != TOK_AT) {
+            let nk: i64 = tok_kind(toks, t + 1);
+            let is_call: bool = nk == TOK_LPAREN || (nk == TOK_DOT && tok_kind(toks, t + 2) == TOK_LBRACKET);
+            if is_call {
+                req = req | cap_map_lookup(cap_names, cap_flags_arr, cap_n, toks, src, t);
+            }
+        }
+        t += 1;
+    }
+    return req;
+}
+
 // Check 10b: Escaping `sink fn` Closure Capture Analysis (`E1002` use-after-sink, `E5001` non-Send)
 fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
+    let drop_names: i64 = fmx_ast_new();
+    let drop_flags_arr: i64 = fmx_ast_new();
+    let drop_n: i64 = collect_drop_map(toks, src, drop_names, drop_flags_arr);
+    let cap_names: i64 = fmx_ast_new();
+    let cap_flags_arr: i64 = fmx_ast_new();
+    let cap_n: i64 = collect_cap_map(toks, src, cap_names, cap_flags_arr);
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
@@ -4725,7 +4997,9 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
             }
             let plp: i64 = q;
             let prp: i64 = skip_balanced(toks, plp, TOK_LPAREN, TOK_RPAREN);
-            q = prp;
+            let fn_using_pos: i64 = skip_fn_ret(toks, src, prp);
+            let fn_caps: i64 = parse_using_flags(toks, src, fn_using_pos);
+            q = skip_where_clause(toks, src, skip_using_clause(toks, src, fn_using_pos));
             while tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
                 q += 1;
             }
@@ -4735,6 +5009,10 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                 var loc_n: i64 = 0;
                 var pp: i64 = plp + 1;
                 while pp < prp - 1 {
+                    var is_sink_param: bool = false;
+                    if tok_is_kw(toks, src, pp, "sink") {
+                        is_sink_param = true;
+                    }
                     if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                         pp += 1;
                     }
@@ -4742,6 +5020,12 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                         let is_ptr: i64 = if tok_kind(toks, pp + 2) == TOK_STAR { 1 } else { 0 };
                         fmx_ast_push(locals, is_ptr, pp, pp + 2, 0);
                         loc_n += 1;
+                        if is_sink_param {
+                            let dfl: i64 = drop_flags_for_type(drop_names, drop_flags_arr, drop_n, toks, src, pp + 2);
+                            if dfl != 0 {
+                                errs += emit_missing_cap_diag(diag_out, src, toks, pp, fname, cap_flags_missing(dfl, fn_caps), "`sink` parameter `Drop`");
+                            }
+                        }
                         pp = skip_c_type_tokens(toks, src, pp + 2);
                     } else {
                         pp += 1;
@@ -4755,6 +5039,10 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                         let is_ptr: i64 = if tok_kind(toks, bp + 3) == TOK_STAR { 1 } else { 0 };
                         fmx_ast_push(locals, is_ptr, bp + 1, bp + 3, 0);
                         loc_n += 1;
+                        let dfl2: i64 = drop_flags_for_type(drop_names, drop_flags_arr, drop_n, toks, src, bp + 3);
+                        if dfl2 != 0 {
+                            errs += emit_missing_cap_diag(diag_out, src, toks, bp + 1, fname, cap_flags_missing(dfl2, fn_caps), "local value `Drop`");
+                        }
                     }
                     if is_owned_closure_expr(toks, src, bp) {
                         let fn_tok: i64 = owned_closure_fn_pos(toks, src, bp);
@@ -4833,6 +5121,45 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
                             }
                             bt += 1;
                         }
+                        var cl_using_pos: i64 = -1;
+                        var upq: i64 = crp;
+                        while upq < cl_end && tok_kind(toks, upq) != TOK_EOF {
+                            if tok_is_kw(toks, src, upq, "using") && tok_kind(toks, upq + 1) == TOK_LPAREN {
+                                cl_using_pos = upq;
+                                break;
+                            }
+                            upq += 1;
+                        }
+                        let cl_caps: i64 = parse_using_flags(toks, src, cl_using_pos);
+                        if cl_caps != 0 {
+                            errs += emit_missing_cap_diag(diag_out, src, toks, cl_using_pos, fname, cap_flags_missing(cl_caps, fn_caps), "closure `using(...)` clause");
+                        }
+                        let allowed_caps: i64 = fn_caps | cl_caps;
+                        let body_caps: i64 = scan_closure_body_caps(toks, src, fn_tok + 1, cl_end, cap_names, cap_flags_arr, cap_n);
+                        let body_miss: i64 = cap_flags_missing(body_caps, allowed_caps);
+                        if body_miss != 0 {
+                            errs += emit_missing_cap_diag(diag_out, src, toks, fn_tok, fname, body_miss, "escaping `sink fn` closure body");
+                        }
+                        var mi_drop: i64 = 0;
+                        while mi_drop < moved_n {
+                            let mpos: i64 = fmx_ast_a(moved, mi_drop);
+                            var li_d: i64 = loc_n - 1;
+                            while li_d >= 0 {
+                                if tok_eq_tok(toks, src, fmx_ast_a(locals, li_d), mpos) {
+                                    let dfl3: i64 = drop_flags_for_type(drop_names, drop_flags_arr, drop_n, toks, src, fmx_ast_b(locals, li_d));
+                                    if dfl3 != 0 {
+                                        errs += emit_missing_cap_diag(diag_out, src, toks, mpos, fname, cap_flags_missing(dfl3, allowed_caps), "captured value `Drop`");
+                                    }
+                                    break;
+                                }
+                                li_d -= 1;
+                            }
+                            mi_drop += 1;
+                        }
+                        if moved_n > 0 && !has_flag_alloc(fn_caps) {
+                            emit_diag_with_hint(diag_out, src, toks, bp, "E2001", fname, "escaping `sink fn` closure with captures requires `using (Alloc)` capability for heap boxing", "add `using (Alloc)` to the enclosing function signature");
+                            errs += 1;
+                        }
                         if has_non_send && bp >= 2 && (tok_is_kw(toks, src, bp - 2, "spawn") || tok_is_kw(toks, src, bp - 2, "parallel")) {
                             emit_diag(diag_out, src, toks, bp, "E5001", fname, "non-Send capture in escaping `sink fn` closure cannot cross thread boundary");
                             errs += 1;
@@ -4861,6 +5188,78 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
         }
         p += 1;
     }
+    fmx_ast_free(cap_flags_arr);
+    fmx_ast_free(cap_names);
+    fmx_ast_free(drop_flags_arr);
+    fmx_ast_free(drop_names);
+    return errs;
+}
+
+fn cap_enclosing_fn_using_pos(toks: i64, src: i64, cl_pos: i64) -> i64 using (FFI) {
+    var best_using: i64 = -1;
+    var best_span: i64 = -1;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_IDENT {
+            var lp: i64 = p + 2;
+            if tok_kind(toks, lp) == TOK_LBRACKET {
+                lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                let using_pos: i64 = skip_fn_ret(toks, src, rp);
+                let lb: i64 = skip_where_clause(toks, src, skip_using_clause(toks, src, using_pos));
+                if tok_kind(toks, lb) == TOK_LBRACE {
+                    let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
+                    if cl_pos > lb && cl_pos < rb {
+                        let span: i64 = rb - lb;
+                        if best_span < 0 || span < best_span {
+                            best_span = span;
+                            best_using = using_pos;
+                        }
+                    }
+                }
+            }
+        }
+        p += 1;
+    }
+    return best_using;
+}
+
+fn check_owned_closure_alloc_contract(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 using (FFI) {
+    let cl_out: i64 = fmx_ast_new();
+    let cl_meta: i64 = fmx_ast_new();
+    let cl_ranges: i64 = fmx_ast_new();
+    let cl_params: i64 = fmx_ast_new();
+    let cl_caps: i64 = fmx_ast_new();
+    var ignore_errs: i64 = 0;
+    let cl_n: i64 = core_collect_module_closures(toks, src, cl_out, cl_meta, cl_ranges, cl_params, cl_caps, -1, inout ignore_errs);
+    var errs: i64 = 0;
+    var i: i64 = 0;
+    while i < cl_n {
+        let cl_pos: i64 = fmx_ast_tag(cl_out, i);
+        let meta_idx: i64 = fmx_ast_c(cl_out, i);
+        let cap_n: i64 = fmx_ast_c(cl_meta, meta_idx);
+        let is_owned: bool = fmx_ast_b(cl_ranges, meta_idx) != 0;
+        if is_owned && cap_n > 0 {
+            let using_pos: i64 = cap_enclosing_fn_using_pos(toks, src, cl_pos);
+            let flags: i64 = parse_using_flags(toks, src, using_pos);
+            if !has_flag_alloc(flags) {
+                if ctx >= 0 && ctx_is_freestanding(ctx) {
+                    emit_diag_with_hint(diag_out, src, toks, cl_pos, "E2001", -1, "escaping `sink fn` closure with captures requires `using (Alloc)` in freestanding mode (captures cannot be silently dropped)", "add `using (Alloc)` or avoid capturing values in `sink fn` under freestanding");
+                } else {
+                    emit_diag_with_hint(diag_out, src, toks, cl_pos, "E2001", -1, "escaping `sink fn` closure with captures requires `using (Alloc)` capability for heap boxing", "add `using (Alloc)` to the enclosing function signature");
+                }
+                errs += 1;
+            }
+        }
+        i += 1;
+    }
+    fmx_ast_free(cl_caps);
+    fmx_ast_free(cl_params);
+    fmx_ast_free(cl_ranges);
+    fmx_ast_free(cl_meta);
+    fmx_ast_free(cl_out);
     return errs;
 }
 
@@ -7259,59 +7658,89 @@ fn check_iface_object_safety(toks: i64, src: i64, diag_out: i64, use_pos: i64, i
     return errs;
 }
 
-fn check_dyn_iface_caps(toks: i64, src: i64, diag_out: i64, iname: i64, if_lb: i64) -> i64 using (FFI) {
+fn check_dyn_iface_caps(
+    toks: i64,
+    src: i64,
+    diag_out: i64,
+    iname: i64,
+    if_lb: i64,
+    dyn_using_lp: i64,
+    dyn_using_rp: i64
+) -> i64 using (FFI) {
     var errs: i64 = 0;
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
-        if tok_is_kw(toks, src, p, "impl") && tok_eq_tok(toks, src, p + 1, iname) && tok_is_kw(toks, src, p + 2, "for") && tok_kind(toks, p + 3) == TOK_IDENT && tok_kind(toks, p + 4) == TOK_LBRACE {
-            let impl_lb: i64 = p + 4;
-            let impl_rb: i64 = skip_balanced(toks, impl_lb, TOK_LBRACE, TOK_RBRACE);
-            var im: i64 = impl_lb + 1;
-            while im < impl_rb - 1 && tok_kind(toks, im) != TOK_EOF {
-                if tok_is_kw(toks, src, im, "fn") && tok_kind(toks, im + 2) == TOK_LPAREN {
-                    let mname: i64 = im + 1;
-                    let irp: i64 = skip_balanced(toks, mname + 1, TOK_LPAREN, TOK_RPAREN);
-                    let iafter_ret: i64 = skip_fn_ret(toks, src, irp);
-                    if tok_is_kw(toks, src, iafter_ret, "using") && tok_kind(toks, iafter_ret + 1) == TOK_LPAREN {
-                        let iu_lp: i64 = iafter_ret + 1;
-                        let iu_rp: i64 = skip_balanced(toks, iu_lp, TOK_LPAREN, TOK_RPAREN);
-                        // Find matching method in interface
-                        var if_u_lp: i64 = -1;
-                        var if_u_rp: i64 = -1;
-                        var fm: i64 = if_lb + 1;
-                        while tok_kind(toks, fm) != TOK_RBRACE && tok_kind(toks, fm) != TOK_EOF {
-                            if tok_is_kw(toks, src, fm, "fn") && tok_eq_tok(toks, src, fm + 1, mname) && tok_kind(toks, fm + 2) == TOK_LPAREN {
-                                let frp: i64 = skip_balanced(toks, fm + 2, TOK_LPAREN, TOK_RPAREN);
-                                let fafter_ret: i64 = skip_fn_ret(toks, src, frp);
-                                if tok_is_kw(toks, src, fafter_ret, "using") && tok_kind(toks, fafter_ret + 1) == TOK_LPAREN {
-                                    if_u_lp = fafter_ret + 1;
-                                    if_u_rp = skip_balanced(toks, if_u_lp, TOK_LPAREN, TOK_RPAREN);
-                                }
-                                break;
+        if tok_is_kw(toks, src, p, "impl") {
+            var trait_pos: i64 = -1;
+            var itype: i64 = -1;
+            var impl_lb: i64 = -1;
+            if impl_parse_header(toks, src, p, inout trait_pos, inout itype, inout impl_lb) {
+                if trait_pos >= 0 && tok_eq_tok(toks, src, trait_pos, iname) {
+                    let impl_rb: i64 = skip_balanced(toks, impl_lb, TOK_LBRACE, TOK_RBRACE);
+                    var im: i64 = impl_lb + 1;
+                    while im < impl_rb - 1 && tok_kind(toks, im) != TOK_EOF {
+                        if tok_is_kw(toks, src, im, "fn") && tok_kind(toks, im + 1) == TOK_IDENT {
+                            let mname: i64 = im + 1;
+                            var mq: i64 = mname + 1;
+                            if tok_kind(toks, mq) == TOK_LBRACKET {
+                                mq = skip_balanced(toks, mq, TOK_LBRACKET, TOK_RBRACKET);
                             }
-                            fm += 1;
-                        }
-                        var cq: i64 = iu_lp + 1;
-                        while cq < iu_rp - 1 && tok_kind(toks, cq) != TOK_EOF {
-                            if tok_kind(toks, cq) == TOK_IDENT {
-                                if if_u_lp < 0 || !using_clause_contains_cap(toks, src, if_u_lp, if_u_rp, cq) {
-                                    emit_diag(diag_out, src, toks, cq, "E2001", mname, "impl method requires capability not declared on interface method");
-                                    errs += 1;
+                            if tok_kind(toks, mq) == TOK_LPAREN {
+                                let irp: i64 = skip_balanced(toks, mq, TOK_LPAREN, TOK_RPAREN);
+                                let iafter_ret: i64 = skip_fn_ret(toks, src, irp);
+                                if tok_is_kw(toks, src, iafter_ret, "using") && tok_kind(toks, iafter_ret + 1) == TOK_LPAREN {
+                                    let iu_lp: i64 = iafter_ret + 1;
+                                    let iu_rp: i64 = skip_balanced(toks, iu_lp, TOK_LPAREN, TOK_RPAREN);
+                                    var if_u_lp: i64 = -1;
+                                    var if_u_rp: i64 = -1;
+                                    var fm: i64 = if_lb + 1;
+                                    while tok_kind(toks, fm) != TOK_RBRACE && tok_kind(toks, fm) != TOK_EOF {
+                                        if tok_is_kw(toks, src, fm, "fn") && tok_eq_tok(toks, src, fm + 1, mname) && tok_kind(toks, fm + 2) == TOK_LPAREN {
+                                            let frp: i64 = skip_balanced(toks, fm + 2, TOK_LPAREN, TOK_RPAREN);
+                                            let fafter_ret: i64 = skip_fn_ret(toks, src, frp);
+                                            if tok_is_kw(toks, src, fafter_ret, "using") && tok_kind(toks, fafter_ret + 1) == TOK_LPAREN {
+                                                if_u_lp = fafter_ret + 1;
+                                                if_u_rp = skip_balanced(toks, if_u_lp, TOK_LPAREN, TOK_RPAREN);
+                                            }
+                                            break;
+                                        }
+                                        fm += 1;
+                                    }
+                                    var cq: i64 = iu_lp + 1;
+                                    while cq < iu_rp - 1 && tok_kind(toks, cq) != TOK_EOF {
+                                        if tok_kind(toks, cq) == TOK_IDENT && !tok_is_kw(toks, src, cq, "inout") && !tok_is_kw(toks, src, cq, "let") && !tok_is_kw(toks, src, cq, "var") && !tok_is_kw(toks, src, cq, "sink") {
+                                            if tok_kind(toks, cq + 1) == TOK_COLON {
+                                                cq += 1;
+                                            } else {
+                                                var allowed: bool = false;
+                                                if if_u_lp >= 0 && using_clause_contains_cap(toks, src, if_u_lp, if_u_rp, cq) {
+                                                    allowed = true;
+                                                }
+                                                if dyn_using_lp >= 0 && using_clause_contains_cap(toks, src, dyn_using_lp, dyn_using_rp, cq) {
+                                                    allowed = true;
+                                                }
+                                                if !allowed {
+                                                    emit_diag(diag_out, src, toks, cq, "E2001", mname, "impl method requires capability not declared on interface method or `dyn Interface using(...)`");
+                                                    errs += 1;
+                                                }
+                                            }
+                                        }
+                                        cq += 1;
+                                    }
                                 }
+                                im = skip_where_clause(toks, src, skip_using_clause(toks, src, iafter_ret));
+                                if tok_kind(toks, im) == TOK_LBRACE {
+                                    im = skip_balanced(toks, im, TOK_LBRACE, TOK_RBRACE);
+                                }
+                                continue;
                             }
-                            cq += 1;
                         }
+                        im += 1;
                     }
-                    im = skip_where_clause(toks, src, skip_using_clause(toks, src, iafter_ret));
-                    if tok_kind(toks, im) == TOK_LBRACE {
-                        im = skip_balanced(toks, im, TOK_LBRACE, TOK_RBRACE);
-                    }
+                    p = impl_rb;
                     continue;
                 }
-                im += 1;
             }
-            p = impl_rb;
-            continue;
         }
         p += 1;
     }
@@ -7328,13 +7757,23 @@ fn check_dyn_interfaces(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 usi
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
         if is_dyn_iface_type(toks, src, p) {
+            var dyn_using_lp: i64 = -1;
+            var dyn_using_rp: i64 = -1;
+            var dq: i64 = p + 2;
+            if tok_kind(toks, dq) == TOK_LBRACKET {
+                dq = skip_balanced(toks, dq, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_is_kw(toks, src, dq, "using") && tok_kind(toks, dq + 1) == TOK_LPAREN {
+                dyn_using_lp = dq + 1;
+                dyn_using_rp = skip_balanced(toks, dyn_using_lp, TOK_LPAREN, TOK_RPAREN);
+            }
             var ii: i64 = 0;
             while ii < n {
                 let iname: i64 = fmx_ast_a(arr, ii);
                 let lb: i64 = fmx_ast_b(arr, ii);
                 if tok_eq_tok(toks, src, p + 1, iname) {
                     errs += check_iface_object_safety(toks, src, diag_out, p, iname, lb);
-                    errs += check_dyn_iface_caps(toks, src, diag_out, iname, lb);
+                    errs += check_dyn_iface_caps(toks, src, diag_out, iname, lb, dyn_using_lp, dyn_using_rp);
                     break;
                 }
                 ii += 1;
