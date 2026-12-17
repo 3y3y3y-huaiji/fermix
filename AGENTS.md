@@ -19,7 +19,7 @@
 - **双层分治**：语言语义、ABI 契约、跨仓边界、治理红线与路线图取舍由维护者与圆桌裁决，对应 `human:architecture` 标签，执行 Agent 严禁擅自修改其结论或绕过门禁。
 - **4-Lane 认领协议（第 1 步优先抢锁，Actions 兜底）**：云端执行采用 `2 账号 × 2 并发 Agent = 4 条泳道`（`lane:agent-1` ~ `lane:agent-4`）。认领前确认 Issue 带有 `agent:ready` 且未被其他泳道占用；**开工第 1 步（建分支或修改代码前）**优先直接用容器透传的 `gh` 凭据一步原子切标签完成认领：
   `gh issue edit <ISSUE_NUMBER> --remove-label agent:ready --add-label lane:agent-N --add-label status:in-progress`
-  （无需额外发占位评论；GitHub Actions 的 `Allowlisted Claim & Status Label Controller` 退居兜底，在提 PR 时依据正文 `Lane: agent-N` 自动补齐标签）。优先选择与历史 C23 种子解耦的 `track:no-seed` 任务；遇上游依赖、规格歧义或门禁阻塞时改挂 `status:blocked` 并写明阻塞原因，严禁强行绕过门禁。
+  （无需额外发占位评论；GitHub Actions 的 `Allowlisted Claim & Status Label Controller` 退居兜底，在提 PR 时依据正文 `Lane: agent-N` 自动补齐标签）。优先选择与历史 C23 种子解耦的 `track:no-seed` 任务（常规 PR 使用 `--decoupled` 自举校验，未挂 `seed-break-glass` 标签禁止改动 `bootstrap/seed/fermix1.c`；种子刷新统一由 `.github/workflows/seed-refresh.yml` 滚动 PR 维护）；PR 自动打标采用 `review:fast`/`standard`/`deep` 与 `impact:abi`/`tcb`/`seed` 组合标签，并通过显式 CI Manifest Router 与 Merge Queue 收口；遇上游依赖、规格歧义或门禁阻塞时改挂 `status:blocked` 并写明阻塞原因，严禁强行绕过门禁。
 - **合并与交付纪律**：Agent 仅在独立分支提交并开启 PR，严禁直推或自行合并 `main`；合并前必须通过 PR 模板要求的中英双语闸门与本地实跑验证。
 
 ## 2. SSOT 索引

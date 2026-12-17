@@ -14,7 +14,7 @@
 ### 双层协作与 4-Lane 认领协议
 
 - **决策与架构层（`human:architecture`）**：语言语义、ABI 契约、跨仓边界、治理红线与路线图取舍由维护者与圆桌裁决；执行 Agent 不得越权修改或绕过。
-- **规格锁定执行层（`agent:ready` + `lane:agent-1` ~ `lane:agent-4`）**：2 个账号 × 2 个并发 Agent 组成 4 条执行泳道；认领前确认 `agent:ready` 且无其他泳道占用，认领时挂上对应 `lane:agent-N` 与 `status:in-progress` 锁标签，优先执行 `track:no-seed` 任务；遇上游依赖或门禁阻塞改挂 `status:blocked` 并写明原因，严禁绕过门禁。
+- **规格锁定执行层（`agent:ready` + `lane:agent-1` ~ `lane:agent-4`）**：2 个账号 × 2 个并发 Agent 组成 4 条执行泳道；认领前确认 `agent:ready` 且无其他泳道占用，认领时挂上对应 `lane:agent-N` 与 `status:in-progress` 锁标签，优先执行 `track:no-seed` 任务；遇上游依赖或门禁阻塞改挂 `status:blocked` 并写明原因，严禁绕过门禁。每个 PR 的 Floor 0 自动化证据链由 `pr-abi-summary.yml` 与零检出 `pr-abi-comment.yml` 生成（含折叠简体中文摘要与 `review:*`/`impact:*` 自动打标）。
 
 ### 双模式运行机制
 
@@ -51,7 +51,7 @@
 
 - **Deterministic CI** guarantees code correctness, ABI contracts, and runnable examples.
 - **Doc Tavern** guarantees newcomer clarity, systems-veteran credibility, Diátaxis structural purity, `Issue ↔ Discussion ↔ Docs` alignment, and **CI/CD lean & test-suite entropy reduction** (countering AI's append-only bloat bias).
-- **Dual-Layer Collaboration**: architecture decisions are locked under `human:architecture` by the maintainer and roundtable; spec-locked execution runs on 4 Trae lanes (`lane:agent-1`..`lane:agent-4`) claiming `agent:ready` issues with `status:in-progress`, preferring `track:no-seed`, and moving to `status:blocked` with an explicit reason instead of bypassing gates.
+- **Dual-Layer Collaboration**: architecture decisions are locked under `human:architecture` by the maintainer and roundtable; spec-locked execution runs on 4 Trae lanes (`lane:agent-1`..`lane:agent-4`) claiming `agent:ready` issues with `status:in-progress`, preferring `track:no-seed`, and moving to `status:blocked` with an explicit reason instead of bypassing gates. Automated Floor 0 PR evidence is produced by the two-stage zero-checkout `pr-abi-summary.yml` / `pr-abi-comment.yml` workflows (with collapsible Chinese summary and `review:*`/`impact:*` auto-labels).
 - **Dual Modes**: **Dynamic Routing Mode (default)** pairs the org-wide base kit with 1–2 repo domain plugins from [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) via Persona `00_dispatch_router`, capping focused reviews at 3–4 voices plus the mandatory Fact-Checker; **Full-House Mode** is explicitly reserved for the repository owner to trigger full parallel audits at major milestones.
 
 Debates are archived in a dedicated **Announcement-format** GitHub Discussions category (`Doc Tavern (文档酒馆)`) whose threads are **locked immediately after creation**, making the full adversarial chain-of-thought publicly read-only while restricting posting strictly to maintainers and authorized assistant accounts.
