@@ -467,5 +467,20 @@ diff --git a/bootstrap/seed/fermix1.c b/bootstrap/seed/fermix1.c
             self.assertIn(lbl, wf_text)
 
 
+    def test_render_pr_summary_has_collapsible_zh_i18n(self) -> None:
+        report = abi_diff.build_pr_semantic_report(
+            "diff --git a/docs/guide.md b/docs/guide.md\n--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-a\n+b\n",
+            base_ref="origin/main",
+            head_ref="HEAD",
+        )
+        md = abi_diff.render_pr_summary_markdown(report)
+        self.assertIn("<details>\n<summary>简体中文</summary>", md)
+        self.assertIn("</details>", md)
+        self.assertIn("无 ABI 变更", md)
+        self.assertIn("L1 · 契约与 ABI 面", md)
+        self.assertIn("L2 · 能力与 TCB 边界", md)
+        self.assertIn("L3 · 测试与熵健康", md)
+        self.assertLess(md.index("<details>"), md.index("## Fermix PR ABI & Structured Diff Summary"))
+
 if __name__ == "__main__":
     unittest.main()
