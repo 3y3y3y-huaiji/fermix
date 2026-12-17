@@ -4,12 +4,13 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  merge_group:
   pull_request:
   merge_group:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -29,6 +30,20 @@ jobs:
         run: |
           python3 scripts/verify-governance.py
           python3 -m unittest discover -s tests -v
+
+      - name: Verify C23 seed tarball packaging dry-run
+        run: |
+          set -euo pipefail
+          if [ -f .github/workflows/release.yml ] && [ -d runtime ]; then
+            stage_dir="$(mktemp -d)"
+            trap 'rm -rf "$stage_dir"' EXIT
+            mkdir -p "$stage_dir/bootstrap/seed" "$stage_dir/runtime"
+            cp bootstrap/seed/fermix1.c "$stage_dir/bootstrap/seed/"
+            cp runtime/fermix_std.c runtime/fermix_std.h "$stage_dir/runtime/"
+            cp LICENSE LICENSE-MULAN "$stage_dir/"
+            tar -czf "$stage_dir/fermix-seed-c23.tar.gz" -C "$stage_dir" bootstrap runtime LICENSE LICENSE-MULAN
+            tar -tzf "$stage_dir/fermix-seed-c23.tar.gz" >/dev/null
+          fi
 
   lean-triple-check:
     name: Lean 4.36 Triple-Check Gate

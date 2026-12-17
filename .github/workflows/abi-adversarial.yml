@@ -1,6 +1,7 @@
 name: ABI · Adversarial C/C++ & Rust Gate
 
 on:
+  merge_group:
   pull_request:
     paths:
       - "bootstrap/stage1/**"

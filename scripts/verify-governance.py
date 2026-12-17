@@ -40,15 +40,6 @@ STAGE0_FREEZE_NON_EMPTY_FILES: tuple[str, ...] = (
     "docs/STAGE0_FREEZE.zh-CN.md",
 )
 
-FORBIDDEN_HARDCODED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("hardcoded sandbox gcc15 path", re.compile(r"/tmp/tools/gcc15")),
-    ("hardcoded /usr/bin/as path", re.compile(r'"/usr/bin/as"')),
-    ("hardcoded /usr/bin/gcc path", re.compile(r'"/usr/bin/gcc"')),
-    ("hardcoded /usr/bin/g++ path", re.compile(r'"/usr/bin/g\+\+"')),
-    ("hardcoded /usr/bin/readelf path", re.compile(r'"/usr/bin/readelf"')),
-    ("Rust diagnostic leak `let mut`", re.compile(r"`let mut`")),
-)
-
 USES_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
 SHA_PIN_RE = re.compile(r"^[^@]+@(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 CONVENTIONAL_TITLE_RE = re.compile(
@@ -155,17 +146,63 @@ ACTIVE_HARDCODED_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+LEGACY_TEST_FILENAME_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "tests/test_rfc_98_lowering_abi.py",
+        "tests/test_stage1_issue_190_regressions.py",
+    }
+)
+FORBIDDEN_TEST_NAME_RE = re.compile(
+    r"(?:^(?:test_)?(?:issue|wave)\d+|_\d{2,4}\.(?:py|fmx)$|(?:issue|rfc|adr)_\d+|regression|edge_case)",
+    re.IGNORECASE,
+)
+RETIRED_WORKFLOW_CRATES_RE = re.compile(
+    r"""(?:^|[\s"'=:,\[])crates(?:/|[\s"',\]]|$)"""
+)
+
+
+def check_test_naming_hygiene(root: Path = ROOT) -> list[str]:
+    errors: list[str] = []
+    for test_root in ("tests", "bootstrap/stage1/tests"):
+        tdir = root / test_root
+        if not tdir.is_dir():
+            continue
+        for tfile in sorted(tdir.rglob("*")):
+            if not tfile.is_file() or tfile.suffix not in {".py", ".fmx"}:
+                continue
+            rel = tfile.relative_to(root).as_posix()
+            if rel in LEGACY_TEST_FILENAME_ALLOWLIST:
+                continue
+            if FORBIDDEN_TEST_NAME_RE.search(tfile.name):
+                errors.append(
+                    f"{rel}: Issue/Wave/RFC/ADR/regression/edge_case test filename forbidden; "
+                    "use a contract-scoped name"
+                )
+    return errors
+
+
+def check_workflow_deleted_paths(root: Path = ROOT) -> list[str]:
+    """Fail if any workflow references retired Stage-0 `crates/` as a live package/build path."""
+    errors: list[str] = []
+    wf_dir = root / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return errors
+    for yml in sorted(wf_dir.glob("*.yml")):
+        rel = yml.relative_to(root).as_posix()
+        for lineno, line in enumerate(yml.read_text(encoding="utf-8").splitlines(), start=1):
+            if line.lstrip().startswith("#"):
+                continue
+            code_part = line.split(" #", 1)[0]
+            if RETIRED_WORKFLOW_CRATES_RE.search(code_part):
+                errors.append(
+                    f"{rel}:{lineno}: workflow references retired Stage-0 `crates/` directory "
+                    "(use `runtime/` instead)"
+                )
+    return errors
+
+
 def check_crates_hygiene(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    crates_dir = root / "crates"
-    if crates_dir.is_dir():
-        for rs_file in sorted(crates_dir.rglob("*.rs")):
-            text = rs_file.read_text(encoding="utf-8")
-            rel = rs_file.relative_to(root).as_posix()
-            for label, pattern in FORBIDDEN_HARDCODED_PATTERNS:
-                for match in pattern.finditer(text):
-                    lineno = text.count("\n", 0, match.start()) + 1
-                    errors.append(f"{rel}:{lineno}: forbidden {label}")
     skip_self = {"scripts/verify-governance.py", "tests/test_verify_governance.py"}
     for sub in ("scripts", "tests", "bootstrap/stage1/tests"):
         sub_dir = root / sub
@@ -180,19 +217,7 @@ def check_crates_hygiene(root: Path = ROOT) -> list[str]:
                 for match in pattern.finditer(text):
                     lineno = text.count("\n", 0, match.start()) + 1
                     errors.append(f"{rel}:{lineno}: forbidden {label}")
-    patch_test_name_re = re.compile(r"^(?:test_)?(?:issue|wave)\d+|_\d{2,4}\.(?:py|fmx)$", re.IGNORECASE)
-    for test_root in ("tests", "bootstrap/stage1/tests"):
-        tdir = root / test_root
-        if not tdir.is_dir():
-            continue
-        for tfile in sorted(tdir.rglob("*")):
-            if not tfile.is_file() or tfile.suffix not in {".py", ".fmx"}:
-                continue
-            if patch_test_name_re.search(tfile.name):
-                rel = tfile.relative_to(root).as_posix()
-                errors.append(
-                    f"{rel}: Issue/Wave-numbered test filename forbidden; use a contract-scoped name"
-                )
+    errors.extend(check_test_naming_hygiene(root))
     return errors
 
 
@@ -894,6 +919,7 @@ def main() -> int:
     all_errors.extend(check_zero_external_deps())
     all_errors.extend(check_crates_hygiene())
     all_errors.extend(check_actions_sha_pinning())
+    all_errors.extend(check_workflow_deleted_paths())
     all_errors.extend(check_binary_size_budget_doc())
     all_errors.extend(check_spec_diagnostic_codes())
     all_errors.extend(check_doc_ssot_invariants())

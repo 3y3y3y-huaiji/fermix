@@ -4,9 +4,10 @@ run-name: Release · ${{ github.ref_name }} · ${{ github.event_name }}
 
 on:
   push:
-    branches: [main]
     tags:
       - "v*.*.*"
+  schedule:
+    - cron: "0 20 * * *"
   workflow_dispatch:
 
 permissions:
@@ -51,7 +52,7 @@ jobs:
           cp bootstrap/seed/fermix1.c stage-seed/bootstrap/seed/
           cp runtime/fermix_std.c runtime/fermix_std.h stage-seed/runtime/
           cp LICENSE LICENSE-MULAN stage-seed/
-          tar -czf dist/fermix-seed-c23.tar.gz -C stage-seed bootstrap crates LICENSE LICENSE-MULAN
+          tar -czf dist/fermix-seed-c23.tar.gz -C stage-seed bootstrap runtime LICENSE LICENSE-MULAN
 
       - name: Package vscode-fermix VSIX (if present)
         run: |
