@@ -1,12 +1,12 @@
-# F-Core v2 + Lane-Count-Agnostic `Simd[T, N]` Design Draft
+# F-Core v2 + Lane-Count-Agnostic `Simd[T, N]` Design
 
-> **Status: Planning Draft (not implemented).** This document specifies the
-> proposed F-Core v2 schema and `Simd[T, N]` design for tracking issue `#167`.
-> Nothing here is delivered compiler behavior yet. The current shipped IR is
-> F-Core v1 as documented in [docs/CORE_IR.md](../CORE_IR.md). Any diagnostic
-> code or language surface described below (including `E6002`, `Simd[T, N]`,
-> and `using (Avx2)`) becomes contractual only after the corresponding wave
-> lands with `SPEC.md` updates and tests in the same change.
+> **Status: Implemented / shipped (`#167`, `#171`–`#173`).** The F-Core v2
+> four-table schema (`types`/`layouts`, `fn_sigs`/`params`, `exprs`/`loads`/
+> `stores`, `globals`/`data_blob`), lane-count-agnostic `Simd[T, N]`,
+> `E6002` SIMD ABI boundary guard, `using (Avx2)`, `if @cpu_has(Avx2)`, and
+> `emit-core --version=2` witnesses are delivered compiler behavior in the
+> zero-Rust Stage-1 compiler and are covered by `SPEC.md` and the test suite.
+> F-Core v1 output remains the default for backward compatibility.
 
 ## 1. Ground Truth in the Current Stage-1 Sources
 
@@ -141,7 +141,18 @@ constant-generic surface**:
   scalar golden outputs in `tests/stress/31_scalar_channel_golden_baselines.fmx`
   are the reference oracle for these lane counts.
 
-### 3.1 IR Lowering Rule: Power-of-Two Blocks + Scalar Tail
+### 3.1 Target-Lowering Rule: Power-of-Two Blocks + Scalar Tail
+
+**Normative boundary (F-Core v2 core IR vs Target Lowering):** In F-Core v2
+core IR, `TY_VECTOR(elem, N)` keeps `N` purely logical and target-independent
+(`1 <= N <= 64`); the core IR never encodes a hardware lane width, chunk size,
+or vector register class. Power-of-two block chunking (`VEC_BLOCK(width = B)`
+for `B in {1, 2, 4, 8, 16}`) belongs **strictly to Target Lowering** for
+binary vector backends (SSE2/AVX2/NEON/etc.), not to the F-Core v2 core IR.
+Scalable-vector targets, FPGA/Verilog RTL backends, and ternary/other
+backends consume `TY_VECTOR(elem, N)` directly without introducing
+`VEC_BLOCK`. The lowering rule below is therefore a binary-backend target
+lowering strategy, never a core IR requirement:
 
 `Simd[T, N]` types are lowered deterministically without introducing
 arbitrary-width vector instructions into the IR:
@@ -247,7 +258,9 @@ Budget conclusion:
 `fmx_ast_*` arenas, deterministic `emit-core`/`emit-tv` witnesses, ABI
 `"FMX1"` resilient VWT/PWT headers, and the scalar stress/CLI test corpus.
 
-**Boundary (not shipped):** F-Core v2 four-table schema, `Simd[T, N]`, `E6002`,
-`using (Avx2)`, and `@cpu_has(Avx2)` are **planning drafts only**. They must
-not be documented as available compiler features until their implementation,
-`SPEC.md` updates, and tests land together in follow-up waves.
+**Boundary (later waves / not part of `#98a`):** Escaping `sink` closures and
+structured `async` / `await` state machines (`#98b`) remain separate work.
+The F-Core v2 four-table schema, `Simd[T, N]`, `E6002`, `using (Avx2)`, and
+`@cpu_has(Avx2)` described above are shipped and contractually tested; later
+language surfaces must not be documented as available until their
+implementation, `SPEC.md` updates, and tests land together.
