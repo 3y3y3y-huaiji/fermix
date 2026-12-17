@@ -17,7 +17,9 @@
 
 - **组织级文档酒馆单一事实来源**：跨 5 仓的提示词治理与对抗评审以 [`fermix-lang/.github/governance/doc-tavern/README.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 为准；本仓 `docs/governance/doc-tavern/` 仅保留仓库本地镜像与 `fermix` 专属领域插件落点，若出现分歧以组织级 SSOT 为准。
 - **双层分治**：语言语义、ABI 契约、跨仓边界、治理红线与路线图取舍由维护者与圆桌裁决，对应 `human:architecture` 标签，执行 Agent 严禁擅自修改其结论或绕过门禁。
-- **4-Lane 认领协议**：云端执行采用 `2 账号 × 2 并发 Agent = 4 条泳道`（`lane:agent-1` ~ `lane:agent-4`）。Agent 认领前必须确认 Issue 带有 `agent:ready` 且未被其他泳道占用；认领时立即挂上本泳道 `lane:agent-N` 与 `status:in-progress` 锁标签，并优先选择与历史 C23 种子解耦的 `track:no-seed` 任务；遇上游依赖、规格歧义或门禁阻塞时改挂 `status:blocked` 并写明阻塞原因，严禁强行绕过门禁。
+- **4-Lane 认领协议（第 1 步优先抢锁，Actions 兜底）**：云端执行采用 `2 账号 × 2 并发 Agent = 4 条泳道`（`lane:agent-1` ~ `lane:agent-4`）。认领前确认 Issue 带有 `agent:ready` 且未被其他泳道占用；**开工第 1 步（建分支或修改代码前）**优先直接用容器透传的 `gh` 凭据一步原子切标签完成认领：
+  `gh issue edit <ISSUE_NUMBER> --remove-label agent:ready --add-label lane:agent-N --add-label status:in-progress`
+  （无需额外发占位评论；GitHub Actions 的 `Allowlisted Claim & Status Label Controller` 退居兜底，在提 PR 时依据正文 `Lane: agent-N` 自动补齐标签）。优先选择与历史 C23 种子解耦的 `track:no-seed` 任务；遇上游依赖、规格歧义或门禁阻塞时改挂 `status:blocked` 并写明阻塞原因，严禁强行绕过门禁。
 - **合并与交付纪律**：Agent 仅在独立分支提交并开启 PR，严禁直推或自行合并 `main`；合并前必须通过 PR 模板要求的中英双语闸门与本地实跑验证。
 
 ## 2. SSOT 索引
