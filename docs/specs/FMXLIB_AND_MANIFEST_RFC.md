@@ -27,8 +27,9 @@
      - `0x0006`：`SLH-DSA-SM3-128s`（基于 SM3 的无状态哈希后量子根/内核信任锚）。
    - **传统经典低权限互通区间（`0x0100–0x01FF`，面向仅支持经典算法的既有 HSM/TPM/企业 PKI，由能力衰减格严格封顶至 Ring 3-B 用户态，严禁背书 `RING0_EXEC` 或 `BRIDGE_CTL`）**：
      - `0x0101`：`ECDSA-P256-Raw`（RFC 6979 确定性 64B 原始 `r||s`，无 ASN.1；适配既有 HSM/TPM/Keystore）；
-     - `0x0102`：`RSA-PSS-3072`（适配既有企业级 PKI/HSM）。
-   - **核心排除 / 禁用算法**：独立经典 Ed25519、独立 SM2、非确定性 ECDSA / ASN.1 DER、有状态 LMS/XMSS 以及 FN-DSA（Falcon）一律排除出核心。
+     - `0x0102`：`RSA-PSS-3072`（适配既有企业级 PKI/HSM）；
+     - `0x0103`：`SM2-SM3-Raw`（64B 原始 `r||s`，无 ASN.1；适配国内既有 SM2 密码机与 UKey）。
+   - **核心排除 / 禁用算法**：独立经典 Ed25519、非确定性 ECDSA / ASN.1 DER、有状态 LMS/XMSS 以及 FN-DSA（Falcon）一律排除出核心（存量裸 SM2 仅限 `0x0103` `SM2-SM3-Raw` 低权限兼容档）。
    - **扩展区间（`0x8000–0xFFFF` 组织/私有插件，`0x0200–0x7FFF` 未来标准）与 Fail-Closed 策略**：任何未知或策略禁止的 `alg_id` / `hash_id` **必须 Fail-Closed 拒绝**（禁止静默降级），且非核心区间算法严禁在 `Ceiling(ev)` 中背书 `RING0_EXEC` 或 `BRIDGE_CTL`。
 4. **标准 `.fmxlib` 目录布局**：
    - `abi/public.h`：导出的 C ABI 头文件；
@@ -49,8 +50,8 @@ This RFC defines the **`.fmxlib` (`FMXPKG1`)** multi-target binary package conta
    - Fixed 16-byte (8-byte aligned) inline header (`alg_id: u16`, `sig_len: u16`, `hash_id: u8`, `flags: u8`, `reserved: u16`, `key_id: [u8; 8]`, followed by `sig_bytes`) signing the package payload, `FMX1` ABI hash, `has_untrusted_asm`, and `declared_caps`.
    - **Inline Hash Registry (`hash_id: u8`)**: `0x01` (`SHA-256`, default) and `0x02` (`SM3`, GB/T 32905 / ISO/IEC 10118-3, public auditable, integer-only, zero-heap).
    - **Core Mandatory Signing Registry (`0x0001–0x00FF`, PQ / Hybrid AND only, Ring 0 & Bridge Eligible)**: `0x0003` (`Ed25519 + ML-DSA-65`, default `.fmxlib` baseline), `0x0002` (`ML-DSA-65`, NIST FIPS 204), `0x0004` (`SLH-DSA-SHA2-128s`, NIST FIPS 205), `0x0005` (`SM2(SM3) + ML-DSA-65`, auditable Chinese SM3/SM2 + ML-DSA-65 hybrid), and `0x0006` (`SLH-DSA-SM3-128s`, stateless SM3 hash-based PQ root/kernel anchor).
-   - **Legacy Classical Low-Privilege Interop Band (`0x0100–0x01FF`, plain classical for legacy hardware/enterprise interop, STRICTLY lower privilege)**: `0x0101` (`ECDSA-P256-Raw`, RFC 6979 deterministic 64B raw `r||s`, no ASN.1) and `0x0102` (`RSA-PSS-3072`). Valid ONLY for low-privilege user-space interop (capped at Ring 3-B in `Ceiling(ev)`); **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**.
-   - **Excluded from Core / Banned**: Standalone Ed25519, standalone SM2, non-deterministic ECDSA / ASN.1 DER, stateful LMS/XMSS, and FN-DSA (Falcon).
+   - **Legacy Classical Low-Privilege Interop Band (`0x0100–0x01FF`, plain classical for legacy hardware/enterprise interop, STRICTLY lower privilege)**: `0x0101` (`ECDSA-P256-Raw`, RFC 6979 deterministic 64B raw `r||s`, no ASN.1), `0x0102` (`RSA-PSS-3072`), and `0x0103` (`SM2-SM3-Raw`, 64B raw `r||s`, no ASN.1, for legacy SM2 HSM/UKey hardware). Valid ONLY for low-privilege user-space interop (capped at Ring 3-B in `Ceiling(ev)`); **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**.
+   - **Excluded from Core / Banned**: Standalone Ed25519, ASN.1 DER SM2, non-deterministic ECDSA / ASN.1 DER, stateful LMS/XMSS, and FN-DSA (Falcon).
    - **Extension Band (`0x8000–0xFFFF`) & Fail-Closed Rule**: Org/private plugins (`0x8000–0xFFFF`) and future standards (`0x0200–0x7FFF`). Unknown or policy-disallowed `alg_id` / `hash_id` values **MUST fail closed** with no silent downgrade, and non-core algorithms are **NEVER eligible** to endorse `RING0_EXEC` or `BRIDGE_CTL` in `Ceiling(ev)`.
 4. **Standard `.fmxlib` Layout**:
    - `abi/public.h`: exported C ABI header;
@@ -234,13 +235,14 @@ Algorithms in `0x0100–0x01FF` are **plain classical** algorithms retained stri
 | --- | --- | --- | --- |
 | `0x0101` | `ecdsa-p256-raw` | **ECDSA-P256-Raw** | RFC 6979 deterministic 64-byte raw `r\|\|s` (no ASN.1) for legacy HSM/TPM/Keystore. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x0102` | `rsa-pss-3072` | **RSA-PSS-3072** | Plain RSA-PSS-3072 for legacy enterprise PKI/HSM. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x0103` | `sm2-sm3-raw` | **SM2-SM3-Raw** | Plain 64-byte raw `r\|\|s` SM2 with SM3 (no ASN.1) for legacy Chinese SM2 HSM/UKey hardware. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 
 ### 3.5 Excluded from Core / Banned Algorithms
 
 The following algorithms are **excluded from core** and rejected by core/kernel verifiers:
 
 - **Standalone classical Ed25519** — lacks post-quantum protection without ML-DSA-65 (use `0x0003` `Ed25519 + ML-DSA-65`).
-- **Standalone SM2** — classical ECC curve without ML-DSA-65 (use `0x0005` `SM2(SM3) + ML-DSA-65`).
+- **ASN.1 DER / unqualified SM2** — excluded from core; legacy SM2 HSM/UKey interop MUST use `0x0103` (`SM2-SM3-Raw`, 64B raw `r||s`, capped at Ring 3-B), and Ring 0/Bridge MUST use `0x0005` (`SM2(SM3) + ML-DSA-65`).
 - **Non-deterministic ECDSA / ASN.1 DER** — nonce-reuse key-recovery risk and ASN.1 parser attack surface (legacy P-256 interop MUST use `0x0101` RFC 6979 raw 64B `r||s`).
 - **Stateful LMS / XMSS** — catastrophic state-reuse risk in distributed/offline signing workflows.
 - **FN-DSA (Falcon)** — requires floating-point arithmetic (violates the no-FPU freestanding kernel constraint).
@@ -251,13 +253,13 @@ The following algorithms are **excluded from core** and rejected by core/kernel 
 | --- | --- | --- |
 | `0x0000` | Reserved / Invalid | MUST always be rejected. |
 | `0x0001–0x00FF` | Core Mandatory Registry | Only assigned core IDs (`0x0002`–`0x0006`) are valid; unassigned IDs fail closed. Eligible for Core, `RING0_EXEC`, and `BRIDGE_CTL`. |
-| `0x0100–0x01FF` | Legacy Classical Low-Privilege Interop | Only assigned IDs (`0x0101`, `0x0102`) are valid; unassigned IDs fail closed. Capped to **Ring 3-B user-space only**; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x0100–0x01FF` | Legacy Classical Low-Privilege Interop | Only assigned IDs (`0x0101`, `0x0102`, `0x0103`) are valid; unassigned IDs fail closed. Capped to **Ring 3-B user-space only**; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x0200–0x7FFF` | Future Standards | Reserved for future standardized algorithms; rejected unless explicitly enabled by policy; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x8000–0xFFFF` | Org / Private Extension Plugins | Reserved for organization-private plugins; unknown/disallowed IDs fail closed; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 
 Mandatory enforcement invariants:
 1. **Fail-Closed (No Silent Downgrade)**: Any unknown, unassigned, banned, or policy-disallowed `alg_id` or `hash_id` **MUST** fail closed immediately. Verifiers MUST NEVER silently downgrade to an unsigned check or a single half of a hybrid signature.
-2. **Strict `Ceiling(ev)` Privilege Attenuation**: Only assigned Core Mandatory PQ/Hybrid algorithms (`0x0002`–`0x0006`) may endorse `RING0_EXEC` or `BRIDGE_CTL`. Legacy classical interop (`0x0101`, `0x0102`), future standards (`0x0200–0x7FFF`), and org/private plugins (`0x8000–0xFFFF`) are **strictly ineligible** for `RING0_EXEC` and `BRIDGE_CTL` (capped to Ring 3-B user-space only).
+2. **Strict `Ceiling(ev)` Privilege Attenuation**: Only assigned Core Mandatory PQ/Hybrid algorithms (`0x0002`–`0x0006`) may endorse `RING0_EXEC` or `BRIDGE_CTL`. Legacy classical interop (`0x0101`, `0x0102`, `0x0103`), future standards (`0x0200–0x7FFF`), and org/private plugins (`0x8000–0xFFFF`) are **strictly ineligible** for `RING0_EXEC` and `BRIDGE_CTL` (capped to Ring 3-B user-space only).
 
 ---
 

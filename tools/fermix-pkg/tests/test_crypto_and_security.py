@@ -82,6 +82,7 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
         for alg_id, name in (
             (0x0101, "ECDSA-P256-Raw"),
             (0x0102, "RSA-PSS-3072"),
+            (0x0103, "SM2-SM3-Raw"),
         ):
             alg = crypto_registry.lookup_algorithm_by_id(alg_id)
             self.assertEqual(alg.band, "legacy_interop")
@@ -103,7 +104,7 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
                     crypto_registry.enforce_endorsement_policy(alg_id, [priv_cap])
 
     def test_fail_closed_on_unknown_and_excluded_algorithms(self) -> None:
-        for bad_id in (0x0000, 0x0001, 0x0007, 0x00FF, 0x0100, 0x0103, 0x01FF, 0x0200, 0x7FFF, 0x8000, 0xFFFF):
+        for bad_id in (0x0000, 0x0001, 0x0007, 0x00FF, 0x0100, 0x0104, 0x01FF, 0x0200, 0x7FFF, 0x8000, 0xFFFF):
             with self.assertRaisesRegex(crypto_registry.CryptoPolicyError, "fail-closed"):
                 crypto_registry.lookup_algorithm_by_id(bad_id)
 

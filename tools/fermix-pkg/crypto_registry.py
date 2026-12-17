@@ -38,6 +38,7 @@ DEFAULT_CORE_ALG_ID = ALG_ID_ED25519_ML_DSA_65
 # Legacy Classical Low-Privilege Interop Band (0x0100-0x01FF: Ring 3-B only; NEVER RING0_EXEC or BRIDGE_CTL)
 ALG_ID_ECDSA_P256_RAW = 0x0101
 ALG_ID_RSA_PSS_3072 = 0x0102
+ALG_ID_SM2_SM3_RAW = 0x0103
 
 CORE_RANGE_MIN = 0x0001
 CORE_RANGE_MAX = 0x00FF
@@ -251,6 +252,19 @@ LEGACY_INTEROP_ALGORITHMS: dict[int, SignatureAlgorithm] = {
         ceiling_tier="ring3b_userspace",
         default_for_fmxlib=False,
     ),
+    ALG_ID_SM2_SM3_RAW: SignatureAlgorithm(
+        alg_id=ALG_ID_SM2_SM3_RAW,
+        name="sm2-sm3-raw",
+        display_name="SM2-SM3-Raw",
+        standard="GB/T 32918 SM2 with SM3 raw 64B r||s, no ASN.1 (Ring 3-B legacy HSM/UKey interop only)",
+        band="legacy_interop",
+        is_core=False,
+        is_pq=False,
+        ring0_eligible=False,
+        bridge_eligible=False,
+        ceiling_tier="ring3b_userspace",
+        default_for_fmxlib=False,
+    ),
 }
 
 REGISTERED_ALGORITHMS: dict[int, SignatureAlgorithm] = {
@@ -335,7 +349,7 @@ def lookup_algorithm_by_id(
     """Resolve ``alg_id`` under fail-closed policy.
 
     - ``0x0002-0x0006``: Core Mandatory PQ/Hybrid registry (Ring 0 & Bridge eligible).
-    - ``0x0101-0x0102``: Legacy Classical Low-Privilege Interop (capped at Ring 3-B;
+    - ``0x0101-0x0103``: Legacy Classical Low-Privilege Interop (capped at Ring 3-B;
       NEVER eligible for ``RING0_EXEC`` or ``BRIDGE_CTL``).
     - ``0x0200-0xFFFF``: Future standards / org plugins; rejected unless explicitly
       present in ``allowed_extension_ids``, and NEVER eligible for ``RING0_EXEC`` or
@@ -434,7 +448,7 @@ def is_kernel_endorsement_eligible(
     """Return True iff ``alg`` is eligible for ``RING0_EXEC`` and ``BRIDGE_CTL`` endorsement.
 
     Only Core Mandatory PQ/Hybrid algorithms (``0x0002-0x0006``) return ``True``.
-    Legacy classical interop (``0x0101``, ``0x0102``) and extension plugins return
+    Legacy classical interop (``0x0101``, ``0x0102``, ``0x0103``) and extension plugins return
     ``False``. Unknown or excluded algorithms fail closed.
     """
     resolved = _resolve_specifier(alg, allowed_extension_ids=allowed_extension_ids)
