@@ -852,10 +852,20 @@ def check_spec_consistency(root: Path = ROOT) -> list[str]:
     return errors
 
 
+SEED_FILE_PATH = "bootstrap/seed/fermix1.c"
+SEED_BREAK_GLASS_LABEL = "seed-break-glass"
+
+
+def _split_env_items(raw: str) -> list[str]:
+    return [item.strip() for item in re.split(r"[\n,]+", raw) if item.strip()]
+
+
 def check_pr_metadata() -> list[str]:
     errors: list[str] = []
     pr_title = os.environ.get("PR_TITLE", "").strip()
     pr_body = os.environ.get("PR_BODY", "")
+    changed_files = set(_split_env_items(os.environ.get("PR_CHANGED_FILES", "")))
+    pr_labels = set(_split_env_items(os.environ.get("PR_LABELS", "")))
     if pr_title and not CONVENTIONAL_TITLE_RE.match(pr_title):
         errors.append(
             f"PR title `{pr_title}` must follow English Conventional Commits (e.g. `feat(check): ...`)."
@@ -882,6 +892,13 @@ def check_pr_metadata() -> list[str]:
                 )
         if "## Verification" not in pr_body or "- [" not in pr_body:
             errors.append("PR body must include a `## Verification` checklist with checkboxes.")
+    if SEED_FILE_PATH in changed_files and SEED_BREAK_GLASS_LABEL not in pr_labels:
+        errors.append(
+            f"PR modifies `{SEED_FILE_PATH}` without the `{SEED_BREAK_GLASS_LABEL}` label. "
+            f"Feature PRs default to `track:no-seed`: do not commit `{SEED_FILE_PATH}` "
+            "(`.github/workflows/seed-refresh.yml` refreshes it automatically post-merge), "
+            f"or apply the `{SEED_BREAK_GLASS_LABEL}` label for bootstrap lockstep PRs."
+        )
     return errors
 
 

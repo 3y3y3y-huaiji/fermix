@@ -11,6 +11,22 @@ Modes:
     5. Run the unified Stage-1 example & contract test suite (`verify_examples.py`)
        plus `examples/prod_packet_kernel` C + Python hosts using `stage1_seed`.
 
+  --decoupled (alias: `--allow-seed-drift`):
+    1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` -> `stage1_old`.
+    2. `stage1_old` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`, compile -> `stage2`.
+    3. `stage2` compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`, compile -> `stage3`.
+    4. `stage3` compiles `bootstrap/stage1/fermix1.fmx` -> `stage4.c`.
+    5. Assert SHA-256(`stage3.c`) == SHA-256(`stage4.c`) (strict self-hosting fixed point
+       of the current `.fmx` compiler without requiring `bootstrap/seed/fermix1.c` to match).
+    6. Assert stripped `stage3` binary size <= 1 MiB (`1,048,576` bytes).
+    7. Run the unified Stage-1 example & contract test suite using `stage3`.
+
+  --refresh-seed:
+    1. Run the same multi-pass decoupled self-host (`stage1_old -> stage2 -> stage3 -> stage4.c`),
+       asserting SHA-256(`stage3.c`) == SHA-256(`stage4.c`) and `stage3` binary size <= 1 MiB.
+    2. Atomically write `stage3.c` to `bootstrap/seed/fermix1.c`.
+    3. Re-run `verify_from_seed` to confirm byte-for-byte seed fixed point and full Stage-1 suite.
+
   --with-stage0 (optional legacy Stage-0 Rust parity audit):
     1. Stage-0 (`fermix build --std`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage1`
     2. Stage-1 (`stage1`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`
@@ -107,6 +123,91 @@ def check_binary_size(binary: Path, work: Path, limit_bytes: int = FERMIX1_SIZE_
     return 0
 
 
+def _compile_stage1_c(
+    cc: str,
+    c_src: Path,
+    std_c: Path,
+    std_inc: Path,
+    out_bin: Path,
+    root: Path,
+) -> None:
+    subprocess.run(
+        [
+            cc,
+            *stage1_build_flags(),
+            str(c_src),
+            str(std_c),
+            f"-I{std_inc}",
+            "-o",
+            str(out_bin),
+        ],
+        cwd=root,
+        check=True,
+    )
+
+
+def _atomic_write_file(target: Path, data: bytes) -> None:
+    """Atomically replace `target` with `data`, preserving file mode."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _run_decoupled_chain(
+    root: Path,
+    src: Path,
+    seed: Path,
+    cc: str,
+    exe: str,
+    work: Path,
+) -> tuple[Path, Path, str, str] | None:
+    """Run stage1_old -> stage2.c -> stage2 -> stage3.c -> stage3 -> stage4.c and check fixed point."""
+    std_c = root / "runtime" / "fermix_std.c"
+    std_inc = root / "runtime"
+
+    stage1_old = work / f"stage1_old{exe}"
+    stage2_c = work / "stage2.c"
+    stage2 = work / f"stage2{exe}"
+    stage3_c = work / "stage3.c"
+    stage3 = work / f"stage3{exe}"
+    stage4_c = work / "stage4.c"
+
+    _compile_stage1_c(cc, seed, std_c, std_inc, stage1_old, root)
+    subprocess.run([str(stage1_old), str(src), str(stage2_c)], cwd=root, check=True)
+
+    _compile_stage1_c(cc, stage2_c, std_c, std_inc, stage2, root)
+    subprocess.run([str(stage2), str(src), str(stage3_c)], cwd=root, check=True)
+
+    _compile_stage1_c(cc, stage3_c, std_c, std_inc, stage3, root)
+    subprocess.run([str(stage3), str(src), str(stage4_c)], cwd=root, check=True)
+
+    h3 = sha256_file(stage3_c)
+    h4 = sha256_file(stage4_c)
+    if h3 != h4:
+        print(
+            f"DECOUPLED FIXED-POINT FAILED:\n  stage3.c: {h3}\n  stage4.c: {h4}",
+            file=sys.stderr,
+        )
+        return None
+
+    if check_binary_size(stage3, work) != 0:
+        return None
+
+    h_seed = sha256_file(seed)
+    return stage3, stage3_c, h_seed, h3
+
+
 def verify_stage1_suite(root: Path, compiler: Path, cc: str, exe: str, work: Path) -> None:
     stage1_dir = root / "bootstrap" / "stage1"
     examples_script = stage1_dir / "tests" / "verify_examples.py"
@@ -163,19 +264,7 @@ def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: b
         work = Path(tmp)
         stage1 = work / f"stage1_seed{exe}"
         stage2_c = work / "stage2.c"
-        subprocess.run(
-            [
-                cc,
-                *stage1_build_flags(),
-                str(seed),
-                str(std_c),
-                f"-I{std_inc}",
-                "-o",
-                str(stage1),
-            ],
-            cwd=root,
-            check=True,
-        )
+        _compile_stage1_c(cc, seed, std_c, std_inc, stage1, root)
         if check_binary_size(stage1, work) != 0:
             return 1
         subprocess.run([str(stage1), str(src), str(stage2_c)], cwd=root, check=True)
@@ -195,6 +284,70 @@ def verify_from_seed(root: Path, src: Path, cc: str, exe: str, run_full_suite: b
         if run_full_suite:
             verify_stage1_suite(root, stage1, cc, exe, work)
         return 0
+
+
+def verify_decoupled(
+    root: Path,
+    src: Path,
+    cc: str,
+    exe: str,
+    run_full_suite: bool = True,
+    out_stage1: Path | None = None,
+) -> int:
+    """Verify strict Stage-1 self-hosting fixed point without failing on seed drift."""
+    seed = root / "bootstrap" / "seed" / "fermix1.c"
+    if not seed.is_file():
+        print(f"error: missing seed {seed}", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="fermix_decoupled_boot_") as tmp:
+        work = Path(tmp)
+        result = _run_decoupled_chain(root, src, seed, cc, exe, work)
+        if result is None:
+            return 1
+        stage3, stage3_c, h_seed, h3 = result
+        drift_note = "seed matches fixed point" if h_seed == h3 else f"seed drift tolerated (seed={h_seed[:12]}...)"
+        print(
+            f"DECOUPLED SELF-HOST FIXED-POINT PASSED ({stage3_c.stat().st_size} bytes, "
+            f"SHA-256: {h3}; {drift_note})"
+        )
+        if out_stage1 is not None:
+            out_stage1.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(stage3, out_stage1)
+            print(f"Exported verified Stage-1 binary to {out_stage1}")
+        if run_full_suite:
+            verify_stage1_suite(root, stage3, cc, exe, work)
+        return 0
+
+
+def refresh_seed(
+    root: Path,
+    src: Path,
+    cc: str,
+    exe: str,
+    run_full_suite: bool = True,
+    out_stage1: Path | None = None,
+) -> int:
+    """Rebuild Stage-1 to fixed point, atomically refresh `bootstrap/seed/fermix1.c`, and verify."""
+    seed = root / "bootstrap" / "seed" / "fermix1.c"
+    if not seed.is_file():
+        print(f"error: missing seed {seed}", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="fermix_refresh_seed_") as tmp:
+        work = Path(tmp)
+        result = _run_decoupled_chain(root, src, seed, cc, exe, work)
+        if result is None:
+            return 1
+        _stage3, stage3_c, h_seed, h3 = result
+        stage3_bytes = stage3_c.read_bytes()
+        _atomic_write_file(seed, stage3_bytes)
+        if h_seed == h3:
+            print(f"SEED ALREADY UP TO DATE ({len(stage3_bytes)} bytes, SHA-256: {h3})")
+        else:
+            print(
+                f"REFRESHED bootstrap/seed/fermix1.c ({len(stage3_bytes)} bytes, "
+                f"SHA-256: {h_seed[:12]}... -> {h3})"
+            )
+    return verify_from_seed(root, src, cc, exe, run_full_suite=run_full_suite, out_stage1=out_stage1)
 
 
 def verify_with_stage0(root: Path, src: Path, cc: str, exe: str) -> int:
@@ -272,7 +425,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Backward-compatible flag; the full Stage-1 unified suite now runs by default.",
     )
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--decoupled",
+        "--allow-seed-drift",
+        dest="decoupled",
+        action="store_true",
+        help=(
+            "Run multi-pass decoupled self-host (seed -> stage2 -> stage3 -> stage4.c), "
+            "asserting SHA-256(stage3.c) == SHA-256(stage4.c) without failing on seed drift."
+        ),
+    )
+    mode_group.add_argument(
+        "--refresh-seed",
+        action="store_true",
+        help=(
+            "Rebuild Stage-1 to fixed point, atomically update bootstrap/seed/fermix1.c, "
+            "and verify strict byte-for-byte seed bootstrap."
+        ),
+    )
+    mode_group.add_argument(
         "--with-stage0",
         action="store_true",
         help="Run legacy Stage-0 Rust -> Stage-1 -> Stage-2 fixed-point parity verification.",
@@ -281,7 +453,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--out-stage1",
         type=Path,
         default=None,
-        help="Copy the verified seed-built Stage-1 binary to this path for downstream CI reuse.",
+        help="Copy the verified Stage-1 binary to this path for downstream CI reuse.",
     )
     return parser.parse_args(argv)
 
@@ -296,6 +468,10 @@ def main(argv: list[str] | None = None) -> int:
 
     cc = find_c_compiler()
     exe = ".exe" if os.name == "nt" else ""
+    if args.refresh_seed:
+        return refresh_seed(root, src, cc, exe, run_full_suite=True, out_stage1=args.out_stage1)
+    if args.decoupled:
+        return verify_decoupled(root, src, cc, exe, run_full_suite=True, out_stage1=args.out_stage1)
     if args.with_stage0:
         return verify_with_stage0(root, src, cc, exe)
     return verify_from_seed(root, src, cc, exe, run_full_suite=True, out_stage1=args.out_stage1)

@@ -1,0 +1,109 @@
+name: Seed · Refresh Stage-1 C23 Seed
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bootstrap/stage1/**"
+  schedule:
+    - cron: "30 20 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: seed-refresh-main
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  refresh-seed:
+    name: Refresh bootstrap/seed/fermix1.c
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Verify C23 toolchain
+        run: gcc --version
+
+      - name: Rebuild Stage-1 to fixed point and refresh seed
+        run: python3 scripts/verify-bootstrap.py --refresh-seed
+
+      - name: Open or update seed refresh PR if changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet bootstrap/seed/fermix1.c; then
+            echo "No seed refresh needed"
+            exit 0
+          fi
+
+          seed_sha="$(sha256sum bootstrap/seed/fermix1.c | awk '{print $1}')"
+          seed_bytes="$(wc -c < bootstrap/seed/fermix1.c | tr -d ' ')"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          gh auth setup-git
+          git checkout -B chore/seed-refresh
+          git add bootstrap/seed/fermix1.c
+          git commit -m "chore(seed): refresh bootstrap/seed/fermix1.c"
+          git push --force origin chore/seed-refresh
+
+          gh label create seed-break-glass \
+            --description "Break-glass exemption allowing bootstrap/seed/fermix1.c edits" \
+            --color D93F0B \
+            --force || true
+
+          cat <<EOF > /tmp/seed_refresh_pr_body.md
+          ## 简体中文
+
+          本 PR 由自动化工作流 \`.github/workflows/seed-refresh.yml\` 生成，用于将 \`bootstrap/seed/fermix1.c\` 刷新为当前 \`main\` 分支（\`${SOURCE_SHA}\`）上 \`bootstrap/stage1/fermix1.fmx\` 的严格自举不动点输出。
+
+          - 触发事件：\`${TRIGGER_EVENT}\`
+          - 刷新后种子大小：\`${seed_bytes}\` bytes
+          - 刷新后种子 SHA-256：\`${seed_sha}\`
+
+          ## Summary
+
+          Automated refresh of \`bootstrap/seed/fermix1.c\` to match the strict Stage-1 self-hosting fixed point of \`bootstrap/stage1/fermix1.fmx\` on \`main\` (\`${SOURCE_SHA}\`).
+
+          - Trigger event: \`${TRIGGER_EVENT}\`
+          - Refreshed seed size: \`${seed_bytes}\` bytes
+          - Refreshed seed SHA-256: \`${seed_sha}\`
+
+          Tracking: none
+
+          ## Verification
+
+          - [x] \`python3 scripts/verify-bootstrap.py --refresh-seed\` (multi-pass fixed point \`SHA-256(stage3.c) == SHA-256(stage4.c)\`, <= 1 MiB binary size check, and byte-for-byte \`verify_from_seed\` + full Stage-1 suite)
+          EOF
+
+          pr_title="chore(seed): refresh bootstrap/seed/fermix1.c"
+          existing_pr="$(gh pr list --head chore/seed-refresh --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" \
+              --title "$pr_title" \
+              --body-file /tmp/seed_refresh_pr_body.md \
+              --add-label seed-break-glass
+            pr_ref="$existing_pr"
+          else
+            pr_ref="$(gh pr create \
+              --base main \
+              --head chore/seed-refresh \
+              --title "$pr_title" \
+              --body-file /tmp/seed_refresh_pr_body.md \
+              --label seed-break-glass)"
+          fi
+
+          gh pr merge "$pr_ref" --auto --squash || true
