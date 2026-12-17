@@ -6850,6 +6850,186 @@ fn check_operator_target_value_type(toks: i64, src: i64, diag_out: i64, type_pos
     return 0;
 }
 
+fn using_clause_contains_cap(toks: i64, src: i64, lp: i64, rp: i64, cap_tok: i64) -> bool using (FFI) {
+    var q: i64 = lp + 1;
+    while q < rp - 1 && tok_kind(toks, q) != TOK_EOF {
+        if tok_kind(toks, q) == TOK_IDENT && tok_eq_tok(toks, src, q, cap_tok) {
+            return true;
+        }
+        q += 1;
+    }
+    return false;
+}
+
+fn check_iface_object_safety(toks: i64, src: i64, diag_out: i64, use_pos: i64, iname: i64, lb: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var p: i64 = lb + 1;
+    while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "fn") {
+            let mname: i64 = p + 1;
+            if tok_kind(toks, mname + 1) == TOK_LBRACKET {
+                emit_diag(diag_out, src, toks, use_pos, "E1011", iname, "interface with generic method is not dyn-compatible");
+                errs += 1;
+                var sk: i64 = skip_balanced(toks, mname + 1, TOK_LBRACKET, TOK_RBRACKET);
+                if tok_kind(toks, sk) == TOK_LPAREN {
+                    sk = skip_balanced(toks, sk, TOK_LPAREN, TOK_RPAREN);
+                }
+                sk = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, sk)));
+                if tok_kind(toks, sk) == TOK_LBRACE {
+                    p = skip_balanced(toks, sk, TOK_LBRACE, TOK_RBRACE);
+                } else if tok_kind(toks, sk) == TOK_SEMI {
+                    p = sk + 1;
+                } else {
+                    p = sk;
+                }
+                continue;
+            }
+            let lp: i64 = mname + 1;
+            if tok_kind(toks, lp) == TOK_LPAREN {
+                let rp: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+                var has_self: bool = false;
+                var pp: i64 = lp + 1;
+                if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "in") {
+                    pp += 1;
+                }
+                if tok_is_kw(toks, src, pp, "self") {
+                    has_self = true;
+                }
+                if !has_self {
+                    emit_diag(diag_out, src, toks, use_pos, "E1011", iname, "interface method missing `self` receiver is not dyn-compatible");
+                    errs += 1;
+                } else {
+                    // Skip first param and check remaining params for bare `Self`
+                    var sp: i64 = lp + 1;
+                    while sp < rp - 1 && tok_kind(toks, sp) != TOK_COMMA && tok_kind(toks, sp) != TOK_EOF {
+                        sp += 1;
+                    }
+                    if tok_kind(toks, sp) == TOK_COMMA {
+                        sp += 1;
+                    }
+                    while sp < rp - 1 && tok_kind(toks, sp) != TOK_EOF {
+                        if tok_is_kw(toks, src, sp, "Self") {
+                            emit_diag(diag_out, src, toks, use_pos, "E1011", iname, "interface method with `Self` in non-receiver parameter is not dyn-compatible");
+                            errs += 1;
+                            break;
+                        }
+                        sp += 1;
+                    }
+                }
+                if tok_kind(toks, rp) == TOK_ARROW {
+                    let ret_end: i64 = skip_fn_ret(toks, src, rp);
+                    var rqp: i64 = rp + 1;
+                    while rqp < ret_end && tok_kind(toks, rqp) != TOK_EOF {
+                        if tok_is_kw(toks, src, rqp, "Self") {
+                            emit_diag(diag_out, src, toks, use_pos, "E1011", iname, "interface method returning `Self` is not dyn-compatible");
+                            errs += 1;
+                            break;
+                        }
+                        rqp += 1;
+                    }
+                }
+                p = skip_where_clause(toks, src, skip_using_clause(toks, src, skip_fn_ret(toks, src, rp)));
+                if tok_kind(toks, p) == TOK_LBRACE {
+                    p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                } else if tok_kind(toks, p) == TOK_SEMI {
+                    p += 1;
+                }
+                continue;
+            }
+        }
+        p += 1;
+    }
+    return errs;
+}
+
+fn check_dyn_iface_caps(toks: i64, src: i64, diag_out: i64, iname: i64, if_lb: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "impl") && tok_eq_tok(toks, src, p + 1, iname) && tok_is_kw(toks, src, p + 2, "for") && tok_kind(toks, p + 3) == TOK_IDENT && tok_kind(toks, p + 4) == TOK_LBRACE {
+            let impl_lb: i64 = p + 4;
+            let impl_rb: i64 = skip_balanced(toks, impl_lb, TOK_LBRACE, TOK_RBRACE);
+            var im: i64 = impl_lb + 1;
+            while im < impl_rb - 1 && tok_kind(toks, im) != TOK_EOF {
+                if tok_is_kw(toks, src, im, "fn") && tok_kind(toks, im + 2) == TOK_LPAREN {
+                    let mname: i64 = im + 1;
+                    let irp: i64 = skip_balanced(toks, mname + 1, TOK_LPAREN, TOK_RPAREN);
+                    let iafter_ret: i64 = skip_fn_ret(toks, src, irp);
+                    if tok_is_kw(toks, src, iafter_ret, "using") && tok_kind(toks, iafter_ret + 1) == TOK_LPAREN {
+                        let iu_lp: i64 = iafter_ret + 1;
+                        let iu_rp: i64 = skip_balanced(toks, iu_lp, TOK_LPAREN, TOK_RPAREN);
+                        // Find matching method in interface
+                        var if_u_lp: i64 = -1;
+                        var if_u_rp: i64 = -1;
+                        var fm: i64 = if_lb + 1;
+                        while tok_kind(toks, fm) != TOK_RBRACE && tok_kind(toks, fm) != TOK_EOF {
+                            if tok_is_kw(toks, src, fm, "fn") && tok_eq_tok(toks, src, fm + 1, mname) && tok_kind(toks, fm + 2) == TOK_LPAREN {
+                                let frp: i64 = skip_balanced(toks, fm + 2, TOK_LPAREN, TOK_RPAREN);
+                                let fafter_ret: i64 = skip_fn_ret(toks, src, frp);
+                                if tok_is_kw(toks, src, fafter_ret, "using") && tok_kind(toks, fafter_ret + 1) == TOK_LPAREN {
+                                    if_u_lp = fafter_ret + 1;
+                                    if_u_rp = skip_balanced(toks, if_u_lp, TOK_LPAREN, TOK_RPAREN);
+                                }
+                                break;
+                            }
+                            fm += 1;
+                        }
+                        var cq: i64 = iu_lp + 1;
+                        while cq < iu_rp - 1 && tok_kind(toks, cq) != TOK_EOF {
+                            if tok_kind(toks, cq) == TOK_IDENT {
+                                if if_u_lp < 0 || !using_clause_contains_cap(toks, src, if_u_lp, if_u_rp, cq) {
+                                    emit_diag(diag_out, src, toks, cq, "E2001", mname, "impl method requires capability not declared on interface method");
+                                    errs += 1;
+                                }
+                            }
+                            cq += 1;
+                        }
+                    }
+                    im = skip_where_clause(toks, src, skip_using_clause(toks, src, iafter_ret));
+                    if tok_kind(toks, im) == TOK_LBRACE {
+                        im = skip_balanced(toks, im, TOK_LBRACE, TOK_RBRACE);
+                    }
+                    continue;
+                }
+                im += 1;
+            }
+            p = impl_rb;
+            continue;
+        }
+        p += 1;
+    }
+    return errs;
+}
+
+fn check_dyn_interfaces(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    let arr: i64 = fmx_ast_tag(ctx, CTX_INTERFACES);
+    let n: i64 = fmx_ast_a(ctx, CTX_INTERFACES);
+    if n == 0 {
+        return 0;
+    }
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if is_dyn_iface_type(toks, src, p) {
+            var ii: i64 = 0;
+            while ii < n {
+                let iname: i64 = fmx_ast_a(arr, ii);
+                let lb: i64 = fmx_ast_b(arr, ii);
+                if tok_eq_tok(toks, src, p + 1, iname) {
+                    errs += check_iface_object_safety(toks, src, diag_out, p, iname, lb);
+                    errs += check_dyn_iface_caps(toks, src, diag_out, iname, lb);
+                    break;
+                }
+                ii += 1;
+            }
+            p = skip_dyn_iface_type(toks, src, p);
+            continue;
+        }
+        p += 1;
+    }
+    return errs;
+}
+
 fn check_operator_overloads(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     var errs: i64 = 0;
     let seen_types: i64 = fmx_ast_new();
@@ -7039,6 +7219,7 @@ fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_ou
         errs += check_resilient_c_abi(toks, src, diag_out);
         errs += check_simd_surface_and_abi(toks, src, diag_out);
         errs += check_operator_overloads(toks, src, diag_out);
+        errs += check_dyn_interfaces(toks, src, diag_out, ctx);
         errs += check_ghost_purity(toks, src, diag_out);
         errs += check_embed_bytes(toks, src, base_path, diag_out);
         errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);

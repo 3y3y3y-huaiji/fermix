@@ -1463,8 +1463,29 @@ fn abi_pwt_emit_c_args(toks: i64, src: i64, lp: i64, rp: i64, out: i64, emit_voi
     }
 }
 
+fn abi_pwt_has_dyn_ifaces(toks: i64, src: i64, ctx: i64) -> bool using (FFI) {
+    if ctx < 0 {
+        return false;
+    }
+    let arr: i64 = fmx_ast_tag(ctx, CTX_INTERFACES);
+    let n: i64 = fmx_ast_a(ctx, CTX_INTERFACES);
+    var i: i64 = 0;
+    while i < n {
+        if toks_uses_dyn_iface(toks, src, fmx_ast_a(arr, i)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 fn abi_emit_pwt_c_decls(toks: i64, src: i64, ctx: i64, out: i64, emit_extern_syms: bool) using (FFI) {
-    if !abi_pwt_has_exported_ifaces(toks, src, ctx) {
+    abi_emit_pwt_c_decls_mode(toks, src, ctx, out, emit_extern_syms, false);
+}
+
+fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_extern_syms: bool, dyn_only: bool) using (FFI) {
+    let want: bool = if dyn_only { abi_pwt_has_dyn_ifaces(toks, src, ctx) } else { abi_pwt_has_exported_ifaces(toks, src, ctx) };
+    if !want {
         return;
     }
     abi_emit_pwt_typedef(out);
@@ -1474,7 +1495,8 @@ fn abi_emit_pwt_c_decls(toks: i64, src: i64, ctx: i64, out: i64, emit_extern_sym
     while ii < n {
         let iname: i64 = fmx_ast_a(arr, ii);
         let lb: i64 = fmx_ast_b(arr, ii);
-        if abi_pwt_is_exported_iface(toks, src, iname) {
+        let match_if: bool = if dyn_only { toks_uses_dyn_iface(toks, src, iname) } else { abi_pwt_is_exported_iface(toks, src, iname) };
+        if match_if {
             let slots: i64 = abi_pwt_count_slots(toks, src, lb);
             fmx_str_push_cstr(out, "#ifndef FMX_PWT_");
             abi_pwt_emit_prefix(toks, src, ctx, iname, out);
@@ -1624,6 +1646,25 @@ fn abi_emit_pwt_c_decls(toks: i64, src: i64, ctx: i64, out: i64, emit_extern_sym
                     continue;
                 }
                 p += 1;
+            }
+            if dyn_only {
+                fmx_str_push_cstr(out, "#ifndef FMX_DYN_");
+                emit_tok_text(toks, src, out, iname);
+                fmx_str_push_cstr(out, "_DEFINED\n#define FMX_DYN_");
+                emit_tok_text(toks, src, out, iname);
+                fmx_str_push_cstr(out, "_DEFINED\ntypedef struct FmxDyn_");
+                emit_tok_text(toks, src, out, iname);
+                fmx_str_push_cstr(out, " {\n    void *data;\n    const FmxPwt_");
+                abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                fmx_str_push_cstr(out, " *vtable;\n} FmxDyn_");
+                emit_tok_text(toks, src, out, iname);
+                fmx_str_push_cstr(out, ";\ntypedef FmxPwt_");
+                abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                fmx_str_push_cstr(out, " FmxPwt_");
+                emit_tok_text(toks, src, out, iname);
+                fmx_str_push_cstr(out, ";\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n_Static_assert(sizeof(FmxDyn_");
+                emit_tok_text(toks, src, out, iname);
+                fmx_str_push_cstr(out, ") == 2 * sizeof(void *), \"dyn Interface must be 2 words\");\n#endif\n#endif\n");
             }
             fmx_str_push_cstr(out, "#endif\n\n");
         }
