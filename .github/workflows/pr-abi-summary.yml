@@ -1,0 +1,48 @@
+name: PR ABI Diff Summary
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-abi-summary-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-abi-summary:
+    name: Compute L1/L2/L3 PR Diff Report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Generate L1/L2/L3 ABI & assertion diff report
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          python3 scripts/abi_diff.py --pr-summary \
+            --base-ref "origin/${BASE_REF}" \
+            --head-ref HEAD \
+            --json-out pr-diff-report.json \
+            --markdown > pr-abi-summary.md
+          printf '%s\n' "${PR_NUMBER}" > pr_number.txt
+          cat pr-abi-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload PR diff report artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-diff-report
+          path: |
+            pr-diff-report.json
+            pr-abi-summary.md
+            pr_number.txt
+          retention-days: 7
