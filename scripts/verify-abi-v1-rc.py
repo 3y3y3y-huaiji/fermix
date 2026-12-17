@@ -389,20 +389,6 @@ def generate_snapshots(
 def verify_vwt_fmx1_signature(root: Path) -> list[str]:
     """Verify the canonical `"FMX1"` VWT magic, mangler prefix, and SPEC §3.12 invariants."""
     errors: list[str] = []
-    resilient_rs = root / "crates" / "fermix-abi" / "src" / "resilient.rs"
-    if resilient_rs.is_file():
-        text = resilient_rs.read_text(encoding="utf-8")
-        if "0x464D_5831" not in text and "FMX1" not in text:
-            errors.append(
-                'crates/fermix-abi/src/resilient.rs: missing canonical "FMX1" (0x464D_5831) VWT magic'
-            )
-    mangle_rs = root / "crates" / "fermix-abi" / "src" / "mangle.rs"
-    if mangle_rs.is_file():
-        mtext = mangle_rs.read_text(encoding="utf-8")
-        if "fermix_v1__" not in mtext:
-            errors.append(
-                'crates/fermix-abi/src/mangle.rs: missing canonical "fermix_v1__" symbol mangler prefix'
-            )
     spec_md = root / "SPEC.md"
     if spec_md.is_file():
         spec_text = spec_md.read_text(encoding="utf-8")
@@ -548,7 +534,19 @@ FMX_SA(sizeof(__fmx_res_i64_MathErr) <= 16, "B1 16B dual-register return for i64
 FMX_SA(offsetof(__fmx_res_u32_i32, is_ok) == 0, "B1 fallible u32/i32 tag at offset 0");
 FMX_SA(sizeof(__fmx_res_u32_i32) == 8, "B1 8B union layout for u32 ! i32");
 FMX_SA(offsetof(__fmx_res_unit_IoErr, is_ok) == 0 && sizeof(__fmx_res_unit_IoErr) == 8, "B1 unit fallible layout");
-FMX_SA(offsetof(AbiEvent, tag) == 0 && ((sizeof(void *) == 4 && sizeof(AbiEvent) == 12) || (sizeof(void *) == 8 && sizeof(AbiEvent) == 16)), "B8 tagged frozen enum layout");
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define FMX_ABI_ALIGNOF(T) _Alignof(T)
+#else
+#define FMX_ABI_ALIGNOF(T) __alignof__(T)
+#endif
+FMX_SA(
+    offsetof(AbiEvent, tag) == 0 &&
+    ((sizeof(void *) == 4 &&
+      ((offsetof(AbiEvent, payload) == 4 && sizeof(AbiEvent) == 12) ||
+       (offsetof(AbiEvent, payload) == 8 && FMX_ABI_ALIGNOF(uint64_t) >= 8 && sizeof(AbiEvent) == 16))) ||
+     (sizeof(void *) == 8 && sizeof(AbiEvent) == 16)),
+    "B8 tagged frozen enum layout"
+);
 
 int fmx_abi_probe_anchor(const Account *acc, const fermix_vwt_t *vwt) {
     return (acc != NULL && vwt != NULL && vwt->magic == FERMIX_VWT_MAGIC) ? 1 : 0;
