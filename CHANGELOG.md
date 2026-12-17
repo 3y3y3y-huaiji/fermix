@@ -7,11 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Fermix ABI v2 Specification (`docs/abi.md`, `v2.0`, wire-compatible `"FMX1"` header)**: Consolidated all shipped ABI v2 pillars atop the wire-compatible 40-byte `"FMX1"` VWT/PWT contract:
+- **Fermix ABI 1.0.0-beta.2 Specification (`docs/abi.md`, wire-compatible `"FMX1"` header)**: Consolidated the pillars shipped in the `1.0.0-beta.2` line atop the wire-compatible 40-byte `"FMX1"` VWT/PWT contract:
   - **Dynamic Polymorphism, Escaping Closures, Async Non-Binding & SIMD Boundary (`#98`, `#197`, `#203`, `#206`)**: `dyn Interface` 2-word fat pointers anchored to `FmxPwtHeader` with contravariant `using(...)` checks (`E1011`), `sink fn` escaping owned closures with LIFO `drop` vtables (`E1002`/`E5001`), module-internal zero-hidden-alloc `async fn`/`.await` state machines (`E5003`–`E5005`, intentionally non-binding to `export "C"`), and `Simd[T, N]` by-value boundary prohibition (`E6002`).
   - **Library Profile & Zero-`stdio` Freestanding Trap Contract (`#200`, `#208`, `#199`)**: `--profile=library` and `--trap=hook` (`fermix_trap_code` C ABI) zero-`stdio`/zero-`abort` host callback contract, plus Android API < 29 `timespec_get` runtime compatibility.
-  - **Provenance, Drift Detection & Bidirectional C/Rust Interop (`#201`, `#202`, `#205`, `#84`, `#210`)**: `--with-provenance` opt-in header identity, zero-dependency `scripts/abi_diff.py`, machine-readable `capabilities` / `--explain-abi` + JSON `fix_id`, and Stage-1 `import-h`.
-  - **`FMXPKG1` `.fmxlib` Container, Crypto-Agile Inline Signing Envelope & L1–L5 Capability Attenuation (`#84`, `#198`, `#209`, `#211`)**: Deterministic 40B `FMXPKG1` container, 16B inline signing header (`SHA-256`/`SM3`, Core Mandatory PQ/Hybrid `0x0002`–`0x0006`, Ring 3-B capped legacy classical interop `0x0101`–`0x0103`, fail-closed policy), universal strict `using(...)` (no `--relaxed`), `fermix.toml` `allow_caps`, and O(1) zero-heap `attenuate(p, ev, r)` lattice anchored in `fermix-formal/FermixFormal/CapAttenuation.lean`.
+  - **Provenance, Drift Detection & Bidirectional C/Rust Interop (`#201`, `#202`, `#205`, `#84`, `#210`)**: `--with-provenance` opt-in header identity, zero-dependency `scripts/abi_diff.py` text diff tool, machine-readable `capabilities` / `--explain-abi` + JSON `fix_id`, and Stage-1 `import-h`.
+  - **`FMXPKG1` `.fmxlib` Container, Crypto-Agile Inline Signing Envelope & L1–L5 Capability Attenuation (`#84`, `#198`, `#209`, `#211`)**: Deterministic 40B `FMXPKG1` container, 16B inline signing header (`SHA-256`/`SM3`, Core Mandatory PQ/Hybrid `0x0002`–`0x0006`, Ring 3-B capped legacy classical interop `0x0101`–`0x0103`, fail-closed policy), `fermix.toml` `allow_caps`, and O(1) zero-heap `attenuate(p, ev, r)` lattice anchored in `fermix-formal/FermixFormal/CapAttenuation.lean`.
+
+### Removed
+- **Global `--relaxed` capability bypass (`#210`)**: Removed; strict `using(...)` capability checking applies universally across all compilation, export, and packaging modes.
+
+## [1.0.0-beta.1]
+
+### Added
 - **Stage-1 Zero-Rust Self-Hosting Bootstrap**: Complete pure-Fermix Stage-1 compiler (`bootstrap/stage1/fermix1.fmx`) with deterministic fixed-point C23 seed (`bootstrap/seed/fermix1.c`) verified via `scripts/verify-bootstrap.py --from-seed`.
 - **Minimal Orthogonal F-Core IR**: Desugaring and lowering pipeline (`fermix emit-core`) normalizing high-level constructs into a compact core representation before codegen and formal extraction.
 - **Resilient ABI v1.0.0-beta.1 (`1.0.0-beta.1`)**: Hardened `"FMX1"` opaque value-witness table (VWT) layout, fallible `! E` ABI contracts, freestanding `fermix_trap_code` C ABI, LP64/ILP32 layout probes, and golden snapshot gate (`scripts/verify-abi-v1-rc.py`).
@@ -23,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Release & Quality Automation**: Automated nightly and SemVer `v*.*.*` GitHub Release workflow (`.github/workflows/release.yml`) and scheduled ASan/UBSan parser fuzzing & performance regression workflow (`.github/workflows/fuzz-perf.yml`, `scripts/run_fuzz_perf.py`).
 
 ### Changed
-- **Stage-0 Mechanical Freeze (ADR-10)**: Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding `crates/fermix-std/runtime/`) is mechanically frozen in CI via `scripts/check_stage0_freeze.py` (`.github/workflows/pr-governance.yml`); all new compiler and language work targets self-hosted Stage-1.
+- **Stage-0 Mechanical Freeze (ADR-10)**: Rust Stage-0 (`Cargo.toml`, `Cargo.lock`, and `crates/` excluding `crates/fermix-std/runtime/`) is mechanically enforced in CI via `scripts/verify-governance.py` (`check_zero_external_deps`) and `.github/workflows/pr-governance.yml`; all new compiler and language work targets self-hosted Stage-1.
 
 [Unreleased]: https://github.com/fermix-lang/fermix/compare/nightly...HEAD
+[1.0.0-beta.1]: https://github.com/fermix-lang/fermix/releases/tag/v1.0.0-beta.1
