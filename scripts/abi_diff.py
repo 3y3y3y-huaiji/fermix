@@ -986,9 +986,9 @@ def analyze_pr_diff(
 
 
 _ABI_CLASSIFICATION_ZH: dict[str, str] = {
-    "no-abi-change": "无 ABI 变更",
-    "additive": "向后兼容新增",
-    "breaking": "破坏性变更",
+    ABI_CLASS_NONE: "无 ABI 变更",
+    ABI_CLASS_ADDITIVE: "向后兼容新增",
+    ABI_CLASS_BREAKING: "破坏性变更",
 }
 
 
