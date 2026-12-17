@@ -2280,7 +2280,7 @@ fn try_emit_slice_call_arg(
     return -1;
 }
 
-fn emit_call_args(
+fn emit_call_args_from(
     toks: i64,
     src: i64,
     out: i64,
@@ -2289,13 +2289,13 @@ fn emit_call_args(
     fc: i64,
     locals_head: i64,
     cur_top: i64,
-    fn_name_pos: i64
+    fn_name_pos: i64,
+    start_arg_idx: i64,
+    has_prev_arg: bool
 ) -> i64 using (FFI) {
     var p: i64 = pos;
-    fmx_str_push_cstr(out, "(");
-    p += 1;
-    var first: bool = true;
-    var arg_idx: i64 = 0;
+    var first: bool = !has_prev_arg;
+    var arg_idx: i64 = start_arg_idx;
     while tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
         if !first {
             fmx_str_push_cstr(out, ", ");
@@ -2464,6 +2464,21 @@ fn emit_call_args(
         p += 1;
     }
     return p;
+}
+
+fn emit_call_args(
+    toks: i64,
+    src: i64,
+    out: i64,
+    pos: i64,
+    ctx: i64,
+    fc: i64,
+    locals_head: i64,
+    cur_top: i64,
+    fn_name_pos: i64
+) -> i64 using (FFI) {
+    fmx_str_push_cstr(out, "(");
+    return emit_call_args_from(toks, src, out, pos + 1, ctx, fc, locals_head, cur_top, fn_name_pos, 0, false);
 }
 
 fn emit_atomic_order(toks: i64, src: i64, out: i64, pos: i64) using (FFI) {
@@ -3238,24 +3253,7 @@ fn emit_method_sugar(
             fmx_str_free(tmp);
         }
     }
-    var ap2: i64 = lparen_pos + 1;
-    while ap2 < rp - 1 && tok_kind(toks, ap2) != TOK_EOF {
-        fmx_str_push_cstr(out, ", ");
-        if tok_is_kw(toks, src, ap2, "inout") || tok_is_kw(toks, src, ap2, "in") {
-            let argp: i64 = ap2 + 1;
-            fmx_str_push_cstr(out, "&(");
-            ap2 = emit_expr_ctx(toks, src, out, argp, ctx, fc, locals_head, cur_top);
-            fmx_str_push_cstr(out, ")");
-        } else if tok_is_kw(toks, src, ap2, "sink") {
-            ap2 = emit_expr_ctx(toks, src, out, ap2 + 1, ctx, fc, locals_head, cur_top);
-        } else {
-            ap2 = emit_expr_ctx(toks, src, out, ap2, ctx, fc, locals_head, cur_top);
-        }
-        if tok_kind(toks, ap2) == TOK_COMMA {
-            ap2 += 1;
-        }
-    }
-    fmx_str_push_cstr(out, ")");
+    let _end_p: i64 = emit_call_args_from(toks, src, out, lparen_pos + 1, ctx, fc, locals_head, cur_top, free_fn, 1, true);
     return rp;
 }
 

@@ -2475,21 +2475,14 @@ fn core_is_bare_struct_lit_brace(toks: i64, src: i64, lb: i64, end_limit: i64) -
     return false;
 }
 
-// Returns the `TOK_LBRACE` position if `pos` starts `Type.{ ... }` or `Type { field: expr, ... }`, else -1.
+// Returns the `TOK_LBRACE` position if `pos` starts `Type.{ ... }`, else -1.
+// Dotless `Type { ... }` is forbidden under strict LL(2) (checked separately by E1005).
 fn core_struct_lit_lbrace(toks: i64, src: i64, pos: i64, end_limit: i64) -> i64 using (FFI) {
-    while true {
-        if tok_kind(toks, pos) != TOK_IDENT {
-            return -1;
-        }
-        if (end_limit < 0 || pos + 2 < end_limit) && tok_kind(toks, pos + 1) == TOK_DOT && tok_kind(toks, pos + 2) == TOK_LBRACE {
-            return pos + 2;
-        }
-        if !core_is_non_type_kw(toks, src, pos) && (end_limit < 0 || pos + 1 < end_limit) && tok_kind(toks, pos + 1) == TOK_LBRACE {
-            if core_is_bare_struct_lit_brace(toks, src, pos + 1, end_limit) {
-                return pos + 1;
-            }
-        }
+    if src < 0 || tok_kind(toks, pos) != TOK_IDENT {
         return -1;
+    }
+    if (end_limit < 0 || pos + 2 < end_limit) && tok_kind(toks, pos + 1) == TOK_DOT && tok_kind(toks, pos + 2) == TOK_LBRACE {
+        return pos + 2;
     }
     return -1;
 }
