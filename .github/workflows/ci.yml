@@ -153,3 +153,9 @@ jobs:
         run: |
           python3 scripts/verify-stress.py --stage1 /tmp/fermix1_ci
           python3 scripts/verify-flatten-asm.py --stage1 /tmp/fermix1_ci
+
+      - name: Run standalone fermix-fmt, fermix-lsp & vscode-fermix tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m unittest discover -s tools -v
+          (cd editors/vscode-fermix && npm test)
