@@ -1,6 +1,6 @@
 # RFC #98b: Interface Polymorphism (`dyn`), Escaping `sink` Closures, and Zero-Hidden-Alloc `async`/`await` State Machines
 
-> **Status: Shipped in Stage-1 (`#197`, `#203`, `#206`) & Consolidated into `docs/abi.md` (Fermix ABI v2) (`Refs: #98`, Milestone `#98b`, 2026-12-17).**
+> **Status: Shipped in Stage-1 (`#197`, `#203`, `#206`) & Consolidated into `docs/abi.md` (Fermix ABI 1.0.0-beta.2) (`Refs: #98`, Milestone `#98b`, 2026-12-17).**
 >
 > **Shipped Ground Truth:**
 > - **Wave 1 (`#98a`, `#138`, `#171`–`#173`, `#185`):** F-Core v2 four-table schema, portable `Simd[T, N]` (`E6002`), pure math operator overloading, `interface`/`impl` with 40-byte `"FMX1"` `FmxPwtHeader` monotonic-prefix witness tables, non-escaping stack closures (`FmxClosure`, `E1004`), `errdefer`, `using(Spawn)` (`E5002`), and auto-`Send` (`E5001`).
@@ -245,13 +245,13 @@ typedef struct FmxFuture_transfer {
 
 To safely power `fermix-os` interrupt-driven drivers and high-concurrency services on 8 KiB kernel stacks without Rust's `Pin` complexity, the static checker enforces three mandatory invariants:
 
-1. **No-Self-Referential Future Rule (`E5003`, planned):**
+1. **No-Self-Referential Future Rule (`E5003`):**
    - Holding any `inout` borrow, non-escaping `[T]` slice view, or `subscript` projection across an `.await` point is a compile-time error.
    - Because `FmxFuture_<fn>` never stores pointers into its own frame fields, an in-flight future is **trivially relocatable by value (`memcpy`)** between polls — **eliminating `Pin<&mut T>` entirely**.
-2. **Static Frame Ceiling `@max_future_bytes(N)` (`E5004`, planned):**
+2. **Static Frame Ceiling `@max_future_bytes(N)` (`E5004`):**
    - Functions annotated with `@max_future_bytes(N)` fail compilation if the computed `sizeof(FmxFuture_<fn>)` (including nested child futures) exceeds `N` bytes.
    - Emitted C23 mirrors this check with `_Static_assert(sizeof(FmxFuture_<fn>) <= N, "...")` for defense-in-depth across target architectures.
-3. **`NoAwait` Guard (`E5005`, planned):**
+3. **`NoAwait` Guard (`E5005`):**
    - Types marked `@no_await` (e.g. `SpinLockGuard`, `MutexGuardI64`, `IrqDisableGuard`, in-flight DMA descriptors) cannot remain live across an `.await` point. The checker verifies that every `@no_await` binding is dropped or `sink`-consumed before any `.await`, statically preventing kernel deadlocks and DMA use-after-suspend.
 
 ### 4.4 Structured Concurrency (`using(Spawn)` & `Send`)
@@ -261,22 +261,22 @@ To safely power `fermix-os` interrupt-driven drivers and high-concurrency servic
 
 ---
 
-## 5. F-Core v2 Extensions, Planned Diagnostics & Verification Anchors
+## 5. F-Core v2 Extensions, Diagnostics & Verification Anchors
 
-### 5.1 F-Core v2 Arena Extensions (Wave 2)
+### 5.1 F-Core v2 Arena Extensions (Reserved, Not Yet Emitted)
 
-All `#98b` constructs fit cleanly into the existing F-Core v2 four-table arena schema without introducing pointer graphs:
+The high-level `dyn Interface`, `sink fn`, and `async fn` constructs are shipped in Stage-1 lowering and C23 codegen. The dedicated F-Core v2 type/opcode tags listed below remain **reserved design vocabulary and are not yet emitted** by `emit-fcore-v2` (Stage-1 currently encodes these constructs with existing arena entries). When implemented, all `#98b` constructs fit into the F-Core v2 four-table arena schema without introducing pointer graphs:
 
-| F-Core v2 Table | Planned Extension | Notes |
+| F-Core v2 Table | Reserved Extension (Not Yet Implemented) | Notes |
 | --- | --- | --- |
 | `types` / `layouts` | `TY_DYN_FAT_PTR`, `TY_OWNED_CLOSURE`, `TY_FUTURE_STATE` | Fixed concrete layouts for `dyn` / owned closures (`2 * ptr_size`); exact computed frame `(size, align, stride)` for `TY_FUTURE_STATE` (checked against `@max_future_bytes(N)`). |
 | `fn_sigs` / `params` | `FN_FLAG_ASYNC`, `FN_FLAG_NO_AWAIT` | Preserves `eff_mask` (`IO`, `ALLOC`, `SPAWN`, etc.) and `err_type_id`. |
-| `exprs` | `CORE_DYN_COERCE`, `CORE_DYN_CALL`, `CORE_CLOSURE_NEW`, `CORE_AWAIT_POLL`, `CORE_FUTURE_CANCEL` | Explicit state transitions and LIFO cleanup masks; traceable in `fmx-tv-v3` (`core-ir` & `c23-refinement`). |
+| `exprs` | `CORE_DYN_COERCE`, `CORE_DYN_CALL`, `CORE_CLOSURE_NEW`, `CORE_AWAIT_POLL`, `CORE_FUTURE_CANCEL` | Explicit state transitions and LIFO cleanup masks; intended to be traceable in `fmx-tv-v3` (`core-ir` & `c23-refinement`) once emitted. |
 | `globals` | `GLOBAL_PWT`, `GLOBAL_CLOSURE_VTABLE` | Immutable `.rodata` witness and closure vtables. |
 
-### 5.2 Planned Diagnostic Codes (Reserved for Wave 2 `SPEC.md` Update)
+### 5.2 Diagnostic Codes (Shipped in Stage-1)
 
-| Planned Code | Category | Trigger |
+| Code | Category | Trigger |
 | --- | --- | --- |
 | `E1011` | Interfaces | Non-dyn-compatible `interface` used as `dyn Interface` |
 | `E5003` | Async Safety | `inout` borrow, `[T]` slice view, or `subscript` projection held live across `.await` (No-Self-Referential Future Rule) |
@@ -285,16 +285,18 @@ All `#98b` constructs fit cleanly into the existing F-Core v2 four-table arena s
 
 *(Existing codes reused without change: `E1002` use-after-`sink`, `E1003` exclusivity, `E1004` non-escaping leak, `E2001` missing capability, `E5001` non-`Send`, `E5002` missing `using(Spawn)`.)*
 
-### 5.3 Wave 2 Landing Plan & Binary Budget Note
+### 5.3 Wave 2 Delivery Status & Binary Budget Note
 
-Per `docs/BINARY_SIZE_BUDGET.md`, Wave 2 implementation of `#98b` in `bootstrap/stage1/` should land in three independently gated PRs with stripped binary size checkpoints (`scripts/verify-bootstrap.py`):
-1. **Wave 2a**: `dyn Interface` parsing, object-safety & capability subtyping checks, and `FmxPwtHeader`-backed C23 fat-pointer emission.
-2. **Wave 2b**: `sink fn` escaping closure capture analysis (`E1002`/`E1004`/`E5001`), env struct lowering, and deterministic `drop` vtable emission.
-3. **Wave 2c**: `async fn` / `.await` state-machine lowering, `errdefer` cancellation unwind, and `E5003`/`E5004`/`E5005` static safety gates.
+Per `docs/BINARY_SIZE_BUDGET.md`, Wave 2 of `#98b` landed in three independently gated PRs with stripped binary size checkpoints (`scripts/verify-bootstrap.py`):
+1. **Wave 2a (Shipped, `#197`)**: `dyn Interface` parsing, object-safety & capability subtyping checks, and `FmxPwtHeader`-backed C23 fat-pointer emission.
+2. **Wave 2b (Shipped, `#203`)**: `sink fn` escaping closure capture analysis (`E1002`/`E1004`/`E5001`), env struct lowering, and deterministic `drop` vtable emission.
+3. **Wave 2c (Shipped, `#206`)**: `async fn` / `.await` state-machine lowering, `errdefer` cancellation unwind, and `E5003`/`E5004`/`E5005` static safety gates.
+
+Dedicated F-Core v2 opcode/type emission for these constructs remains reserved follow-up work (§5.1).
 
 ### 5.4 Mechanical C23 ABI Conformance Verification
 
-Before Stage-1 codegen lands in Wave 2, `tests/test_rfc_98_lowering_abi.py` compiles and executes reference C23 lowerings of all three pillars under **GCC 15 `-std=c23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined`**, validating:
+`tests/test_rfc_98_lowering_abi.py` compiles and executes reference C23 lowerings of all three pillars under **GCC 15 `-std=c23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined`**, validating:
 1. 40-byte `"FMX1"` `FmxPwtHeader` field offsets, 2-word `dyn Interface` fat pointer, monotonic-prefix caller fallback dispatch, and `sink dyn` drop hook.
 2. 2-word `sink`-captured escaping closure outliving its factory frame, strict LIFO drop of owned captures, idempotent double-drop protection, and freestanding arena-backed zero-`malloc` mode.
 3. Multi-`.await` zero-hidden-alloc `async` state machine with normal `Ready` (`errdefer` skipped), error `fail` (`errdefer` + `defer` LIFO), mid-flight cancellation unwind, idempotent double-cancel, `@max_future_bytes` `_Static_assert`, and mid-flight `memcpy` relocation proving the No-Self-Referential Future Rule without `Pin`.

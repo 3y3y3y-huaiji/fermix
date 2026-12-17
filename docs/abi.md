@@ -1,8 +1,32 @@
-# Fermix ABI v2 Specification (`v2.0`, Wire-Compatible `"FMX1"` Header)
+# Fermix ABI 1.0.0-beta.2 Specification (Wire-Compatible `"FMX1"` Header)
 
-This document specifies the authoritative **Fermix ABI v2 (`v2.0`)** C/FFI, binary container, and capability contract implemented by the zero-Rust Stage-1 self-hosting compiler (`fermix`, `AbiModule` SSOT) and verified by `scripts/verify-abi-v1-rc.py`, `scripts/verify-abi-adversarial.py`, and `tests/test_rfc_98_lowering_abi.py`.
+> **Status: Beta (`1.0.0-beta.2`)** — Pre-GA beta line. Before GA, compiler and ABI releases use `1.0.0-beta.<N>`; the wire protocol remains `"FMX1"` (`0x464D5831`, `abi_major = 1`).
+>
+> **Normative vs. Informative (RFC 2119 / RFC 8174):** The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in RFC 2119 and RFC 8174 when, and only when, they appear in all capitals. Sections specifying binary layouts, calling conventions, registries, and compatibility rules are **Normative**; rationale, examples, and roadmap notes are **Informative**.
+>
+> **Freeze Policy:** The `1.0.0-beta.x` frozen surface (Core B1–B26, 40-byte `"FMX1"` VWT/PWT headers, `FmxGenericBufHandle`, `.fmxi` grammar, and registry IDs) MUST NOT change incompatibly within the `1.x` line; breaking changes require a new major ABI line. Additive evolution MUST follow the monotonic-prefix and append-only rules below.
 
-**Wire-Compatibility Guarantee:** ABI v2 retains the canonical 40-byte `"FMX1"` (`0x464D5831`) binary header for both Value Witness Tables (`fermix_vwt_t`) and Protocol Witness Tables (`FmxPwtHeader`), keeping all Core B1–B26, VWT, PWT, and `FmxGenericBufHandle` binary layouts 100% wire-compatible with `v1.0.0-beta.1` / `v1.0.0-beta.2` producers and consumers while consolidating all newly shipped v2 pillars: dynamic polymorphism (`dyn Interface`), escaping `sink fn` closures, non-binding `async fn`/`.await` state machines and `Simd[T, N]` boundaries, `--profile=library` / `--trap=hook` zero-`stdio` host contracts, provenance/drift tooling, `FMXPKG1` `.fmxlib` containers with crypto-agile inline signing envelopes, and L1–L5 monotonic capability attenuation.
+**Versioning & Compatibility (Normative):**
+
+| Surface | Value / Rule |
+| --- | --- |
+| Compiler release | `1.0.0-beta.2` (`1.0.0-beta.<N>` before GA) |
+| ABI version string | `1.0.0-beta.2`; wire-compatible with `1.0.0-beta.1` |
+| Wire protocol magic | `"FMX1"` (`0x464D5831`), `abi_major = 1` on both `fermix_vwt_t` and `FmxPwtHeader` |
+| `.fmxi` header | `// fermix-module-interface v1.0`, `abi_version = "FMX1";` |
+| `meta/manifest.json` `abi_version` | ABI line string `"1.0"` (major.minor; pre-GA beta suffix is not encoded). Pre-link consumers MUST compare it for exact equality against the accepted ABI line `A` and reject mismatches. |
+
+**Proven Boundary vs. Planned Roadmap (Informative):**
+
+| Capability | Status |
+| --- | --- |
+| Stage-1 ABI projections (`export-h`, `bindgen-rust`, `emit-fmxi`, `import-h`, `--with-provenance`, `capabilities`, `explain-abi`) and golden/adversarial gates | **Delivered** in `bootstrap/stage1/` and verified by `scripts/verify-abi-v1-rc.py` and `scripts/verify-abi-adversarial.py`. |
+| `FMXPKG1` `.fmxlib` pack/inspect/verify/extract-obj, `fermix.toml`/`fermix.lock` validation, and crypto registry policy/transcript helpers | **Reference implementation delivered** in pure Python under `tools/fermix-pkg/`; it validates container structure, manifests, and algorithm policy but does **not** ship cryptographic signing or signature-verification primitives. |
+| Compiler-native `.fmxlib` linking, native signature verification, kernel/loader enforcement, and binding the module's `"FMX1"` ABI hash / declared `using(...)` capability set into signed transcripts | **Planned** (specified contract; not yet emitted or enforced by the Stage-1 compiler or `fermix-pkg`). |
+
+This document specifies the authoritative **Fermix ABI 1.0.0-beta.2** C/FFI, binary container, and capability contract implemented by the zero-Rust Stage-1 self-hosting compiler (`fermix`, `AbiModule` SSOT) and verified by `scripts/verify-abi-v1-rc.py`, `scripts/verify-abi-adversarial.py`, and `tests/test_rfc_98_lowering_abi.py`.
+
+**Wire-Compatibility Guarantee:** Fermix ABI 1.0.0-beta.2 retains the canonical 40-byte `"FMX1"` (`0x464D5831`) binary header for both Value Witness Tables (`fermix_vwt_t`) and Protocol Witness Tables (`FmxPwtHeader`), keeping all Core B1–B26, VWT, PWT, and `FmxGenericBufHandle` binary layouts 100% wire-compatible with `1.0.0-beta.1` producers and consumers while consolidating the pillars shipped in the `1.0.0-beta.2` line: dynamic polymorphism (`dyn Interface`), escaping `sink fn` closures, non-binding `async fn`/`.await` state machines and `Simd[T, N]` boundaries, `--profile=library` / `--trap=hook` zero-`stdio` host contracts, provenance/drift tooling, `FMXPKG1` `.fmxlib` containers with crypto-agile inline signing envelopes, and L1–L5 monotonic capability attenuation.
 
 ## Platform & Representation Guarantees (B3, B9–B10, B15, B20–B21)
 
@@ -13,11 +37,11 @@ This document specifies the authoritative **Fermix ABI v2 (`v2.0`)** C/FFI, bina
   - `fmx_str_t`: `typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;` — non-NUL-terminated UTF-8 byte slice view.
   - `CStr`: `const char *` — NUL-terminated C string pointer for legacy libc/POSIX interop.
 - **Closures (B15)**: `FmxClosure` is a 16-byte (LP64) / 8-byte (ILP32) fat pair `{ FmxClosureFn fn; void *env; }`.
-- **No-Unwind Contract (B21)**: Fermix never unwinds stacks across FFI boundaries (no C++ exceptions, no DWARF unwinding). Recoverable errors return 16-byte dual-register `T ! E` structs; unrecoverable faults call `FMX_NORETURN void fermix_trap_code(uint32_t trap_code);`.
+- **No-Unwind Contract (B21)**: Fermix never unwinds stacks across FFI boundaries (no C++ exceptions, no DWARF unwinding). Recoverable errors return a `T ! E` result struct (returned in two registers when `sizeof(result) <= 16`, otherwise via the platform's hidden `sret` pointer); unrecoverable faults call `FMX_NORETURN void fermix_trap_code(uint32_t trap_code);`.
 
 ## Calling Convention, Parameters & Tagged Types (B1–B2, B5, B7–B8, B19, B22)
 
-- **Fallible Return `T ! E` (B1)**: Lowered to a compact union struct suitable for 16-byte dual-register SysV AMD64 / AAPCS64 returns:
+- **Fallible Return `T ! E` (B1)**: Lowered to a compact union struct returned in two registers on SysV AMD64 / AAPCS64 when `sizeof(struct) <= 16`; larger result structs are returned through the standard hidden `sret` pointer:
   ```c
   typedef struct __fmx_res_T_E {
       uint8_t is_ok;
@@ -53,6 +77,55 @@ This document specifies the authoritative **Fermix ABI v2 (`v2.0`)** C/FFI, bina
   - Fields (zero implicit padding between `flags` and `size`): `uint32_t magic` (`0x464D5831`, offset 0), `uint32_t vwt_size` (offset 4), `uint32_t flags` (offset 8), `uint16_t abi_minor` (offset 12, `0` for `1.0`), `uint16_t proof_alg` (offset 14, `FERMIX_PROOF_ALG_NONE = 0U`, `FERMIX_PROOF_ALG_SHA256 = 1U`, `FERMIX_PROOF_ALG_BLAKE3 = 2U`), `uint64_t size` (offset 16), `uint64_t align`, `uint64_t stride` (`align_up(size, align)`), `uint8_t proof_hash[32]` (algorithm-agnostic), six lifecycle function pointers (`init_default`, `init_with_copy`, `assign_with_copy`, `destroy`, `init_with_take`, `assign_with_take`), and `uint64_t reserved[2]`.
   - **`reserved[2]` Contract**: v1.0 producers MUST zero-initialize `reserved[0] = 0; reserved[1] = 0;` and consumers MUST NOT read `reserved[2]` unless the corresponding feature flag is set.
   - Feature flags: low 16-bit `FERMIX_VWT_FLAG_COMPAT_MASK` (`0x0000FFFF`, including `FERMIX_VWT_FLAG_TRIVIAL = 1u << 0` and `FERMIX_VWT_FLAG_BITWISE_TAKABLE = 1u << 1`), high 16-bit `FERMIX_VWT_FLAG_INCOMPAT_MASK` (`0xFFFF0000`).
+  - **Complete C `struct` Definition (as emitted by `export-h`)**:
+    ```c
+    #ifndef FERMIX_VWT_T_DEFINED
+    #define FERMIX_VWT_T_DEFINED
+    #define FERMIX_VWT_MAGIC UINT32_C(0x464D5831)
+    #define FERMIX_VWT_FLAG_TRIVIAL (1u << 0)
+    #define FERMIX_VWT_FLAG_BITWISE_TAKABLE (1u << 1)
+    #define FERMIX_VWT_FLAG_COMPAT_MASK UINT32_C(0x0000FFFF)
+    #define FERMIX_VWT_FLAG_INCOMPAT_MASK UINT32_C(0xFFFF0000)
+    #define FERMIX_PROOF_ALG_NONE 0U
+    #define FERMIX_PROOF_ALG_SHA256 1U
+    #define FERMIX_PROOF_ALG_BLAKE3 2U
+    typedef struct fermix_vwt_t {
+        uint32_t magic;
+        uint32_t vwt_size;
+        uint32_t flags;
+        uint16_t abi_minor;
+        uint16_t proof_alg;
+        uint64_t size;
+        uint64_t align;
+        uint64_t stride;
+        uint8_t proof_hash[32];
+        void (*init_default)(uint8_t *dst);
+        void (*init_with_copy)(uint8_t *dst, const uint8_t *src);
+        void (*assign_with_copy)(uint8_t *dst, const uint8_t *src);
+        void (*destroy)(uint8_t *ptr);
+        void (*init_with_take)(uint8_t *dst, uint8_t *src);
+        void (*assign_with_take)(uint8_t *dst, uint8_t *src);
+        uint64_t reserved[2];
+    } fermix_vwt_t;
+    #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+    _Static_assert(offsetof(fermix_vwt_t, abi_minor) == 12, "fermix_vwt_t abi_minor offset");
+    _Static_assert(offsetof(fermix_vwt_t, proof_alg) == 14, "fermix_vwt_t proof_alg offset");
+    _Static_assert(offsetof(fermix_vwt_t, size) == 16, "fermix_vwt_t size offset");
+    #endif
+    #endif
+    ```
+  - **Minimal Copy-Paste C Caller** (against a header emitted by `fermix export-h`, e.g. the `resilient_export` golden example):
+    ```c
+    #include "resilient_export.h"
+
+    int main(void) {
+        Money a = { .cents = 1050, .currency_code = 840 };
+        Money b = { .cents = 250, .currency_code = 840 };
+        Money sum = money_add(a, b);
+        const fermix_vwt_t *vwt = &fmx_vwt_resilient_export_Account;
+        return (sum.cents == 1300 && vwt->magic == FERMIX_VWT_MAGIC) ? 0 : 1;
+    }
+    ```
 - **"Born Frozen" Compatibility Rule (B24)**: Switching an existing public type between `frozen` (transparent layout) and `resilient` (opaque handle + VWT) is a breaking ABI change and is rejected by `verify_born_frozen_compat()` in `scripts/verify-abi-v1-rc.py`.
 - **Stable Plain-Text Module Interface `.fmxi` (B26)**:
   - Emitted deterministically from the canonical `AbiModule` SSOT via `fermix emit-fmxi <input.fmx> [out.fmxi | -o <out.fmxi>]`.
@@ -73,7 +146,7 @@ For dynamically dispatched resilient interfaces across shared-library boundaries
 
   typedef struct FmxPwtHeader {
       uint32_t abi_magic;       /* offset  0..4  ( 4 B): 0x464D5831 ("FMX1") */
-      uint16_t abi_major;       /* offset  4..6  ( 2 B): 1U for ABI v1.x / wire-compatible v2.0 */
+      uint16_t abi_major;       /* offset  4..6  ( 2 B): 1U for the ABI 1.x line ("FMX1") */
       uint16_t abi_minor;       /* offset  6..8  ( 2 B): 0U for v1.0, monotonic minor revision */
       uint32_t table_bytes;     /* offset  8..12 ( 4 B): 40 + slot_count * sizeof(void (*)(void)) */
       uint32_t slot_count;      /* offset 12..16 ( 4 B): populated trailing method witness slots */
@@ -98,7 +171,7 @@ For dynamically dispatched resilient interfaces across shared-library boundaries
 - **`.fmxi`, `export-h`, and `bindgen-rust` Emission Rules**:
   - **`.fmxi`**: Emits `pwt fmx_pwt_<module>_<Interface> abi_minor=<N> slots=<K> hash=0x<16-hex>` followed by ordered `slot[i]: <method>(<params>) -> <ret> [default];` entries so mechanical ABI checks verify monotonic-prefix compatibility and reject slot reordering, deletion, or signature drift.
   - **`export-h` (C23/C99/C89)**: Emits the `FERMIX_PWT_T_DEFINED` guard, `FmxPwtHeader` / `fermix_pwt_t`, C11/C23-guarded `_Static_assert(sizeof(FmxPwtHeader) == 40, ...)`, concrete `FmxPwt_<module>_<Interface>` structs, `FMX_EXPORT extern const` witness declarations, and `static FMX_INLINE` caller-side dispatch helpers implementing the `slot_count` + `table_bytes` check and static default fallback thunk.
-  - **`bindgen-rust`**: Emits `#[repr(C)] pub struct FmxPwtHeader` (40 bytes, matching field order and types), `#[repr(C)]` concrete PWT structs with `Option<unsafe extern "C" fn(...)>` slot pointers, and safe inline Rust dispatch helpers enforcing the identical `slot_count` + `table_bytes` bounds check and default fallback contract.
+  - **`bindgen-rust`**: Emits `#[repr(C)] pub struct FmxPwtHeader` (40 bytes, matching field order and types), `#[repr(C)]` concrete PWT structs with `Option<unsafe extern "C" fn(...)>` slot pointers, and inline Rust dispatch helpers (`pub unsafe fn fmx_pwt_call_<module>_<Interface>_<method>` for raw witness-slot dispatch plus `pub fn fmx_pwt_default_<module>_<Interface>_<method>` fallbacks) enforcing the identical `slot_count` + `table_bytes` bounds check and default fallback contract.
 
 ## Explicit `@export` Resilient Generics via VWT Dictionaries (`FmxGenericBufHandle`, `"FMX1"`, `v1.0.0-beta.2` / `#138`)
 
@@ -132,7 +205,7 @@ For cross-library generic APIs whose type parameters may be instantiated with `r
 
 ## Dynamic Polymorphism (`dyn Interface`), Escaping `sink fn` Closures, Async Non-Binding & SIMD Boundary (`#98`, `#197`, `#203`, `#206`)
 
-ABI v2 consolidates the shipped Stage-1 lowering contracts for `#98` (see `docs/specs/INTERFACE_ESCAPING_CLOSURES_ASYNC_RFC.md` for full grammar and F-Core v2 details):
+Fermix ABI 1.0.0-beta.2 consolidates the shipped Stage-1 lowering contracts for `#98` (see `docs/specs/INTERFACE_ESCAPING_CLOSURES_ASYNC_RFC.md` for full grammar and F-Core v2 details):
 
 - **`dyn Interface` 2-Word Fat Pointer (`#197`)**:
   - Every `dyn Interface` value lowers to an exact 2-word fat pointer (`16` bytes on `LP64`, `8` bytes on `ILP32`): `{ void *data; const FmxPwtHeader *vtable; }` anchored directly to the 40-byte `"FMX1"` `FmxPwtHeader` (followed by an optional `drop_fn` and monotonic-prefix method slots).
@@ -155,14 +228,14 @@ ABI v2 consolidates the shipped Stage-1 lowering contracts for `#98` (see `docs/
   - `--profile=library` emits embeddable C library artifacts with zero `main()`, zero `<stdio.h>` I/O, and zero implicit `abort()`/`exit()` calls, safe for linking into host apps, mobile SDKs, browsers, and kernels.
   - Under `--trap=hook` (and `--profile=freestanding` / `--profile=library`), unrecoverable faults invoke the host-supplied C ABI callback `FMX_NORETURN void fermix_trap_code(uint32_t trap_code);` (overridable at compile time via `FMX_TRAP(code)`), guaranteeing zero `stdio` / `abort` linkage in the emitted object file.
 - **Android API < 29 Runtime Compatibility (`#199`)**:
-  - `runtime/fermix_std.c` guards `timespec_get` with a POSIX `clock_gettime(CLOCK_REALTIME, ...)` fallback when targeting Android API levels below 29 (`__ANDROID_API__ < 29`), ensuring portable C23/C11 timekeeping on older Android NDK targets without host libc symbol failures.
+  - `runtime/fermix_std.c` (`fermix_os_time_ns`) uses POSIX `clock_gettime(CLOCK_MONOTONIC, ...)` on non-Windows targets and only calls C11 `timespec_get(&ts, TIME_UTC)` when `__ANDROID__` is undefined or `__ANDROID_API__ >= 29`, avoiding the Android API 29 `timespec_get` symbol on older NDK targets.
 
 ## Provenance, Drift Detection & Bidirectional C/Rust Interop (`#201`, `#202`, `#205`, `#84`, `#210`)
 
 - **Opt-In Header Provenance (`--with-provenance`)**:
-  - `fermix export-h --with-provenance` embeds a deterministic header provenance block recording the source `.fmx` SHA-256 digest, `"FMX1"` ABI version, and active compilation profile, while remaining off by default so golden headers stay byte-minimal.
-- **Zero-Dependency ABI Drift Detector (`scripts/abi_diff.py`)**:
-  - Standalone Python 3 stdlib tool (`scripts/abi_diff.py`) compares emitted C headers and `.fmxi` interfaces across revisions after stripping opt-in provenance comments, classifying additions vs. breaking signature/layout/PWT-prefix regressions with deterministic exit codes for CI gates.
+  - `fermix emit` / `export-h` / `bindgen-rust` with `--with-provenance` prepend one deterministic provenance comment line recording the source `.fmx` SHA-256, ABI version string, active compilation profile, and compiler version: `/* fermix-provenance: source_sha256=<64-hex> abi=<abi-version> profile=<hosted|freestanding|library|audit|verify> compiler=fermix-<compiler-version> */` for C outputs, or the same fields as a `// fermix-provenance: ...` line for Rust bindings. Provenance remains off by default so golden outputs stay byte-minimal.
+- **Zero-Dependency ABI Text Diff Tool (`scripts/abi_diff.py`)**:
+  - Standalone Python 3 stdlib unified text diff tool (`scripts/abi_diff.py`) compares single ABI files or directories (C headers, Rust bindings, `.fmxi`) across revisions, optionally stripping leading `fermix-provenance` comment headers, and exits deterministically when texts differ. It is a textual comparison tool only: it does not classify semantic ABI breakage or verify PWT monotonic-prefix compatibility.
 - **Machine-Readable Introspection & Actionable Diagnostics**:
   - `fermix capabilities --format=json` emits the machine-readable `fmx-capabilities-v1` manifest advertising supported ABI profiles, CLI subcommands, and schema versions.
   - `fermix explain-abi` / `fermix export-h --explain-abi` outputs deterministic layout, calling-convention, and lowering explanations, and `--format=json` diagnostics emit stable `fix_id` tokens for automated refactoring and IDE/agent repair loops.
@@ -177,35 +250,16 @@ For multi-target precompiled distribution (`tools/fermix-pkg/`, full specificati
   - Little-endian **40-byte fixed header** (`magic = "FMXPKG1\0"`, `format_version = 1`, `flags = 0`, `entry_count`, `reserved = 0`, `toc_offset = 40`, `strtab_size`, IEEE `header_crc32`), pre-sorted fixed-stride **40-byte TOC** enabling `O(log N)` binary search, NUL-terminated UTF-8 string table, and **8-byte aligned**, `0x00`-padded payloads (`abi/public.h`, `meta/manifest.json`, `obj/{target}.o`). Zero timestamps, UID/GID, or permission metadata.
 - **16-Byte Inline Signing Envelope Header (`struct <HHBBH8s`, 8-byte aligned, no ASN.1)**:
   - Layout: `alg_id: u16` (offset 0), `sig_len: u16` (offset 2), `hash_id: u8` (offset 4), `flags: u8` (offset 5, MUST be `0`), `reserved: u16` (offset 6, MUST be `0`), `key_id: [u8; 8]` (offset 8..16), immediately followed by `sig_bytes[sig_len]`.
-  - Transcript coverage binds: package payload digest, `"FMX1"` ABI hash, `has_untrusted_asm` bit, and canonical sorted `declared_caps`.
-- **Inline Hash Registry (`hash_id: u8`)**:
-  - `0x01`: **`SHA-256`** (NIST FIPS 180-4, default).
-  - `0x02`: **`SM3`** (GB/T 32905 / ISO/IEC 10118-3; public auditable, integer-only, zero-heap).
-- **Signing Algorithm Registry (`alg_id: u16`) & Privilege Tiers**:
-  - **Core Mandatory PQ / Hybrid AND Set (`0x0001–0x00FF`, Ring 0 `RING0_EXEC` & Bridge `BRIDGE_CTL` eligible)**:
-    - `0x0002`: `ML-DSA-65` (NIST FIPS 204, pure PQ)
-    - `0x0003`: `Ed25519 + ML-DSA-65` (AND hybrid, **default** `.fmxlib` baseline)
-    - `0x0004`: `SLH-DSA-SHA2-128s` (NIST FIPS 205, stateless SHA-256 hash-based PQ root/kernel anchor)
-    - `0x0005`: `SM2(SM3) + ML-DSA-65` (AND hybrid, auditable SM3/SM2 + ML-DSA-65)
-    - `0x0006`: `SLH-DSA-SM3-128s` (stateless SM3 hash-based PQ root/kernel anchor)
-  - **Legacy Classical Low-Privilege Interop Band (`0x0100–0x01FF`, capped at Ring 3-B user-space; NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`)**:
-    - `0x0101`: `ECDSA-P256-Raw` (RFC 6979 deterministic 64B raw `r||s`, no ASN.1)
-    - `0x0102`: `RSA-PSS-3072`
-    - `0x0103`: `SM2-SM3-Raw` (64B raw `r||s`, no ASN.1)
-  - **Excluded / Fail-Closed & Extension Bands**:
-    - Standalone Ed25519, non-deterministic ECDSA / ASN.1 DER, stateful LMS/XMSS, and FN-DSA (Falcon, FPU-dependent) are excluded from core.
-    - `0x0200–0x7FFF` (future standards) and `0x8000–0xFFFF` (org/private extensions) are **NEVER** eligible for `RING0_EXEC` or `BRIDGE_CTL`. Any unknown, unassigned, excluded, or policy-disallowed `alg_id` or `hash_id` **MUST fail closed** with zero silent downgrade.
-- **Normative SM2 `Z_A` Preprocessing (`0x0005` & `0x0103`, GB/T 32918.2 / GM/T 0009)**:
-  - To ensure deterministic interoperability across Chinese UKeys, HSMs, OpenSSL, and GmSSL without `Z_A` mismatch, both `0x0005` (`SM2(SM3) + ML-DSA-65`) and `0x0103` (`SM2-SM3-Raw`) normatively lock the SM2 preprocessing user identifier to:
-    - `ID_A = "1234567812345678"` (16 bytes ASCII: `0x31 0x32 0x33 0x34 0x35 0x36 0x37 0x38 0x31 0x32 0x33 0x34 0x35 0x36 0x37 0x38`)
-    - `ENTL_A = 0x0080` (2-byte big-endian bit length, 128 bits)
-    - `Z_A = SM3(ENTL_A || ID_A || a || b || x_G || y_G || x_A || y_A)` (GB/T 32918.2 §5.5), and `e = SM3(Z_A || M)`.
+  - Transcript coverage contract (specified for future compiler-native signing; the reference helper `compute_signing_transcript` exists in `tools/fermix-pkg/crypto_registry.py`, but no signing/verification engine is shipped yet): package payload digest, `"FMX1"` ABI hash, `has_untrusted_asm` bit, and canonical sorted `declared_caps`.
+- **Algorithm Registry SSOT (`hash_id: u8` / `alg_id: u16`)**:
+  - The single source of truth for all inline hash IDs, signing algorithm IDs, privilege tiers (`RING0_EXEC` / `BRIDGE_CTL` caps), excluded algorithms, extension ranges, fail-closed policy, and the normative SM2 `Z_A` preprocessing is [`docs/specs/FMXLIB_AND_MANIFEST_RFC.md`](specs/FMXLIB_AND_MANIFEST_RFC.md) §3.2–§3.6.
+  - This document does not duplicate the registry tables; `tools/fermix-pkg/crypto_registry.py` is the executable mirror of RFC §3.
 
 ## L1–L5 Monotonic Capability Attenuation & Formal Anchor (`#209`, `#210`, `#211`)
 
 - **Universal Strict `using(...)` Contract (No `--relaxed`)**:
   - Strict `using(...)` capability checking applies universally across all compilation, export, and packaging modes. There is **no** global `--relaxed` bypass flag (`#210`).
-  - Exported `"FMX1"` ABI hashes and `.fmxlib` signing transcripts bind the module's declared `using(...)` capability set alongside its binary surface, and consuming `fermix.toml` manifests enforce `[security].allow_caps` whitelists at pre-link and lockfile verification time (`#211`).
+  - Consuming `fermix.toml` manifests enforce `[security].allow_caps` whitelists during manifest/lockfile validation in `tools/fermix-pkg/`. Binding the module's declared `using(...)` capability set and `"FMX1"` ABI hash into compiler-emitted `.fmxlib` signing transcripts is a **planned** contract (`#211`), not yet produced by the Stage-1 compiler.
 - **O(1) Zero-Heap Attenuation Lattice (`fermix-formal/FermixFormal/CapAttenuation.lean`)**:
   - Across trust rings L1–L5, effective authority is computed in `O(1)` time with zero heap allocation over the product lattice `Perm × Scope` via:
     $$\mathrm{attenuate}(p, ev, r) = p \cap \mathrm{Ceiling}(ev) \cap r$$
