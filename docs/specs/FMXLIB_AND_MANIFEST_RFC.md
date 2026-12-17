@@ -212,6 +212,9 @@ All algorithms in the Core Mandatory Registry are **PQ or Hybrid AND only**, **i
 | `0x0004` | `slh-dsa-sha2-128s` | **SLH-DSA-SHA2-128s** (NIST FIPS 205) | Stateless SHA-256 hash-based PQ root/kernel anchor for `fermix-os` images and L4/L5 trust anchors. |
 | `0x0005` | `sm2(sm3)+ml-dsa-65` | **SM2(SM3) + ML-DSA-65** (AND hybrid) | Auditable Chinese SM3/SM2 + ML-DSA-65 hybrid; both halves MUST verify (logical AND). |
 | `0x0006` | `slh-dsa-sm3-128s` | **SLH-DSA-SM3-128s** | Stateless SM3 hash-based PQ root/kernel anchor. |
+| `0x0007` | `ml-dsa-87` | **ML-DSA-87** (NIST FIPS 204, Level 5 / CNSA 2.0) | Pure Level-5 post-quantum signature (`4627` bytes) with zero classical ECC dependency. |
+| `0x0008` | `ecdsa-p384+ml-dsa-87` | **ECDSA-P384 + ML-DSA-87** (AND hybrid) | Level-5 classical + PQ hybrid: RFC 6979 deterministic raw 96-byte `r\|\|s` ECDSA-P384 + 4627-byte ML-DSA-87 (`4723` bytes total, no ASN.1); both halves MUST verify (logical AND). |
+| `0x0009` | `ed448+ml-dsa-87` | **Ed448 + ML-DSA-87** (AND hybrid) | Level-5 Edwards + PQ hybrid: RFC 8032 raw 114-byte Ed448 + 4627-byte ML-DSA-87 (`4741` bytes total); both halves MUST verify (logical AND). |
 
 ### 3.4 Legacy Classical Low-Privilege Interop Band (`0x0100–0x01FF`)
 
@@ -219,7 +222,7 @@ Algorithms in `0x0100–0x01FF` are **plain classical** algorithms retained stri
 
 | `alg_id` | Canonical Name | Algorithm & Standard | Role & Scope |
 | --- | --- | --- | --- |
-| `0x0101` | `ecdsa-p256-raw` | **ECDSA-P256-Raw** | RFC 6979 deterministic 64-byte raw `r\|\|s` (no ASN.1) for legacy HSM/TPM/Keystore. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
+| `0x0101` | `ecdsa-p256-raw` | **ECDSA-P256-Raw** *(Deprecated, disabled by default)* | RFC 6979 deterministic 64-byte raw `r\|\|s` (no ASN.1) for legacy HSM/TPM/Keystore. **Deprecated and rejected by default** (fail closed unless explicitly opted in via `allow_deprecated_legacy = true`); even when opted in, strictly capped at Ring 3-B user-space and **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x0102` | `rsa-pss-3072` | **RSA-PSS-3072** | Plain RSA-PSS-3072 for legacy enterprise PKI/HSM. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x0103` | `sm2-sm3-raw` | **SM2-SM3-Raw** | Plain 64-byte raw `r\|\|s` SM2 with SM3 (no ASN.1) for legacy Chinese SM2 HSM/UKey hardware. Capped at Ring 3-B user-space; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 
@@ -244,14 +247,14 @@ The following algorithms are **excluded from core** and rejected by core/kernel 
 | Range | Purpose | Policy & `Ceiling(ev)` Cap |
 | --- | --- | --- |
 | `0x0000` | Reserved / Invalid | MUST always be rejected. |
-| `0x0001–0x00FF` | Core Mandatory Registry | Only assigned core IDs (`0x0002`–`0x0006`) are valid; unassigned IDs fail closed. Eligible for Core, `RING0_EXEC`, and `BRIDGE_CTL`. |
+| `0x0001–0x00FF` | Core Mandatory Registry | Only assigned core IDs (`0x0002`–`0x0009`) are valid; unassigned IDs fail closed. Eligible for Core, `RING0_EXEC`, and `BRIDGE_CTL`. |
 | `0x0100–0x01FF` | Legacy Classical Low-Privilege Interop | Only assigned IDs (`0x0101`, `0x0102`, `0x0103`) are valid; unassigned IDs fail closed. Capped to **Ring 3-B user-space only**; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x0200–0x7FFF` | Future Standards | Reserved for future standardized algorithms; rejected unless explicitly enabled by policy; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 | `0x8000–0xFFFF` | Org / Private Extension Plugins | Reserved for organization-private plugins; unknown/disallowed IDs fail closed; **NEVER eligible for `RING0_EXEC` or `BRIDGE_CTL`**. |
 
 Mandatory enforcement invariants:
 1. **Fail-Closed (No Silent Downgrade)**: Any unknown, unassigned, banned, or policy-disallowed `alg_id` or `hash_id` **MUST** fail closed immediately. Verifiers MUST NEVER silently downgrade to an unsigned check or a single half of a hybrid signature.
-2. **Strict `Ceiling(ev)` Privilege Attenuation**: Only assigned Core Mandatory PQ/Hybrid algorithms (`0x0002`–`0x0006`) may endorse `RING0_EXEC` or `BRIDGE_CTL`. Legacy classical interop (`0x0101`, `0x0102`, `0x0103`), future standards (`0x0200–0x7FFF`), and org/private plugins (`0x8000–0xFFFF`) are **strictly ineligible** for `RING0_EXEC` and `BRIDGE_CTL` (capped to Ring 3-B user-space only).
+2. **Strict `Ceiling(ev)` Privilege Attenuation**: Only assigned Core Mandatory PQ/Hybrid algorithms (`0x0002`–`0x0009`) may endorse `RING0_EXEC` or `BRIDGE_CTL`. Legacy classical interop (`0x0101`, `0x0102`, `0x0103`), future standards (`0x0200–0x7FFF`), and org/private plugins (`0x8000–0xFFFF`) are **strictly ineligible** for `RING0_EXEC` and `BRIDGE_CTL` (capped to Ring 3-B user-space only).
 
 ---
 
@@ -289,7 +292,8 @@ Validation rules:
 - `[security]` is optional and supports:
   - `allow_caps`: explicit capability whitelist (list of non-empty capability names, e.g. `["Alloc", "Mem"]`; `[]` explicitly permits zero capabilities). When present, every capability declared by `[package].capabilities` and by resolved dependencies MUST be a subset of `allow_caps`.
   - `hash_alg` / `hash_id`: optional inline hash algorithm (`"sha-256"` / `0x01` default, or `"sm3"` / `0x02`), validated fail-closed against Section 3.2.
-  - `sig_alg`: optional canonical signature algorithm name (core `0x0002`–`0x0006` or legacy Ring 3-B interop `"ecdsa-p256-raw"` / `"rsa-pss-3072"` / `"sm2-sm3-raw"`), validated against Section 3 (fail closed on unknown/excluded algorithms and `RING0_EXEC`/`BRIDGE_CTL` violations).
+  - `sig_alg`: optional canonical signature algorithm name (core `0x0002`–`0x0009` or legacy Ring 3-B interop `"rsa-pss-3072"` / `"sm2-sm3-raw"`, plus deprecated `"ecdsa-p256-raw"` only when `allow_deprecated_legacy = true`), validated against Section 3 (fail closed on unknown/excluded/deprecated algorithms and `RING0_EXEC`/`BRIDGE_CTL` violations).
+  - `allow_deprecated_legacy`: optional boolean (default `false`); MUST be `true` to opt in to deprecated Ring 3-B legacy algorithms such as `0x0101` (`ecdsa-p256-raw`).
   - `alg_id`: optional unsigned 16-bit integer algorithm ID; if both `sig_alg` and `alg_id` are specified, they MUST resolve to the same algorithm.
   - `key_id`: optional 16 lowercase hex characters representing the 8-byte `key_id: [u8; 8]`.
 - Each `[dependencies.<name>]` entry MUST be a table specifying **exactly one** source kind:
