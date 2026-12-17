@@ -751,6 +751,319 @@ fn check_capability_propagation(toks: i64, src: i64, diag_out: i64) -> i64 using
     return errs;
 }
 
+// Check 3b: Strict-by-Default Unused Capability Diagnostics (`E2008`)
+fn parse_raw_cap_flags(toks: i64, src: i64, raw_pos: i64) -> i64 using (FFI) {
+    var p: i64 = raw_pos + 1;
+    if tok_kind(toks, p) != TOK_LPAREN {
+        return 0;
+    }
+    let end_p: i64 = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+    var flags: i64 = 0;
+    p += 1;
+    while p < end_p {
+        if tok_kind(toks, p) == TOK_IDENT {
+            flags = flags | resolve_cap_ident_flags(toks, src, p, 0);
+        }
+        p += 1;
+    }
+    return flags;
+}
+
+fn append_unused_cap_name(hint: i64, name: str, first: bool) using (FFI) {
+    if !first {
+        fmx_str_push_cstr(hint, ", ");
+    }
+    fmx_str_push_cstr(hint, "`");
+    fmx_str_push_cstr(hint, name);
+    fmx_str_push_cstr(hint, "`");
+}
+
+fn build_unused_cap_hint(unused: i64) -> i64 using (FFI) {
+    let hint: i64 = fmx_str_new();
+    fmx_str_push_cstr(hint, "remove ");
+    var first: bool = true;
+    if has_flag_ffi(unused) {
+        append_unused_cap_name(hint, "FFI", first);
+        first = false;
+    }
+    if has_flag_raw_mem(unused) {
+        append_unused_cap_name(hint, "Mem", first);
+        first = false;
+    }
+    if has_flag_asm(unused) {
+        append_unused_cap_name(hint, "Asm", first);
+        first = false;
+    }
+    if has_flag_spawn(unused) {
+        append_unused_cap_name(hint, "Spawn", first);
+        first = false;
+    }
+    if has_flag_avx2(unused) {
+        append_unused_cap_name(hint, "Avx2", first);
+        first = false;
+    }
+    fmx_str_push_cstr(hint, " from the `using(...)` clause (or consume it in the function body); pass `--relaxed` to downgrade to a warning");
+    return hint;
+}
+
+fn tok_name_has_method_suffix(toks: i64, src: i64, fn_tok_pos: i64, method_tok_pos: i64) -> bool using (FFI) {
+    let fa: i64 = fmx_ast_a(toks, fn_tok_pos);
+    let fb: i64 = fmx_ast_b(toks, fn_tok_pos);
+    let ma: i64 = fmx_ast_a(toks, method_tok_pos);
+    let mb: i64 = fmx_ast_b(toks, method_tok_pos);
+    let mlen: i64 = mb - ma;
+    let flen: i64 = fb - fa;
+    if mlen <= 0 || flen <= mlen + 1 {
+        return false;
+    }
+    if fmx_str_byte_at(src, fb - mlen - 1) != 95 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < mlen {
+        if fmx_str_byte_at(src, fa + flen - mlen + i) != fmx_str_byte_at(src, ma + i) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn check_unused_capabilities_with_mode(toks: i64, src: i64, diag_out: i64, relaxed: i64) -> i64 using (FFI) {
+    let ext_env: i64 = fmx_ast_new();
+    var ext_head: i64 = -1;
+    let cap_env: i64 = fmx_ast_new();
+    var cap_head: i64 = -1;
+    let fn_meta: i64 = fmx_ast_new();
+    let fn_end: i64 = fmx_ast_new();
+    var fn_count: i64 = 0;
+
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT {
+            p = skip_decorator(toks, p);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "extern") {
+            var ep: i64 = p + 1;
+            if tok_kind(toks, ep) == TOK_STR {
+                ep += 1;
+            }
+            if tok_is_kw(toks, src, ep, "fn") && tok_kind(toks, ep + 1) == TOK_IDENT {
+                let np: i64 = ep + 1;
+                ext_head = fmx_ast_push(ext_env, 1, fmx_ast_a(toks, np), fmx_ast_b(toks, np), ext_head);
+            }
+            p = skip_extern_decl(toks, p + 1);
+            continue;
+        }
+        if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
+            let name_pos: i64 = p + 1;
+            var q: i64 = name_pos + 1;
+            if tok_kind(toks, q) == TOK_LBRACKET {
+                q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, q) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            q = skip_balanced(toks, q, TOK_LPAREN, TOK_RPAREN);
+            q = skip_fn_ret(toks, src, q);
+            let using_pos: i64 = q;
+            let flags: i64 = parse_using_flags(toks, src, q);
+            q = skip_using_clause(toks, src, q);
+            q = skip_where_clause(toks, src, q);
+            if tok_kind(toks, q) == TOK_LBRACE {
+                let body_end: i64 = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                cap_head = fmx_ast_push(cap_env, fn_count + 1, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), cap_head);
+                fmx_ast_push(fn_meta, flags, name_pos, using_pos, q);
+                fmx_ast_push(fn_end, body_end, 0, 0, 0);
+                fn_count += 1;
+                p = body_end;
+                continue;
+            }
+        }
+        p += 1;
+    }
+
+    let fn_direct: i64 = fmx_ast_new();
+    let adj_heads: i64 = fmx_ast_new();
+    let edges: i64 = fmx_ast_new();
+    var fi: i64 = 0;
+    while fi < fn_count {
+        let name_pos: i64 = fmx_ast_a(fn_meta, fi);
+        let using_pos: i64 = fmx_ast_b(fn_meta, fi);
+        let body_lb: i64 = fmx_ast_c(fn_meta, fi);
+        let body_end: i64 = fmx_ast_tag(fn_end, fi);
+        var df: i64 = 0;
+        var sig_q: i64 = name_pos + 1;
+        while sig_q < using_pos {
+            if tok_kind(toks, sig_q) == TOK_IDENT && tok_is_kw(toks, src, sig_q, "Simd") {
+                df = df | 16;
+            }
+            sig_q += 1;
+        }
+        var local_head: i64 = -1;
+        var q: i64 = body_lb + 1;
+        while q < body_end - 1 && tok_kind(toks, q) != TOK_EOF {
+            if tok_kind(toks, q) == TOK_AT && tok_kind(toks, q + 1) == TOK_IDENT {
+                if tok_is_kw(toks, src, q + 1, "asm") || tok_is_kw(toks, src, q + 1, "global_asm") {
+                    df = df | 4;
+                } else if tok_is_kw(toks, src, q + 1, "heap_alloc")
+                    || tok_is_kw(toks, src, q + 1, "heap_realloc")
+                    || tok_is_kw(toks, src, q + 1, "heap_free")
+                    || tok_is_kw(toks, src, q + 1, "mmio_read")
+                    || tok_is_kw(toks, src, q + 1, "mmio_write")
+                    || tok_is_kw(toks, src, q + 1, "ptr_of")
+                    || tok_is_kw(toks, src, q + 1, "ptr_mut")
+                    || tok_is_kw(toks, src, q + 1, "ptr_to_int")
+                    || tok_is_kw(toks, src, q + 1, "atomic_fence")
+                    || tok_is_kw(toks, src, q + 1, "atomic_load")
+                    || tok_is_kw(toks, src, q + 1, "atomic_store")
+                    || tok_is_kw(toks, src, q + 1, "atomic_fetch_add") {
+                    df = df | 2;
+                } else if tok_is_kw(toks, src, q + 1, "cpu_has") {
+                    if tok_kind(toks, q + 3) == TOK_IDENT && tok_is_kw(toks, src, q + 3, "Avx2") {
+                        df = df | 16;
+                    }
+                }
+            }
+            if tok_is_kw(toks, src, q, "raw") && tok_kind(toks, q + 1) == TOK_LPAREN {
+                df = df | parse_raw_cap_flags(toks, src, q);
+            }
+            if tok_is_kw(toks, src, q, "parallel") && tok_kind(toks, q + 1) == TOK_LBRACE {
+                df = df | 8;
+            }
+            if tok_kind(toks, q) == TOK_IDENT {
+                if tok_is_kw(toks, src, q, "Simd") || tok_is_kw(toks, src, q, "Avx2") {
+                    df = df | 16;
+                }
+                let is_direct_call: bool = tok_kind(toks, q + 1) == TOK_LPAREN;
+                let is_generic_call: bool = tok_kind(toks, q + 1) == TOK_DOT && tok_kind(toks, q + 2) == TOK_LBRACKET;
+                if (is_direct_call || is_generic_call) && (q == 0 || tok_kind(toks, q - 1) != TOK_AT) {
+                    let qa: i64 = fmx_ast_a(toks, q);
+                    let qb: i64 = fmx_ast_b(toks, q);
+                    let cidx: i64 = env_lookup(cap_env, src, cap_head, qa, qb);
+                    if cidx > 0 {
+                        let cfi: i64 = cidx - 1;
+                        df = df | fmx_ast_tag(fn_meta, cfi);
+                        let e: i64 = fmx_ast_push(edges, 0, cfi, local_head, 0);
+                        local_head = e;
+                    } else {
+                        var matched_method: bool = false;
+                        if q > 0 && tok_kind(toks, q - 1) == TOK_DOT {
+                            var mi: i64 = 0;
+                            while mi < fn_count {
+                                let mflags: i64 = fmx_ast_tag(fn_meta, mi);
+                                if mflags != 0 && tok_name_has_method_suffix(toks, src, fmx_ast_a(fn_meta, mi), q) {
+                                    df = df | mflags;
+                                    let me: i64 = fmx_ast_push(edges, 0, mi, local_head, 0);
+                                    local_head = me;
+                                    matched_method = true;
+                                }
+                                mi += 1;
+                            }
+                        }
+                        if !matched_method && env_lookup(ext_env, src, ext_head, qa, qb) > 0 {
+                            df = df | 1;
+                        }
+                    }
+                    if is_spawn_callee(toks, src, q) {
+                        df = df | 8;
+                    }
+                }
+            }
+            q += 1;
+        }
+        fmx_ast_push(fn_direct, df, 0, 0, 0);
+        fmx_ast_push(adj_heads, local_head, 0, 0, 0);
+        fi += 1;
+    }
+
+    var errs: i64 = 0;
+    fi = 0;
+    while fi < fn_count {
+        let decl_flags: i64 = fmx_ast_tag(fn_meta, fi);
+        if decl_flags != 0 {
+            var reach: i64 = fmx_ast_tag(fn_direct, fi);
+            let vis: i64 = fmx_ast_new();
+            let stk: i64 = fmx_ast_new();
+            var vis_n: i64 = 0;
+            var stk_n: i64 = 0;
+            fmx_ast_push(stk, fi, 0, 0, 0);
+            stk_n = 1;
+            while stk_n > 0 {
+                stk_n -= 1;
+                let cur: i64 = fmx_ast_tag(stk, stk_n);
+                var seen: bool = false;
+                var vi: i64 = 0;
+                while vi < vis_n {
+                    if fmx_ast_tag(vis, vi) == cur {
+                        seen = true;
+                        break;
+                    }
+                    vi += 1;
+                }
+                if seen {
+                    continue;
+                }
+                fmx_ast_push(vis, cur, 0, 0, 0);
+                vis_n += 1;
+                reach = reach | fmx_ast_tag(fn_direct, cur);
+                var ei: i64 = fmx_ast_tag(adj_heads, cur);
+                while ei >= 0 {
+                    fmx_ast_push(stk, fmx_ast_a(edges, ei), 0, 0, 0);
+                    stk_n += 1;
+                    ei = fmx_ast_b(edges, ei);
+                }
+            }
+            fmx_ast_free(stk);
+            fmx_ast_free(vis);
+            var unused: i64 = 0;
+            if has_flag_ffi(decl_flags) && !has_flag_ffi(reach) {
+                unused = unused | 1;
+            }
+            if has_flag_raw_mem(decl_flags) && !has_flag_raw_mem(reach) {
+                unused = unused | 2;
+            }
+            if has_flag_asm(decl_flags) && !has_flag_asm(reach) {
+                unused = unused | 4;
+            }
+            if has_flag_spawn(decl_flags) && !has_flag_spawn(reach) {
+                unused = unused | 8;
+            }
+            if has_flag_avx2(decl_flags) && !has_flag_avx2(reach) {
+                unused = unused | 16;
+            }
+            if unused != 0 {
+                let name_pos: i64 = fmx_ast_a(fn_meta, fi);
+                var use_pos: i64 = fmx_ast_b(fn_meta, fi);
+                if use_pos < 0 {
+                    use_pos = name_pos;
+                }
+                let hint_buf: i64 = build_unused_cap_hint(unused);
+                var severity: str = "error";
+                if relaxed != 0 {
+                    severity = "warning";
+                }
+                emit_diag_core(diag_out, src, toks, use_pos, severity, "E2008", name_pos, "unused capability declared in `using(...)`", -1, "", "", hint_buf);
+                fmx_str_free(hint_buf);
+                if relaxed == 0 {
+                    errs += 1;
+                }
+            }
+        }
+        fi += 1;
+    }
+    fmx_ast_free(adj_heads);
+    fmx_ast_free(edges);
+    fmx_ast_free(fn_direct);
+    fmx_ast_free(fn_end);
+    fmx_ast_free(fn_meta);
+    fmx_ast_free(cap_env);
+    fmx_ast_free(ext_env);
+    return errs;
+}
+
 // Check 4: MVS Immutability (`E1008`) & `inout` Aliasing (`E1002`)
 fn is_non_call_kw(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_is_kw(toks, src, pos, "if") || tok_is_kw(toks, src, pos, "while") {
@@ -6697,7 +7010,7 @@ fn check_operator_overloads(toks: i64, src: i64, diag_out: i64) -> i64 using (FF
     return errs;
 }
 
-fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
     while true {
         let ctx: i64 = prescan_module(toks, src, false);
         var errs: i64 = 0;
@@ -6708,6 +7021,7 @@ fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out
         errs += check_loop_control(toks, src, diag_out);
         errs += check_scoped_raw(toks, src, diag_out);
         errs += check_capability_propagation(toks, src, diag_out);
+        errs += check_unused_capabilities_with_mode(toks, src, diag_out, relaxed);
         errs += check_mvs_immutability_and_aliasing(toks, src, diag_out, ctx);
         errs += check_hir_cfg_module(toks, src, diag_out, ctx);
         errs += check_flatten_audit_module(toks, src, diag_out, ctx);
@@ -6735,14 +7049,18 @@ fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out
     return 0;
 }
 
+fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+    return check_module_with_path_fuel_mode(toks, src, base_path, diag_out, fuel_limit, 0);
+}
+
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     return check_module_with_path_and_fuel(toks, src, "", diag_out, DEFAULT_COMPTIME_FUEL);
 }
 
-fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+fn check_module_json_mode(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
     let raw_buf: i64 = fmx_str_new();
     fmx_str_push_byte(raw_buf, 1);
-    let errs: i64 = check_module_with_path_and_fuel(toks, src, file_path, raw_buf, fuel_limit);
+    let errs: i64 = check_module_with_path_fuel_mode(toks, src, file_path, raw_buf, fuel_limit, relaxed);
     let n: i64 = fmx_str_len(raw_buf);
     fmx_str_push_cstr(json_out, "[");
     var i: i64 = 1;
@@ -6818,6 +7136,10 @@ fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i6
     }
     fmx_str_free(raw_buf);
     return errs;
+}
+
+fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+    return check_module_json_mode(toks, src, file_path, json_out, fuel_limit, 0);
 }
 
 fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 using (FFI) {
@@ -7103,10 +7425,10 @@ fn emit_json_cmp_op_text(out: i64, op: i64) using (FFI) {
     }
 }
 
-fn check_module_contracts_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
+fn check_module_contracts_json_mode(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
     while true {
         let diag_json: i64 = fmx_str_new();
-        let errs: i64 = check_module_json_with_fuel(toks, src, file_path, diag_json, fuel_limit);
+        let errs: i64 = check_module_json_mode(toks, src, file_path, diag_json, fuel_limit, relaxed);
         let cmod: CoreModule = core_lower_module(toks, src);
 
         var n_proven: i64 = 0;

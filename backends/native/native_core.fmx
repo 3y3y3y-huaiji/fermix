@@ -747,7 +747,7 @@ fn intern_string_literal(inout c: Compiler, start: i64, end: i64) -> i64 {
     return id;
 }
 
-fn lex_all(inout c: Compiler) using (FFI) {
+fn lex_all(inout c: Compiler) {
     var p: i64 = 0;
     let n: i64 = c.src_len;
     while p < n && c.overflow == 0 {
@@ -3846,7 +3846,7 @@ fn prebind_v1_params(inout c: Compiler, name_id: i64) {
     // record lazily; bind zero params, unknown idents become i64 locals on use.
 }
 
-fn is_v1_param_ignore(inout c: Compiler, id: i64) -> bool using (FFI) {
+fn is_v1_param_ignore(inout c: Compiler, id: i64) -> bool {
     if str_matches_id(inout c, id, "expr") || str_matches_id(inout c, id, "const_i64") { return true; }
     if str_matches_id(inout c, id, "const_bool") || str_matches_id(inout c, id, "unit") { return true; }
     if str_matches_id(inout c, id, "true") || str_matches_id(inout c, id, "false") { return true; }
@@ -3871,7 +3871,7 @@ fn is_v1_param_ignore(inout c: Compiler, id: i64) -> bool using (FFI) {
     return false;
 }
 
-fn infer_v1_signature(inout c: Compiler, fi: i64) using (FFI) {
+fn infer_v1_signature(inout c: Compiler, fi: i64) {
     let fname: i64 = c.fn_name[fi];
     if find_sig(inout c, fname) >= 0 {
         return;
@@ -4011,7 +4011,7 @@ fn infer_v1_signature(inout c: Compiler, fi: i64) using (FFI) {
     }
 }
 
-fn compile_function(inout c: Compiler, fi: i64) using (FFI) {
+fn compile_function(inout c: Compiler, fi: i64) {
     let name_id: i64 = c.fn_name[fi];
     c.cur_fn_name = name_id;
     c.cur_fn_idx = fi;

@@ -1955,7 +1955,7 @@ fn resolve_type_pos(toks: i64, src: i64, fc: i64, type_pos: i64) -> i64 using (F
     return type_pos;
 }
 
-fn encode_local_tag(eff_tp: i64, kind: i64) -> i64 using (FFI) {
+fn encode_local_tag(eff_tp: i64, kind: i64) -> i64 {
     if eff_tp >= 0 {
         return eff_tp * 4 + kind;
     }
@@ -1968,14 +1968,14 @@ fn encode_local_tag(eff_tp: i64, kind: i64) -> i64 using (FFI) {
     return -2;
 }
 
-fn local_tag_type(tag: i64) -> i64 using (FFI) {
+fn local_tag_type(tag: i64) -> i64 {
     if tag >= 0 {
         return tag / 4;
     }
     return -1;
 }
 
-fn local_tag_kind(tag: i64) -> i64 using (FFI) {
+fn local_tag_kind(tag: i64) -> i64 {
     if tag >= 0 {
         return tag % 4;
     }

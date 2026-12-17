@@ -67,7 +67,7 @@ fn cluster_ingest(inout c: Cluster, use_backup: bool, key: i64, val: i64, tag: u
     return shard_record(inout c.primary, key, val, tag);
 }
 
-fn cluster_lookup(inout c: Cluster, use_backup: bool, key: i64) -> i64 using (Mem) {
+fn cluster_lookup(inout c: Cluster, use_backup: bool, key: i64) -> i64 {
     if use_backup {
         let idx: i64 = hashmap_get.[i64, i64](inout c.backup.index, key) catch _e => -1;
         if idx < 0 {

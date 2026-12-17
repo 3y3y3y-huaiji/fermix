@@ -1891,3 +1891,140 @@ fn main() -> i32 using (Mem) {
         f"[PASS] E1/E2 syntax ergonomics (inferred generic calls, .inout./.sink. chains, @print/@print_kv) "
         f"(1 positive + {len(neg_cases)} negative cases)"
     )
+
+
+def verify_unused_capability_strict_policy(
+    stage1: Path,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+) -> None:
+    """Verify strict-by-default unused-capability E2008 diagnostics and explicit --relaxed opt-out."""
+    d = work / "unused_capability_policy"
+    d.mkdir(parents=True, exist_ok=True)
+
+    positive = d / "unused_cap_positive.fmx"
+    positive.write_text(
+        "module unused_cap_positive;\n"
+        'extern "C" fn abs(x: i32) -> i32;\n'
+        "type Caps = using(FFI, Mem);\n"
+        "fn leaf(x: i64) -> i64 using (Caps) {\n"
+        "    let v: i64 = raw(Mem) { x + 1 };\n"
+        "    return abs(v as i32) as i64;\n"
+        "}\n"
+        "fn mid(x: i64) -> i64 using (Caps) {\n"
+        "    return leaf(x);\n"
+        "}\n"
+        "fn main() -> i32 using (Caps) {\n"
+        "    let r: i64 = mid(1);\n"
+        "    if r == 2 { return 0; }\n"
+        "    return 1;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(positive)], cwd=root, env=env, expect_success=True)
+    run_cmd([str(stage1), "emit", str(positive), str(d / "unused_cap_positive.c")], cwd=root, env=env, expect_success=True)
+
+    negative = d / "unused_cap_negative.fmx"
+    negative.write_text(
+        "module unused_cap_negative;\n"
+        "type AllCaps = using(FFI, Mem, Asm);\n"
+        "fn leaf() -> i64 using (AllCaps) {\n"
+        "    raw(Mem) { let x: i64 = 1; x }\n"
+        "}\n"
+        "fn main() -> i32 using (AllCaps) { return leaf() as i32; }\n",
+        encoding="utf-8",
+    )
+
+    strict_check = run_cmd([str(stage1), "check", str(negative)], cwd=root, env=env, expect_success=False)
+    if strict_check.returncode == 0:
+        raise RuntimeError("Unused capability fixture unexpectedly passed strict `check`")
+    strict_out = strict_check.stdout + strict_check.stderr
+    if "E2008" not in strict_out or "`leaf`" not in strict_out:
+        raise RuntimeError(f"Strict check missing E2008/function context:\n{strict_out}")
+    if "`FFI`" not in strict_out or "`Asm`" not in strict_out:
+        raise RuntimeError(f"Strict E2008 hint must list unused expanded alias capabilities:\n{strict_out}")
+
+    strict_json = run_cmd(
+        [str(stage1), "check", "--format=json", str(negative)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    strict_items = json.loads(strict_json.stdout)
+    if not any(
+        it.get("code") == "E2008"
+        and it.get("severity") == "error"
+        and it.get("function") == "leaf"
+        and "FFI" in (it.get("hint") or "")
+        and "Asm" in (it.get("hint") or "")
+        for it in strict_items
+    ):
+        raise RuntimeError(f"Strict JSON E2008 diagnostic mismatch: {strict_items!r}")
+
+    relaxed_check = run_cmd(
+        [str(stage1), "check", "--relaxed", str(negative)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    relaxed_out = relaxed_check.stdout + relaxed_check.stderr
+    if "warning[E2008]" not in relaxed_out:
+        raise RuntimeError(f"Relaxed check must emit warning[E2008]:\n{relaxed_out}")
+
+    relaxed_json = run_cmd(
+        [str(stage1), "check", "--relaxed", "--format=json", str(negative)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    relaxed_items = json.loads(relaxed_json.stdout)
+    if not any(it.get("code") == "E2008" and it.get("severity") == "warning" for it in relaxed_items):
+        raise RuntimeError(f"Relaxed JSON must report E2008 warning: {relaxed_items!r}")
+
+    strict_emit = run_cmd(
+        [str(stage1), "emit", str(negative), str(d / "unused_cap_negative.c")],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if strict_emit.returncode == 0 or "E2008" not in (strict_emit.stdout + strict_emit.stderr):
+        raise RuntimeError("Strict `emit` must reject unused capabilities with E2008")
+    run_cmd(
+        [str(stage1), "emit", "--relaxed", str(negative), str(d / "unused_cap_negative.c")],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+
+    build_fixture = d / "unused_cap_build.fmx"
+    build_fixture.write_text(
+        "module unused_cap_build;\n"
+        "fn noisy() -> i64 using (FFI) { return 7; }\n"
+        "fn main() -> i32 { return noisy() as i32; }\n",
+        encoding="utf-8",
+    )
+    strict_build = run_cmd(
+        [str(stage1), "build", "--emit-c", str(build_fixture), "-o", str(d / "unused_cap_build.c")],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    if strict_build.returncode == 0 or "E2008" not in (strict_build.stdout + strict_build.stderr):
+        raise RuntimeError("Strict `build --emit-c` must reject unused capabilities with E2008")
+    run_cmd(
+        [str(stage1), "build", "--emit-c", "--relaxed", str(build_fixture), "-o", str(d / "unused_cap_build.c")],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    relaxed_bin = d / ("unused_cap_build_bin" + (".exe" if os.name == "nt" else ""))
+    run_cmd(
+        [str(stage1), "build", "--relaxed", str(build_fixture), "-o", str(relaxed_bin)],
+        cwd=root,
+        env=env,
+        expect_success=True,
+    )
+    run_cmd([str(relaxed_bin)], cwd=root, env=env, expect_success=False)
+
+    print("[PASS] strict-by-default unused-capability E2008 + --relaxed opt-out (check/emit/build, positive+negative+alias)")
