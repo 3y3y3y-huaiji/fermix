@@ -3,7 +3,7 @@
 ## 简体中文
 
 ### 设计初衷
-`scripts/verify-bootstrap.py` 中对 strip 后 `fermix1` 可执行文件设置的体积上限（当前为 `768 KiB` / `786,432` 字节），目的是**防回归与防无意膨胀**（例如误引入重型运行时、重复代码表或冗余展开），而不是鼓励用代码压缩技巧硬抠字节。
+`scripts/verify-bootstrap.py` 中对 strip 后 `fermix1` 可执行文件设置的体积上限（当前为 `1 MiB` / `1,048,576` 字节），目的是**防回归与防无意膨胀**（例如误引入重型运行时、重复代码表或冗余展开），而不是鼓励用代码压缩技巧硬抠字节。
 
 ### 核心原则：可读性与正确性优先
 1. **禁止为了省几百字节牺牲代码可读性**：不要为了贴近上限而合并函数、缩写标识符、删减安全检查、做脆弱的手工压缩或扭曲架构。
@@ -22,12 +22,13 @@
 
 ### 预算变更记录
 - **v1**：`600 KiB`（`614,400` bytes）— 覆盖 Stage-1 零 Rust 自举、G1–G5 安全检查、`emit-lean`、`emit-tv`（v1/v2）与对抗性压测修复（`6be74c32` 实测 `574.45 KiB`）。
-- **v2（当前，2026-12-15 批准）**：`768 KiB`（`786,432` bytes）— 为 `#34` G6 Stage-1 Typed HIR 词法符号表 + 显式 CFG 基本块工作表数据流检查器（`hir_cfg.fmx`）预留合理余量；G6 落地后实测 strip 体积为 `612,848` bytes（`598.48 KiB`），无冗余膨胀。
+- **v3（当前，2026-12-17 批准）**：核心 `fermix` 上限 `1 MiB`（`1,048,576` bytes），全功能合集 `fermix-full` 预算 `2 MiB`（`2,097,152` bytes），`fermix-lsp` 与 `fermix-native` 拆分为独立兄弟二进制，为 `#177` 语法工程学、正交性修复与 `#98a` 留足余量。
+- **v2（2026-12-15 批准）**：`768 KiB`（`786,432` bytes）— 为 `#34` G6 Stage-1 Typed HIR 词法符号表 + 显式 CFG 基本块工作表数据流检查器（`hir_cfg.fmx`）预留合理余量；G6 落地后实测 strip 体积为 `612,848` bytes（`598.48 KiB`），无冗余膨胀。
 
 ## English
 
 ### Purpose
-The stripped `fermix1` binary size cap enforced by `scripts/verify-bootstrap.py` (currently `768 KiB` / `786,432` bytes) is a **regression guard against accidental bloat** (such as unintended runtime dependencies, duplicated tables, or dead code), not a code-golfing target.
+The stripped `fermix1` binary size cap enforced by `scripts/verify-bootstrap.py` (currently `1 MiB` / `1,048,576` bytes) is a **regression guard against accidental bloat** (such as unintended runtime dependencies, duplicated tables, or dead code), not a code-golfing target.
 
 ### Core Principle: Readability & Correctness First
 1. **Never sacrifice readability to save a few bytes**: Do not obfuscate identifiers, collapse clean abstractions, skip safety checks, or distort architecture just to stay beneath an outdated cap.
@@ -46,4 +47,5 @@ To strip redundant asynchronous unwind tables and dead sections without touching
 
 ### Budget History
 - **v1**: `600 KiB` (`614,400` bytes) — covers zero-Rust Stage-1 bootstrap, G1–G5 safety diagnostics, `emit-lean`, `emit-tv` (v1/v2), and adversarial stress-bug fixes (`574.45 KiB` measured at `6be74c32`).
-- **v2 (current, approved 2026-12-15)**: `768 KiB` (`786,432` bytes) — approved headroom for `#34` G6 Stage-1 Typed HIR lexical symbol table + explicit CFG basic-block worklist dataflow checker (`hir_cfg.fmx`); actual stripped size after G6 is `612,848` bytes (`598.48 KiB`), confirming clean feature growth with zero accidental bloat.
+- **v3 (current, approved 2026-12-17)**: Core `fermix` ceiling raised to `1 MiB` (`1,048,576` bytes), with `fermix-full` budgeted at `2 MiB` (`2,097,152` bytes) and `fermix-lsp`/`fermix-native` shipped as sibling binaries, providing clean headroom for `#177` syntax ergonomics, orthogonality fixes, and `#98a`.
+- **v2 (approved 2026-12-15)**: `768 KiB` (`786,432` bytes) — approved headroom for `#34` G6 Stage-1 Typed HIR lexical symbol table + explicit CFG basic-block worklist dataflow checker (`hir_cfg.fmx`); actual stripped size after G6 is `612,848` bytes (`598.48 KiB`), confirming clean feature growth with zero accidental bloat.

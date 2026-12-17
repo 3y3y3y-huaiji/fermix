@@ -5365,7 +5365,7 @@ fn expr_val_kind_span(toks: i64, src: i64, raw_s: i64, raw_e: i64) -> i64 using 
         if qk == TOK_LPAREN { q = skip_balanced(toks, q, TOK_LPAREN, TOK_RPAREN); continue; }
         if qk == TOK_LBRACKET { q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET); continue; }
         if qk == TOK_LBRACE { q = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE); continue; }
-        if qk == TOK_EQEQ || qk == TOK_NE || qk == TOK_LT || qk == TOK_LE || qk == TOK_GT || qk == TOK_GE || qk == TOK_ANDAND || qk == TOK_OROR {
+        if qk == TOK_EQEQ || qk == TOK_NE || qk == TOK_LT || qk == TOK_LE || (qk == TOK_GT && !(q > s && tok_kind(toks, q - 1) == TOK_EQ)) || qk == TOK_GE || qk == TOK_ANDAND || qk == TOK_OROR {
             has_cmp = true;
         }
         if tok_is_kw(toks, src, q, "as") && q + 1 < e {
