@@ -2,12 +2,56 @@
 #[allow(unused_imports)]
 use core::ffi::{c_char, c_void};
 
+#[allow(non_camel_case_types, non_snake_case, dead_code)]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FmxClosure {
+    pub fn_ptr: Option<unsafe extern "C" fn()>,
+    pub env: *mut c_void,
+}
+
 #[allow(non_camel_case_types, dead_code)]
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum IoErr {
     NotFound = 0,
     Denied = 1,
+}
+
+#[allow(non_upper_case_globals, dead_code)]
+pub const AbiEvent_Tag_Ping: u32 = 0;
+#[allow(non_upper_case_globals, dead_code)]
+pub const AbiEvent_Tag_Data: u32 = 1;
+
+#[allow(non_camel_case_types, non_snake_case, dead_code)]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct AbiEvent_Ping {
+    pub f0: u64,
+}
+
+#[allow(non_camel_case_types, non_snake_case, dead_code)]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct AbiEvent_Data {
+    pub f0: u32,
+    pub f1: u32,
+}
+
+#[allow(non_camel_case_types, non_snake_case, dead_code)]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union AbiEvent_payload {
+    pub Ping: AbiEvent_Ping,
+    pub Data: AbiEvent_Data,
+}
+
+#[allow(non_camel_case_types, non_snake_case, dead_code)]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct AbiEvent {
+    pub tag: u32,
+    pub payload: AbiEvent_payload,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code)]
@@ -42,7 +86,7 @@ mod ffi {
         pub(super) fn abi_inspect_header(hdr: *const PacketHeader) -> u64;
         pub(super) fn abi_check_unit_fallible(code: u32) -> __fmx_res_unit_IoErr;
         pub(super) fn abi_cap_erased_read(buf_ptr: *const u8, buf_len: usize) -> usize;
-        pub(super) fn abi_cstr_and_closure(path: *const c_char, cb: *const c_void) -> i64;
+        pub(super) fn abi_cstr_and_closure(path: *const c_char, cb: FmxClosure) -> i64;
     }
 }
 
@@ -71,7 +115,7 @@ pub fn abi_cap_erased_read(buf: &[u8]) -> usize {
 /// # Safety
 /// Caller must pass valid pointers upholding the Fermix FFI contract.
 #[allow(non_snake_case, dead_code)]
-pub unsafe fn abi_cstr_and_closure(path: *const c_char, cb: *const c_void) -> i64 {
+pub unsafe fn abi_cstr_and_closure(path: *const c_char, cb: FmxClosure) -> i64 {
     unsafe { ffi::abi_cstr_and_closure(path, cb) }
 }
 
