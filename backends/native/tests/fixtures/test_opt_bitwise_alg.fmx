@@ -1,0 +1,59 @@
+module test_opt_bitwise_alg;
+
+fn alg_identities(x: i64) -> i64 {
+    let a: i64 = x - x;
+    let b: i64 = x ^ x;
+    let c: i64 = (x + 0) - 0;
+    let d: i64 = (c * 1) | 0;
+    let e: i64 = (d ^ 0) & -1;
+    let f: i64 = (x * 0) + (x & 0);
+    let g: i64 = 0 + (1 * e);
+    let neg: i64 = x * -1;
+    return a + b + f + g + neg + x;
+}
+
+fn strength_reduce(x: i64) -> i64 {
+    let m2: i64 = x * 2;
+    let m4: i64 = x * 4;
+    let m8: i64 = x * 8;
+    let m16: i64 = x * 16;
+    let m64: i64 = x * 64;
+    return m2 + m4 + m8 + m16 + m64;
+}
+
+fn bitwise_mix(x: i64, s: i64) -> i64 {
+    let cfold: i64 = ((10 + 20) * 3) - (8 << 2) + (64 >> 3);
+    let l1: i64 = x << 3;
+    let r1: i64 = x >> 2;
+    let lv: i64 = (x & 15) << s;
+    let rv: i64 = (x | 32) >> s;
+    let xr: i64 = (l1 ^ r1) + (lv ^ rv);
+    return cfold + xr;
+}
+
+fn classify(v: i64) -> i64 {
+    if v < 0 {
+        return -1;
+    } else if v == 0 {
+        return 0;
+    } else if v <= 10 {
+        return 1;
+    } else if v < 100 {
+        return 2;
+    } else if v >= 100 && v != 256 {
+        return 3;
+    } else {
+        return 4;
+    }
+}
+
+fn main() -> i32 {
+    @print(alg_identities(17));
+    @print(strength_reduce(3));
+    @print(bitwise_mix(45, 2));
+    @print(bitwise_mix(-40, 1));
+    let neg_shift: i64 = (-64) >> 3;
+    @print(neg_shift);
+    @print(classify(-5) + classify(0) * 10 + classify(7) * 100 + classify(42) * 1000 + classify(150) * 10000 + classify(256) * 100000);
+    return 0;
+}

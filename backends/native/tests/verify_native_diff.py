@@ -39,6 +39,8 @@ EXPECTED_STDOUT = {
     "struct_abi": "3\n7.5\n30\n1.25\n",
     "arrays_algo": "27\n6\n55\n",
     "varargs_abi": "79\n",
+    "test_opt_bitwise_alg": "17\n282\n484\n356\n-8\n432099\n",
+    "test_struct_array_ctrl": "181\n28\n3\n63\n",
 }
 
 
@@ -158,18 +160,25 @@ def main() -> int:
                 em2 = run([str(stage1), "emit-fcore-v2", str(fmx), str(fc2)])
                 assert em2.returncode == 0, f"emit-fcore-v2 failed for {name}: {em2.stderr}"
 
-                # Layer 2: N1 assembly -> native x86_64
-                asm_p = run([str(n1_bin)], input_text=fc2.read_text(encoding="utf-8"))
-                assert asm_p.returncode == 0, f"N1 emit failed for {name}: {asm_p.stderr}"
-                asm_path = case_dir / f"{name}.s"
-                asm_path.write_text(asm_p.stdout, encoding="utf-8")
-                n1_exe = case_dir / f"{name}_n1"
-                build._run_cc(cc, [str(asm_path), "-o", str(n1_exe)])
-                n1_run = run([str(n1_exe)])
-                assert n1_run.returncode == c23_run.returncode, (
-                    f"N1 rc mismatch for {name}: {n1_run.returncode} != {c23_run.returncode}\n{n1_run.stderr}"
-                )
-                assert n1_run.stdout == c23_run.stdout, f"N1 stdout mismatch for {name}: {n1_run.stdout!r} != {c23_run.stdout!r}"
+                # Layer 2: N1 assembly -> native x86_64 (--O0 and --O2)
+                fc2_text = fc2.read_text(encoding="utf-8")
+                asm_by_opt: dict[str, str] = {}
+                for opt in ("--O0", "--O2"):
+                    asm_p = run([str(n1_bin), opt], input_text=fc2_text)
+                    assert asm_p.returncode == 0, f"N1 {opt} emit failed for {name}: {asm_p.stderr}"
+                    asm_by_opt[opt] = asm_p.stdout
+                    tag = opt.lstrip("-")
+                    asm_path = case_dir / f"{name}_{tag}.s"
+                    asm_path.write_text(asm_p.stdout, encoding="utf-8")
+                    n1_exe = case_dir / f"{name}_n1_{tag}"
+                    build._run_cc(cc, [str(asm_path), "-o", str(n1_exe)])
+                    n1_run = run([str(n1_exe)])
+                    assert n1_run.returncode == c23_run.returncode, (
+                        f"N1 {opt} rc mismatch for {name}: {n1_run.returncode} != {c23_run.returncode}\n{n1_run.stderr}"
+                    )
+                    assert n1_run.stdout == c23_run.stdout, f"N1 {opt} stdout mismatch for {name}: {n1_run.stdout!r} != {c23_run.stdout!r}"
+                asm_o0 = asm_by_opt["--O0"]
+                asm_o2 = asm_by_opt["--O2"]
 
                 # Layer 3: N4 direct ELF64 (--O0 and --O2), executed without PATH tools
                 elf_o0 = case_dir / f"{name}_o0.elf"
@@ -191,13 +200,31 @@ def main() -> int:
 
                 # Varargs AL static checks on generated native code
                 if name == "varargs_abi":
-                    assert "movl $1, %eax" in asm_p.stdout and "call weighted3@PLT" in asm_p.stdout
+                    assert "movl $1, %eax" in asm_o2 and "call weighted3@PLT" in asm_o2
                     elf_bytes = check_elf_wx(elf_o2)
                     assert b"\xb8\x01\x00\x00\x00\xe8" in elf_bytes, "expected movl $1,%eax before native call (AL varargs)"
                 if name == "floats_abi":
-                    assert "movl $1, %eax" in asm_p.stdout, "expected AL=1 before variadic printf call in N1"
+                    assert "movl $1, %eax" in asm_o2, "expected AL=1 before variadic printf call in N1"
                     elf_bytes = check_elf_wx(elf_o2)
                     assert b"\xb8\x02\x00\x00\x00\xe8" in elf_bytes, "expected AL=2 before addf call in native ELF"
+
+                # N2 optimization effectiveness checks (--O2 vs --O0)
+                if name in ("test_opt_cse_shl", "test_opt_bitwise_alg", "test_struct_array_ctrl"):
+                    ins_o0 = [ln for ln in asm_o0.splitlines() if ln.startswith("    ") and not ln.startswith("    .")]
+                    ins_o2 = [ln for ln in asm_o2.splitlines() if ln.startswith("    ") and not ln.startswith("    .")]
+                    assert len(ins_o2) < len(ins_o0), f"expected N1 --O2 < --O0 insns for {name}: {len(ins_o2)} >= {len(ins_o0)}"
+                    _, loads_o0, _ = parse_elf64_loads(elf_o0)
+                    _, loads_o2, _ = parse_elf64_loads(elf_o2)
+                    assert loads_o2[0]["filesz"] < loads_o0[0]["filesz"], (
+                        f"expected N4 --O2 .text < --O0 .text for {name}: {loads_o2[0]['filesz']} >= {loads_o0[0]['filesz']}"
+                    )
+                if name == "test_opt_cse_shl":
+                    assert "addq %rax, %rax" in asm_o2, "expected *2 strength reduction in --O2"
+                    assert "addq $3, %rax" in asm_o2, "expected immediate ALU folding in --O2"
+                    assert "jge .Lf" in asm_o2, "expected fused compare-branch in --O2"
+                if name == "test_opt_bitwise_alg":
+                    assert "shlq $" in asm_o2, "expected power-of-2 / constant shlq $k in --O2"
+                    assert "sarq $" in asm_o2, "expected constant sarq $k in --O2"
 
                 # ABI-specific output assertions (sret >16B, mixed INTEGER+SSE)
                 if name == "struct_abi":
