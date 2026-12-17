@@ -212,7 +212,7 @@ class DecoupledAndRefreshExecutionTests(unittest.TestCase):
 
 class SeedGovernanceGuardTests(unittest.TestCase):
     VALID_BODY = (
-        "## 简体中文\n\n测试变更。\n\n"
+        "<details>\n<summary>简体中文</summary>\n\n测试变更。\n\n</details>\n\n"
         "## Summary\n\nTest change.\n\n"
         "Tracking: none\n\n"
         "## Verification\n\n- [x] Verified\n"

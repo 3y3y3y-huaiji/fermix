@@ -46,7 +46,7 @@ SESSION_START_CONTEXT = "\n".join(
         "[Fermix Agent Rules / 协作铁律]",
         "1. Claim lock / 认领锁: Add `lane:agent-N,status:in-progress` before coding; never push directly to `main`; 1 issue = 1 branch = 1 PR.",
         "2. Scope / 范围红线: `track:no-seed` tasks must NEVER touch `bootstrap/stage1/` or `bootstrap/seed/fermix1.c`; Stage-1 tasks must regenerate `bootstrap/seed/fermix1.c` and pass `python3 scripts/verify-bootstrap.py`.",
-        "3. PR format / PR 门禁: Conventional Commits English title; `## 简体中文` BEFORE `## Summary`; `Closes #<N>` (or `Refs: #<N>` / `Tracking: none`); `## Verification` with `- [x]` checkboxes.",
+        "3. PR format / PR 门禁: Conventional Commits English title; `<details><summary>简体中文</summary>...</details>` BEFORE `## Summary`; `Closes #<N>` (or `Refs: #<N>` / `Tracking: none`); `## Verification` with `- [x]` checkboxes.",
         "4. Stop discipline / 释放槽位: Once PR is OPEN, CI is green, and working tree is clean & pushed, stop immediately to release the lane slot.",
     ]
 )
