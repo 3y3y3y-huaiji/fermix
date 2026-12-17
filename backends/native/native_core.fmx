@@ -1,0 +1,4243 @@
+module native_core;
+
+// Canonical shared frontend + typed lowering for the pure-Fermix native backend.
+// Consumes F-Core IR (v1/v2) and emits a compact target-independent instruction
+// list (`NIR`) consumed by `fermix-native` (direct ELF64) and
+// `fcore_to_x86_64` (x86_64 SysV assembly), eliminating the duplicated N1/N4
+// parsers, RTL optimizer/regalloc stacks and ABI lowering logic.
+
+extern "C" fn getchar() -> i32;
+extern "C" fn putchar(c: i32) -> i32;
+extern "C" fn strlen(s: str) -> i64;
+extern "C" fn write(fd: i32, buf: *u8, count: u64) -> i64;
+extern "C" fn fermix_os_argc() -> i64;
+extern "C" fn fermix_os_argv(idx: i64) -> str;
+
+// ---- Targets ----
+const TARGET_ELF: i64 = 0;
+const TARGET_ASM: i64 = 1;
+
+// ---- Token kinds ----
+const TOK_EOF: i64 = 0;
+const TOK_NL: i64 = 1;
+const TOK_IDENT: i64 = 2;
+const TOK_INT: i64 = 3;
+const TOK_FLOAT: i64 = 4;
+const TOK_STR: i64 = 5;
+const TOK_LPAREN: i64 = 6;
+const TOK_RPAREN: i64 = 7;
+const TOK_LBRACE: i64 = 8;
+const TOK_RBRACE: i64 = 9;
+const TOK_LBRACK: i64 = 10;
+const TOK_RBRACK: i64 = 11;
+const TOK_COMMA: i64 = 12;
+const TOK_SEMI: i64 = 13;
+const TOK_COLON: i64 = 14;
+const TOK_DOT: i64 = 15;
+const TOK_AT: i64 = 16;
+const TOK_QUESTION: i64 = 17;
+const TOK_PLUS: i64 = 20;
+const TOK_MINUS: i64 = 21;
+const TOK_STAR: i64 = 22;
+const TOK_SLASH: i64 = 23;
+const TOK_PERCENT: i64 = 24;
+const TOK_EQ: i64 = 25;
+const TOK_EQEQ: i64 = 26;
+const TOK_NEQ: i64 = 27;
+const TOK_LT: i64 = 28;
+const TOK_LE: i64 = 29;
+const TOK_GT: i64 = 30;
+const TOK_GE: i64 = 31;
+const TOK_ANDAND: i64 = 32;
+const TOK_OROR: i64 = 33;
+const TOK_NOT: i64 = 34;
+const TOK_AMP: i64 = 35;
+const TOK_PIPE: i64 = 36;
+const TOK_CARET: i64 = 37;
+const TOK_TILDE: i64 = 38;
+const TOK_SHL: i64 = 39;
+const TOK_SHR: i64 = 40;
+const TOK_OPEQ: i64 = 41;
+const TOK_ARROW: i64 = 42;
+
+// ---- Type codes (fixed base IDs, v2 table types allocated from BASE_DYNAMIC_TY) ----
+const TY_UNKNOWN: i64 = 0;
+const TY_VOID: i64 = 1;
+const TY_BOOL: i64 = 2;
+const TY_I8: i64 = 3;
+const TY_I16: i64 = 4;
+const TY_I32: i64 = 5;
+const TY_I64: i64 = 6;
+const TY_U8: i64 = 7;
+const TY_U16: i64 = 8;
+const TY_U32: i64 = 9;
+const TY_U64: i64 = 10;
+const TY_F32: i64 = 11;
+const TY_F64: i64 = 12;
+const TY_STR: i64 = 13;
+const TY_PTR: i64 = 14;
+const TY_USIZE: i64 = 15;
+const TY_ISIZE: i64 = 16;
+const TY_STRUCT: i64 = 17;
+const TY_ARRAY: i64 = 18;
+const TY_SLICE: i64 = 19;
+const TY_ENUM: i64 = 20;
+const TY_BASE_COUNT: i64 = 21;
+
+// ---- NIR (Native Instruction Representation) opcodes ----
+const N_NOP: i64 = 0;
+const N_PROLOGUE: i64 = 1;
+const N_EPILOGUE: i64 = 2;
+const N_MOV_RR: i64 = 3;
+const N_MOV_RI: i64 = 4;
+const N_MOV32_RI: i64 = 5;
+const N_MOV_RSLOT: i64 = 6;
+const N_MOV_SLOTR: i64 = 7;
+const N_MOV_RMEM: i64 = 8;
+const N_MOV_MEMR: i64 = 9;
+const N_LEA_SLOT: i64 = 10;
+const N_LEA_RO: i64 = 11;
+const N_LEA_DATA: i64 = 12;
+const N_MOVSD_RO: i64 = 13;
+const N_MOVSS_RO: i64 = 14;
+const N_MOVSD_SLOT: i64 = 15;
+const N_MOVSD_SLOT_ST: i64 = 16;
+const N_MOVSS_SLOT: i64 = 17;
+const N_MOVSS_SLOT_ST: i64 = 18;
+const N_MOVSD_MEM: i64 = 19;
+const N_MOVSD_MEM_ST: i64 = 20;
+const N_MOVSS_MEM: i64 = 21;
+const N_MOVSS_MEM_ST: i64 = 22;
+const N_MOVSD_RR: i64 = 23;
+const N_MOVSS_RR: i64 = 24;
+const N_ALU_RR: i64 = 25;
+const N_ALU_RI: i64 = 26;
+const N_SHIFT_RC: i64 = 27;
+const N_NEG_R: i64 = 28;
+const N_NOT_R: i64 = 29;
+const N_CQO: i64 = 30;
+const N_IDIV_R: i64 = 31;
+const N_SETCC: i64 = 32;
+const N_JCC: i64 = 33;
+const N_JMP: i64 = 34;
+const N_LABEL: i64 = 35;
+const N_CALL: i64 = 36;
+const N_RET: i64 = 37;
+const N_SSE_BINOP: i64 = 38;
+const N_UCOMIS: i64 = 39;
+const N_CVT_I64_F: i64 = 40;
+const N_CVT_F_I64: i64 = 41;
+const N_CVT_F32_F64: i64 = 42;
+const N_CVT_F64_F32: i64 = 43;
+const N_ZERO_R: i64 = 44;
+const N_SYSCALL: i64 = 45;
+const N_MOV_STACK_R: i64 = 46;
+const N_MOV_STACK_SD: i64 = 47;
+const N_MOVQ_GPR_X: i64 = 48;
+const N_MOVQ_X_GPR: i64 = 49;
+const N_SEXT32: i64 = 50;
+const N_ZEXT32: i64 = 51;
+const N_SEXT8: i64 = 52;
+const N_SEXT16: i64 = 53;
+const N_ZEXT8: i64 = 54;
+const N_ZEXT16: i64 = 55;
+const N_TRAP: i64 = 56;
+
+// Operand location kinds
+const LK_NONE: i64 = 0;
+const LK_REG: i64 = 1;
+const LK_XMM: i64 = 2;
+const LK_SLOT: i64 = 3;
+const LK_IMM: i64 = 4;
+const LK_LABEL: i64 = 5;
+const LK_RO: i64 = 6;
+const LK_DATA: i64 = 7;
+const LK_SYM: i64 = 8;
+const LK_STACK: i64 = 9;
+
+// Hardware GPR numbers (x86_64)
+const REG_RAX: i64 = 0;
+const REG_RCX: i64 = 1;
+const REG_RDX: i64 = 2;
+const REG_RBX: i64 = 3;
+const REG_RSP: i64 = 4;
+const REG_RBP: i64 = 5;
+const REG_RSI: i64 = 6;
+const REG_RDI: i64 = 7;
+const REG_R8: i64 = 8;
+const REG_R9: i64 = 9;
+const REG_R10: i64 = 10;
+const REG_R11: i64 = 11;
+const REG_R12: i64 = 12;
+const REG_R13: i64 = 13;
+const REG_R14: i64 = 14;
+const REG_R15: i64 = 15;
+
+// ALU sub-ops
+const ALU_ADD: i64 = 0;
+const ALU_SUB: i64 = 1;
+const ALU_AND: i64 = 2;
+const ALU_OR: i64 = 3;
+const ALU_XOR: i64 = 4;
+const ALU_IMUL: i64 = 5;
+const ALU_CMP: i64 = 6;
+const ALU_TEST: i64 = 7;
+
+// Shift sub-ops
+const SH_SHL: i64 = 0;
+const SH_SAR: i64 = 1;
+const SH_SHR: i64 = 2;
+
+// SSE sub-ops
+const SSE_ADD: i64 = 0;
+const SSE_SUB: i64 = 1;
+const SSE_MUL: i64 = 2;
+const SSE_DIV: i64 = 3;
+const PREC_F64: i64 = 0;
+const PREC_F32: i64 = 1;
+
+// Condition codes
+const CC_O: i64 = 0;
+const CC_NO: i64 = 1;
+const CC_B: i64 = 2;
+const CC_AE: i64 = 3;
+const CC_E: i64 = 4;
+const CC_NE: i64 = 5;
+const CC_BE: i64 = 6;
+const CC_A: i64 = 7;
+const CC_L: i64 = 12;
+const CC_GE: i64 = 13;
+const CC_LE: i64 = 14;
+const CC_G: i64 = 15;
+
+// Sizes
+const SRC_CAP: i64 = 131072;
+const STR_CAP: i64 = 49152;
+const ID_CAP: i64 = 4096;
+const TOK_CAP: i64 = 16384;
+const FBIT_CAP: i64 = 2048;
+const NIR_CAP: i64 = 8192;
+const TY_CAP: i64 = 512;
+const FLD_CAP: i64 = 1024;
+const FN_CAP: i64 = 256;
+const PARA_CAP: i64 = 1024;
+const SYM_CAP: i64 = 1024;
+const GLOB_CAP: i64 = 256;
+const RO_CAP: i64 = 65536;
+const DATA_CAP: i64 = 65536;
+const LOCAL_RESERVE: i64 = 1024;
+
+struct Compiler {
+    target: i64,
+    opt_level: i64,
+    has_error: i64,
+    overflow: i64,
+
+    src: [u8; 131072],
+    src_len: i64,
+
+    str_buf: [u8; 49152],
+    str_len: i64,
+    id_off: [i64; 4096],
+    id_len: [i64; 4096],
+    n_ids: i64,
+
+    tok_kind: [i64; 16384],
+    tok_val: [i64; 16384],
+    tok_bits: [i64; 2048],
+    n_toks: i64,
+    cur: i64,
+
+    // F-Core v2 type mapping (v2 table id -> internal type id)
+    fc_tid: [i64; 512],
+
+    // Types
+    ty_kind: [i64; 512],
+    ty_size: [i64; 512],
+    ty_align: [i64; 512],
+    ty_elem: [i64; 512],
+    ty_len: [i64; 512],
+    ty_name: [i64; 512],
+    ty_lid: [i64; 512],
+    n_types: i64,
+
+    // Layouts
+    lay_size: [i64; 512],
+    lay_align: [i64; 512],
+    lay_stride: [i64; 512],
+    lay_op: [i64; 512],
+    n_lays: i64,
+
+    // Struct fields keyed by layout id
+    fld_lid: [i64; 1024],
+    fld_name: [i64; 1024],
+    fld_ty: [i64; 1024],
+    fld_off: [i64; 1024],
+    n_flds: i64,
+
+    // Function signatures
+    sig_name: [i64; 256],
+    sig_ret: [i64; 256],
+    sig_pstart: [i64; 256],
+    sig_pcount: [i64; 256],
+    sig_abi: [i64; 256],
+    n_sigs: i64,
+    sig_pname: [i64; 1024],
+    sig_pty: [i64; 1024],
+    sig_pmode: [i64; 1024],
+    n_sig_params: i64,
+
+    // Globals
+    glob_name: [i64; 256],
+    glob_ty: [i64; 256],
+    glob_kind: [i64; 256],
+    glob_val: [i64; 256],
+    glob_len: [i64; 256],
+    glob_doff: [i64; 256],
+    n_globs: i64,
+
+    // Recorded functions
+    fn_name: [i64; 256],
+    fn_body_tok: [i64; 256],
+    n_fns: i64,
+    compiled_name: [i64; 256],
+    compiled_off: [i64; 256],
+    n_compiled: i64,
+
+    // Symbols in current function
+    sym_name: [i64; 1024],
+    sym_ty: [i64; 1024],
+    sym_off: [i64; 1024],
+    sym_kind: [i64; 1024], // 1 local/param by value, 2 by-ref pointer, 3 global data, 4 const int
+    sym_cval: [i64; 1024],
+    n_syms: i64,
+
+    // Frame / temp management
+    locals_bytes: i64,
+    temp_bytes: i64,
+    max_temp: i64,
+    max_out: i64,
+    cur_ret_ty: i64,
+    cur_has_sret: i64,
+    cur_sret_slot: i64,
+    cur_ret_slot: i64,
+
+    // Labels
+    n_labels: i64,
+
+    // NIR instruction stream for current function
+    nir_op: [i64; 8192],
+    nir_ak: [i64; 8192],
+    nir_av: [i64; 8192],
+    nir_bk: [i64; 8192],
+    nir_bv: [i64; 8192],
+    nir_ck: [i64; 8192],
+    nir_cv: [i64; 8192],
+    nir_dk: [i64; 8192],
+    nir_dv: [i64; 8192],
+    n_nir: i64,
+
+    // Data pools
+    ro_buf: [u8; 65536],
+    ro_len: i64,
+    data_buf: [u8; 65536],
+    data_len: i64,
+
+    // Current function being compiled
+    cur_fn_name: i64,
+    cur_fn_idx: i64,
+
+    // Target state (ELF binary / asm)
+    out_path: str,
+    code_buf: [u8; 131072],
+    code_len: i64,
+    lbl_off: [i64; 512],
+    n_lbl: i64,
+    br_fix_off: [i64; 2048],
+    br_fix_lbl: [i64; 2048],
+    n_br_fix: i64,
+    call_fix_off: [i64; 2048],
+    call_fix_name: [i64; 2048],
+    n_call_fix: i64,
+    rip_fix_off: [i64; 4096],
+    rip_fix_kind: [i64; 4096],
+    rip_fix_val: [i64; 4096],
+    n_rip_fix: i64,
+    elf_entry_off: i64,
+    elf_ro_off: i64,
+    elf_data_off: i64,
+    elf_ro_len: i64,
+    elf_data_len: i64,
+}
+
+// ============================================================================
+// Low-level utilities
+// ============================================================================
+
+fn cstr_len(s: str) -> i64 {
+    var n: i64 = 0;
+    while n < 131072 && (s[n] as i64) != 0 {
+        n += 1;
+    }
+    return n;
+}
+
+fn cstr_eq(a: str, b: str) -> bool {
+    let la: i64 = cstr_len(a);
+    let lb: i64 = cstr_len(b);
+    if la != lb {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < la {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn emit_ch(ch: i64) using (FFI) {
+    raw(FFI) {
+        putchar(ch as i32);
+    }
+}
+
+fn emit_cstr(s: str) using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(s);
+    }
+    var i: i64 = 0;
+    while i < n {
+        let b: u8 = s[i];
+        raw(FFI) {
+            putchar(b as i32);
+        }
+        i += 1;
+    }
+}
+
+fn emit_i64(val: i64) using (FFI) {
+    var v: i64 = val;
+    if v < 0 {
+        emit_ch(45);
+        v = 0 - v;
+    }
+    if v == 0 {
+        emit_ch(48);
+        return;
+    }
+    var digits: [i64; 24] = @zeroed();
+    var nd: i64 = 0;
+    while v > 0 {
+        digits[nd] = v % 10;
+        v = v / 10;
+        nd += 1;
+    }
+    var i: i64 = nd - 1;
+    while i >= 0 {
+        emit_ch(48 + digits[i]);
+        i -= 1;
+    }
+}
+
+fn parse_f64_bits(inout c: Compiler, start: i64, len: i64) -> u64 {
+    var p: i64 = start;
+    let end: i64 = start + len;
+    if p < end && (c.src[p] as i64) == 43 {
+        p += 1;
+    }
+    var num: i64 = 0;
+    var ndigits: i64 = 0;
+    var frac_digits: i64 = 0;
+    var seen_dot: bool = false;
+    var exp_extra: i64 = 0;
+    var explicit_exp: i64 = 0;
+    while p < end {
+        let ch: i64 = c.src[p] as i64;
+        if ch >= 48 && ch <= 57 {
+            if ndigits < 17 {
+                num = num * 10 + (ch - 48);
+                ndigits += 1;
+                if seen_dot {
+                    frac_digits += 1;
+                }
+            } else if !seen_dot {
+                exp_extra += 1;
+            }
+            p += 1;
+        } else if ch == 46 {
+            seen_dot = true;
+            p += 1;
+        } else if ch == 101 || ch == 69 {
+            p += 1;
+            var esign: i64 = 1;
+            if p < end && (c.src[p] as i64) == 45 {
+                esign = -1;
+                p += 1;
+            } else if p < end && (c.src[p] as i64) == 43 {
+                p += 1;
+            }
+            var ev: i64 = 0;
+            while p < end {
+                let ec: i64 = c.src[p] as i64;
+                if ec < 48 || ec > 57 {
+                    break;
+                }
+                ev = ev * 10 + (ec - 48);
+                p += 1;
+            }
+            explicit_exp = esign * ev;
+        } else {
+            p += 1;
+        }
+    }
+    if num == 0 {
+        return 0;
+    }
+    var dec_exp: i64 = explicit_exp - frac_digits + exp_extra;
+    var den: i64 = 1;
+    if dec_exp >= 0 {
+        var k: i64 = 0;
+        while k < dec_exp && k < 18 {
+            num = num * 10;
+            k += 1;
+        }
+    } else {
+        var k: i64 = 0;
+        while k < 0 - dec_exp && k < 18 {
+            den = den * 10;
+            k += 1;
+        }
+    }
+    if den == 1 && num == 0 {
+        return 0;
+    }
+    var e: i64 = 0;
+    if num >= den {
+        while num >= den * 2 {
+            den = den * 2;
+            e += 1;
+        }
+    } else {
+        while num < den {
+            num = num * 2;
+            e -= 1;
+        }
+    }
+    var rem: i64 = num - den;
+    var frac: i64 = 0;
+    var k2: i64 = 0;
+    while k2 < 52 {
+        rem = rem * 2;
+        frac = frac << 1;
+        if rem >= den {
+            rem = rem - den;
+            frac = frac | 1;
+        }
+        k2 += 1;
+    }
+    rem = rem * 2;
+    if rem >= den {
+        frac += 1;
+        if frac >= 4503599627370496 {
+            frac = 0;
+            e += 1;
+        }
+    }
+    var biased: i64 = e + 1023;
+    if biased <= 0 {
+        return 0;
+    }
+    if biased >= 2047 {
+        biased = 2047;
+        frac = 0;
+    }
+    let bits: i64 = (biased << 52) | frac;
+    return bits as u64;
+}
+
+fn intern_slice(inout c: Compiler, start: i64, len: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_ids {
+        if c.id_len[i] == len {
+            var eq: bool = true;
+            var j: i64 = 0;
+            let off: i64 = c.id_off[i];
+            while j < len {
+                if c.str_buf[off + j] != c.src[start + j] {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    if c.n_ids >= ID_CAP || c.str_len + len >= STR_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    let id: i64 = c.n_ids;
+    let off: i64 = c.str_len;
+    c.id_off[id] = off;
+    c.id_len[id] = len;
+    var j: i64 = 0;
+    while j < len {
+        c.str_buf[off + j] = c.src[start + j];
+        j += 1;
+    }
+    c.str_len += len;
+    c.n_ids += 1;
+    return id;
+}
+
+fn intern_cstr(inout c: Compiler, s: str) -> i64 {
+    let n: i64 = cstr_len(s);
+    var i: i64 = 0;
+    while i < c.n_ids {
+        if c.id_len[i] == n {
+            var eq: bool = true;
+            var j: i64 = 0;
+            let off: i64 = c.id_off[i];
+            while j < n {
+                let ch: i64 = s[j] as i64;
+                if (c.str_buf[off + j] as i64) != ch {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    if c.n_ids >= ID_CAP || c.str_len + n >= STR_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    let id: i64 = c.n_ids;
+    let off: i64 = c.str_len;
+    c.id_off[id] = off;
+    c.id_len[id] = n;
+    var j: i64 = 0;
+    while j < n {
+        c.str_buf[off + j] = s[j];
+        j += 1;
+    }
+    c.str_len += n;
+    c.n_ids += 1;
+    return id;
+}
+
+fn str_matches_id(inout c: Compiler, id: i64, s: str) -> bool {
+    let n: i64 = cstr_len(s);
+    if c.id_len[id] != n {
+        return false;
+    }
+    let off: i64 = c.id_off[id];
+    var i: i64 = 0;
+    while i < n {
+        let ch: i64 = s[i] as i64;
+        if (c.str_buf[off + i] as i64) != ch {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_alpha(ch: i64) -> bool {
+    return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+}
+
+fn is_digit(ch: i64) -> bool {
+    return ch >= 48 && ch <= 57;
+}
+
+fn is_alnum(ch: i64) -> bool {
+    return is_alpha(ch) || is_digit(ch);
+}
+
+fn push_tok(inout c: Compiler, kind: i64, val: i64) {
+    if c.n_toks >= TOK_CAP {
+        c.overflow = 1;
+        return;
+    }
+    let idx: i64 = c.n_toks;
+    c.tok_kind[idx] = kind;
+    c.tok_val[idx] = val;
+    c.n_toks += 1;
+}
+
+fn intern_string_literal(inout c: Compiler, start: i64, end: i64) -> i64 {
+    // Decode escapes directly into str_buf, then deduplicate.
+    if c.n_ids >= ID_CAP || c.str_len + 1024 >= STR_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    let off: i64 = c.str_len;
+    var k: i64 = 0;
+    var p: i64 = start;
+    while p < end && k < 1000 {
+        var ch: i64 = c.src[p] as i64;
+        if ch == 92 && p + 1 < end {
+            p += 1;
+            let e: i64 = c.src[p] as i64;
+            if e == 110 { ch = 10; }
+            else if e == 116 { ch = 9; }
+            else if e == 114 { ch = 13; }
+            else if e == 48 { ch = 0; }
+            else if e == 92 { ch = 92; }
+            else if e == 34 { ch = 34; }
+            else if e == 120 && p + 2 < end {
+                var hv: i64 = 0;
+                var hi: i64 = 1;
+                while hi <= 2 && p + hi < end {
+                    let hc: i64 = c.src[p + hi] as i64;
+                    var dv: i64 = 0;
+                    if hc >= 48 && hc <= 57 { dv = hc - 48; }
+                    else if hc >= 97 && hc <= 102 { dv = hc - 87; }
+                    else if hc >= 65 && hc <= 70 { dv = hc - 55; }
+                    hv = hv * 16 + dv;
+                    hi += 1;
+                }
+                ch = hv;
+                p += 2;
+            } else {
+                ch = e;
+            }
+        }
+        c.str_buf[off + k] = ch as u8;
+        k += 1;
+        p += 1;
+    }
+    // Deduplicate
+    var i: i64 = 0;
+    while i < c.n_ids {
+        if c.id_len[i] == k {
+            var eq: bool = true;
+            var j: i64 = 0;
+            let ioff: i64 = c.id_off[i];
+            while j < k {
+                if c.str_buf[ioff + j] != c.str_buf[off + j] {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    let id: i64 = c.n_ids;
+    c.id_off[id] = off;
+    c.id_len[id] = k;
+    c.str_len += k;
+    c.n_ids += 1;
+    return id;
+}
+
+fn lex_all(inout c: Compiler) using (FFI) {
+    var p: i64 = 0;
+    let n: i64 = c.src_len;
+    while p < n && c.overflow == 0 {
+        let ch: i64 = c.src[p] as i64;
+        if ch == 32 || ch == 9 || ch == 13 {
+            p += 1;
+            continue;
+        }
+        if ch == 10 {
+            push_tok(inout c, TOK_NL, 0);
+            p += 1;
+            continue;
+        }
+        if ch == 59 {
+            while p < n && (c.src[p] as i64) != 10 {
+                p += 1;
+            }
+            continue;
+        }
+        if ch == 34 {
+            p += 1;
+            let start: i64 = p;
+            while p < n && (c.src[p] as i64) != 34 {
+                if (c.src[p] as i64) == 92 && p + 1 < n {
+                    p += 2;
+                } else {
+                    p += 1;
+                }
+            }
+            let sid: i64 = intern_string_literal(inout c, start, p);
+            if p < n { p += 1; }
+            push_tok(inout c, TOK_STR, sid);
+            continue;
+        }
+        if is_alpha(ch) {
+            let start: i64 = p;
+            while p < n && is_alnum(c.src[p] as i64) {
+                p += 1;
+            }
+            let id: i64 = intern_slice(inout c, start, p - start);
+            push_tok(inout c, TOK_IDENT, id);
+            continue;
+        }
+        if is_digit(ch) {
+            let start: i64 = p;
+            var is_f: bool = false;
+            while p < n && is_digit(c.src[p] as i64) {
+                p += 1;
+            }
+            if p + 1 < n && (c.src[p] as i64) == 46 && is_digit(c.src[p + 1] as i64) {
+                is_f = true;
+                p += 1;
+                while p < n && is_digit(c.src[p] as i64) {
+                    p += 1;
+                }
+            }
+            if p < n && ((c.src[p] as i64) == 101 || (c.src[p] as i64) == 69) {
+                var q: i64 = p + 1;
+                if q < n && ((c.src[q] as i64) == 43 || (c.src[q] as i64) == 45) {
+                    q += 1;
+                }
+                if q < n && is_digit(c.src[q] as i64) {
+                    is_f = true;
+                    p = q;
+                    while p < n && is_digit(c.src[p] as i64) {
+                        p += 1;
+                    }
+                }
+            }
+            if is_f {
+                let bits: u64 = parse_f64_bits(inout c, start, p - start);
+                let bi: i64 = c.n_toks;
+                if bi < FBIT_CAP && c.n_toks < TOK_CAP {
+                    c.tok_bits[bi] = bits as i64;
+                }
+                push_tok(inout c, TOK_FLOAT, 0);
+                // store bits directly in tok_val? use separate array indexed by token idx
+                if c.n_toks > 0 {
+                    c.tok_bits[c.n_toks - 1] = bits as i64;
+                }
+            } else {
+                var val: i64 = 0;
+                var q: i64 = start;
+                while q < p {
+                    val = val * 10 + ((c.src[q] as i64) - 48);
+                    q += 1;
+                }
+                push_tok(inout c, TOK_INT, val);
+            }
+            continue;
+        }
+        if p + 2 < n {
+            let c1: i64 = c.src[p + 1] as i64;
+            let c2: i64 = c.src[p + 2] as i64;
+            if ch == 60 && c1 == 60 && c2 == 61 { push_tok(inout c, TOK_OPEQ, 59); p += 3; continue; }
+            if ch == 62 && c1 == 62 && c2 == 61 { push_tok(inout c, TOK_OPEQ, 60); p += 3; continue; }
+        }
+        if p + 1 < n {
+            let ch2: i64 = c.src[p + 1] as i64;
+            if ch == 60 && ch2 == 60 { push_tok(inout c, TOK_SHL, 0); p += 2; continue; }
+            if ch == 62 && ch2 == 62 { push_tok(inout c, TOK_SHR, 0); p += 2; continue; }
+            if ch == 61 && ch2 == 61 { push_tok(inout c, TOK_EQEQ, 0); p += 2; continue; }
+            if ch == 33 && ch2 == 61 { push_tok(inout c, TOK_NEQ, 0); p += 2; continue; }
+            if ch == 60 && ch2 == 61 { push_tok(inout c, TOK_LE, 0); p += 2; continue; }
+            if ch == 62 && ch2 == 61 { push_tok(inout c, TOK_GE, 0); p += 2; continue; }
+            if ch == 38 && ch2 == 38 { push_tok(inout c, TOK_ANDAND, 0); p += 2; continue; }
+            if ch == 124 && ch2 == 124 { push_tok(inout c, TOK_OROR, 0); p += 2; continue; }
+            if ch == 45 && ch2 == 62 { push_tok(inout c, TOK_ARROW, 0); p += 2; continue; }
+            if ch2 == 61 {
+                if ch == 43 { push_tok(inout c, TOK_OPEQ, 43); p += 2; continue; }
+                if ch == 45 { push_tok(inout c, TOK_OPEQ, 45); p += 2; continue; }
+                if ch == 42 { push_tok(inout c, TOK_OPEQ, 42); p += 2; continue; }
+                if ch == 47 { push_tok(inout c, TOK_OPEQ, 47); p += 2; continue; }
+                if ch == 37 { push_tok(inout c, TOK_OPEQ, 37); p += 2; continue; }
+                if ch == 38 { push_tok(inout c, TOK_OPEQ, 38); p += 2; continue; }
+                if ch == 124 { push_tok(inout c, TOK_OPEQ, 124); p += 2; continue; }
+                if ch == 94 { push_tok(inout c, TOK_OPEQ, 94); p += 2; continue; }
+            }
+        }
+        if ch == 40 { push_tok(inout c, TOK_LPAREN, 0); }
+        else if ch == 41 { push_tok(inout c, TOK_RPAREN, 0); }
+        else if ch == 123 { push_tok(inout c, TOK_LBRACE, 0); }
+        else if ch == 125 { push_tok(inout c, TOK_RBRACE, 0); }
+        else if ch == 91 { push_tok(inout c, TOK_LBRACK, 0); }
+        else if ch == 93 { push_tok(inout c, TOK_RBRACK, 0); }
+        else if ch == 44 { push_tok(inout c, TOK_COMMA, 0); }
+        else if ch == 59 { push_tok(inout c, TOK_SEMI, 0); }
+        else if ch == 58 { push_tok(inout c, TOK_COLON, 0); }
+        else if ch == 46 { push_tok(inout c, TOK_DOT, 0); }
+        else if ch == 64 { push_tok(inout c, TOK_AT, 0); }
+        else if ch == 63 { push_tok(inout c, TOK_QUESTION, 0); }
+        else if ch == 61 { push_tok(inout c, TOK_EQ, 0); }
+        else if ch == 43 { push_tok(inout c, TOK_PLUS, 0); }
+        else if ch == 45 { push_tok(inout c, TOK_MINUS, 0); }
+        else if ch == 42 { push_tok(inout c, TOK_STAR, 0); }
+        else if ch == 47 { push_tok(inout c, TOK_SLASH, 0); }
+        else if ch == 37 { push_tok(inout c, TOK_PERCENT, 0); }
+        else if ch == 60 { push_tok(inout c, TOK_LT, 0); }
+        else if ch == 62 { push_tok(inout c, TOK_GT, 0); }
+        else if ch == 33 { push_tok(inout c, TOK_NOT, 0); }
+        else if ch == 38 { push_tok(inout c, TOK_AMP, 0); }
+        else if ch == 124 { push_tok(inout c, TOK_PIPE, 0); }
+        else if ch == 94 { push_tok(inout c, TOK_CARET, 0); }
+        else if ch == 126 { push_tok(inout c, TOK_TILDE, 0); }
+        p += 1;
+    }
+    push_tok(inout c, TOK_EOF, 0);
+}
+
+// ---- token cursor helpers ----
+
+fn cur_k(inout c: Compiler) -> i64 {
+    return c.tok_kind[c.cur];
+}
+
+fn cur_v(inout c: Compiler) -> i64 {
+    return c.tok_val[c.cur];
+}
+
+fn peek_k(inout c: Compiler, off: i64) -> i64 {
+    let p: i64 = c.cur + off;
+    if p < 0 || p >= c.n_toks {
+        return TOK_EOF;
+    }
+    return c.tok_kind[p];
+}
+
+fn adv(inout c: Compiler) {
+    if c.cur + 1 < c.n_toks {
+        c.cur += 1;
+    }
+}
+
+fn skip_nl(inout c: Compiler) {
+    while cur_k(inout c) == TOK_NL {
+        adv(inout c);
+    }
+}
+
+fn skip_to_nl(inout c: Compiler) {
+    while cur_k(inout c) != TOK_NL && cur_k(inout c) != TOK_EOF {
+        adv(inout c);
+    }
+    if cur_k(inout c) == TOK_NL {
+        adv(inout c);
+    }
+}
+
+fn accept_k(inout c: Compiler, k: i64) -> bool {
+    if cur_k(inout c) == k {
+        adv(inout c);
+        return true;
+    }
+    return false;
+}
+
+fn skip_balanced_tok(inout c: Compiler, open_k: i64, close_k: i64) {
+    if cur_k(inout c) != open_k {
+        return;
+    }
+    var depth: i64 = 0;
+    while cur_k(inout c) != TOK_EOF {
+        if cur_k(inout c) == open_k {
+            depth += 1;
+        } else if cur_k(inout c) == close_k {
+            depth -= 1;
+            if depth == 0 {
+                adv(inout c);
+                return;
+            }
+        }
+        adv(inout c);
+    }
+}
+
+fn is_kw(inout c: Compiler, s: str) -> bool {
+    if cur_k(inout c) != TOK_IDENT {
+        return false;
+    }
+    let id: i64 = cur_v(inout c);
+    return str_matches_id(inout c, id, s);
+}
+
+fn accept_id(inout c: Compiler, s: str) -> bool {
+    if is_kw(inout c, s) {
+        adv(inout c);
+        return true;
+    }
+    return false;
+}
+
+fn cur_is_id(inout c: Compiler, s: str) -> bool {
+    if cur_k(inout c) != TOK_IDENT {
+        return false;
+    }
+    let id: i64 = cur_v(inout c);
+    return str_matches_id(inout c, id, s);
+}
+
+fn prim_name_cur(inout c: Compiler) -> i64 {
+    let id: i64 = cur_v(inout c);
+    return prim_name_to_ty(inout c, id);
+}
+
+// ============================================================================
+// Type table helpers
+// ============================================================================
+
+fn init_types(inout c: Compiler) {
+    var i: i64 = 0;
+    while i < TY_BASE_COUNT {
+        c.ty_kind[i] = TY_UNKNOWN;
+        c.ty_size[i] = 0;
+        c.ty_align[i] = 1;
+        c.ty_elem[i] = -1;
+        c.ty_len[i] = 0;
+        c.ty_name[i] = -1;
+        c.ty_lid[i] = -1;
+        i += 1;
+    }
+    c.ty_kind[TY_VOID] = TY_VOID;
+    c.ty_kind[TY_BOOL] = TY_BOOL; c.ty_size[TY_BOOL] = 1; c.ty_align[TY_BOOL] = 1;
+    c.ty_kind[TY_I8] = TY_I8; c.ty_size[TY_I8] = 1; c.ty_align[TY_I8] = 1;
+    c.ty_kind[TY_I16] = TY_I16; c.ty_size[TY_I16] = 2; c.ty_align[TY_I16] = 2;
+    c.ty_kind[TY_I32] = TY_I32; c.ty_size[TY_I32] = 4; c.ty_align[TY_I32] = 4;
+    c.ty_kind[TY_I64] = TY_I64; c.ty_size[TY_I64] = 8; c.ty_align[TY_I64] = 8;
+    c.ty_kind[TY_U8] = TY_U8; c.ty_size[TY_U8] = 1; c.ty_align[TY_U8] = 1;
+    c.ty_kind[TY_U16] = TY_U16; c.ty_size[TY_U16] = 2; c.ty_align[TY_U16] = 2;
+    c.ty_kind[TY_U32] = TY_U32; c.ty_size[TY_U32] = 4; c.ty_align[TY_U32] = 4;
+    c.ty_kind[TY_U64] = TY_U64; c.ty_size[TY_U64] = 8; c.ty_align[TY_U64] = 8;
+    c.ty_kind[TY_F32] = TY_F32; c.ty_size[TY_F32] = 4; c.ty_align[TY_F32] = 4;
+    c.ty_kind[TY_F64] = TY_F64; c.ty_size[TY_F64] = 8; c.ty_align[TY_F64] = 8;
+    c.ty_kind[TY_STR] = TY_STR; c.ty_size[TY_STR] = 8; c.ty_align[TY_STR] = 8;
+    c.ty_kind[TY_PTR] = TY_PTR; c.ty_size[TY_PTR] = 8; c.ty_align[TY_PTR] = 8;
+    c.ty_kind[TY_USIZE] = TY_USIZE; c.ty_size[TY_USIZE] = 8; c.ty_align[TY_USIZE] = 8;
+    c.ty_kind[TY_ISIZE] = TY_ISIZE; c.ty_size[TY_ISIZE] = 8; c.ty_align[TY_ISIZE] = 8;
+    c.n_types = TY_BASE_COUNT;
+    var j: i64 = 0;
+    while j < TY_CAP {
+        c.fc_tid[j] = -1;
+        j += 1;
+    }
+    var k: i64 = 0;
+    while k < 512 {
+        c.lay_size[k] = -1;
+        c.lay_align[k] = 1;
+        c.lay_stride[k] = 0;
+        c.lay_op[k] = 0;
+        k += 1;
+    }
+}
+
+fn prim_name_to_ty(inout c: Compiler, id: i64) -> i64 {
+    if str_matches_id(inout c, id, "void") { return TY_VOID; }
+    if str_matches_id(inout c, id, "bool") { return TY_BOOL; }
+    if str_matches_id(inout c, id, "i8") { return TY_I8; }
+    if str_matches_id(inout c, id, "i16") { return TY_I16; }
+    if str_matches_id(inout c, id, "i32") { return TY_I32; }
+    if str_matches_id(inout c, id, "i64") { return TY_I64; }
+    if str_matches_id(inout c, id, "u8") { return TY_U8; }
+    if str_matches_id(inout c, id, "u16") { return TY_U16; }
+    if str_matches_id(inout c, id, "u32") { return TY_U32; }
+    if str_matches_id(inout c, id, "u64") { return TY_U64; }
+    if str_matches_id(inout c, id, "f32") { return TY_F32; }
+    if str_matches_id(inout c, id, "f64") { return TY_F64; }
+    if str_matches_id(inout c, id, "str") { return TY_STR; }
+    if str_matches_id(inout c, id, "CStr") { return TY_STR; }
+    if str_matches_id(inout c, id, "usize") { return TY_USIZE; }
+    if str_matches_id(inout c, id, "isize") { return TY_ISIZE; }
+    return TY_I64;
+}
+
+fn new_type(inout c: Compiler, kind: i64, name_id: i64) -> i64 {
+    if c.n_types >= TY_CAP {
+        c.overflow = 1;
+        return TY_I64;
+    }
+    let id: i64 = c.n_types;
+    c.ty_kind[id] = kind;
+    c.ty_size[id] = 0;
+    c.ty_align[id] = 1;
+    c.ty_elem[id] = -1;
+    c.ty_len[id] = 0;
+    c.ty_name[id] = name_id;
+    c.ty_lid[id] = -1;
+    c.n_types += 1;
+    return id;
+}
+
+fn find_type_by_name(inout c: Compiler, name_id: i64) -> i64 {
+    var i: i64 = TY_BASE_COUNT;
+    while i < c.n_types {
+        if c.ty_name[i] == name_id {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn find_struct_field(inout c: Compiler, st: i64, fname_id: i64) -> i64 {
+    let lid: i64 = c.ty_lid[st];
+    var i: i64 = 0;
+    while i < c.n_flds {
+        if c.fld_lid[i] == lid && c.fld_name[i] == fname_id {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn ty_kind_of(inout c: Compiler, t: i64) -> i64 {
+    if t >= 0 && t < c.n_types {
+        return c.ty_kind[t];
+    }
+    return t;
+}
+
+fn ty_is_float(inout c: Compiler, t: i64) -> bool {
+    let k: i64 = ty_kind_of(inout c, t);
+    return k == TY_F64 || k == TY_F32;
+}
+
+fn ty_is_agg(inout c: Compiler, t: i64) -> bool {
+    let k: i64 = ty_kind_of(inout c, t);
+    return k == TY_STRUCT || k == TY_ARRAY || k == TY_SLICE || k == TY_ENUM;
+}
+
+fn ty_size_of(inout c: Compiler, t: i64) -> i64 {
+    if t >= 0 && t < c.n_types {
+        let sz: i64 = c.ty_size[t];
+        if sz > 0 {
+            return sz;
+        }
+    }
+    if t == TY_VOID { return 0; }
+    if t == TY_BOOL || t == TY_I8 || t == TY_U8 { return 1; }
+    if t == TY_I16 || t == TY_U16 { return 2; }
+    if t == TY_I32 || t == TY_U32 || t == TY_F32 { return 4; }
+    return 8;
+}
+
+fn ty_align_of(inout c: Compiler, t: i64) -> i64 {
+    if t >= 0 && t < c.n_types {
+        let al: i64 = c.ty_align[t];
+        if al > 0 {
+            return al;
+        }
+    }
+    return 8;
+}
+
+fn find_sig(inout c: Compiler, name_id: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_sigs {
+        if c.sig_name[i] == name_id {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn find_global(inout c: Compiler, name_id: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_globs {
+        if c.glob_name[i] == name_id {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+// ============================================================================
+// F-Core table parsing
+// ============================================================================
+
+fn parse_int_val(inout c: Compiler) -> i64 {
+    var neg: bool = false;
+    if cur_k(inout c) == TOK_MINUS {
+        neg = true;
+        adv(inout c);
+    }
+    var val: i64 = 0;
+    if cur_k(inout c) == TOK_INT {
+        val = cur_v(inout c);
+        adv(inout c);
+    }
+    if neg {
+        return 0 - val;
+    }
+    return val;
+}
+
+fn parse_layout_line(inout c: Compiler) {
+    adv(inout c); // layout
+    var idx: i64 = 0;
+    if cur_k(inout c) == TOK_LBRACK {
+        adv(inout c);
+        if cur_k(inout c) == TOK_INT {
+            idx = cur_v(inout c);
+            adv(inout c);
+        }
+        if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+    }
+    if cur_k(inout c) == TOK_EQ { adv(inout c); }
+    c.lay_op[idx] = 0;
+    c.lay_size[idx] = 0;
+    c.lay_align[idx] = 1;
+    c.lay_stride[idx] = 0;
+    if is_kw(inout c, "LAYOUT_OPAQUE_VWT") {
+        c.lay_op[idx] = -1;
+        skip_to_nl(inout c);
+        return;
+    }
+    if is_kw(inout c, "concrete") {
+        adv(inout c);
+        if cur_k(inout c) == TOK_LPAREN {
+            adv(inout c);
+            while cur_k(inout c) != TOK_RPAREN && cur_k(inout c) != TOK_EOF && cur_k(inout c) != TOK_NL {
+                if cur_k(inout c) == TOK_IDENT {
+                    let key: i64 = cur_v(inout c);
+                    adv(inout c);
+                    if cur_k(inout c) == TOK_EQ { adv(inout c); }
+                    let v: i64 = parse_int_val(inout c);
+                    if str_matches_id(inout c, key, "size") { c.lay_size[idx] = v; }
+                    else if str_matches_id(inout c, key, "align") { c.lay_align[idx] = v; }
+                    else if str_matches_id(inout c, key, "stride") { c.lay_stride[idx] = v; }
+                } else {
+                    adv(inout c);
+                }
+                if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+            }
+            if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        }
+    }
+    if idx >= c.n_lays {
+        c.n_lays = idx + 1;
+    }
+    while cur_k(inout c) != TOK_NL && cur_k(inout c) != TOK_EOF {
+        if is_kw(inout c, "fields") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_EQ { adv(inout c); }
+            if cur_k(inout c) == TOK_LBRACK {
+                adv(inout c);
+                while cur_k(inout c) != TOK_RBRACK && cur_k(inout c) != TOK_EOF && cur_k(inout c) != TOK_NL {
+                    if cur_k(inout c) == TOK_IDENT {
+                        let fname: i64 = cur_v(inout c);
+                        adv(inout c);
+                        var foff: i64 = 0;
+                        if cur_k(inout c) == TOK_AT {
+                            adv(inout c);
+                            foff = parse_int_val(inout c);
+                        }
+                        var fty: i64 = TY_I64;
+                        if cur_k(inout c) == TOK_COLON { adv(inout c); }
+                        if is_kw(inout c, "type") {
+                            adv(inout c);
+                            if cur_k(inout c) == TOK_LBRACK {
+                                adv(inout c);
+                                var vtid: i64 = 0;
+                                if cur_k(inout c) == TOK_INT {
+                                    vtid = cur_v(inout c);
+                                    adv(inout c);
+                                }
+                                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                                if vtid >= 0 && vtid < 512 && c.fc_tid[vtid] >= 0 {
+                                    fty = c.fc_tid[vtid];
+                                }
+                            }
+                        }
+                        if c.n_flds < FLD_CAP {
+                            let fi: i64 = c.n_flds;
+                            c.fld_lid[fi] = idx;
+                            c.fld_name[fi] = fname;
+                            c.fld_ty[fi] = fty;
+                            c.fld_off[fi] = foff;
+                            c.n_flds += 1;
+                        }
+                    }
+                    if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+                    else if cur_k(inout c) != TOK_RBRACK { adv(inout c); }
+                }
+                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+            }
+        } else {
+            adv(inout c);
+        }
+    }
+    skip_to_nl(inout c);
+}
+
+fn parse_type_line(inout c: Compiler) {
+    // type[idx] = Kind(...) layout=L flags=...
+    var idx: i64 = 0;
+    adv(inout c); // type
+    if cur_k(inout c) == TOK_LBRACK {
+        adv(inout c);
+        if cur_k(inout c) == TOK_INT {
+            idx = cur_v(inout c);
+            adv(inout c);
+        }
+        if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+    }
+    if cur_k(inout c) == TOK_EQ { adv(inout c); }
+    if cur_k(inout c) != TOK_IDENT {
+        skip_to_nl(inout c);
+        return;
+    }
+    let kind_id: i64 = cur_v(inout c);
+    adv(inout c);
+    var tid: i64 = TY_I64;
+    if str_matches_id(inout c, kind_id, "Prim") {
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        if cur_k(inout c) == TOK_IDENT {
+            tid = prim_name_cur(inout c);
+            adv(inout c);
+        }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+    } else if str_matches_id(inout c, kind_id, "Struct") {
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        var nm: i64 = -1;
+        if cur_k(inout c) == TOK_IDENT {
+            nm = cur_v(inout c);
+            adv(inout c);
+        }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        tid = new_type(inout c, TY_STRUCT, nm);
+    } else if str_matches_id(inout c, kind_id, "Enum") {
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        var nm: i64 = -1;
+        if cur_k(inout c) == TOK_IDENT {
+            nm = cur_v(inout c);
+            adv(inout c);
+        }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        tid = new_type(inout c, TY_ENUM, nm);
+        c.ty_size[tid] = 4;
+        c.ty_align[tid] = 4;
+    } else if str_matches_id(inout c, kind_id, "Array") {
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        var etid: i64 = TY_I64;
+        var alen: i64 = 0;
+        if is_kw(inout c, "type") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LBRACK {
+                adv(inout c);
+                var vid: i64 = 0;
+                if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { etid = c.fc_tid[vid]; }
+            }
+        }
+        if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+        if cur_k(inout c) == TOK_INT { alen = cur_v(inout c); adv(inout c); }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        tid = new_type(inout c, TY_ARRAY, -1);
+        c.ty_elem[tid] = etid;
+        c.ty_len[tid] = alen;
+        let esz: i64 = ty_size_of(inout c, etid);
+        c.ty_size[tid] = esz * alen;
+        c.ty_align[tid] = ty_align_of(inout c, etid);
+    } else if str_matches_id(inout c, kind_id, "Slice") {
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        var etid: i64 = TY_I64;
+        if is_kw(inout c, "type") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LBRACK {
+                adv(inout c);
+                var vid: i64 = 0;
+                if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { etid = c.fc_tid[vid]; }
+            }
+        }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        tid = new_type(inout c, TY_SLICE, -1);
+        c.ty_elem[tid] = etid;
+        c.ty_size[tid] = 16;
+        c.ty_align[tid] = 8;
+    } else if str_matches_id(inout c, kind_id, "Ptr") {
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        var etid: i64 = TY_I64;
+        if is_kw(inout c, "type") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LBRACK {
+                adv(inout c);
+                var vid: i64 = 0;
+                if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { etid = c.fc_tid[vid]; }
+            }
+        }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        tid = new_type(inout c, TY_PTR, -1);
+        c.ty_elem[tid] = etid;
+        c.ty_size[tid] = 8;
+        c.ty_align[tid] = 8;
+    } else if str_matches_id(inout c, kind_id, "Simd") {
+        // Treat Simd[T,N] as a fixed array of N elements for layout purposes.
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        var etid: i64 = TY_I64;
+        var alen: i64 = 1;
+        if is_kw(inout c, "type") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LBRACK {
+                adv(inout c);
+                var vid: i64 = 0;
+                if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { etid = c.fc_tid[vid]; }
+            }
+        }
+        if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+        if cur_k(inout c) == TOK_INT { alen = cur_v(inout c); adv(inout c); }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        tid = new_type(inout c, TY_ARRAY, -1);
+        c.ty_elem[tid] = etid;
+        c.ty_len[tid] = alen;
+        let esz: i64 = ty_size_of(inout c, etid);
+        c.ty_size[tid] = esz * alen;
+        c.ty_align[tid] = ty_align_of(inout c, etid);
+    } else {
+        // unknown kind: skip to newline
+        skip_to_nl(inout c);
+        return;
+    }
+    if idx >= 0 && idx < 512 {
+        c.fc_tid[idx] = tid;
+    }
+    // Find layout=L on this line
+    while cur_k(inout c) != TOK_NL && cur_k(inout c) != TOK_EOF {
+        if is_kw(inout c, "layout") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_EQ { adv(inout c); }
+            if cur_k(inout c) == TOK_INT {
+                c.ty_lid[tid] = cur_v(inout c);
+                adv(inout c);
+            }
+        } else {
+            adv(inout c);
+        }
+    }
+    skip_to_nl(inout c);
+}
+
+fn parse_fn_sig_line(inout c: Compiler) {
+    // fn_sig[idx] = name(p:mode:type[t], ...) -> type[r] ...
+    adv(inout c); // fn_sig
+    if cur_k(inout c) == TOK_LBRACK {
+        skip_balanced_tok(inout c, TOK_LBRACK, TOK_RBRACK);
+    }
+    if cur_k(inout c) == TOK_EQ { adv(inout c); }
+    var name_id: i64 = -1;
+    if cur_k(inout c) == TOK_IDENT {
+        name_id = cur_v(inout c);
+        adv(inout c);
+    }
+    var pstart: i64 = c.n_sig_params;
+    var pcount: i64 = 0;
+    if cur_k(inout c) == TOK_LPAREN {
+        adv(inout c);
+        while cur_k(inout c) != TOK_RPAREN && cur_k(inout c) != TOK_EOF && cur_k(inout c) != TOK_NL {
+            if cur_k(inout c) == TOK_IDENT {
+                let pname: i64 = cur_v(inout c);
+                adv(inout c);
+                var pmode: i64 = 0;
+                var pty: i64 = TY_I64;
+                if cur_k(inout c) == TOK_COLON { adv(inout c); }
+                if cur_k(inout c) == TOK_IDENT {
+                    let mid: i64 = cur_v(inout c);
+                    if str_matches_id(inout c, mid, "inout") { pmode = 1; }
+                    else if str_matches_id(inout c, mid, "in") { pmode = 2; }
+                    else if str_matches_id(inout c, mid, "sink") { pmode = 3; }
+                    else if str_matches_id(inout c, mid, "comptime") { pmode = 4; }
+                    adv(inout c);
+                }
+                if cur_k(inout c) == TOK_COLON { adv(inout c); }
+                if is_kw(inout c, "type") {
+                    adv(inout c);
+                    if cur_k(inout c) == TOK_LBRACK {
+                        adv(inout c);
+                        var vid: i64 = 0;
+                        if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+                        if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                        if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { pty = c.fc_tid[vid]; }
+                    }
+                }
+                if c.n_sig_params < PARA_CAP {
+                    let pi: i64 = c.n_sig_params;
+                    c.sig_pname[pi] = pname;
+                    c.sig_pty[pi] = pty;
+                    c.sig_pmode[pi] = pmode;
+                    c.n_sig_params += 1;
+                    pcount += 1;
+                }
+            }
+            if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+            else if cur_k(inout c) != TOK_RPAREN { adv(inout c); }
+        }
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+    }
+    var ret_ty: i64 = TY_I64;
+    if cur_k(inout c) == TOK_ARROW {
+        adv(inout c);
+        if is_kw(inout c, "type") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LBRACK {
+                adv(inout c);
+                var vid: i64 = 0;
+                if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+                if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+                if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { ret_ty = c.fc_tid[vid]; }
+            }
+        }
+    }
+    var abi: i64 = 0;
+    while cur_k(inout c) != TOK_NL && cur_k(inout c) != TOK_EOF {
+        if is_kw(inout c, "EXTERN_C") || is_kw(inout c, "EXPORT_C") {
+            abi = 1;
+        }
+        adv(inout c);
+    }
+    if name_id >= 0 && c.n_sigs < FN_CAP {
+        let si: i64 = c.n_sigs;
+        c.sig_name[si] = name_id;
+        c.sig_ret[si] = ret_ty;
+        c.sig_pstart[si] = pstart;
+        c.sig_pcount[si] = pcount;
+        c.sig_abi[si] = abi;
+        c.n_sigs += 1;
+    }
+    skip_to_nl(inout c);
+}
+
+fn parse_global_line(inout c: Compiler) {
+    adv(inout c); // global
+    if cur_k(inout c) == TOK_LBRACK {
+        skip_balanced_tok(inout c, TOK_LBRACK, TOK_RBRACK);
+    }
+    if cur_k(inout c) == TOK_EQ { adv(inout c); }
+    var name_id: i64 = -1;
+    if cur_k(inout c) == TOK_IDENT {
+        name_id = cur_v(inout c);
+        adv(inout c);
+    }
+    var gty: i64 = TY_I64;
+    if cur_k(inout c) == TOK_COLON { adv(inout c); }
+    if is_kw(inout c, "type") {
+        adv(inout c);
+        if cur_k(inout c) == TOK_LBRACK {
+            adv(inout c);
+            var vid: i64 = 0;
+            if cur_k(inout c) == TOK_INT { vid = cur_v(inout c); adv(inout c); }
+            if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+            if vid >= 0 && vid < 512 && c.fc_tid[vid] >= 0 { gty = c.fc_tid[vid]; }
+        }
+    }
+    var kind: i64 = 0;
+    var val: i64 = 0;
+    var glen: i64 = 0;
+    if is_kw(inout c, "init") {
+        adv(inout c);
+        if cur_k(inout c) == TOK_EQ { adv(inout c); }
+        if is_kw(inout c, "CONST_INT") {
+            kind = 1;
+            adv(inout c);
+            if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+            val = parse_int_val(inout c);
+            if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        } else if is_kw(inout c, "BYTES") {
+            kind = 2;
+            adv(inout c);
+            // parse offset= and len=
+            if cur_k(inout c) == TOK_LPAREN {
+                skip_balanced_tok(inout c, TOK_LPAREN, TOK_RPAREN);
+            }
+            val = 0;
+            glen = 0;
+        } else if is_kw(inout c, "ZERO") {
+            kind = 0;
+            adv(inout c);
+        } else {
+            kind = 3;
+            adv(inout c);
+            if cur_k(inout c) == TOK_EQ { adv(inout c); }
+        }
+    }
+    if name_id >= 0 && c.n_globs < GLOB_CAP {
+        let gi: i64 = c.n_globs;
+        c.glob_name[gi] = name_id;
+        c.glob_ty[gi] = gty;
+        c.glob_kind[gi] = kind;
+        c.glob_val[gi] = val;
+        c.glob_len[gi] = glen;
+        c.glob_doff[gi] = -1;
+        c.n_globs += 1;
+    }
+    skip_to_nl(inout c);
+}
+
+fn skip_fn_body(inout c: Compiler) {
+    // c.cur is positioned after the function name; skip to '{' then match braces.
+    while cur_k(inout c) != TOK_LBRACE && cur_k(inout c) != TOK_EOF {
+        if cur_k(inout c) == TOK_LPAREN {
+            skip_balanced_tok(inout c, TOK_LPAREN, TOK_RPAREN);
+        } else {
+            adv(inout c);
+        }
+    }
+    if cur_k(inout c) == TOK_LBRACE {
+        skip_balanced_tok(inout c, TOK_LBRACE, TOK_RBRACE);
+    }
+}
+
+fn parse_tables_and_scan_fns(inout c: Compiler, has_v2: i64) {
+    if has_v2 == 123456789 { c.has_error = 9; }
+    while cur_k(inout c) != TOK_EOF && c.overflow == 0 {
+        skip_nl(inout c);
+        if cur_k(inout c) != TOK_IDENT {
+            adv(inout c);
+            continue;
+        }
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "type") && peek_k(inout c, 1) == TOK_LBRACK {
+            parse_type_line(inout c);
+        } else if str_matches_id(inout c, id, "layout") && peek_k(inout c, 1) == TOK_LBRACK {
+            parse_layout_line(inout c);
+        } else if str_matches_id(inout c, id, "fn_sig") && peek_k(inout c, 1) == TOK_LBRACK {
+            parse_fn_sig_line(inout c);
+        } else if str_matches_id(inout c, id, "global") && peek_k(inout c, 1) == TOK_LBRACK {
+            parse_global_line(inout c);
+        } else if str_matches_id(inout c, id, "fn") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                let fname: i64 = cur_v(inout c);
+                adv(inout c);
+                // save body token position: current points at '('
+                var body_pos: i64 = c.cur;
+                // find '{' token index
+                var p: i64 = c.cur;
+                var depth: i64 = 0;
+                while p < c.n_toks {
+                    let kk: i64 = c.tok_kind[p];
+                    if kk == TOK_LPAREN { depth += 1; }
+                    else if kk == TOK_RPAREN { depth -= 1; }
+                    else if kk == TOK_LBRACE && depth == 0 { body_pos = p; break; }
+                    p += 1;
+                }
+                if c.n_fns < FN_CAP {
+                    let fi: i64 = c.n_fns;
+                    c.fn_name[fi] = fname;
+                    c.fn_body_tok[fi] = body_pos;
+                    c.n_fns += 1;
+                }
+                // advance cursor past body
+                c.cur = body_pos;
+                if cur_k(inout c) == TOK_LBRACE {
+                    skip_balanced_tok(inout c, TOK_LBRACE, TOK_RBRACE);
+                }
+            }
+        } else {
+            skip_to_nl(inout c);
+        }
+    }
+    // Finalize type sizes from layouts
+    var i: i64 = TY_BASE_COUNT;
+    while i < c.n_types {
+        let lid: i64 = c.ty_lid[i];
+        if lid >= 0 && lid < 512 && c.lay_size[lid] > 0 {
+            c.ty_size[i] = c.lay_size[lid];
+            if c.lay_align[lid] > 0 {
+                c.ty_align[i] = c.lay_align[lid];
+            }
+        }
+        i += 1;
+    }
+}
+
+// ============================================================================
+// NIR helpers
+// ============================================================================
+
+fn nir_reset(inout c: Compiler) {
+    c.n_nir = 0;
+}
+
+fn emit_ni(
+    inout c: Compiler,
+    op: i64,
+    ak: i64, av: i64,
+    bk: i64, bv: i64,
+    ck: i64, cv: i64,
+    dk: i64, dv: i64
+) {
+    if c.n_nir >= NIR_CAP {
+        c.overflow = 1;
+        return;
+    }
+    let i: i64 = c.n_nir;
+    c.nir_op[i] = op;
+    c.nir_ak[i] = ak;
+    c.nir_av[i] = av;
+    c.nir_bk[i] = bk;
+    c.nir_bv[i] = bv;
+    c.nir_ck[i] = ck;
+    c.nir_cv[i] = cv;
+    c.nir_dk[i] = dk;
+    c.nir_dv[i] = dv;
+    c.n_nir += 1;
+}
+
+fn n0(inout c: Compiler, op: i64) {
+    emit_ni(inout c, op, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+fn n1(inout c: Compiler, op: i64, ak: i64, av: i64) {
+    emit_ni(inout c, op, ak, av, 0, 0, 0, 0, 0, 0);
+}
+
+fn n2(inout c: Compiler, op: i64, ak: i64, av: i64, bk: i64, bv: i64) {
+    emit_ni(inout c, op, ak, av, bk, bv, 0, 0, 0, 0);
+}
+
+fn n3(inout c: Compiler, op: i64, ak: i64, av: i64, bk: i64, bv: i64, ck: i64, cv: i64) {
+    emit_ni(inout c, op, ak, av, bk, bv, ck, cv, 0, 0);
+}
+
+fn n4(inout c: Compiler, op: i64, ak: i64, av: i64, bk: i64, bv: i64, ck: i64, cv: i64, dk: i64, dv: i64) {
+    emit_ni(inout c, op, ak, av, bk, bv, ck, cv, dk, dv);
+}
+
+// ============================================================================
+// Symbol / slot management
+// ============================================================================
+
+fn align8(v: i64) -> i64 {
+    if v <= 8 {
+        return 8;
+    }
+    let r: i64 = v % 8;
+    if r == 0 {
+        return v;
+    }
+    return v + (8 - r);
+}
+
+fn alloc_local_slot(inout c: Compiler, size: i64) -> i64 {
+    let sz: i64 = align8(size);
+    c.locals_bytes += sz;
+    if c.locals_bytes > LOCAL_RESERVE {
+        c.overflow = 1;
+    }
+    return 0 - c.locals_bytes;
+}
+
+fn alloc_temp_slot(inout c: Compiler, size: i64) -> i64 {
+    let sz: i64 = align8(size);
+    c.temp_bytes += sz;
+    if c.temp_bytes > c.max_temp {
+        c.max_temp = c.temp_bytes;
+    }
+    return 0 - (LOCAL_RESERVE + c.temp_bytes);
+}
+
+fn find_sym(inout c: Compiler, name_id: i64) -> i64 {
+    var i: i64 = 0;
+    while i < c.n_syms {
+        if c.sym_name[i] == name_id {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn add_sym(inout c: Compiler, name_id: i64, ty: i64, off: i64, kind: i64, cval: i64) -> i64 {
+    if c.n_syms >= SYM_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    let idx: i64 = c.n_syms;
+    c.sym_name[idx] = name_id;
+    c.sym_ty[idx] = ty;
+    c.sym_off[idx] = off;
+    c.sym_kind[idx] = kind;
+    c.sym_cval[idx] = cval;
+    c.n_syms += 1;
+    return idx;
+}
+
+// ============================================================================
+// Data pool helpers
+// ============================================================================
+
+fn ro_add_bytes(inout c: Compiler, sid: i64, add_nul: i64) -> i64 {
+    let start: i64 = c.ro_len;
+    let off: i64 = c.id_off[sid];
+    let len: i64 = c.id_len[sid];
+    if c.ro_len + len + 2 >= RO_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    var i: i64 = 0;
+    while i < len {
+        c.ro_buf[c.ro_len] = c.str_buf[off + i];
+        c.ro_len += 1;
+        i += 1;
+    }
+    if add_nul != 0 {
+        c.ro_buf[c.ro_len] = 0;
+        c.ro_len += 1;
+    }
+    return start;
+}
+
+fn ro_add_cstr(inout c: Compiler, s: str, add_nul: i64) -> i64 {
+    let start: i64 = c.ro_len;
+    let n: i64 = cstr_len(s);
+    if c.ro_len + n + 2 >= RO_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    var i: i64 = 0;
+    while i < n {
+        c.ro_buf[c.ro_len] = s[i];
+        c.ro_len += 1;
+        i += 1;
+    }
+    if add_nul != 0 {
+        c.ro_buf[c.ro_len] = 0;
+        c.ro_len += 1;
+    }
+    return start;
+}
+
+fn ro_add_u64_bits(inout c: Compiler, bits: u64) -> i64 {
+    let start: i64 = c.ro_len;
+    if c.ro_len + 8 >= RO_CAP {
+        c.overflow = 1;
+        return 0;
+    }
+    c.ro_buf[c.ro_len] = (bits & 255) as u8;
+    c.ro_buf[c.ro_len + 1] = ((bits >> 8) & 255) as u8;
+    c.ro_buf[c.ro_len + 2] = ((bits >> 16) & 255) as u8;
+    c.ro_buf[c.ro_len + 3] = ((bits >> 24) & 255) as u8;
+    c.ro_buf[c.ro_len + 4] = ((bits >> 32) & 255) as u8;
+    c.ro_buf[c.ro_len + 5] = ((bits >> 40) & 255) as u8;
+    c.ro_buf[c.ro_len + 6] = ((bits >> 48) & 255) as u8;
+    c.ro_buf[c.ro_len + 7] = ((bits >> 56) & 255) as u8;
+    c.ro_len += 8;
+    return start;
+}
+
+fn ensure_global_data(inout c: Compiler, gi: i64) {
+    if c.glob_doff[gi] >= 0 {
+        return;
+    }
+    let gty: i64 = c.glob_ty[gi];
+    let sz: i64 = ty_size_of(inout c, gty);
+    var n: i64 = sz;
+    if n < 8 {
+        n = 8;
+    }
+    let off: i64 = c.data_len;
+    if c.data_len + n >= DATA_CAP {
+        c.overflow = 1;
+        return;
+    }
+    var i: i64 = 0;
+    while i < n {
+        c.data_buf[c.data_len] = 0;
+        c.data_len += 1;
+        i += 1;
+    }
+    if c.glob_kind[gi] == 1 {
+        let v: u64 = c.glob_val[gi] as u64;
+        c.data_buf[off] = (v & 255) as u8;
+        c.data_buf[off + 1] = ((v >> 8) & 255) as u8;
+        c.data_buf[off + 2] = ((v >> 16) & 255) as u8;
+        c.data_buf[off + 3] = ((v >> 24) & 255) as u8;
+        c.data_buf[off + 4] = ((v >> 32) & 255) as u8;
+        c.data_buf[off + 5] = ((v >> 40) & 255) as u8;
+        c.data_buf[off + 6] = ((v >> 48) & 255) as u8;
+        c.data_buf[off + 7] = ((v >> 56) & 255) as u8;
+    }
+    c.glob_doff[gi] = off;
+}
+
+// ============================================================================
+// NIR emission helpers for common value operations
+// ============================================================================
+
+fn emit_mov_rr(inout c: Compiler, dst: i64, src: i64) {
+    n2(inout c, N_MOV_RR, LK_REG, dst, LK_REG, src);
+}
+
+fn emit_mov_ri(inout c: Compiler, dst: i64, imm: i64) {
+    n2(inout c, N_MOV_RI, LK_REG, dst, LK_IMM, imm);
+}
+
+fn emit_load_slot(inout c: Compiler, dst: i64, slot: i64, size: i64, unsigned: i64) {
+    n4(inout c, N_MOV_RSLOT, LK_REG, dst, LK_SLOT, slot, LK_IMM, size, LK_IMM, unsigned);
+}
+
+fn emit_store_slot(inout c: Compiler, slot: i64, src: i64, size: i64) {
+    n3(inout c, N_MOV_SLOTR, LK_SLOT, slot, LK_REG, src, LK_IMM, size);
+}
+
+fn emit_load_mem(inout c: Compiler, dst: i64, base: i64, disp: i64, size: i64, unsigned: i64) {
+    n4(inout c, N_MOV_RMEM, LK_REG, dst, LK_REG, base, LK_IMM, disp, LK_IMM, size + unsigned * 16);
+}
+
+fn emit_store_mem(inout c: Compiler, base: i64, disp: i64, src: i64, size: i64) {
+    n4(inout c, N_MOV_MEMR, LK_REG, base, LK_IMM, disp, LK_REG, src, LK_IMM, size);
+}
+
+fn emit_lea_slot(inout c: Compiler, dst: i64, slot: i64) {
+    n2(inout c, N_LEA_SLOT, LK_REG, dst, LK_SLOT, slot);
+}
+
+fn emit_alu_rr(inout c: Compiler, subop: i64, dst: i64, src: i64) {
+    n3(inout c, N_ALU_RR, LK_IMM, subop, LK_REG, dst, LK_REG, src);
+}
+
+fn emit_alu_ri(inout c: Compiler, subop: i64, dst: i64, imm: i64) {
+    n3(inout c, N_ALU_RI, LK_IMM, subop, LK_REG, dst, LK_IMM, imm);
+}
+
+fn emit_jcc(inout c: Compiler, cc: i64, lbl: i64) {
+    n2(inout c, N_JCC, LK_IMM, cc, LK_LABEL, lbl);
+}
+
+fn emit_jmp(inout c: Compiler, lbl: i64) {
+    n1(inout c, N_JMP, LK_LABEL, lbl);
+}
+
+fn emit_label(inout c: Compiler, lbl: i64) {
+    n1(inout c, N_LABEL, LK_LABEL, lbl);
+}
+
+fn emit_call_sym(inout c: Compiler, name_id: i64) {
+    n1(inout c, N_CALL, LK_SYM, name_id);
+}
+
+fn emit_call_cstr(inout c: Compiler, s: str) {
+    let id: i64 = intern_cstr(inout c, s);
+    emit_call_sym(inout c, id);
+}
+
+fn new_label(inout c: Compiler) -> i64 {
+    let l: i64 = c.n_labels;
+    c.n_labels += 1;
+    return l;
+}
+
+fn emit_copy_mem(inout c: Compiler, dst_reg: i64, dst_off: i64, src_reg: i64, src_off: i64, size: i64) {
+    let n: i64 = (size + 7) / 8;
+    var i: i64 = 0;
+    while i < n {
+        emit_load_mem(inout c, REG_R11, src_reg, src_off + i * 8, 8, 0);
+        emit_store_mem(inout c, dst_reg, dst_off + i * 8, REG_R11, 8);
+        i += 1;
+    }
+}
+
+// Store current expression result (RAX / XMM0 / aggregate address RAX) into [base_reg+disp]
+fn emit_store_value_at(inout c: Compiler, ty: i64, base_reg: i64, disp: i64) {
+    if ty_is_float(inout c, ty) {
+        if ty == TY_F32 {
+            n3(inout c, N_MOVSS_MEM_ST, LK_REG, base_reg, LK_IMM, disp, LK_XMM, 0);
+        } else {
+            n3(inout c, N_MOVSD_MEM_ST, LK_REG, base_reg, LK_IMM, disp, LK_XMM, 0);
+        }
+        return;
+    }
+    if ty_is_agg(inout c, ty) {
+        if ty_kind_of(inout c, ty) == TY_SLICE {
+            // copy 16 bytes (ptr + len)
+            emit_copy_mem(inout c, base_reg, disp, REG_RAX, 0, 16);
+        } else {
+            let asz: i64 = ty_size_of(inout c, ty);
+            emit_copy_mem(inout c, base_reg, disp, REG_RAX, 0, asz);
+        }
+        return;
+    }
+    let sz: i64 = ty_size_of(inout c, ty);
+    var st: i64 = 8;
+    if sz == 1 { st = 1; }
+    else if sz == 2 { st = 2; }
+    else if sz == 4 { st = 4; }
+    emit_store_mem(inout c, base_reg, disp, REG_RAX, st);
+}
+
+// Load current lvalue address (RAX) as value according to ty
+fn emit_lvalue_load(inout c: Compiler, ty: i64) {
+    if ty_is_agg(inout c, ty) {
+        return;
+    }
+    if ty_is_float(inout c, ty) {
+        if ty == TY_F32 {
+            n3(inout c, N_MOVSS_MEM, LK_XMM, 0, LK_REG, REG_RAX, LK_IMM, 0);
+        } else {
+            n3(inout c, N_MOVSD_MEM, LK_XMM, 0, LK_REG, REG_RAX, LK_IMM, 0);
+        }
+        return;
+    }
+    let sz: i64 = ty_size_of(inout c, ty);
+    var st: i64 = 8;
+    var uns: i64 = 0;
+    if sz == 1 { st = 1; }
+    else if sz == 2 { st = 2; }
+    else if sz == 4 { st = 4; }
+    if ty == TY_BOOL || ty == TY_U8 || ty == TY_U16 || ty == TY_U32 || ty == TY_U64 || ty == TY_USIZE {
+        uns = 1;
+    }
+    // Load via temp pointer; RAX is both base and dst, MOV (%rax),%rax is valid.
+    emit_load_mem(inout c, REG_RAX, REG_RAX, 0, st, uns);
+}
+
+fn emit_load_value_from_slot(inout c: Compiler, ty: i64, slot: i64) {
+    if ty_is_float(inout c, ty) {
+        if ty == TY_F32 {
+            n2(inout c, N_MOVSS_SLOT, LK_XMM, 0, LK_SLOT, slot);
+        } else {
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, slot);
+        }
+        return;
+    }
+    if ty_is_agg(inout c, ty) {
+        emit_lea_slot(inout c, REG_RAX, slot);
+        return;
+    }
+    let sz: i64 = ty_size_of(inout c, ty);
+    var st: i64 = 8;
+    if sz == 1 { st = 1; }
+    else if sz == 2 { st = 2; }
+    else if sz == 4 { st = 4; }
+    emit_load_slot(inout c, REG_RAX, slot, st, 0);
+}
+
+fn emit_store_value_to_slot(inout c: Compiler, ty: i64, slot: i64) {
+    if ty_is_float(inout c, ty) {
+        if ty == TY_F32 {
+            n2(inout c, N_MOVSS_SLOT_ST, LK_SLOT, slot, LK_XMM, 0);
+        } else {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, slot, LK_XMM, 0);
+        }
+        return;
+    }
+    if ty_is_agg(inout c, ty) {
+        emit_lea_slot(inout c, REG_R10, slot);
+        let asz2: i64 = ty_size_of(inout c, ty);
+        emit_copy_mem(inout c, REG_R10, 0, REG_RAX, 0, asz2);
+        return;
+    }
+    let sz: i64 = ty_size_of(inout c, ty);
+    var st: i64 = 8;
+    if sz == 1 { st = 1; }
+    else if sz == 2 { st = 2; }
+    else if sz == 4 { st = 4; }
+    emit_store_slot(inout c, slot, REG_RAX, st);
+}
+
+fn emit_store_to_symbol(inout c: Compiler, si: i64, val_ty: i64) {
+    if val_ty == -123456789 { c.has_error = 9; }
+    let ty: i64 = c.sym_ty[si];
+    if c.sym_kind[si] == 2 {
+        // by-reference pointer stored in slot
+        let so: i64 = c.sym_off[si];
+        emit_load_slot(inout c, REG_R10, so, 8, 0);
+        emit_store_value_at(inout c, ty, REG_R10, 0);
+    } else if c.sym_kind[si] == 3 {
+        let off: i64 = c.sym_off[si];
+        n2(inout c, N_LEA_DATA, LK_REG, REG_R10, LK_DATA, off);
+        emit_store_value_at(inout c, ty, REG_R10, 0);
+    } else {
+        let so2: i64 = c.sym_off[si];
+        emit_store_value_to_slot(inout c, ty, so2);
+    }
+}
+
+fn emit_load_from_symbol(inout c: Compiler, si: i64) {
+    let ty: i64 = c.sym_ty[si];
+    if c.sym_kind[si] == 4 {
+        let cv: i64 = c.sym_cval[si];
+        emit_mov_ri(inout c, REG_RAX, cv);
+        return;
+    }
+    if c.sym_kind[si] == 2 {
+        let so3: i64 = c.sym_off[si];
+        emit_load_slot(inout c, REG_RAX, so3, 8, 0);
+        emit_lvalue_load(inout c, ty);
+        return;
+    }
+    if c.sym_kind[si] == 3 {
+        let so4: i64 = c.sym_off[si];
+        n2(inout c, N_LEA_DATA, LK_REG, REG_RAX, LK_DATA, so4);
+        emit_lvalue_load(inout c, ty);
+        return;
+    }
+    let so5: i64 = c.sym_off[si];
+    emit_load_value_from_slot(inout c, ty, so5);
+}
+
+// ============================================================================
+// ABI classification
+// ============================================================================
+
+fn agg_eightbyte_is_sse(inout c: Compiler, ty: i64, byte_start: i64) -> bool {
+    if ty_is_float(inout c, ty) {
+        return true;
+    }
+    if ty_kind_of(inout c, ty) == TY_STRUCT {
+        let lid: i64 = c.ty_lid[ty];
+        var i: i64 = 0;
+        while i < c.n_flds {
+            if c.fld_lid[i] == lid {
+                let fo: i64 = c.fld_off[i];
+                let ft: i64 = c.fld_ty[i];
+                let fsz: i64 = ty_size_of(inout c, ft);
+                if fo < byte_start + 8 && fo + fsz > byte_start {
+                    if agg_eightbyte_is_sse(inout c, ft, byte_start - fo) {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+        return false;
+    }
+    if ty_kind_of(inout c, ty) == TY_ARRAY {
+        let et: i64 = c.ty_elem[ty];
+        if ty_is_float(inout c, et) {
+            return true;
+        }
+        if ty_kind_of(inout c, et) == TY_STRUCT || ty_kind_of(inout c, et) == TY_ARRAY {
+            // approximate: if any element's matching eightbyte is SSE
+            let esz: i64 = ty_size_of(inout c, et);
+            var off: i64 = 0;
+            while off < byte_start + 8 {
+                var rel: i64 = byte_start - off;
+                if rel < 0 { rel = 0; }
+                if agg_eightbyte_is_sse(inout c, et, rel) {
+                    return true;
+                }
+                off += esz;
+                if esz <= 0 { break; }
+            }
+        }
+        return false;
+    }
+    if ty_kind_of(inout c, ty) == TY_SLICE {
+        return false;
+    }
+    return false;
+}
+
+fn agg_has_float(inout c: Compiler, ty: i64) -> bool {
+    return agg_eightbyte_is_sse(inout c, ty, 0) || agg_eightbyte_is_sse(inout c, ty, 8);
+}
+
+fn int_reg_by_idx(i: i64) -> i64 {
+    if i == 0 { return REG_RDI; }
+    if i == 1 { return REG_RSI; }
+    if i == 2 { return REG_RDX; }
+    if i == 3 { return REG_RCX; }
+    if i == 4 { return REG_R8; }
+    return REG_R9;
+}
+
+// ============================================================================
+// Print lowering (target-specific helper calls)
+// ============================================================================
+
+fn emit_print_call_asm(inout c: Compiler, ty: i64) {
+    if ty_is_float(inout c, ty) {
+        if ty == TY_F32 {
+            n2(inout c, N_CVT_F32_F64, LK_XMM, 0, LK_XMM, 0);
+        }
+        let fmt: i64 = ro_add_cstr(inout c, "%g\n", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+        n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 1);
+        let printf_id: i64 = intern_cstr(inout c, "printf");
+        emit_call_sym(inout c, printf_id);
+        return;
+    }
+    if ty == TY_STR || ty == TY_PTR {
+        let fmt: i64 = ro_add_cstr(inout c, "%s\n", 1);
+        emit_mov_rr(inout c, REG_RSI, REG_RAX);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+        n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+        emit_call_cstr(inout c, "printf");
+        return;
+    }
+    if ty == TY_BOOL {
+        // printf("%s\n", v ? "true" : "false")
+        let ls: i64 = new_label(inout c);
+        let le: i64 = new_label(inout c);
+        n3(inout c, N_ALU_RI, LK_IMM, ALU_CMP, LK_REG, REG_RAX, LK_IMM, 0);
+        emit_jcc(inout c, CC_NE, ls);
+        let fstr: i64 = ro_add_cstr(inout c, "false", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RSI, LK_RO, fstr);
+        emit_jmp(inout c, le);
+        emit_label(inout c, ls);
+        let tstr: i64 = ro_add_cstr(inout c, "true", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RSI, LK_RO, tstr);
+        emit_label(inout c, le);
+        let fmt: i64 = ro_add_cstr(inout c, "%s\n", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+        n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+        emit_call_cstr(inout c, "printf");
+        return;
+    }
+    let fmt: i64 = ro_add_cstr(inout c, "%lld\n", 1);
+    emit_mov_rr(inout c, REG_RSI, REG_RAX);
+    n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+    n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+    emit_call_cstr(inout c, "printf");
+}
+
+fn emit_print_value(inout c: Compiler, ty: i64) {
+    if c.target == TARGET_ASM {
+        emit_print_call_asm(inout c, ty);
+        return;
+    }
+    if ty_is_float(inout c, ty) {
+        if ty == TY_F32 {
+            n2(inout c, N_CVT_F32_F64, LK_XMM, 0, LK_XMM, 0);
+        }
+        emit_call_cstr(inout c, "__fmx_print_f64");
+        let nl0: i64 = ro_add_cstr(inout c, "\n", 1);
+        emit_print_str_ro(inout c, nl0);
+        return;
+    }
+    emit_mov_rr(inout c, REG_RDI, REG_RAX);
+    if ty == TY_STR || ty == TY_PTR {
+        emit_call_cstr(inout c, "__fmx_print_str");
+    } else if ty == TY_BOOL {
+        emit_call_cstr(inout c, "__fmx_print_bool");
+    } else {
+        emit_call_cstr(inout c, "__fmx_print_i64");
+    }
+    let nl1: i64 = ro_add_cstr(inout c, "\n", 1);
+    emit_print_str_ro(inout c, nl1);
+}
+
+fn emit_print_str_ro(inout c: Compiler, ro_off: i64) {
+    if c.target == TARGET_ASM {
+        n2(inout c, N_LEA_RO, LK_REG, REG_RSI, LK_RO, ro_off);
+        let fmt: i64 = ro_add_cstr(inout c, "%s", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+        n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+        emit_call_cstr(inout c, "printf");
+        return;
+    }
+    n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, ro_off);
+    emit_call_cstr(inout c, "__fmx_print_str");
+}
+
+fn emit_print_str_from_slot(inout c: Compiler, slot: i64) {
+    if c.target == TARGET_ASM {
+        emit_load_slot(inout c, REG_RSI, slot, 8, 0);
+        let fmt: i64 = ro_add_cstr(inout c, "%s", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+        n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+        emit_call_cstr(inout c, "printf");
+        return;
+    }
+    emit_load_slot(inout c, REG_RDI, slot, 8, 0);
+    emit_call_cstr(inout c, "__fmx_print_str");
+}
+
+// print_kv: label already evaluated into slot (ptr), value already stored in value slot
+fn emit_print_kv_saved(inout c: Compiler, lslot: i64, vty: i64, vslot: i64) {
+    if c.target == TARGET_ASM {
+        if ty_is_float(inout c, vty) {
+            if vty == TY_F32 {
+                // value slot holds 4-byte float; load and promote
+                n2(inout c, N_MOVSS_SLOT, LK_XMM, 0, LK_SLOT, vslot);
+                n2(inout c, N_CVT_F32_F64, LK_XMM, 0, LK_XMM, 0);
+            } else {
+                n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, vslot);
+            }
+            emit_load_slot(inout c, REG_RSI, lslot, 8, 0);
+            let fmt: i64 = ro_add_cstr(inout c, "%s = %g\n", 1);
+            n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+            n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 1);
+            emit_call_cstr(inout c, "printf");
+            return;
+        }
+        if vty == TY_STR || vty == TY_PTR {
+            emit_load_slot(inout c, REG_RSI, lslot, 8, 0);
+            emit_load_slot(inout c, REG_RDX, vslot, 8, 0);
+            let fmt: i64 = ro_add_cstr(inout c, "%s = %s\n", 1);
+            n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+            n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+            emit_call_cstr(inout c, "printf");
+            return;
+        }
+        if vty == TY_BOOL {
+            emit_load_slot(inout c, REG_RDX, vslot, 8, 0);
+            let ls: i64 = new_label(inout c);
+            let le: i64 = new_label(inout c);
+            n3(inout c, N_ALU_RI, LK_IMM, ALU_CMP, LK_REG, REG_RDX, LK_IMM, 0);
+            emit_jcc(inout c, CC_NE, ls);
+            let fstr: i64 = ro_add_cstr(inout c, "false", 1);
+            n2(inout c, N_LEA_RO, LK_REG, REG_RDX, LK_RO, fstr);
+            emit_jmp(inout c, le);
+            emit_label(inout c, ls);
+            let tstr: i64 = ro_add_cstr(inout c, "true", 1);
+            n2(inout c, N_LEA_RO, LK_REG, REG_RDX, LK_RO, tstr);
+            emit_label(inout c, le);
+            emit_load_slot(inout c, REG_RSI, lslot, 8, 0);
+            let fmt: i64 = ro_add_cstr(inout c, "%s = %s\n", 1);
+            n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+            n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+            emit_call_cstr(inout c, "printf");
+            return;
+        }
+        emit_load_slot(inout c, REG_RSI, lslot, 8, 0);
+        emit_load_slot(inout c, REG_RDX, vslot, 8, 0);
+        let fmt: i64 = ro_add_cstr(inout c, "%s = %lld\n", 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, fmt);
+        n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, 0);
+        emit_call_cstr(inout c, "printf");
+        return;
+    }
+    // ELF target: print label, " = ", value, newline using runtime helpers
+    emit_print_str_from_slot(inout c, lslot);
+    let sep: i64 = ro_add_cstr(inout c, " = ", 1);
+    emit_print_str_ro(inout c, sep);
+    if ty_is_float(inout c, vty) {
+        if vty == TY_F32 {
+            n2(inout c, N_MOVSS_SLOT, LK_XMM, 0, LK_SLOT, vslot);
+            n2(inout c, N_CVT_F32_F64, LK_XMM, 0, LK_XMM, 0);
+        } else {
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, vslot);
+        }
+        emit_call_cstr(inout c, "__fmx_print_f64");
+    } else {
+        emit_load_slot(inout c, REG_RDI, vslot, 8, 0);
+        if vty == TY_STR || vty == TY_PTR {
+            emit_call_cstr(inout c, "__fmx_print_str");
+        } else if vty == TY_BOOL {
+            emit_call_cstr(inout c, "__fmx_print_bool");
+        } else {
+            emit_call_cstr(inout c, "__fmx_print_i64");
+        }
+    }
+    let nl: i64 = ro_add_cstr(inout c, "\n", 1);
+    emit_print_str_ro(inout c, nl);
+}
+
+// ============================================================================
+// Expression lowering
+// ============================================================================
+
+fn parse_type_name(inout c: Compiler) -> i64 {
+    if cur_k(inout c) != TOK_IDENT {
+        return TY_I64;
+    }
+    let id: i64 = cur_v(inout c);
+    adv(inout c);
+    let t: i64 = prim_name_to_ty(inout c, id);
+    if t != TY_I64 || str_matches_id(inout c, id, "i64") {
+        return t;
+    }
+    let st: i64 = find_type_by_name(inout c, id);
+    if st >= 0 {
+        return st;
+    }
+    return TY_I64;
+}
+
+fn emit_cast(inout c: Compiler, from_ty: i64, to_ty: i64) {
+    if to_ty == TY_UNKNOWN || to_ty == from_ty {
+        return;
+    }
+    if to_ty == TY_VOID {
+        return;
+    }
+    let from_f: bool = ty_is_float(inout c, from_ty);
+    let to_f: bool = ty_is_float(inout c, to_ty);
+    if from_f && to_f {
+        if from_ty == TY_F32 && to_ty == TY_F64 {
+            n2(inout c, N_CVT_F32_F64, LK_XMM, 0, LK_XMM, 0);
+        } else if from_ty == TY_F64 && to_ty == TY_F32 {
+            n2(inout c, N_CVT_F64_F32, LK_XMM, 0, LK_XMM, 0);
+        }
+        return;
+    }
+    if !from_f && to_f {
+        var prec: i64 = PREC_F64;
+        if to_ty == TY_F32 { prec = PREC_F32; }
+        n3(inout c, N_CVT_I64_F, LK_IMM, prec, LK_XMM, 0, LK_REG, REG_RAX);
+        return;
+    }
+    if from_f && !to_f {
+        var prec: i64 = PREC_F64;
+        if from_ty == TY_F32 { prec = PREC_F32; }
+        n3(inout c, N_CVT_F_I64, LK_IMM, prec, LK_REG, REG_RAX, LK_XMM, 0);
+        return;
+    }
+    // int -> bool normalization
+    if to_ty == TY_BOOL {
+        n0(inout c, N_ZERO_R);
+        n3(inout c, N_ALU_RI, LK_IMM, ALU_CMP, LK_REG, REG_RAX, LK_IMM, 0);
+        n2(inout c, N_SETCC, LK_REG, REG_RAX, LK_IMM, CC_NE);
+        return;
+    }
+    if to_ty == TY_I32 || to_ty == TY_I16 || to_ty == TY_I8 {
+        if to_ty == TY_I32 { n1(inout c, N_SEXT32, LK_REG, REG_RAX); }
+        else if to_ty == TY_I16 { n1(inout c, N_SEXT16, LK_REG, REG_RAX); }
+        else { n1(inout c, N_SEXT8, LK_REG, REG_RAX); }
+        return;
+    }
+    if to_ty == TY_U32 || to_ty == TY_U16 || to_ty == TY_U8 {
+        if to_ty == TY_U32 { n1(inout c, N_ZEXT32, LK_REG, REG_RAX); }
+        else if to_ty == TY_U16 { n1(inout c, N_ZEXT16, LK_REG, REG_RAX); }
+        else { n1(inout c, N_ZEXT8, LK_REG, REG_RAX); }
+    }
+}
+
+fn emit_lvalue_address(inout c: Compiler) -> i64 {
+    // Parse `ident(.field | [idx])*` lvalue, leaving its address in RAX.
+    skip_nl(inout c);
+    if cur_k(inout c) != TOK_IDENT {
+        emit_mov_ri(inout c, REG_RAX, 0);
+        return TY_UNKNOWN;
+    }
+    let name_id: i64 = cur_v(inout c);
+    adv(inout c);
+    var ty: i64 = TY_I64;
+    let si: i64 = find_sym(inout c, name_id);
+    if si >= 0 {
+        ty = c.sym_ty[si];
+        let sk: i64 = c.sym_kind[si];
+        let so: i64 = c.sym_off[si];
+        if sk == 4 {
+            let scv: i64 = c.sym_cval[si];
+            emit_mov_ri(inout c, REG_RAX, scv);
+            return ty;
+        } else if sk == 2 {
+            emit_load_slot(inout c, REG_RAX, so, 8, 0);
+        } else if sk == 3 {
+            n2(inout c, N_LEA_DATA, LK_REG, REG_RAX, LK_DATA, so);
+        } else {
+            emit_lea_slot(inout c, REG_RAX, so);
+        }
+    } else {
+        let gi: i64 = find_global(inout c, name_id);
+        if gi >= 0 {
+            ty = c.glob_ty[gi];
+            if c.glob_kind[gi] == 1 {
+                let gv: i64 = c.glob_val[gi];
+                emit_mov_ri(inout c, REG_RAX, gv);
+                add_sym(inout c, name_id, ty, 0, 4, gv);
+                return ty;
+            }
+            ensure_global_data(inout c, gi);
+            let gdo: i64 = c.glob_doff[gi];
+            n2(inout c, N_LEA_DATA, LK_REG, REG_RAX, LK_DATA, gdo);
+        } else {
+            // Unknown identifier: bind as i64 local (v1 fallback) or zero.
+            let slot: i64 = alloc_local_slot(inout c, 8);
+            add_sym(inout c, name_id, TY_I64, slot, 1, 0);
+            ty = TY_I64;
+            emit_lea_slot(inout c, REG_RAX, slot);
+        }
+    }
+    // postfix fields / indexing
+    while true {
+        if cur_k(inout c) == TOK_DOT {
+            adv(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                let fname: i64 = cur_v(inout c);
+                adv(inout c);
+                let fi: i64 = find_struct_field(inout c, ty, fname);
+                if fi >= 0 {
+                    let foff: i64 = c.fld_off[fi];
+                    if foff != 0 {
+                        emit_alu_ri(inout c, ALU_ADD, REG_RAX, foff);
+                    }
+                    ty = c.fld_ty[fi];
+                } else {
+                    ty = TY_I64;
+                }
+            }
+        } else if cur_k(inout c) == TOK_LBRACK {
+            adv(inout c);
+            let bslot: i64 = alloc_temp_slot(inout c, 8);
+            emit_store_slot(inout c, bslot, REG_RAX, 8);
+            let _idx_ty: i64 = parse_expr(inout c);
+            skip_nl(inout c);
+            if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+            emit_mov_rr(inout c, REG_R11, REG_RAX);
+            emit_load_slot(inout c, REG_RAX, bslot, 8, 0);
+            var elem_ty: i64 = TY_I64;
+            if ty_kind_of(inout c, ty) == TY_SLICE {
+                elem_ty = c.ty_elem[ty];
+                emit_load_mem(inout c, REG_RAX, REG_RAX, 0, 8, 1);
+            } else if ty == TY_ARRAY || ty == TY_PTR {
+                elem_ty = c.ty_elem[ty];
+            }
+            let esz: i64 = ty_size_of(inout c, elem_ty);
+            if esz > 1 {
+                emit_alu_ri(inout c, ALU_IMUL, REG_R11, esz);
+            }
+            emit_alu_rr(inout c, ALU_ADD, REG_RAX, REG_R11);
+            ty = elem_ty;
+        } else {
+            break;
+        }
+    }
+    return ty;
+}
+
+fn parse_call(inout c: Compiler) -> i64 {
+    let name_id: i64 = cur_v(inout c);
+    adv(inout c); // ident
+    if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+    let mark: i64 = c.temp_bytes;
+    var arg_ty: [i64; 32] = @zeroed();
+    var arg_slot: [i64; 32] = @zeroed();
+    var nargs: i64 = 0;
+    skip_nl(inout c);
+    while cur_k(inout c) != TOK_RPAREN && cur_k(inout c) != TOK_EOF {
+        let aty: i64 = parse_expr(inout c);
+        var ty: i64 = aty;
+        if ty == TY_UNKNOWN {
+            ty = TY_I64;
+        }
+        let sz: i64 = ty_size_of(inout c, ty);
+        let slot: i64 = alloc_temp_slot(inout c, sz + 8);
+        emit_store_value_to_slot(inout c, ty, slot);
+        if nargs < 32 {
+            arg_ty[nargs] = ty;
+            arg_slot[nargs] = slot;
+            nargs += 1;
+        }
+        skip_nl(inout c);
+        if cur_k(inout c) == TOK_COMMA {
+            adv(inout c);
+            skip_nl(inout c);
+        } else {
+            break;
+        }
+    }
+    if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+
+    let si: i64 = find_sig(inout c, name_id);
+    var ret_ty: i64 = TY_I64;
+    if si >= 0 {
+        ret_ty = c.sig_ret[si];
+    }
+
+    // sret classification for large aggregate return
+    var sret: bool = false;
+    var ret_slot: i64 = 0;
+    if ty_is_agg(inout c, ret_ty) && ty_size_of(inout c, ret_ty) > 16 {
+        sret = true;
+        let rsz0: i64 = ty_size_of(inout c, ret_ty) + 8;
+        ret_slot = alloc_temp_slot(inout c, rsz0);
+    } else if ty_is_agg(inout c, ret_ty) {
+        let rsz1: i64 = ty_size_of(inout c, ret_ty) + 8;
+        ret_slot = alloc_temp_slot(inout c, rsz1);
+    }
+
+    // Simulate register allocation for args
+    var next_int: i64 = 0;
+    var next_sse: i64 = 0;
+    if sret {
+        next_int = 1;
+    }
+    var l0k: [i64; 32] = @zeroed();
+    var l0v: [i64; 32] = @zeroed();
+    var l1k: [i64; 32] = @zeroed();
+    var l1v: [i64; 32] = @zeroed();
+    var stack_off: [i64; 32] = @zeroed();
+    var out_bytes: i64 = 0;
+    var i: i64 = 0;
+    while i < nargs {
+        let ty: i64 = arg_ty[i];
+        if ty_is_agg(inout c, ty) && ty_kind_of(inout c, ty) != TY_SLICE && ty_size_of(inout c, ty) > 16 {
+            // passed by pointer (matches Stage-1 C emitter for large struct params)
+            if next_int < 6 {
+                l0k[i] = 1;
+                l0v[i] = next_int;
+                next_int += 1;
+            } else {
+                l0k[i] = 3;
+                stack_off[i] = out_bytes;
+                out_bytes += 8;
+            }
+        } else if ty_is_agg(inout c, ty) {
+            let sz: i64 = ty_size_of(inout c, ty);
+            let nbytes: i64 = (sz + 7) / 8;
+            var ni: i64 = 0;
+            var ns: i64 = 0;
+            var b: i64 = 0;
+            while b < nbytes {
+                if agg_eightbyte_is_sse(inout c, ty, b * 8) { ns += 1; }
+                else { ni += 1; }
+                b += 1;
+            }
+            if next_int + ni <= 6 && next_sse + ns <= 8 {
+                // assign registers
+                var k: i64 = 0;
+                while k < nbytes {
+                    let is_sse: bool = agg_eightbyte_is_sse(inout c, ty, k * 8);
+                    var rk: i64 = 1;
+                    var rv: i64 = 0;
+                    if is_sse {
+                        rk = 2;
+                        rv = next_sse;
+                        next_sse += 1;
+                    } else {
+                        rk = 1;
+                        rv = next_int;
+                        next_int += 1;
+                    }
+                    if k == 0 { l0k[i] = rk; l0v[i] = rv; }
+                    else { l1k[i] = rk; l1v[i] = rv; }
+                    k += 1;
+                }
+            } else {
+                // whole aggregate on stack
+                l0k[i] = 3;
+                stack_off[i] = out_bytes;
+                var padded: i64 = ((sz + 7) / 8) * 8;
+                out_bytes += padded;
+            }
+        } else if ty_is_float(inout c, ty) {
+            if next_sse < 8 {
+                l0k[i] = 2;
+                l0v[i] = next_sse;
+                next_sse += 1;
+            } else {
+                l0k[i] = 3;
+                stack_off[i] = out_bytes;
+                out_bytes += 8;
+            }
+        } else {
+            if next_int < 6 {
+                l0k[i] = 1;
+                l0v[i] = next_int;
+                next_int += 1;
+            } else {
+                l0k[i] = 3;
+                stack_off[i] = out_bytes;
+                out_bytes += 8;
+            }
+        }
+        i += 1;
+    }
+    if out_bytes > c.max_out {
+        c.max_out = out_bytes;
+    }
+
+    // Emit sret pointer
+    if sret {
+        emit_lea_slot(inout c, REG_RDI, ret_slot);
+    }
+    // Emit argument moves
+    i = 0;
+    while i < nargs {
+        let ty: i64 = arg_ty[i];
+        let slot: i64 = arg_slot[i];
+        if l0k[i] == 1 {
+            // integer register
+            let reg: i64 = int_reg_by_idx(l0v[i]);
+            if ty_is_agg(inout c, ty) && ty_kind_of(inout c, ty) != TY_SLICE && ty_size_of(inout c, ty) > 16 {
+                emit_lea_slot(inout c, reg, slot);
+            } else {
+                emit_load_slot(inout c, reg, slot, 8, 0);
+            }
+        } else if l0k[i] == 2 {
+            // SSE register
+            if ty == TY_F32 {
+                n2(inout c, N_MOVSS_SLOT, LK_XMM, l0v[i], LK_SLOT, slot);
+            } else {
+                n2(inout c, N_MOVSD_SLOT, LK_XMM, l0v[i], LK_SLOT, slot);
+            }
+        } else if l0k[i] == 3 {
+            // stack
+            let off: i64 = stack_off[i];
+            if ty_is_agg(inout c, ty) {
+                let sz: i64 = ty_size_of(inout c, ty);
+                let n: i64 = (sz + 7) / 8;
+                var j: i64 = 0;
+                while j < n {
+                    emit_load_slot(inout c, REG_R11, slot + j * 8, 8, 0);
+                    n3(inout c, N_MOV_STACK_R, LK_STACK, off + j * 8, LK_REG, REG_R11, LK_IMM, 8);
+                    j += 1;
+                }
+            } else if ty_is_float(inout c, ty) {
+                if ty == TY_F32 {
+                    n2(inout c, N_MOVSS_SLOT, LK_XMM, 0, LK_SLOT, slot);
+                } else {
+                    n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, slot);
+                }
+                n2(inout c, N_MOV_STACK_SD, LK_STACK, off, LK_XMM, 0);
+            } else {
+                emit_load_slot(inout c, REG_R11, slot, 8, 0);
+                n3(inout c, N_MOV_STACK_R, LK_STACK, off, LK_REG, REG_R11, LK_IMM, 8);
+            }
+        } else {
+            // aggregate in first register set / mixed
+            if l0k[i] == 1 {
+                // handled above
+            }
+        }
+        // second eightbyte for small aggregates passed in regs
+        if l1k[i] != 0 && l1k[i] != 3 {
+            let slot2: i64 = slot + 8;
+            if l1k[i] == 1 {
+                emit_load_slot(inout c, int_reg_by_idx(l1v[i]), slot2, 8, 0);
+            } else {
+                n2(inout c, N_MOVSD_SLOT, LK_XMM, l1v[i], LK_SLOT, slot2);
+            }
+        }
+        i += 1;
+    }
+
+    // SysV variadic AL = number of vector registers used
+    n2(inout c, N_MOV32_RI, LK_REG, REG_RAX, LK_IMM, next_sse);
+    emit_call_sym(inout c, name_id);
+
+    if ty_is_agg(inout c, ret_ty) && ty_size_of(inout c, ret_ty) <= 16 {
+        // store returned eightbytes into ret_slot
+        let sz: i64 = ty_size_of(inout c, ret_ty);
+        let nbytes: i64 = (sz + 7) / 8;
+        var rint: i64 = 0;
+        var rsse: i64 = 0;
+        var b: i64 = 0;
+        while b < nbytes {
+            let is_sse: bool = agg_eightbyte_is_sse(inout c, ret_ty, b * 8);
+            if is_sse {
+                var xreg: i64 = 0;
+                if rsse == 1 { xreg = 1; }
+                rsse += 1;
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, ret_slot + b * 8, LK_XMM, xreg);
+            } else {
+                var ireg: i64 = REG_RAX;
+                if rint == 1 { ireg = REG_RDX; }
+                rint += 1;
+                emit_store_slot(inout c, ret_slot + b * 8, ireg, 8);
+            }
+            b += 1;
+        }
+        emit_lea_slot(inout c, REG_RAX, ret_slot);
+        c.temp_bytes = mark;
+        return ret_ty;
+    }
+    if ty_is_agg(inout c, ret_ty) && ty_size_of(inout c, ret_ty) > 16 {
+        emit_lea_slot(inout c, REG_RAX, ret_slot);
+        c.temp_bytes = mark;
+        return ret_ty;
+    }
+    c.temp_bytes = mark;
+    return ret_ty;
+}
+
+fn parse_primary(inout c: Compiler) -> i64 {
+    skip_nl(inout c);
+    let k: i64 = cur_k(inout c);
+    if k == TOK_INT {
+        let v: i64 = cur_v(inout c);
+        adv(inout c);
+        emit_mov_ri(inout c, REG_RAX, v);
+        return TY_I64;
+    }
+    if k == TOK_FLOAT {
+        let bits: i64 = c.tok_bits[c.cur];
+        adv(inout c);
+        emit_mov_ri(inout c, REG_RAX, bits);
+        n2(inout c, N_MOVQ_GPR_X, LK_XMM, 0, LK_REG, REG_RAX);
+        return TY_F64;
+    }
+    if k == TOK_STR {
+        let sid: i64 = cur_v(inout c);
+        adv(inout c);
+        let off: i64 = ro_add_bytes(inout c, sid, 1);
+        n2(inout c, N_LEA_RO, LK_REG, REG_RAX, LK_RO, off);
+        return TY_STR;
+    }
+    if k == TOK_MINUS {
+        adv(inout c);
+        let ty: i64 = parse_unary(inout c);
+        if ty_is_float(inout c, ty) {
+            emit_mov_ri(inout c, REG_RAX, 0);
+            n2(inout c, N_MOVQ_GPR_X, LK_XMM, 1, LK_REG, REG_RAX);
+            n4(inout c, N_SSE_BINOP, LK_IMM, SSE_SUB, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+            n2(inout c, N_MOVSD_RR, LK_XMM, 0, LK_XMM, 1);
+        } else {
+            n1(inout c, N_NEG_R, LK_REG, REG_RAX);
+        }
+        return ty;
+    }
+    if k == TOK_NOT {
+        adv(inout c);
+        let _ty: i64 = parse_unary(inout c);
+        n0(inout c, N_ZERO_R);
+        n3(inout c, N_ALU_RI, LK_IMM, ALU_CMP, LK_REG, REG_RAX, LK_IMM, 0);
+        n2(inout c, N_SETCC, LK_REG, REG_RAX, LK_IMM, CC_E);
+        return TY_BOOL;
+    }
+    if k == TOK_TILDE {
+        adv(inout c);
+        let ty: i64 = parse_unary(inout c);
+        n1(inout c, N_NOT_R, LK_REG, REG_RAX);
+        return ty;
+    }
+    if k == TOK_PLUS {
+        adv(inout c);
+        return parse_unary(inout c);
+    }
+    if k == TOK_LPAREN {
+        adv(inout c);
+        let ty: i64 = parse_expr(inout c);
+        skip_nl(inout c);
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        return ty;
+    }
+    if k == TOK_LBRACK {
+        // Fixed array literal
+        adv(inout c);
+        var count: i64 = 0;
+        var p: i64 = c.cur;
+        var depth: i64 = 0;
+        while p < c.n_toks {
+            let kk: i64 = c.tok_kind[p];
+            if kk == TOK_EOF { break; }
+            if kk == TOK_LBRACK || kk == TOK_LPAREN || kk == TOK_LBRACE { depth += 1; }
+            else if kk == TOK_RBRACK && depth == 0 { break; }
+            else if kk == TOK_RBRACK || kk == TOK_RPAREN || kk == TOK_RBRACE { depth -= 1; }
+            else if kk == TOK_COMMA && depth == 0 { count += 1; }
+            p += 1;
+        }
+        count += 1; // at least one element
+        if cur_k(inout c) == TOK_RBRACK {
+            adv(inout c);
+            let tid: i64 = new_type(inout c, TY_ARRAY, -1);
+            c.ty_elem[tid] = TY_I64;
+            c.ty_len[tid] = 0;
+            c.ty_size[tid] = 0;
+            c.ty_align[tid] = 8;
+            let slot: i64 = alloc_temp_slot(inout c, 8);
+            emit_lea_slot(inout c, REG_RAX, slot);
+            return tid;
+        }
+        let first_ty: i64 = parse_expr(inout c);
+        var elem_ty: i64 = first_ty;
+        if elem_ty == TY_UNKNOWN { elem_ty = TY_I64; }
+        let tid: i64 = new_type(inout c, TY_ARRAY, -1);
+        c.ty_elem[tid] = elem_ty;
+        c.ty_len[tid] = count;
+        let esz: i64 = ty_size_of(inout c, elem_ty);
+        c.ty_size[tid] = esz * count;
+        c.ty_align[tid] = ty_align_of(inout c, elem_ty);
+        let arr_slot: i64 = alloc_temp_slot(inout c, esz * count + 8);
+        // store first
+        emit_lea_slot(inout c, REG_R10, arr_slot);
+        emit_store_value_at(inout c, elem_ty, REG_R10, 0);
+        var idx: i64 = 1;
+        while idx < count {
+            skip_nl(inout c);
+            if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+            let et: i64 = parse_expr(inout c);
+            if elem_ty == TY_I64 && ty_is_float(inout c, et) {
+                // promote array to float element type
+                elem_ty = et;
+                c.ty_elem[tid] = et;
+                c.ty_size[tid] = ty_size_of(inout c, et) * count;
+            } else if ty_is_float(inout c, elem_ty) && !ty_is_float(inout c, et) {
+                emit_cast(inout c, et, elem_ty);
+            } else if ty_is_float(inout c, elem_ty) && et != elem_ty {
+                emit_cast(inout c, et, elem_ty);
+            }
+            emit_lea_slot(inout c, REG_R10, arr_slot);
+            emit_store_value_at(inout c, elem_ty, REG_R10, idx * esz);
+            idx += 1;
+        }
+        skip_nl(inout c);
+        if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+        emit_lea_slot(inout c, REG_RAX, arr_slot);
+        return tid;
+    }
+    if k == TOK_IDENT {
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "true") {
+            adv(inout c);
+            emit_mov_ri(inout c, REG_RAX, 1);
+            return TY_BOOL;
+        }
+        if str_matches_id(inout c, id, "false") {
+            adv(inout c);
+            emit_mov_ri(inout c, REG_RAX, 0);
+            return TY_BOOL;
+        }
+        // function call?
+        if peek_k(inout c, 1) == TOK_LPAREN && find_sym(inout c, id) < 0 && find_global(inout c, id) < 0 {
+            return parse_call(inout c);
+        }
+        // struct literal? `Type . {` or `Type {`
+        var is_struct_lit: bool = false;
+        if peek_k(inout c, 1) == TOK_DOT && peek_k(inout c, 2) == TOK_LBRACE {
+            is_struct_lit = true;
+        }
+        if peek_k(inout c, 1) == TOK_LBRACE && find_type_by_name(inout c, id) >= 0 {
+            is_struct_lit = true;
+        }
+        if is_struct_lit {
+            let st: i64 = find_type_by_name(inout c, id);
+            adv(inout c);
+            if cur_k(inout c) == TOK_DOT { adv(inout c); }
+            if cur_k(inout c) == TOK_LBRACE { adv(inout c); }
+            let sz: i64 = ty_size_of(inout c, st);
+            let sslot: i64 = alloc_temp_slot(inout c, sz + 8);
+            let bslot: i64 = alloc_temp_slot(inout c, 8);
+            emit_lea_slot(inout c, REG_RAX, sslot);
+            emit_store_slot(inout c, bslot, REG_RAX, 8);
+            skip_nl(inout c);
+            while cur_k(inout c) != TOK_RBRACE && cur_k(inout c) != TOK_EOF {
+                if cur_k(inout c) == TOK_IDENT {
+                    let fname: i64 = cur_v(inout c);
+                    adv(inout c);
+                    if cur_k(inout c) == TOK_COLON { adv(inout c); }
+                    let fty: i64 = parse_expr(inout c);
+                    let fi: i64 = find_struct_field(inout c, st, fname);
+                    var foff: i64 = 0;
+                    var dstty: i64 = fty;
+                    if fi >= 0 {
+                        foff = c.fld_off[fi];
+                        dstty = c.fld_ty[fi];
+                        if ty_is_float(inout c, dstty) && !ty_is_float(inout c, fty) {
+                            emit_cast(inout c, fty, dstty);
+                        } else if ty_is_float(inout c, dstty) && fty != dstty {
+                            emit_cast(inout c, fty, dstty);
+                        }
+                    }
+                    emit_load_slot(inout c, REG_R10, bslot, 8, 0);
+                    emit_store_value_at(inout c, dstty, REG_R10, foff);
+                }
+                skip_nl(inout c);
+                if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+                skip_nl(inout c);
+            }
+            if cur_k(inout c) == TOK_RBRACE { adv(inout c); }
+            emit_lea_slot(inout c, REG_RAX, sslot);
+            return st;
+        }
+        // Variable lvalue read
+        let ty: i64 = emit_lvalue_address(inout c);
+        var si: i64 = find_sym(inout c, id);
+        if si >= 0 && c.sym_kind[si] == 4 {
+            return ty;
+        }
+        // emit_lvalue_address for global const immediate already returned early
+        if find_global(inout c, id) >= 0 {
+            let gi: i64 = find_global(inout c, id);
+            if c.glob_kind[gi] == 1 {
+                return ty;
+            }
+        }
+        emit_lvalue_load(inout c, ty);
+        return ty;
+    }
+    adv(inout c);
+    emit_mov_ri(inout c, REG_RAX, 0);
+    return TY_I64;
+}
+
+fn parse_postfix(inout c: Compiler) -> i64 {
+    let mut_ty: i64 = parse_primary(inout c);
+    var ty: i64 = mut_ty;
+    while true {
+        if is_kw(inout c, "as") {
+            adv(inout c);
+            let to_ty: i64 = parse_type_name(inout c);
+            emit_cast(inout c, ty, to_ty);
+            ty = to_ty;
+        } else {
+            break;
+        }
+    }
+    return ty;
+}
+
+fn parse_unary(inout c: Compiler) -> i64 {
+    return parse_postfix(inout c);
+}
+
+fn parse_multiplicative(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_unary(inout c);
+    while cur_k(inout c) == TOK_STAR || cur_k(inout c) == TOK_SLASH || cur_k(inout c) == TOK_PERCENT {
+        let op: i64 = cur_k(inout c);
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, lty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, lslot, REG_RAX, 8);
+        }
+        var rty: i64 = parse_unary(inout c);
+        let rslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, rty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, rslot, REG_RAX, 8);
+        }
+        if ty_is_float(inout c, lty) || ty_is_float(inout c, rty) {
+            if !ty_is_float(inout c, lty) {
+                emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+            }
+            if !ty_is_float(inout c, rty) {
+                emit_load_slot(inout c, REG_RAX, rslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+            }
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, lslot);
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 1, LK_SLOT, rslot);
+            var subop: i64 = SSE_MUL;
+            if op == TOK_SLASH { subop = SSE_DIV; }
+            n4(inout c, N_SSE_BINOP, LK_IMM, subop, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+            lty = TY_F64;
+            c.temp_bytes = mark;
+        } else {
+            emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+            emit_load_slot(inout c, REG_RCX, rslot, 8, 0);
+            if op == TOK_STAR {
+                emit_alu_rr(inout c, ALU_IMUL, REG_RAX, REG_RCX);
+            } else if op == TOK_SLASH {
+                n0(inout c, N_CQO);
+                n1(inout c, N_IDIV_R, LK_REG, REG_RCX);
+            } else {
+                n0(inout c, N_CQO);
+                n1(inout c, N_IDIV_R, LK_REG, REG_RCX);
+                emit_mov_rr(inout c, REG_RAX, REG_RDX);
+            }
+            lty = TY_I64;
+            c.temp_bytes = mark;
+        }
+    }
+    return lty;
+}
+
+fn parse_additive(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_multiplicative(inout c);
+    while cur_k(inout c) == TOK_PLUS || cur_k(inout c) == TOK_MINUS {
+        let op: i64 = cur_k(inout c);
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, lty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, lslot, REG_RAX, 8);
+        }
+        let rty: i64 = parse_multiplicative(inout c);
+        let rslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, rty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, rslot, REG_RAX, 8);
+        }
+        if ty_is_float(inout c, lty) || ty_is_float(inout c, rty) {
+            if !ty_is_float(inout c, lty) {
+                emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+            }
+            if !ty_is_float(inout c, rty) {
+                emit_load_slot(inout c, REG_RAX, rslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+            }
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, lslot);
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 1, LK_SLOT, rslot);
+            var subop: i64 = SSE_ADD;
+            if op == TOK_MINUS { subop = SSE_SUB; }
+            n4(inout c, N_SSE_BINOP, LK_IMM, subop, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+            lty = TY_F64;
+            c.temp_bytes = mark;
+        } else {
+            emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+            emit_load_slot(inout c, REG_RCX, rslot, 8, 0);
+            var subop: i64 = ALU_ADD;
+            if op == TOK_MINUS { subop = ALU_SUB; }
+            emit_alu_rr(inout c, subop, REG_RAX, REG_RCX);
+            lty = TY_I64;
+            c.temp_bytes = mark;
+        }
+    }
+    return lty;
+}
+
+fn parse_shift(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_additive(inout c);
+    while cur_k(inout c) == TOK_SHL || cur_k(inout c) == TOK_SHR {
+        let op: i64 = cur_k(inout c);
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, lslot, REG_RAX, 8);
+        let _rty: i64 = parse_additive(inout c);
+        emit_mov_rr(inout c, REG_RCX, REG_RAX);
+        emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+        var subop: i64 = SH_SHL;
+        if op == TOK_SHR { subop = SH_SAR; }
+        n3(inout c, N_SHIFT_RC, LK_IMM, subop, LK_REG, REG_RAX, LK_REG, REG_RCX);
+        lty = TY_I64;
+        c.temp_bytes = mark;
+    }
+    return lty;
+}
+
+fn parse_relational(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_shift(inout c);
+    while cur_k(inout c) == TOK_LT || cur_k(inout c) == TOK_LE || cur_k(inout c) == TOK_GT || cur_k(inout c) == TOK_GE {
+        let op: i64 = cur_k(inout c);
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, lty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, lslot, REG_RAX, 8);
+        }
+        let rty: i64 = parse_shift(inout c);
+        let rslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, rty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, rslot, REG_RAX, 8);
+        }
+        if ty_is_float(inout c, lty) || ty_is_float(inout c, rty) {
+            if !ty_is_float(inout c, lty) {
+                emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+            }
+            if !ty_is_float(inout c, rty) {
+                emit_load_slot(inout c, REG_RAX, rslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+            }
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, lslot);
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 1, LK_SLOT, rslot);
+            var cc: i64 = CC_A;
+            var swap: bool = false;
+            if op == TOK_LT { cc = CC_A; swap = true; }
+            else if op == TOK_LE { cc = CC_AE; swap = true; }
+            else if op == TOK_GT { cc = CC_A; }
+            else if op == TOK_GE { cc = CC_AE; }
+            if swap {
+                n3(inout c, N_UCOMIS, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+            } else {
+                n3(inout c, N_UCOMIS, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+            }
+            n2(inout c, N_SETCC, LK_REG, REG_RAX, LK_IMM, cc);
+            n1(inout c, N_ZEXT8, LK_REG, REG_RAX);
+            lty = TY_BOOL;
+            c.temp_bytes = mark;
+        } else {
+            emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+            emit_load_slot(inout c, REG_RCX, rslot, 8, 0);
+            emit_alu_rr(inout c, ALU_CMP, REG_RAX, REG_RCX);
+            var cc: i64 = CC_E;
+            if op == TOK_LT { cc = CC_L; }
+            else if op == TOK_LE { cc = CC_LE; }
+            else if op == TOK_GT { cc = CC_G; }
+            else if op == TOK_GE { cc = CC_GE; }
+            n2(inout c, N_SETCC, LK_REG, REG_RAX, LK_IMM, cc);
+            n1(inout c, N_ZEXT8, LK_REG, REG_RAX);
+            lty = TY_BOOL;
+            c.temp_bytes = mark;
+        }
+    }
+    return lty;
+}
+
+fn parse_equality(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_relational(inout c);
+    while cur_k(inout c) == TOK_EQEQ || cur_k(inout c) == TOK_NEQ {
+        let op: i64 = cur_k(inout c);
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, lty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, lslot, REG_RAX, 8);
+        }
+        let rty: i64 = parse_relational(inout c);
+        let rslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, rty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, rslot, REG_RAX, 8);
+        }
+        if ty_is_float(inout c, lty) || ty_is_float(inout c, rty) {
+            if !ty_is_float(inout c, lty) {
+                emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, lslot, LK_XMM, 0);
+            }
+            if !ty_is_float(inout c, rty) {
+                emit_load_slot(inout c, REG_RAX, rslot, 8, 0);
+                emit_cast(inout c, TY_I64, TY_F64);
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+            }
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, lslot);
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 1, LK_SLOT, rslot);
+            n3(inout c, N_UCOMIS, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+            var cc: i64 = CC_E;
+            if op == TOK_NEQ { cc = CC_NE; }
+            n2(inout c, N_SETCC, LK_REG, REG_RAX, LK_IMM, cc);
+            n1(inout c, N_ZEXT8, LK_REG, REG_RAX);
+            lty = TY_BOOL;
+            c.temp_bytes = mark;
+        } else {
+            emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+            emit_load_slot(inout c, REG_RCX, rslot, 8, 0);
+            emit_alu_rr(inout c, ALU_CMP, REG_RAX, REG_RCX);
+            var cc: i64 = CC_E;
+            if op == TOK_NEQ { cc = CC_NE; }
+            n2(inout c, N_SETCC, LK_REG, REG_RAX, LK_IMM, cc);
+            n1(inout c, N_ZEXT8, LK_REG, REG_RAX);
+            lty = TY_BOOL;
+            c.temp_bytes = mark;
+        }
+    }
+    return lty;
+}
+
+fn parse_bitand(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_equality(inout c);
+    while cur_k(inout c) == TOK_AMP {
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, lslot, REG_RAX, 8);
+        let _rty: i64 = parse_equality(inout c);
+        emit_mov_rr(inout c, REG_RCX, REG_RAX);
+        emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+        emit_alu_rr(inout c, ALU_AND, REG_RAX, REG_RCX);
+        lty = TY_I64;
+        c.temp_bytes = mark;
+    }
+    return lty;
+}
+
+fn parse_bitxor(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_bitand(inout c);
+    while cur_k(inout c) == TOK_CARET {
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, lslot, REG_RAX, 8);
+        let _rty: i64 = parse_bitand(inout c);
+        emit_mov_rr(inout c, REG_RCX, REG_RAX);
+        emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+        emit_alu_rr(inout c, ALU_XOR, REG_RAX, REG_RCX);
+        lty = TY_I64;
+        c.temp_bytes = mark;
+    }
+    return lty;
+}
+
+fn parse_bitor(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_bitxor(inout c);
+    while cur_k(inout c) == TOK_PIPE {
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, lslot, REG_RAX, 8);
+        let _rty: i64 = parse_bitxor(inout c);
+        emit_mov_rr(inout c, REG_RCX, REG_RAX);
+        emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+        emit_alu_rr(inout c, ALU_OR, REG_RAX, REG_RCX);
+        lty = TY_I64;
+        c.temp_bytes = mark;
+    }
+    return lty;
+}
+
+fn parse_logical_and(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_bitor(inout c);
+    while cur_k(inout c) == TOK_ANDAND {
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, lslot, REG_RAX, 8);
+        let _rty: i64 = parse_bitor(inout c);
+        emit_mov_rr(inout c, REG_RCX, REG_RAX);
+        emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+        emit_alu_rr(inout c, ALU_AND, REG_RAX, REG_RCX);
+        lty = TY_BOOL;
+        c.temp_bytes = mark;
+    }
+    return lty;
+}
+
+fn parse_logical_or(inout c: Compiler) -> i64 {
+    let mark: i64 = c.temp_bytes;
+    var lty: i64 = parse_logical_and(inout c);
+    while cur_k(inout c) == TOK_OROR {
+        adv(inout c);
+        let lslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, lslot, REG_RAX, 8);
+        let _rty: i64 = parse_logical_and(inout c);
+        emit_mov_rr(inout c, REG_RCX, REG_RAX);
+        emit_load_slot(inout c, REG_RAX, lslot, 8, 0);
+        emit_alu_rr(inout c, ALU_OR, REG_RAX, REG_RCX);
+        lty = TY_BOOL;
+        c.temp_bytes = mark;
+    }
+    return lty;
+}
+
+fn find_assign_ahead(inout c: Compiler) -> bool {
+    var p: i64 = c.cur;
+    var depth: i64 = 0;
+    while p < c.n_toks {
+        let kk: i64 = c.tok_kind[p];
+        if kk == TOK_EOF || kk == TOK_NL || kk == TOK_SEMI {
+            return false;
+        }
+        if depth == 0 && (kk == TOK_RPAREN || kk == TOK_COMMA || kk == TOK_RBRACE) {
+            return false;
+        }
+        if kk == TOK_LPAREN || kk == TOK_LBRACK || kk == TOK_LBRACE { depth += 1; }
+        else if kk == TOK_RPAREN || kk == TOK_RBRACK || kk == TOK_RBRACE { depth -= 1; }
+        else if kk == TOK_EQ && depth == 0 {
+            return true;
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn parse_assign(inout c: Compiler) -> i64 {
+    if find_assign_ahead(inout c) {
+        let lty: i64 = emit_lvalue_address(inout c);
+        // Save address
+        let aslot: i64 = alloc_temp_slot(inout c, 8);
+        emit_store_slot(inout c, aslot, REG_RAX, 8);
+        var op: i64 = 0;
+        if cur_k(inout c) == TOK_EQ {
+            adv(inout c);
+        } else if cur_k(inout c) == TOK_OPEQ {
+            op = cur_v(inout c);
+            adv(inout c);
+        }
+        let rty: i64 = parse_expr(inout c);
+        if op != 0 {
+            // compound: load old value and combine
+            var old_ty: i64 = lty;
+            emit_load_slot(inout c, REG_R10, aslot, 8, 0);
+            // save rhs
+            let rslot: i64 = alloc_temp_slot(inout c, 8);
+            if ty_is_float(inout c, rty) {
+                n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+            } else {
+                emit_store_slot(inout c, rslot, REG_RAX, 8);
+            }
+            if ty_is_float(inout c, old_ty) {
+                // old value in memory; rhs in slot
+                n3(inout c, N_MOVSD_MEM, LK_XMM, 0, LK_REG, REG_R10, LK_IMM, 0);
+                n2(inout c, N_MOVSD_SLOT, LK_XMM, 1, LK_SLOT, rslot);
+                var subop: i64 = SSE_ADD;
+                if op == 45 { subop = SSE_SUB; }
+                if op == 42 { subop = SSE_MUL; }
+                if op == 47 { subop = SSE_DIV; }
+                n4(inout c, N_SSE_BINOP, LK_IMM, subop, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+                emit_load_slot(inout c, REG_R10, aslot, 8, 0);
+                emit_store_value_at(inout c, old_ty, REG_R10, 0);
+            } else {
+                // reload address, then old value into RAX
+                emit_load_slot(inout c, REG_R10, aslot, 8, 0);
+                emit_load_mem(inout c, REG_RAX, REG_R10, 0, 8, 0);
+                emit_load_slot(inout c, REG_RCX, rslot, 8, 0);
+                var subop: i64 = ALU_ADD;
+                if op == 45 { subop = ALU_SUB; }
+                if op == 42 { subop = ALU_IMUL; }
+                if op == 38 { subop = ALU_AND; }
+                if op == 124 { subop = ALU_OR; }
+                if op == 94 { subop = ALU_XOR; }
+                if op == 59 { // shl
+                    n3(inout c, N_SHIFT_RC, LK_IMM, SH_SHL, LK_REG, REG_RAX, LK_REG, REG_RCX);
+                } else if op == 60 {
+                    n3(inout c, N_SHIFT_RC, LK_IMM, SH_SAR, LK_REG, REG_RAX, LK_REG, REG_RCX);
+                } else if op == 47 || op == 37 {
+                    n0(inout c, N_CQO);
+                    n1(inout c, N_IDIV_R, LK_REG, REG_RCX);
+                    if op == 37 {
+                        emit_mov_rr(inout c, REG_RAX, REG_RDX);
+                    }
+                } else {
+                    emit_alu_rr(inout c, subop, REG_RAX, REG_RCX);
+                }
+                emit_load_slot(inout c, REG_R10, aslot, 8, 0);
+                emit_store_value_at(inout c, lty, REG_R10, 0);
+            }
+            return lty;
+        }
+        var dst_ty: i64 = lty;
+        if dst_ty == TY_UNKNOWN { dst_ty = rty; }
+        if ty_is_float(inout c, dst_ty) && !ty_is_float(inout c, rty) {
+            emit_cast(inout c, rty, dst_ty);
+        } else if ty_is_float(inout c, dst_ty) && rty != dst_ty {
+            emit_cast(inout c, rty, dst_ty);
+        }
+        // Preserve assigned value when lvalue is scalar/float? Statement use mostly.
+        emit_load_slot(inout c, REG_R10, aslot, 8, 0);
+        emit_store_value_at(inout c, dst_ty, REG_R10, 0);
+        return dst_ty;
+    }
+    return parse_logical_or(inout c);
+}
+
+fn parse_expr(inout c: Compiler) -> i64 {
+    return parse_assign(inout c);
+}
+
+// ============================================================================
+// Statement-level lowering
+// ============================================================================
+
+fn parse_core_value(inout c: Compiler) -> i64 {
+    skip_nl(inout c);
+    if cur_k(inout c) == TOK_IDENT {
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "const_i64") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+            let v: i64 = parse_int_val(inout c);
+            if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+            emit_mov_ri(inout c, REG_RAX, v);
+            return TY_I64;
+        }
+        if str_matches_id(inout c, id, "const_bool") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+            var v: i64 = 0;
+            if cur_k(inout c) == TOK_IDENT {
+                if cur_is_id(inout c, "true") { v = 1; }
+                adv(inout c);
+            }
+            if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+            emit_mov_ri(inout c, REG_RAX, v);
+            return TY_BOOL;
+        }
+        if str_matches_id(inout c, id, "unit") {
+            adv(inout c);
+            emit_mov_ri(inout c, REG_RAX, 0);
+            return TY_VOID;
+        }
+        if str_matches_id(inout c, id, "expr") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+            let ty: i64 = parse_expr(inout c);
+            skip_nl(inout c);
+            if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+            return ty;
+        }
+        if str_matches_id(inout c, id, "is_err") || str_matches_id(inout c, id, "tag_eq") {
+            // Unsupported error-tag query: conservatively produce false.
+            while cur_k(inout c) != TOK_NL && cur_k(inout c) != TOK_EOF {
+                adv(inout c);
+            }
+            emit_mov_ri(inout c, REG_RAX, 0);
+            return TY_BOOL;
+        }
+    }
+    return parse_expr(inout c);
+}
+
+fn emit_cond_jump_false(inout c: Compiler, ty: i64, lbl: i64) {
+    if ty_is_float(inout c, ty) {
+        emit_mov_ri(inout c, REG_RAX, 0);
+        n2(inout c, N_MOVQ_GPR_X, LK_XMM, 1, LK_REG, REG_RAX);
+        if ty == TY_F32 {
+            n3(inout c, N_UCOMIS, LK_IMM, PREC_F32, LK_XMM, 0, LK_XMM, 1);
+        } else {
+            n3(inout c, N_UCOMIS, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+        }
+        emit_jcc(inout c, CC_E, lbl);
+        return;
+    }
+    emit_alu_ri(inout c, ALU_CMP, REG_RAX, 0);
+    emit_jcc(inout c, CC_E, lbl);
+}
+
+fn emit_return_value(inout c: Compiler, val_ty: i64) {
+    let rt: i64 = c.cur_ret_ty;
+    if c.cur_has_sret != 0 {
+        // result aggregate address in RAX -> copy to hidden sret pointer, return pointer in RAX
+        let sslot: i64 = c.cur_sret_slot;
+        emit_load_slot(inout c, REG_R10, sslot, 8, 0);
+        let rsz: i64 = ty_size_of(inout c, rt);
+        emit_copy_mem(inout c, REG_R10, 0, REG_RAX, 0, rsz);
+        emit_mov_rr(inout c, REG_RAX, REG_R10);
+    } else if ty_is_agg(inout c, rt) {
+        let sz: i64 = ty_size_of(inout c, rt);
+        let nbytes: i64 = (sz + 7) / 8;
+        emit_mov_rr(inout c, REG_R11, REG_RAX);
+        var rint: i64 = 0;
+        var rsse: i64 = 0;
+        var b: i64 = 0;
+        while b < nbytes {
+            let is_sse: bool = agg_eightbyte_is_sse(inout c, rt, b * 8);
+            if is_sse {
+                var xreg: i64 = 0;
+                if rsse == 1 { xreg = 1; }
+                rsse += 1;
+                n3(inout c, N_MOVSD_MEM, LK_XMM, xreg, LK_REG, REG_R11, LK_IMM, b * 8);
+            } else {
+                var ireg: i64 = REG_RAX;
+                if rint == 1 { ireg = REG_RDX; }
+                rint += 1;
+                emit_load_mem(inout c, ireg, REG_R11, b * 8, 8, 0);
+            }
+            b += 1;
+        }
+    } else if ty_is_float(inout c, rt) {
+        if !ty_is_float(inout c, val_ty) {
+            emit_cast(inout c, val_ty, rt);
+        } else if val_ty != rt {
+            emit_cast(inout c, val_ty, rt);
+        }
+    } else {
+        if ty_is_float(inout c, val_ty) {
+            emit_cast(inout c, val_ty, rt);
+        }
+    }
+    n0(inout c, N_EPILOGUE);
+}
+
+fn parse_let(inout c: Compiler) {
+    adv(inout c); // CORE_LET
+    if cur_k(inout c) == TOK_LBRACK {
+        skip_balanced_tok(inout c, TOK_LBRACK, TOK_RBRACK);
+    }
+    skip_nl(inout c);
+    var name_id: i64 = -1;
+    if cur_k(inout c) == TOK_IDENT {
+        name_id = cur_v(inout c);
+        adv(inout c);
+    }
+    if cur_k(inout c) == TOK_EQ { adv(inout c); }
+    let ty0: i64 = parse_core_value(inout c);
+    var ty: i64 = ty0;
+    if ty == TY_UNKNOWN { ty = TY_I64; }
+    var sz: i64 = ty_size_of(inout c, ty);
+    if ty_is_agg(inout c, ty) && ty_kind_of(inout c, ty) == TY_SLICE { sz = 16; }
+    let slot: i64 = alloc_local_slot(inout c, sz);
+    add_sym(inout c, name_id, ty, slot, 1, 0);
+    emit_store_value_to_slot(inout c, ty, slot);
+}
+
+fn parse_inout_stmt(inout c: Compiler) {
+    adv(inout c); // CORE_INOUT
+    var mode: i64 = 1; // assign
+    if cur_k(inout c) == TOK_LBRACK {
+        adv(inout c);
+        var depth: i64 = 1;
+        while cur_k(inout c) != TOK_EOF && depth > 0 {
+            if cur_k(inout c) == TOK_LBRACK { depth += 1; }
+            else if cur_k(inout c) == TOK_RBRACK {
+                depth -= 1;
+                if depth == 0 {
+                    adv(inout c);
+                    break;
+                }
+            } else if cur_k(inout c) == TOK_IDENT {
+                if cur_is_id(inout c, "compound") { mode = 2; }
+                else if cur_is_id(inout c, "borrow") { mode = 0; }
+            }
+            adv(inout c);
+        }
+    }
+    skip_nl(inout c);
+    if mode == 0 {
+        skip_to_nl(inout c);
+        return;
+    }
+    var name_id: i64 = -1;
+    if cur_k(inout c) == TOK_IDENT {
+        name_id = cur_v(inout c);
+        adv(inout c);
+    }
+    var is_add: bool = true;
+    if cur_k(inout c) == TOK_IDENT {
+        // core dump literal `op=`
+        adv(inout c);
+        if cur_k(inout c) == TOK_EQ { adv(inout c); }
+    } else if cur_k(inout c) == TOK_EQ {
+        adv(inout c);
+    } else if cur_k(inout c) == TOK_OPEQ {
+        let op: i64 = cur_v(inout c);
+        if op == 45 { is_add = false; }
+        adv(inout c);
+    }
+    let si: i64 = find_sym(inout c, name_id);
+    if si < 0 {
+        skip_to_nl(inout c);
+        return;
+    }
+    let rhs_ty: i64 = parse_core_value(inout c);
+    if mode == 2 {
+        let s_ty: i64 = c.sym_ty[si];
+        let rslot: i64 = alloc_temp_slot(inout c, 8);
+        if ty_is_float(inout c, rhs_ty) {
+            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, rslot, LK_XMM, 0);
+        } else {
+            emit_store_slot(inout c, rslot, REG_RAX, 8);
+        }
+        emit_load_from_symbol(inout c, si);
+        if ty_is_float(inout c, s_ty) {
+            n2(inout c, N_MOVSD_SLOT, LK_XMM, 1, LK_SLOT, rslot);
+            var subop: i64 = SSE_ADD;
+            if !is_add { subop = SSE_SUB; }
+            n4(inout c, N_SSE_BINOP, LK_IMM, subop, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+        } else {
+            emit_load_slot(inout c, REG_RCX, rslot, 8, 0);
+            if is_add {
+                emit_alu_rr(inout c, ALU_ADD, REG_RAX, REG_RCX);
+            } else {
+                emit_alu_rr(inout c, ALU_SUB, REG_RAX, REG_RCX);
+            }
+        }
+        emit_store_to_symbol(inout c, si, rhs_ty);
+        return;
+    }
+    // plain assignment; convert to symbol type if needed
+    let dst_ty: i64 = c.sym_ty[si];
+    if ty_is_float(inout c, dst_ty) && !ty_is_float(inout c, rhs_ty) {
+        emit_cast(inout c, rhs_ty, dst_ty);
+    } else if ty_is_float(inout c, dst_ty) && rhs_ty != dst_ty {
+        emit_cast(inout c, rhs_ty, dst_ty);
+    }
+    emit_store_to_symbol(inout c, si, rhs_ty);
+}
+
+fn parse_branch_stmt(inout c: Compiler) {
+    adv(inout c); // CORE_BRANCH
+    let else_lbl: i64 = new_label(inout c);
+    let end_lbl: i64 = new_label(inout c);
+    let cty: i64 = parse_core_value(inout c);
+    emit_cond_jump_false(inout c, cty, else_lbl);
+    parse_stmt_block(inout c);
+    skip_nl(inout c);
+    if cur_k(inout c) == TOK_IDENT && cur_is_id(inout c, "else") {
+        adv(inout c);
+        emit_jmp(inout c, end_lbl);
+        emit_label(inout c, else_lbl);
+        parse_stmt_block(inout c);
+        emit_label(inout c, end_lbl);
+    } else {
+        emit_label(inout c, else_lbl);
+    }
+}
+
+fn parse_loop_stmt(inout c: Compiler) {
+    adv(inout c); // CORE_BOUNDED_LOOP
+    if cur_k(inout c) == TOK_LBRACK {
+        skip_balanced_tok(inout c, TOK_LBRACK, TOK_RBRACK);
+    }
+    let head_lbl: i64 = new_label(inout c);
+    let exit_lbl: i64 = new_label(inout c);
+    emit_label(inout c, head_lbl);
+    skip_nl(inout c);
+    if cur_k(inout c) == TOK_IDENT && cur_is_id(inout c, "cond") {
+        adv(inout c);
+        if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+        let cty: i64 = parse_expr(inout c);
+        skip_nl(inout c);
+        if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+        emit_cond_jump_false(inout c, cty, exit_lbl);
+    }
+    skip_nl(inout c);
+    while cur_k(inout c) == TOK_IDENT && cur_is_id(inout c, "inv") {
+        adv(inout c);
+        if cur_k(inout c) == TOK_LPAREN {
+            skip_balanced_tok(inout c, TOK_LPAREN, TOK_RPAREN);
+        }
+        skip_nl(inout c);
+    }
+    parse_stmt_block(inout c);
+    emit_jmp(inout c, head_lbl);
+    emit_label(inout c, exit_lbl);
+}
+
+fn parse_effect_call(inout c: Compiler) {
+    adv(inout c); // CORE_EFFECT_CALL
+    if cur_k(inout c) == TOK_LBRACK {
+        skip_balanced_tok(inout c, TOK_LBRACK, TOK_RBRACK);
+    }
+    skip_nl(inout c);
+    if cur_k(inout c) == TOK_AT {
+        adv(inout c);
+        if cur_k(inout c) == TOK_IDENT {
+            let id: i64 = cur_v(inout c);
+            if str_matches_id(inout c, id, "print") || str_matches_id(inout c, id, "print_kv") {
+                // parse arguments
+                adv(inout c);
+                skip_nl(inout c);
+                if cur_k(inout c) == TOK_LPAREN { adv(inout c); }
+                if str_matches_id(inout c, id, "print_kv") {
+                    let _lty: i64 = parse_expr(inout c);
+                    let lslot: i64 = alloc_temp_slot(inout c, 8);
+                    emit_store_slot(inout c, lslot, REG_RAX, 8);
+                    skip_nl(inout c);
+                    if cur_k(inout c) == TOK_COMMA { adv(inout c); }
+                    let vty: i64 = parse_expr(inout c);
+                    let vslot: i64 = alloc_temp_slot(inout c, 8);
+                    if ty_is_float(inout c, vty) {
+                        if vty == TY_F32 {
+                            n2(inout c, N_MOVSS_SLOT_ST, LK_SLOT, vslot, LK_XMM, 0);
+                        } else {
+                            n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, vslot, LK_XMM, 0);
+                        }
+                    } else {
+                        emit_store_slot(inout c, vslot, REG_RAX, 8);
+                    }
+                    skip_nl(inout c);
+                    if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+                    emit_print_kv_saved(inout c, lslot, vty, vslot);
+                } else {
+                    let ty: i64 = parse_expr(inout c);
+                    skip_nl(inout c);
+                    if cur_k(inout c) == TOK_RPAREN { adv(inout c); }
+                    emit_print_value(inout c, ty);
+                }
+                return;
+            }
+        }
+        skip_to_nl(inout c);
+        return;
+    }
+    if cur_k(inout c) == TOK_LBRACE {
+        parse_stmt_block(inout c);
+        return;
+    }
+    skip_to_nl(inout c);
+}
+
+fn parse_statement(inout c: Compiler) {
+    skip_nl(inout c);
+    if cur_k(inout c) != TOK_IDENT {
+        adv(inout c);
+        return;
+    }
+    let kw: i64 = cur_v(inout c);
+    if str_matches_id(inout c, kw, "CORE_LET") {
+        parse_let(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_INOUT") {
+        parse_inout_stmt(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_BOUNDED_LOOP") {
+        parse_loop_stmt(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_BRANCH") || str_matches_id(inout c, kw, "CORE_IF") {
+        parse_branch_stmt(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_TAGGED_RET") {
+        adv(inout c);
+        if cur_k(inout c) == TOK_LBRACK {
+            skip_balanced_tok(inout c, TOK_LBRACK, TOK_RBRACK);
+        }
+        let vty: i64 = parse_core_value(inout c);
+        emit_return_value(inout c, vty);
+    } else if str_matches_id(inout c, kw, "CORE_DROP") {
+        adv(inout c);
+        var is_defer: bool = false;
+        if cur_k(inout c) == TOK_LBRACK {
+            adv(inout c);
+            if cur_k(inout c) == TOK_IDENT && cur_is_id(inout c, "defer") {
+                is_defer = true;
+            }
+            while cur_k(inout c) != TOK_RBRACK && cur_k(inout c) != TOK_EOF {
+                adv(inout c);
+            }
+            if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+        }
+        if is_defer {
+            c.has_error = 2;
+            return;
+        }
+        skip_to_nl(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_ASSERT") {
+        adv(inout c);
+        var is_bounds: bool = false;
+        if cur_k(inout c) == TOK_LBRACK {
+            adv(inout c);
+            while cur_k(inout c) != TOK_RBRACK && cur_k(inout c) != TOK_EOF {
+                if cur_k(inout c) == TOK_IDENT && cur_is_id(inout c, "bounds") {
+                    is_bounds = true;
+                }
+                adv(inout c);
+            }
+            if cur_k(inout c) == TOK_RBRACK { adv(inout c); }
+        }
+        if !is_bounds {
+            c.has_error = 1;
+            return;
+        }
+        skip_to_nl(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_EFFECT_CALL") {
+        parse_effect_call(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_VALUE") {
+        adv(inout c);
+        let _ty: i64 = parse_core_value(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_INOUT") {
+        parse_inout_stmt(inout c);
+    } else if str_matches_id(inout c, kw, "CORE_BIND") {
+        parse_let(inout c);
+    } else {
+        // Fallback: try to skip one line
+        skip_to_nl(inout c);
+    }
+}
+
+fn parse_stmt_block(inout c: Compiler) {
+    skip_nl(inout c);
+    if cur_k(inout c) == TOK_LBRACE {
+        adv(inout c);
+    }
+    while cur_k(inout c) != TOK_RBRACE && cur_k(inout c) != TOK_EOF && c.has_error == 0 && c.overflow == 0 {
+        skip_nl(inout c);
+        if cur_k(inout c) == TOK_RBRACE { break; }
+        if cur_k(inout c) == TOK_EOF { break; }
+        c.temp_bytes = 0;
+        parse_statement(inout c);
+    }
+    if cur_k(inout c) == TOK_RBRACE {
+        adv(inout c);
+    }
+}
+
+// ============================================================================
+// Function compilation
+// ============================================================================
+
+fn prebind_v1_params(inout c: Compiler, name_id: i64) {
+    // If no v2 fn_sig is available, infer params as first non-local identifiers.
+    let si0: i64 = find_sig(inout c, name_id);
+    if si0 >= 0 {
+        return;
+    }
+    // record lazily; bind zero params, unknown idents become i64 locals on use.
+}
+
+fn is_v1_param_ignore(inout c: Compiler, id: i64) -> bool using (FFI) {
+    if str_matches_id(inout c, id, "expr") || str_matches_id(inout c, id, "const_i64") { return true; }
+    if str_matches_id(inout c, id, "const_bool") || str_matches_id(inout c, id, "unit") { return true; }
+    if str_matches_id(inout c, id, "true") || str_matches_id(inout c, id, "false") { return true; }
+    if str_matches_id(inout c, id, "as") || str_matches_id(inout c, id, "else") { return true; }
+    if str_matches_id(inout c, id, "CORE_LET") || str_matches_id(inout c, id, "CORE_INOUT") { return true; }
+    if str_matches_id(inout c, id, "CORE_BRANCH") || str_matches_id(inout c, id, "CORE_BOUNDED_LOOP") { return true; }
+    if str_matches_id(inout c, id, "CORE_TAGGED_RET") || str_matches_id(inout c, id, "CORE_EFFECT_CALL") { return true; }
+    if str_matches_id(inout c, id, "CORE_DROP") || str_matches_id(inout c, id, "CORE_ASSERT") { return true; }
+    if str_matches_id(inout c, id, "CORE_VALUE") || str_matches_id(inout c, id, "print") { return true; }
+    if str_matches_id(inout c, id, "print_kv") || str_matches_id(inout c, id, "op") { return true; }
+    if str_matches_id(inout c, id, "effects") || str_matches_id(inout c, id, "none") { return true; }
+    if str_matches_id(inout c, id, "max") || str_matches_id(inout c, id, "cond") { return true; }
+    if str_matches_id(inout c, id, "inv") || str_matches_id(inout c, id, "unbounded") { return true; }
+    if str_matches_id(inout c, id, "mut") || str_matches_id(inout c, id, "auto") { return true; }
+    if str_matches_id(inout c, id, "defer") || str_matches_id(inout c, id, "static") { return true; }
+    if str_matches_id(inout c, id, "proven") || str_matches_id(inout c, id, "unknown") { return true; }
+    if str_matches_id(inout c, id, "contract") || str_matches_id(inout c, id, "bounds") { return true; }
+    if str_matches_id(inout c, id, "overflow") || str_matches_id(inout c, id, "audit") { return true; }
+    if str_matches_id(inout c, id, "plain") || str_matches_id(inout c, id, "ok") { return true; }
+    if str_matches_id(inout c, id, "err") || str_matches_id(inout c, id, "is_err") { return true; }
+    if str_matches_id(inout c, id, "tag_eq") { return true; }
+    return false;
+}
+
+fn infer_v1_signature(inout c: Compiler, fi: i64) using (FFI) {
+    let fname: i64 = c.fn_name[fi];
+    if find_sig(inout c, fname) >= 0 {
+        return;
+    }
+    let body_pos: i64 = c.fn_body_tok[fi];
+    let start: i64 = body_pos + 1;
+    // find matching closing brace token index
+    var end: i64 = start;
+    var depth: i64 = 1;
+    while end < c.n_toks && depth > 0 {
+        if c.tok_kind[end] == TOK_LBRACE { depth += 1; }
+        else if c.tok_kind[end] == TOK_RBRACE { depth -= 1; }
+        end += 1;
+    }
+    var locals: [i64; 128] = @zeroed();
+    var nlocals: i64 = 0;
+    var p: i64 = start;
+    while p < end {
+        let tk_p: i64 = c.tok_kind[p];
+        let tv_p: i64 = c.tok_val[p];
+        if tk_p == TOK_IDENT && str_matches_id(inout c, tv_p, "CORE_LET") {
+            var q: i64 = p + 1;
+            if q < end && c.tok_kind[q] == TOK_LBRACK {
+                var d: i64 = 0;
+                while q < end {
+                    if c.tok_kind[q] == TOK_LBRACK { d += 1; }
+                    else if c.tok_kind[q] == TOK_RBRACK {
+                        d -= 1;
+                        if d == 0 { q += 1; break; }
+                    }
+                    q += 1;
+                }
+            }
+            if q < end && c.tok_kind[q] == TOK_IDENT && nlocals < 128 {
+                var found: bool = false;
+                var lj: i64 = 0;
+                while lj < nlocals {
+                    if locals[lj] == c.tok_val[q] { found = true; break; }
+                    lj += 1;
+                }
+                if !found {
+                    locals[nlocals] = c.tok_val[q];
+                    nlocals += 1;
+                }
+            }
+        }
+        p += 1;
+    }
+    var pnames: [i64; 32] = @zeroed();
+    var nparams: i64 = 0;
+    p = start;
+    while p < end && nparams < 32 {
+        let kk: i64 = c.tok_kind[p];
+        if kk == TOK_AT && p + 1 < end {
+            p += 2;
+            continue;
+        }
+        if kk == TOK_DOT && p + 1 < end {
+            p += 2;
+            continue;
+        }
+        if kk == TOK_IDENT {
+            let id: i64 = c.tok_val[p];
+            if str_matches_id(inout c, id, "as") && p + 1 < end {
+                p += 2;
+                continue;
+            }
+            if is_v1_param_ignore(inout c, id) {
+                p += 1;
+                continue;
+            }
+            // Function name call target
+            var is_fn_name: bool = false;
+            var fnj: i64 = 0;
+            while fnj < c.n_fns {
+                if c.fn_name[fnj] == id { is_fn_name = true; break; }
+                fnj += 1;
+            }
+            if is_fn_name {
+                p += 1;
+                continue;
+            }
+            // local?
+            var is_local: bool = false;
+            var lj2: i64 = 0;
+            while lj2 < nlocals {
+                if locals[lj2] == id { is_local = true; break; }
+                lj2 += 1;
+            }
+            if is_local {
+                p += 1;
+                continue;
+            }
+            // Call target followed by '('
+            if p + 1 < end && c.tok_kind[p + 1] == TOK_LPAREN && p > start && c.tok_kind[p - 1] == TOK_NL {
+                p += 1;
+                continue;
+            }
+            // already parameter?
+            var seen: bool = false;
+            var pj: i64 = 0;
+            while pj < nparams {
+                if pnames[pj] == id { seen = true; break; }
+                pj += 1;
+            }
+            if !seen {
+                pnames[nparams] = id;
+                nparams += 1;
+            }
+        }
+        p += 1;
+    }
+    let pstart: i64 = c.n_sig_params;
+    var i: i64 = 0;
+    while i < nparams {
+        if c.n_sig_params < PARA_CAP {
+            let pi: i64 = c.n_sig_params;
+            c.sig_pname[pi] = pnames[i];
+            c.sig_pty[pi] = TY_I64;
+            c.sig_pmode[pi] = 0;
+            c.n_sig_params += 1;
+        }
+        i += 1;
+    }
+    var ret_ty: i64 = TY_I64;
+    if str_matches_id(inout c, fname, "main") {
+        ret_ty = TY_I32;
+    }
+    if c.n_sigs < FN_CAP {
+        let si: i64 = c.n_sigs;
+        c.sig_name[si] = fname;
+        c.sig_ret[si] = ret_ty;
+        c.sig_pstart[si] = pstart;
+        c.sig_pcount[si] = nparams;
+        c.sig_abi[si] = 0;
+        c.n_sigs += 1;
+    }
+}
+
+fn compile_function(inout c: Compiler, fi: i64) using (FFI) {
+    let name_id: i64 = c.fn_name[fi];
+    c.cur_fn_name = name_id;
+    c.cur_fn_idx = fi;
+    c.n_syms = 0;
+    c.locals_bytes = 0;
+    c.temp_bytes = 0;
+    c.max_temp = 0;
+    c.max_out = 0;
+    c.n_labels = 0;
+    c.cur_has_sret = 0;
+    c.cur_ret_ty = TY_I64;
+    nir_reset(inout c);
+
+    infer_v1_signature(inout c, fi);
+    let si: i64 = find_sig(inout c, name_id);
+    var n_params: i64 = 0;
+    var pstart: i64 = 0;
+    if si >= 0 {
+        c.cur_ret_ty = c.sig_ret[si];
+        pstart = c.sig_pstart[si];
+        n_params = c.sig_pcount[si];
+    }
+    // Determine sret and allocate hidden pointer slot
+    let crt: i64 = c.cur_ret_ty;
+    if ty_is_agg(inout c, crt) && ty_size_of(inout c, crt) > 16 {
+        c.cur_has_sret = 1;
+        c.cur_sret_slot = alloc_local_slot(inout c, 8);
+    }
+    // Bind user parameters to slots
+    var next_int: i64 = 0;
+    var next_sse: i64 = 0;
+    var stack_arg_base: i64 = 0;
+    if c.cur_has_sret != 0 {
+        next_int = 1;
+    }
+    var p_i: i64 = 0;
+    while p_i < n_params {
+        let pname: i64 = c.sig_pname[pstart + p_i];
+        let pty: i64 = c.sig_pty[pstart + p_i];
+        let pmode: i64 = c.sig_pmode[pstart + p_i];
+        var is_ptr: bool = false;
+        if pmode == 1 || pmode == 2 {
+            is_ptr = true;
+        } else if ty_is_agg(inout c, pty) && (ty_kind_of(inout c, pty) == TY_ARRAY || ty_size_of(inout c, pty) > 16) {
+            is_ptr = true;
+        }
+        var slot_size: i64 = 8;
+        if !is_ptr && ty_is_agg(inout c, pty) {
+            slot_size = ty_size_of(inout c, pty);
+        }
+        if ty_kind_of(inout c, pty) == TY_SLICE {
+            slot_size = 16;
+        }
+        let slot: i64 = alloc_local_slot(inout c, slot_size);
+        var pkind: i64 = 1;
+        if is_ptr {
+            pkind = 2;
+        }
+        add_sym(inout c, pname, pty, slot, pkind, 0);
+        // store ABI location info in pending arrays? Emit prologue spills after N_PROLOGUE.
+        // We'll record via temporary fields by emitting spill instructions immediately;
+        // prologue is at instruction index 0, spills appended after it.
+        if ty_kind_of(inout c, pty) == TY_SLICE && !is_ptr {
+            // slice consumes two integer registers (ptr, len)
+            if next_int + 2 <= 6 {
+                emit_store_slot(inout c, slot, int_reg_by_idx(next_int), 8);
+                emit_store_slot(inout c, slot + 8, int_reg_by_idx(next_int + 1), 8);
+                next_int += 2;
+            } else {
+                emit_load_mem(inout c, REG_R11, REG_RBP, 16 + stack_arg_base, 8, 0);
+                emit_store_slot(inout c, slot, REG_R11, 8);
+                emit_load_mem(inout c, REG_R11, REG_RBP, 24 + stack_arg_base, 8, 0);
+                emit_store_slot(inout c, slot + 8, REG_R11, 8);
+                stack_arg_base += 16;
+            }
+        } else if is_ptr {
+            if next_int < 6 {
+                emit_store_slot(inout c, slot, int_reg_by_idx(next_int), 8);
+                next_int += 1;
+            } else {
+                emit_load_mem(inout c, REG_R11, REG_RBP, 16 + stack_arg_base, 8, 0);
+                emit_store_slot(inout c, slot, REG_R11, 8);
+                stack_arg_base += 8;
+            }
+        } else if ty_is_agg(inout c, pty) {
+            let sz: i64 = ty_size_of(inout c, pty);
+            let nbytes: i64 = (sz + 7) / 8;
+            var ni: i64 = 0;
+            var ns: i64 = 0;
+            var b: i64 = 0;
+            while b < nbytes {
+                if agg_eightbyte_is_sse(inout c, pty, b * 8) { ns += 1; }
+                else { ni += 1; }
+                b += 1;
+            }
+            if next_int + ni <= 6 && next_sse + ns <= 8 {
+                b = 0;
+                while b < nbytes {
+                    let is_sse: bool = agg_eightbyte_is_sse(inout c, pty, b * 8);
+                    if is_sse {
+                        n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, slot + b * 8, LK_XMM, next_sse);
+                        next_sse += 1;
+                    } else {
+                        emit_store_slot(inout c, slot + b * 8, int_reg_by_idx(next_int), 8);
+                        next_int += 1;
+                    }
+                    b += 1;
+                }
+            } else {
+                let n: i64 = (sz + 7) / 8;
+                var j: i64 = 0;
+                while j < n {
+                    emit_load_mem(inout c, REG_R11, REG_RBP, 16 + stack_arg_base + j * 8, 8, 0);
+                    emit_store_slot(inout c, slot + j * 8, REG_R11, 8);
+                    j += 1;
+                }
+                stack_arg_base += n * 8;
+            }
+        } else if ty_is_float(inout c, pty) {
+            if next_sse < 8 {
+                if pty == TY_F32 {
+                    n2(inout c, N_MOVSS_SLOT_ST, LK_SLOT, slot, LK_XMM, next_sse);
+                } else {
+                    n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, slot, LK_XMM, next_sse);
+                }
+                next_sse += 1;
+            } else {
+                emit_load_mem(inout c, REG_R11, REG_RBP, 16 + stack_arg_base, 8, 0);
+                emit_store_slot(inout c, slot, REG_R11, 8);
+                stack_arg_base += 8;
+            }
+        } else {
+            if next_int < 6 {
+                emit_store_slot(inout c, slot, int_reg_by_idx(next_int), 8);
+                next_int += 1;
+            } else {
+                emit_load_mem(inout c, REG_R11, REG_RBP, 16 + stack_arg_base, 8, 0);
+                emit_store_slot(inout c, slot, REG_R11, 8);
+                stack_arg_base += 8;
+            }
+        }
+        p_i += 1;
+    }
+
+    // Hidden sret pointer incoming in RDI (saved to sret slot)
+    // Emit as first instruction after prologue by inserting separately: we will patch
+    // prologue/sret in emitter via N_PROLOGUE operands? Simpler: sret handled after
+    // prologue by an instruction stored in slot. We'll emit now; prologue is index 0
+    // and currently body spills start at index 1. Need save RDI before body clobbers.
+    // We'll prepend via special marker: insert N_MOV_SLOTR at index 1 by shifting.
+    if c.cur_has_sret != 0 {
+        // shift all NIR instructions by 1 (including current spills) to insert RDI save at 1
+        var idx: i64 = c.n_nir;
+        while idx > 0 {
+            c.nir_op[idx] = c.nir_op[idx - 1];
+            c.nir_ak[idx] = c.nir_ak[idx - 1];
+            c.nir_av[idx] = c.nir_av[idx - 1];
+            c.nir_bk[idx] = c.nir_bk[idx - 1];
+            c.nir_bv[idx] = c.nir_bv[idx - 1];
+            c.nir_ck[idx] = c.nir_ck[idx - 1];
+            c.nir_cv[idx] = c.nir_cv[idx - 1];
+            c.nir_dk[idx] = c.nir_dk[idx - 1];
+            c.nir_dv[idx] = c.nir_dv[idx - 1];
+            idx -= 1;
+        }
+        c.n_nir += 1;
+        c.nir_op[0] = N_MOV_SLOTR;
+        c.nir_ak[0] = LK_SLOT; c.nir_av[0] = c.cur_sret_slot;
+        c.nir_bk[0] = LK_REG; c.nir_bv[0] = REG_RDI;
+        c.nir_ck[0] = LK_IMM; c.nir_cv[0] = 8;
+        c.nir_dk[0] = LK_NONE; c.nir_dv[0] = 0;
+        // shift prologue marker? Put prologue at index 0 first; if n_nir was 0 before spills,
+        // actually we need prologue at index 0. Insert it now after shifting.
+    }
+    // We built body spills before prologue; insert N_PROLOGUE at index 0.
+    var idx2: i64 = c.n_nir;
+    while idx2 > 0 {
+        c.nir_op[idx2] = c.nir_op[idx2 - 1];
+        c.nir_ak[idx2] = c.nir_ak[idx2 - 1];
+        c.nir_av[idx2] = c.nir_av[idx2 - 1];
+        c.nir_bk[idx2] = c.nir_bk[idx2 - 1];
+        c.nir_bv[idx2] = c.nir_bv[idx2 - 1];
+        c.nir_ck[idx2] = c.nir_ck[idx2 - 1];
+        c.nir_cv[idx2] = c.nir_cv[idx2 - 1];
+        c.nir_dk[idx2] = c.nir_dk[idx2 - 1];
+        c.nir_dv[idx2] = c.nir_dv[idx2 - 1];
+        idx2 -= 1;
+    }
+    c.n_nir += 1;
+    c.nir_op[0] = N_PROLOGUE;
+    c.nir_ak[0] = LK_IMM; c.nir_av[0] = 0;
+    c.nir_bk[0] = LK_NONE; c.nir_bv[0] = 0;
+    c.nir_ck[0] = LK_NONE; c.nir_cv[0] = 0;
+    c.nir_dk[0] = LK_NONE; c.nir_dv[0] = 0;
+
+    // Parse body
+    c.cur = c.fn_body_tok[fi];
+    parse_stmt_block(inout c);
+
+    // Ensure trailing epilogue
+    if c.has_error == 0 {
+        n0(inout c, N_EPILOGUE);
+    }
+    // Patch frame size
+    var frame: i64 = LOCAL_RESERVE + c.max_temp + c.max_out;
+    var rem: i64 = frame % 16;
+    if rem != 0 {
+        frame = frame + (16 - rem);
+    }
+    if frame < 16 {
+        frame = 16;
+    }
+    c.nir_av[0] = frame;
+    if c.has_error == 0 {
+        tgt_emit_function(inout c, name_id);
+    }
+}
+
+fn compile_all(inout c: Compiler) using (FFI) {
+    tgt_emit_begin(inout c);
+    var fi: i64 = 0;
+    while fi < c.n_fns && c.has_error == 0 && c.overflow == 0 {
+        compile_function(inout c, fi);
+        fi += 1;
+    }
+    if c.has_error == 0 {
+        tgt_emit_end(inout c);
+    }
+}

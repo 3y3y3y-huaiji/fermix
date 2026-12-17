@@ -1,0 +1,21 @@
+module floats_abi;
+fn addf(a: f64, b: f64) -> f64 { return a + b; }
+fn mix4(a: i64, x: f64, b: i64, y: f64) -> i64 {
+    return a + b + (x as i64) + (y as i64);
+}
+fn main() -> i32 {
+    let x: f64 = addf(1.5, 2.25);
+    let y: f64 = x * 2.0;
+    @print(y);
+    @print(x);
+    @print(1.0);
+    @print(0.5);
+    @print(-2.25);
+    if y > 3.0 { @print(1); } else { @print(0); }
+    @print(mix4(1, 2.5, 3, 4.5));
+    let c: f32 = 1.5;
+    let d: f32 = 2.25;
+    let e: f32 = (c + d) * 2.0;
+    @print(e);
+    return 0;
+}

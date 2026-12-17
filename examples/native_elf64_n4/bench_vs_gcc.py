@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark suite comparing Pure-Fermix N4 (--O2) against GCC -O0 and GCC -O2 (C23)."""
+"""Benchmark suite comparing pure-Fermix `fermix-native` N4 (--O2) against GCC -O0 and GCC -O2 (C23)."""
 
 import os
 import statistics
@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-N4_DIR = ROOT / "examples" / "native_elf64_n4"
-N4_SRC = N4_DIR / "fcore_to_elf64.fmx"
+N4_DIR = ROOT / "backends" / "native"
+N4_SRC = N4_DIR / "fermix_native.fmx"
 
 RUNS = 3
 
@@ -243,7 +243,7 @@ def measure_binary(bin_path: Path, runs: int = RUNS):
 def main():
     with tempfile.TemporaryDirectory(prefix="n4_bench_") as tmp:
         tmp_path = Path(tmp)
-        n4_bin = tmp_path / "fcore_to_elf64"
+        n4_bin = tmp_path / "fermix-native"
 
         print(f"Building {N4_SRC.relative_to(ROOT)}...", file=sys.stderr)
         run_build(["fermix1", "build", "--std", str(N4_SRC), "-o", str(n4_bin)])

@@ -1,0 +1,606 @@
+module fcore_to_x86_64;
+
+// Pure-Fermix N1/N2 x86_64 SysV assembly emitter sharing the canonical
+// frontend/ABI/NIR pipeline in `native_core.fmx`.
+
+import "native_core.fmx";
+
+extern "C" fn getchar() -> i32;
+extern "C" fn putchar(c: i32) -> i32;
+extern "C" fn strlen(s: str) -> i64;
+extern "C" fn write(fd: i32, buf: *u8, count: u64) -> i64;
+extern "C" fn fermix_os_argc() -> i64;
+extern "C" fn fermix_os_argv(idx: i64) -> str;
+
+fn asm_cstr(s: str) using (FFI) {
+    emit_cstr(s);
+}
+
+fn asm_i64(v: i64) using (FFI) {
+    emit_i64(v);
+}
+
+fn emit_reg64(r: i64) using (FFI) {
+    if r == REG_RAX { asm_cstr("%rax"); }
+    else if r == REG_RCX { asm_cstr("%rcx"); }
+    else if r == REG_RDX { asm_cstr("%rdx"); }
+    else if r == REG_RBX { asm_cstr("%rbx"); }
+    else if r == REG_RSP { asm_cstr("%rsp"); }
+    else if r == REG_RBP { asm_cstr("%rbp"); }
+    else if r == REG_RSI { asm_cstr("%rsi"); }
+    else if r == REG_RDI { asm_cstr("%rdi"); }
+    else if r == REG_R8 { asm_cstr("%r8"); }
+    else if r == REG_R9 { asm_cstr("%r9"); }
+    else if r == REG_R10 { asm_cstr("%r10"); }
+    else if r == REG_R11 { asm_cstr("%r11"); }
+    else if r == REG_R12 { asm_cstr("%r12"); }
+    else if r == REG_R13 { asm_cstr("%r13"); }
+    else if r == REG_R14 { asm_cstr("%r14"); }
+    else { asm_cstr("%r15"); }
+}
+
+fn emit_reg32(r: i64) using (FFI) {
+    if r == REG_RAX { asm_cstr("%eax"); }
+    else if r == REG_RCX { asm_cstr("%ecx"); }
+    else if r == REG_RDX { asm_cstr("%edx"); }
+    else if r == REG_RBX { asm_cstr("%ebx"); }
+    else if r == REG_RSP { asm_cstr("%esp"); }
+    else if r == REG_RBP { asm_cstr("%ebp"); }
+    else if r == REG_RSI { asm_cstr("%esi"); }
+    else if r == REG_RDI { asm_cstr("%edi"); }
+    else if r == REG_R8 { asm_cstr("%r8d"); }
+    else if r == REG_R9 { asm_cstr("%r9d"); }
+    else if r == REG_R10 { asm_cstr("%r10d"); }
+    else if r == REG_R11 { asm_cstr("%r11d"); }
+    else if r == REG_R12 { asm_cstr("%r12d"); }
+    else if r == REG_R13 { asm_cstr("%r13d"); }
+    else if r == REG_R14 { asm_cstr("%r14d"); }
+    else { asm_cstr("%r15d"); }
+}
+
+fn emit_reg16(r: i64) using (FFI) {
+    if r == REG_RAX { asm_cstr("%ax"); }
+    else if r == REG_RCX { asm_cstr("%cx"); }
+    else if r == REG_RDX { asm_cstr("%dx"); }
+    else if r == REG_RBX { asm_cstr("%bx"); }
+    else if r == REG_RSP { asm_cstr("%sp"); }
+    else if r == REG_RBP { asm_cstr("%bp"); }
+    else if r == REG_RSI { asm_cstr("%si"); }
+    else if r == REG_RDI { asm_cstr("%di"); }
+    else if r == REG_R8 { asm_cstr("%r8w"); }
+    else if r == REG_R9 { asm_cstr("%r9w"); }
+    else if r == REG_R10 { asm_cstr("%r10w"); }
+    else if r == REG_R11 { asm_cstr("%r11w"); }
+    else if r == REG_R12 { asm_cstr("%r12w"); }
+    else if r == REG_R13 { asm_cstr("%r13w"); }
+    else if r == REG_R14 { asm_cstr("%r14w"); }
+    else { asm_cstr("%r15w"); }
+}
+
+fn emit_reg8(r: i64) using (FFI) {
+    if r == REG_RAX { asm_cstr("%al"); }
+    else if r == REG_RCX { asm_cstr("%cl"); }
+    else if r == REG_RDX { asm_cstr("%dl"); }
+    else if r == REG_RBX { asm_cstr("%bl"); }
+    else if r == REG_RSP { asm_cstr("%spl"); }
+    else if r == REG_RBP { asm_cstr("%bpl"); }
+    else if r == REG_RSI { asm_cstr("%sil"); }
+    else if r == REG_RDI { asm_cstr("%dil"); }
+    else if r == REG_R8 { asm_cstr("%r8b"); }
+    else if r == REG_R9 { asm_cstr("%r9b"); }
+    else if r == REG_R10 { asm_cstr("%r10b"); }
+    else if r == REG_R11 { asm_cstr("%r11b"); }
+    else if r == REG_R12 { asm_cstr("%r12b"); }
+    else if r == REG_R13 { asm_cstr("%r13b"); }
+    else if r == REG_R14 { asm_cstr("%r14b"); }
+    else { asm_cstr("%r15b"); }
+}
+
+fn emit_xmm(x: i64) using (FFI) {
+    asm_cstr("%xmm");
+    asm_i64(x);
+}
+
+fn emit_cstr_bytes(inout c: Compiler, off: i64, len: i64) using (FFI) {
+    var i: i64 = 0;
+    while i < len {
+        let ch: u8 = c.str_buf[off + i];
+        raw(FFI) {
+            putchar(ch as i32);
+        }
+        i += 1;
+    }
+}
+
+fn emit_symbol(inout c: Compiler, id: i64) using (FFI) {
+    let off: i64 = c.id_off[id];
+    let len: i64 = c.id_len[id];
+    emit_cstr_bytes(inout c, off, len);
+}
+
+fn emit_slot_operand(off: i64) using (FFI) {
+    asm_i64(off);
+    asm_cstr("(%rbp)");
+}
+
+fn emit_mem_operand(inout c: Compiler, base: i64, disp: i64) using (FFI) {
+    var _u: i64 = c.has_error;
+    asm_i64(disp);
+    asm_cstr("(");
+    emit_reg64(base);
+    asm_cstr(")");
+}
+
+fn emit_label_name(fn_idx: i64, lbl: i64) using (FFI) {
+    asm_cstr(".Lf");
+    asm_i64(fn_idx);
+    asm_cstr("_");
+    asm_i64(lbl);
+}
+
+fn emit_cc(cc: i64) using (FFI) {
+    if cc == CC_E { asm_cstr("e"); }
+    else if cc == CC_NE { asm_cstr("ne"); }
+    else if cc == CC_L { asm_cstr("l"); }
+    else if cc == CC_LE { asm_cstr("le"); }
+    else if cc == CC_G { asm_cstr("g"); }
+    else if cc == CC_GE { asm_cstr("ge"); }
+    else if cc == CC_A { asm_cstr("a"); }
+    else if cc == CC_AE { asm_cstr("ae"); }
+    else if cc == CC_B { asm_cstr("b"); }
+    else if cc == CC_BE { asm_cstr("be"); }
+    else { asm_cstr("e"); }
+}
+
+fn emit_alu_name(subop: i64) using (FFI) {
+    if subop == ALU_ADD { asm_cstr("addq"); }
+    else if subop == ALU_SUB { asm_cstr("subq"); }
+    else if subop == ALU_AND { asm_cstr("andq"); }
+    else if subop == ALU_OR { asm_cstr("orq"); }
+    else if subop == ALU_XOR { asm_cstr("xorq"); }
+    else if subop == ALU_IMUL { asm_cstr("imulq"); }
+    else if subop == ALU_CMP { asm_cstr("cmpq"); }
+    else { asm_cstr("testq"); }
+}
+
+fn translate_nir_to_asm(inout c: Compiler, fn_idx: i64) using (FFI) {
+    var i: i64 = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        let av: i64 = c.nir_av[i];
+        let bv: i64 = c.nir_bv[i];
+        let cv: i64 = c.nir_cv[i];
+        let dv: i64 = c.nir_dv[i];
+        if op == N_PROLOGUE {
+            asm_cstr("    pushq %rbp\n    movq %rsp, %rbp\n");
+            if av > 0 {
+                asm_cstr("    subq $");
+                asm_i64(av);
+                asm_cstr(", %rsp\n");
+            }
+        } else if op == N_EPILOGUE {
+            asm_cstr("    leave\n    ret\n");
+        } else if op == N_MOV_RR {
+            asm_cstr("    movq ");
+            emit_reg64(bv);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_MOV_RI {
+            asm_cstr("    movabsq $");
+            asm_i64(bv);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_MOV32_RI {
+            asm_cstr("    movl $");
+            asm_i64(bv);
+            asm_cstr(", ");
+            emit_reg32(av);
+            asm_cstr("\n");
+        } else if op == N_MOV_RSLOT {
+            let sz: i64 = cv;
+            if sz == 8 {
+                asm_cstr("    movq ");
+                emit_slot_operand(bv);
+                asm_cstr(", ");
+                emit_reg64(av);
+                asm_cstr("\n");
+            } else if sz == 4 {
+                asm_cstr("    ");
+                if dv != 0 { asm_cstr("movl "); } else { asm_cstr("movslq "); }
+                emit_slot_operand(bv);
+                asm_cstr(", ");
+                if dv != 0 { emit_reg32(av); } else { emit_reg64(av); }
+                asm_cstr("\n");
+            } else if sz == 2 {
+                asm_cstr("    ");
+                if dv != 0 { asm_cstr("movzwq "); } else { asm_cstr("movswq "); }
+                emit_slot_operand(bv);
+                asm_cstr(", ");
+                emit_reg64(av);
+                asm_cstr("\n");
+            } else {
+                asm_cstr("    ");
+                if dv != 0 { asm_cstr("movzbq "); } else { asm_cstr("movsbq "); }
+                emit_slot_operand(bv);
+                asm_cstr(", ");
+                emit_reg64(av);
+                asm_cstr("\n");
+            }
+        } else if op == N_MOV_SLOTR {
+            let sz: i64 = cv;
+            asm_cstr("    ");
+            if sz == 8 { asm_cstr("movq "); }
+            else if sz == 4 { asm_cstr("movl "); }
+            else if sz == 2 { asm_cstr("movw "); }
+            else { asm_cstr("movb "); }
+            if sz == 8 { emit_reg64(bv); }
+            else if sz == 4 { emit_reg32(bv); }
+            else if sz == 2 { emit_reg16(bv); }
+            else { emit_reg8(bv); }
+            asm_cstr(", ");
+            emit_slot_operand(av);
+            asm_cstr("\n");
+        } else if op == N_MOV_RMEM {
+            let sz: i64 = dv & 15;
+            let uns: i64 = dv / 16;
+            asm_cstr("    ");
+            if sz == 8 { asm_cstr("movq "); }
+            else if sz == 4 { if uns != 0 { asm_cstr("movl "); } else { asm_cstr("movslq "); } }
+            else if sz == 2 { if uns != 0 { asm_cstr("movzwq "); } else { asm_cstr("movswq "); } }
+            else { if uns != 0 { asm_cstr("movzbq "); } else { asm_cstr("movsbq "); } }
+            emit_mem_operand(inout c, bv, cv);
+            asm_cstr(", ");
+            if sz == 4 && uns != 0 { emit_reg32(av); } else { emit_reg64(av); }
+            asm_cstr("\n");
+        } else if op == N_MOV_MEMR {
+            let sz: i64 = dv;
+            asm_cstr("    ");
+            if sz == 8 { asm_cstr("movq "); }
+            else if sz == 4 { asm_cstr("movl "); }
+            else if sz == 2 { asm_cstr("movw "); }
+            else { asm_cstr("movb "); }
+            if sz == 8 { emit_reg64(cv); }
+            else if sz == 4 { emit_reg32(cv); }
+            else if sz == 2 { emit_reg16(cv); }
+            else { emit_reg8(cv); }
+            asm_cstr(", ");
+            emit_mem_operand(inout c, av, bv);
+            asm_cstr("\n");
+        } else if op == N_LEA_SLOT {
+            asm_cstr("    leaq ");
+            emit_slot_operand(bv);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_LEA_RO {
+            asm_cstr("    leaq .Lro");
+            asm_i64(bv);
+            asm_cstr("(%rip), ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_LEA_DATA {
+            asm_cstr("    leaq .Ldata");
+            asm_i64(bv);
+            asm_cstr("(%rip), ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_MOVSD_RO || op == N_MOVSS_RO {
+            asm_cstr("    ");
+            if op == N_MOVSD_RO { asm_cstr("movsd "); } else { asm_cstr("movss "); }
+            asm_cstr(".Lro");
+            asm_i64(bv);
+            asm_cstr("(%rip), ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_MOVSD_SLOT || op == N_MOVSS_SLOT {
+            asm_cstr("    ");
+            if op == N_MOVSD_SLOT { asm_cstr("movsd "); } else { asm_cstr("movss "); }
+            emit_slot_operand(bv);
+            asm_cstr(", ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_MOVSD_SLOT_ST || op == N_MOVSS_SLOT_ST {
+            asm_cstr("    ");
+            if op == N_MOVSD_SLOT_ST { asm_cstr("movsd "); } else { asm_cstr("movss "); }
+            emit_xmm(bv);
+            asm_cstr(", ");
+            emit_slot_operand(av);
+            asm_cstr("\n");
+        } else if op == N_MOVSD_MEM || op == N_MOVSS_MEM {
+            asm_cstr("    ");
+            if op == N_MOVSD_MEM { asm_cstr("movsd "); } else { asm_cstr("movss "); }
+            emit_mem_operand(inout c, bv, cv);
+            asm_cstr(", ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_MOVSD_MEM_ST || op == N_MOVSS_MEM_ST {
+            asm_cstr("    ");
+            if op == N_MOVSD_MEM_ST { asm_cstr("movsd "); } else { asm_cstr("movss "); }
+            emit_xmm(cv);
+            asm_cstr(", ");
+            emit_mem_operand(inout c, av, bv);
+            asm_cstr("\n");
+        } else if op == N_MOVSD_RR || op == N_MOVSS_RR {
+            asm_cstr("    ");
+            if op == N_MOVSD_RR { asm_cstr("movsd "); } else { asm_cstr("movss "); }
+            emit_xmm(bv);
+            asm_cstr(", ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_ALU_RR {
+            asm_cstr("    ");
+            emit_alu_name(av);
+            asm_cstr(" ");
+            emit_reg64(cv);
+            asm_cstr(", ");
+            emit_reg64(bv);
+            asm_cstr("\n");
+        } else if op == N_ALU_RI {
+            asm_cstr("    ");
+            emit_alu_name(av);
+            asm_cstr(" $");
+            asm_i64(cv);
+            asm_cstr(", ");
+            emit_reg64(bv);
+            asm_cstr("\n");
+        } else if op == N_SHIFT_RC {
+            asm_cstr("    ");
+            if av == SH_SAR { asm_cstr("sarq "); }
+            else if av == SH_SHR { asm_cstr("shrq "); }
+            else { asm_cstr("shlq "); }
+            asm_cstr("%cl, ");
+            emit_reg64(bv);
+            asm_cstr("\n");
+        } else if op == N_NEG_R {
+            asm_cstr("    negq ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_NOT_R {
+            asm_cstr("    notq ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_CQO {
+            asm_cstr("    cqto\n");
+        } else if op == N_IDIV_R {
+            asm_cstr("    idivq ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_SETCC {
+            asm_cstr("    set");
+            emit_cc(bv);
+            asm_cstr(" ");
+            emit_reg8(av);
+            asm_cstr("\n");
+        } else if op == N_JCC {
+            asm_cstr("    j");
+            emit_cc(av);
+            asm_cstr(" ");
+            emit_label_name(fn_idx, bv);
+            asm_cstr("\n");
+        } else if op == N_JMP {
+            asm_cstr("    jmp ");
+            emit_label_name(fn_idx, av);
+            asm_cstr("\n");
+        } else if op == N_LABEL {
+            emit_label_name(fn_idx, av);
+            asm_cstr(":\n");
+        } else if op == N_CALL {
+            asm_cstr("    call ");
+            emit_symbol(inout c, av);
+            asm_cstr("@PLT\n");
+        } else if op == N_RET {
+            asm_cstr("    ret\n");
+        } else if op == N_SSE_BINOP {
+            asm_cstr("    ");
+            if av == SSE_SUB { asm_cstr("sub"); }
+            else if av == SSE_MUL { asm_cstr("mul"); }
+            else if av == SSE_DIV { asm_cstr("div"); }
+            else { asm_cstr("add"); }
+            if bv == PREC_F32 { asm_cstr("ss "); } else { asm_cstr("sd "); }
+            emit_xmm(cv);
+            asm_cstr(", ");
+            emit_xmm(dv);
+            asm_cstr("\n");
+        } else if op == N_UCOMIS {
+            asm_cstr("    ");
+            if bv == PREC_F32 { asm_cstr("ucomiss "); } else { asm_cstr("ucomisd "); }
+            emit_xmm(cv);
+            asm_cstr(", ");
+            emit_xmm(bv);
+            asm_cstr("\n");
+        } else if op == N_CVT_I64_F {
+            asm_cstr("    ");
+            if av == PREC_F32 { asm_cstr("cvtsi2ssq "); } else { asm_cstr("cvtsi2sdq "); }
+            emit_reg64(cv);
+            asm_cstr(", ");
+            emit_xmm(bv);
+            asm_cstr("\n");
+        } else if op == N_CVT_F_I64 {
+            asm_cstr("    ");
+            if av == PREC_F32 { asm_cstr("cvttss2siq "); } else { asm_cstr("cvttsd2siq "); }
+            emit_xmm(cv);
+            asm_cstr(", ");
+            emit_reg64(bv);
+            asm_cstr("\n");
+        } else if op == N_CVT_F32_F64 {
+            asm_cstr("    cvtss2sd ");
+            emit_xmm(bv);
+            asm_cstr(", ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_CVT_F64_F32 {
+            asm_cstr("    cvtsd2ss ");
+            emit_xmm(bv);
+            asm_cstr(", ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_ZERO_R {
+            asm_cstr("    xorl ");
+            emit_reg32(av);
+            asm_cstr(", ");
+            emit_reg32(av);
+            asm_cstr("\n");
+        } else if op == N_SYSCALL {
+            asm_cstr("    syscall\n");
+        } else if op == N_MOV_STACK_R {
+            asm_cstr("    movq ");
+            emit_reg64(bv);
+            asm_cstr(", ");
+            asm_i64(av);
+            asm_cstr("(%rsp)\n");
+        } else if op == N_MOV_STACK_SD {
+            asm_cstr("    movsd ");
+            emit_xmm(bv);
+            asm_cstr(", ");
+            asm_i64(av);
+            asm_cstr("(%rsp)\n");
+        } else if op == N_MOVQ_GPR_X {
+            asm_cstr("    movq ");
+            emit_reg64(bv);
+            asm_cstr(", ");
+            emit_xmm(av);
+            asm_cstr("\n");
+        } else if op == N_MOVQ_X_GPR {
+            asm_cstr("    movq ");
+            emit_xmm(bv);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_SEXT32 {
+            asm_cstr("    movslq ");
+            emit_reg32(av);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_ZEXT32 {
+            asm_cstr("    movl ");
+            emit_reg32(av);
+            asm_cstr(", ");
+            emit_reg32(av);
+            asm_cstr("\n");
+        } else if op == N_SEXT8 {
+            asm_cstr("    movsbq ");
+            emit_reg8(av);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_SEXT16 {
+            asm_cstr("    movswq ");
+            emit_reg16(av);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_ZEXT8 {
+            asm_cstr("    movzbq ");
+            emit_reg8(av);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_ZEXT16 {
+            asm_cstr("    movzwq ");
+            emit_reg16(av);
+            asm_cstr(", ");
+            emit_reg64(av);
+            asm_cstr("\n");
+        } else if op == N_TRAP {
+            asm_cstr("    ud2\n");
+        }
+        i += 1;
+    }
+}
+
+fn tgt_emit_begin(inout c: Compiler) using (FFI) {
+    if c.has_error == 123456 { asm_cstr(""); }
+    asm_cstr("# Generated by fcore_to_x86_64 (shared native_core NIR -> x86_64 SysV)\n    .text\n\n");
+}
+
+fn tgt_emit_function(inout c: Compiler, name_id: i64) using (FFI) {
+    asm_cstr("    .globl ");
+    emit_symbol(inout c, name_id);
+    asm_cstr("\n");
+    emit_symbol(inout c, name_id);
+    asm_cstr(":\n");
+    let fn_idx: i64 = c.n_compiled;
+    c.cur_fn_idx = fn_idx;
+    if c.n_compiled < 256 {
+        c.compiled_name[fn_idx] = name_id;
+        c.compiled_off[fn_idx] = 0;
+        c.n_compiled += 1;
+    }
+    translate_nir_to_asm(inout c, fn_idx);
+    asm_cstr("\n");
+}
+
+fn tgt_emit_end(inout c: Compiler) using (FFI) {
+    asm_cstr("    .section .rodata\n");
+    var i: i64 = 0;
+    while i < c.ro_len {
+        asm_cstr(".Lro");
+        asm_i64(i);
+        asm_cstr(":\n    .byte ");
+        let b: u8 = c.ro_buf[i];
+        asm_i64(b as i64);
+        asm_cstr("\n");
+        i += 1;
+    }
+    asm_cstr("    .data\n");
+    i = 0;
+    while i < c.data_len {
+        asm_cstr(".Ldata");
+        asm_i64(i);
+        asm_cstr(":\n    .byte ");
+        let b2: u8 = c.data_buf[i];
+        asm_i64(b2 as i64);
+        asm_cstr("\n");
+        i += 1;
+    }
+    asm_cstr("    .section .note.GNU-stack,\"\",@progbits\n");
+}
+
+fn err_stdout_stderr(msg: str) using (FFI) {
+    let n: i64 = cstr_len(msg);
+    let _w: i64 = write(2, msg as *u8, n as u64);
+}
+
+fn main() -> i32 using (FFI) {
+    let n_args: i64 = fermix_os_argc();
+    var i: i64 = 1;
+    while i < n_args {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "-h") || cstr_eq(arg, "--help") {
+            @print("Usage: fcore_to_x86_64 [--arch=...] < in.fcore > out.s");
+            return 0;
+        }
+        i += 1;
+    }
+    var c: Compiler = @zeroed();
+    c.target = TARGET_ASM;
+    init_types(inout c);
+    var ch: i32 = getchar();
+    while ch >= 0 && c.src_len < SRC_CAP - 1 {
+        c.src[c.src_len] = ch as u8;
+        c.src_len += 1;
+        ch = getchar();
+    }
+    c.cur = 0;
+    lex_all(inout c);
+    parse_tables_and_scan_fns(inout c, 1);
+    if c.has_error == 0 && c.overflow == 0 {
+        compile_all(inout c);
+    }
+    if c.has_error == 1 {
+        err_stdout_stderr("error: unsupported F-Core node CORE_ASSERT in experimental native backend (fail-closed)\n");
+        return 1;
+    }
+    if c.has_error == 2 {
+        err_stdout_stderr("error: unsupported F-Core node CORE_DROP in experimental native backend (fail-closed)\n");
+        return 1;
+    }
+    if c.overflow != 0 {
+        err_stdout_stderr("error: native backend capacity overflow\n");
+        return 1;
+    }
+    return 0;
+}

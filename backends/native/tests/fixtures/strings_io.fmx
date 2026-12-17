@@ -1,0 +1,10 @@
+module strings_io;
+fn main() -> i32 {
+    @print(42);
+    @print_kv("sum", 2 + 3);
+    let s: str = "hello";
+    @print(s);
+    @print(true);
+    @print(false);
+    return 0;
+}

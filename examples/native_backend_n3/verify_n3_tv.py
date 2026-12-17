@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-N1_DIR = ROOT / "examples" / "native_backend_n1"
+N1_DIR = ROOT / "backends" / "native" / "tests" / "fixtures"
 N3_DIR = ROOT / "examples" / "native_backend_n3"
 
 TV_SRC = N3_DIR / "fmx_tv_backend.fmx"

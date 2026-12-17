@@ -1,0 +1,1071 @@
+module fermix_native;
+
+// Canonical pure-Fermix `fermix-native` driver: F-Core -> NIR -> direct x86_64
+// machine code -> static ELF64 executable (zero as/ld/libc).
+//
+// ELF64 W^X layout:
+//   PT_LOAD[0] R-X: ELF header + PHDR table + .text (page-aligned vaddr)
+//   PT_LOAD[1] R--: .rodata (empty padding byte if unused)
+//   PT_LOAD[2] RW-: .data   (empty padding byte if unused)
+// All data references use RIP-relative addressing and are page-aligned.
+
+import "native_core.fmx";
+
+extern "C" fn open(path: str, flags: i32, mode: u32) -> i32;
+extern "C" fn read(fd: i32, buf: *u8, count: u64) -> i64;
+extern "C" fn close(fd: i32) -> i32;
+extern "C" fn chmod(path: str, mode: u32) -> i32;
+extern "C" fn fermix_os_argc() -> i64;
+extern "C" fn fermix_os_argv(idx: i64) -> str;
+
+const ELF_VADDR_BASE: i64 = 4194304; // 0x400000
+const ELF_HDR_BYTES: i64 = 232;       // 64 + 3 * 56
+
+// ---- byte buffer encoders ----
+
+fn emit_u8(inout c: Compiler, v: i64) {
+    if c.code_len >= 131072 {
+        c.overflow = 1;
+        return;
+    }
+    c.code_buf[c.code_len] = (v & 255) as u8;
+    c.code_len += 1;
+}
+
+fn emit_u16(inout c: Compiler, v: i64) {
+    emit_u8(inout c, v & 255);
+    emit_u8(inout c, (v >> 8) & 255);
+}
+
+fn emit_u32(inout c: Compiler, v: i64) {
+    emit_u8(inout c, v & 255);
+    emit_u8(inout c, (v >> 8) & 255);
+    emit_u8(inout c, (v >> 16) & 255);
+    emit_u8(inout c, (v >> 24) & 255);
+}
+
+fn emit_i32(inout c: Compiler, v: i32) {
+    emit_u32(inout c, (v as i64) & 4294967295);
+}
+
+fn emit_u64(inout c: Compiler, v: i64) {
+    emit_u32(inout c, v & 4294967295);
+    emit_u32(inout c, (v >> 32) & 4294967295);
+}
+
+fn put_u8_at(inout c: Compiler, off: i64, v: i64) {
+    if off >= 0 && off < 131072 {
+        c.code_buf[off] = (v & 255) as u8;
+    }
+}
+
+fn put_u16_at(inout c: Compiler, off: i64, v: i64) {
+    put_u8_at(inout c, off, v & 255);
+    put_u8_at(inout c, off + 1, (v >> 8) & 255);
+}
+
+fn put_u32_at(inout c: Compiler, off: i64, v: i64) {
+    put_u8_at(inout c, off, v & 255);
+    put_u8_at(inout c, off + 1, (v >> 8) & 255);
+    put_u8_at(inout c, off + 2, (v >> 16) & 255);
+    put_u8_at(inout c, off + 3, (v >> 24) & 255);
+}
+
+fn put_u64_at(inout c: Compiler, off: i64, v: i64) {
+    put_u32_at(inout c, off, v & 4294967295);
+    put_u32_at(inout c, off + 4, (v >> 32) & 4294967295);
+}
+
+fn patch_rel32(inout c: Compiler, disp_off: i64, target_off: i64) {
+    let rel: i64 = target_off - (disp_off + 4);
+    put_u32_at(inout c, disp_off, rel & 4294967295);
+}
+
+fn rex_byte(w: i64, r: i64, x: i64, b: i64) -> i64 {
+    return 64 + ((w & 1) << 3) + (((r >> 3) & 1) << 2) + (((x >> 3) & 1) << 1) + ((b >> 3) & 1);
+}
+
+fn modrm_rr(regf: i64, rm: i64) -> i64 {
+    return 192 + ((regf & 7) << 3) + (rm & 7);
+}
+
+fn emit_modrm_mem(inout c: Compiler, regf: i64, base: i64, disp: i64) {
+    var mod: i64 = 0;
+    if disp == 0 && (base & 7) != 5 {
+        mod = 0;
+    } else if disp >= -128 && disp <= 127 {
+        mod = 1;
+    } else {
+        mod = 2;
+    }
+    emit_u8(inout c, mod * 64 + ((regf & 7) << 3) + (base & 7));
+    if (base & 7) == 4 {
+        emit_u8(inout c, 36); // SIB: base=RSP/R12, no index
+    }
+    if mod == 1 {
+        emit_u8(inout c, disp & 255);
+    } else if mod == 2 {
+        emit_i32(inout c, disp as i32);
+    }
+}
+
+fn emit_mov_rr_enc(inout c: Compiler, dst: i64, src: i64) {
+    emit_u8(inout c, rex_byte(1, src, 0, dst));
+    emit_u8(inout c, 137);
+    emit_u8(inout c, modrm_rr(src, dst));
+}
+
+fn emit_mov_ri_enc(inout c: Compiler, dst: i64, imm: i64) {
+    if imm == 0 {
+        emit_u8(inout c, rex_byte(0, dst, 0, dst));
+        emit_u8(inout c, 49);
+        emit_u8(inout c, modrm_rr(dst, dst));
+    } else if imm > 0 && imm <= 2147483647 {
+        if dst >= 8 {
+            emit_u8(inout c, 65);
+        }
+        emit_u8(inout c, 184 + (dst & 7));
+        emit_i32(inout c, imm as i32);
+    } else if imm >= -2147483648 && imm < 0 {
+        emit_u8(inout c, rex_byte(1, 0, 0, dst));
+        emit_u8(inout c, 199);
+        emit_u8(inout c, modrm_rr(0, dst));
+        emit_i32(inout c, imm as i32);
+    } else {
+        emit_u8(inout c, rex_byte(1, 0, 0, dst));
+        emit_u8(inout c, 184 + (dst & 7));
+        emit_u64(inout c, imm);
+    }
+}
+
+fn emit_mov32_ri_enc(inout c: Compiler, dst: i64, imm: i64) {
+    if dst >= 8 {
+        emit_u8(inout c, 65);
+    }
+    emit_u8(inout c, 184 + (dst & 7));
+    emit_i32(inout c, imm as i32);
+}
+
+fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
+    let br_start: i64 = c.n_br_fix;
+    let foff: i64 = c.code_len;
+    if c.n_compiled < 256 {
+        let ci: i64 = c.n_compiled;
+        c.compiled_name[ci] = name_id;
+        c.compiled_off[ci] = foff;
+        c.n_compiled += 1;
+    }
+    c.n_lbl = c.n_labels;
+    var li: i64 = 0;
+    while li < c.n_lbl {
+        c.lbl_off[li] = -1;
+        li += 1;
+    }
+    var i: i64 = 0;
+    while i < c.n_nir {
+        let op: i64 = c.nir_op[i];
+        let av: i64 = c.nir_av[i];
+        let bv: i64 = c.nir_bv[i];
+        let cv: i64 = c.nir_cv[i];
+        let dv: i64 = c.nir_dv[i];
+        if op == N_PROLOGUE {
+            emit_u8(inout c, 85); // push rbp
+            emit_u8(inout c, 72); emit_u8(inout c, 137); emit_u8(inout c, 229); // mov rbp,rsp
+            if av > 0 {
+                emit_u8(inout c, 72); emit_u8(inout c, 129); emit_u8(inout c, 236); // sub rsp, imm32
+                emit_i32(inout c, av as i32);
+            }
+        } else if op == N_EPILOGUE {
+            emit_u8(inout c, 201); // leave
+            emit_u8(inout c, 195); // ret
+        } else if op == N_MOV_RR {
+            emit_mov_rr_enc(inout c, av, bv);
+        } else if op == N_MOV_RI {
+            emit_mov_ri_enc(inout c, av, bv);
+        } else if op == N_MOV32_RI {
+            emit_mov32_ri_enc(inout c, av, bv);
+        } else if op == N_MOV_RSLOT {
+            // dst reg av, slot bv, size cv, unsigned dv
+            let sz: i64 = cv;
+            if sz == 8 {
+                emit_u8(inout c, rex_byte(1, av, 0, REG_RBP));
+                emit_u8(inout c, 139);
+                emit_modrm_mem(inout c, av, REG_RBP, bv);
+            } else if sz == 4 {
+                if dv != 0 {
+                    emit_u8(inout c, rex_byte(0, av, 0, REG_RBP));
+                    emit_u8(inout c, 139);
+                } else {
+                    emit_u8(inout c, rex_byte(1, av, 0, REG_RBP));
+                    emit_u8(inout c, 99); // movsxd
+                }
+                emit_modrm_mem(inout c, av, REG_RBP, bv);
+            } else if sz == 2 {
+                emit_u8(inout c, rex_byte(1, av, 0, REG_RBP));
+                emit_u8(inout c, 15);
+                if dv != 0 { emit_u8(inout c, 183); } else { emit_u8(inout c, 191); }
+                emit_modrm_mem(inout c, av, REG_RBP, bv);
+            } else {
+                emit_u8(inout c, rex_byte(1, av, 0, REG_RBP));
+                emit_u8(inout c, 15);
+                if dv != 0 { emit_u8(inout c, 182); } else { emit_u8(inout c, 190); }
+                emit_modrm_mem(inout c, av, REG_RBP, bv);
+            }
+        } else if op == N_MOV_SLOTR {
+            let sz: i64 = cv;
+            if sz == 8 {
+                emit_u8(inout c, rex_byte(1, bv, 0, REG_RBP));
+                emit_u8(inout c, 137);
+                emit_modrm_mem(inout c, bv, REG_RBP, av);
+            } else if sz == 4 {
+                emit_u8(inout c, rex_byte(0, bv, 0, REG_RBP));
+                emit_u8(inout c, 137);
+                emit_modrm_mem(inout c, bv, REG_RBP, av);
+            } else if sz == 2 {
+                emit_u8(inout c, 102);
+                emit_u8(inout c, rex_byte(0, bv, 0, REG_RBP));
+                emit_u8(inout c, 137);
+                emit_modrm_mem(inout c, bv, REG_RBP, av);
+            } else {
+                emit_u8(inout c, rex_byte(0, bv, 0, REG_RBP));
+                emit_u8(inout c, 136);
+                emit_modrm_mem(inout c, bv, REG_RBP, av);
+            }
+        } else if op == N_MOV_RMEM {
+            // a=dst reg, b=base reg, c=disp, d=(size + unsigned*16)
+            let sz: i64 = dv & 15;
+            let uns: i64 = dv / 16;
+            if sz == 8 {
+                emit_u8(inout c, rex_byte(1, av, 0, bv));
+                emit_u8(inout c, 139);
+                emit_modrm_mem(inout c, av, bv, cv);
+            } else if sz == 4 {
+                if uns != 0 {
+                    emit_u8(inout c, rex_byte(0, av, 0, bv));
+                    emit_u8(inout c, 139);
+                } else {
+                    emit_u8(inout c, rex_byte(1, av, 0, bv));
+                    emit_u8(inout c, 99);
+                }
+                emit_modrm_mem(inout c, av, bv, cv);
+            } else if sz == 2 {
+                emit_u8(inout c, rex_byte(1, av, 0, bv));
+                emit_u8(inout c, 15);
+                if uns != 0 { emit_u8(inout c, 183); } else { emit_u8(inout c, 191); }
+                emit_modrm_mem(inout c, av, bv, cv);
+            } else {
+                emit_u8(inout c, rex_byte(1, av, 0, bv));
+                emit_u8(inout c, 15);
+                if uns != 0 { emit_u8(inout c, 182); } else { emit_u8(inout c, 190); }
+                emit_modrm_mem(inout c, av, bv, cv);
+            }
+        } else if op == N_MOV_MEMR {
+            // a=base reg, b=disp, c=src reg, d=size
+            let sz: i64 = dv;
+            if sz == 8 {
+                emit_u8(inout c, rex_byte(1, cv, 0, av));
+                emit_u8(inout c, 137);
+                emit_modrm_mem(inout c, cv, av, bv);
+            } else if sz == 4 {
+                emit_u8(inout c, rex_byte(0, cv, 0, av));
+                emit_u8(inout c, 137);
+                emit_modrm_mem(inout c, cv, av, bv);
+            } else if sz == 2 {
+                emit_u8(inout c, 102);
+                emit_u8(inout c, rex_byte(0, cv, 0, av));
+                emit_u8(inout c, 137);
+                emit_modrm_mem(inout c, cv, av, bv);
+            } else {
+                emit_u8(inout c, rex_byte(0, cv, 0, av));
+                emit_u8(inout c, 136);
+                emit_modrm_mem(inout c, cv, av, bv);
+            }
+        } else if op == N_LEA_SLOT {
+            emit_u8(inout c, rex_byte(1, av, 0, REG_RBP));
+            emit_u8(inout c, 141);
+            emit_u8(inout c, 128 + ((av & 7) << 3) + 5);
+            emit_i32(inout c, bv as i32);
+        } else if op == N_LEA_RO || op == N_LEA_DATA {
+            emit_u8(inout c, rex_byte(1, av, 0, 0));
+            emit_u8(inout c, 141);
+            emit_u8(inout c, ((av & 7) << 3) + 5); // mod=00 rm=101 RIP-relative
+            let site: i64 = c.code_len;
+            emit_u32(inout c, 0);
+            if c.n_rip_fix < 4096 {
+                let ri: i64 = c.n_rip_fix;
+                c.rip_fix_off[ri] = site;
+                if op == N_LEA_RO { c.rip_fix_kind[ri] = 0; } else { c.rip_fix_kind[ri] = 1; }
+                c.rip_fix_val[ri] = bv;
+                c.n_rip_fix += 1;
+            }
+        } else if op == N_MOVSD_RO || op == N_MOVSS_RO {
+            emit_u8(inout c, 242); // F2 movsd
+            if op == N_MOVSS_RO { emit_u8(inout c, 243); }
+            if av >= 8 { emit_u8(inout c, 68); }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 16);
+            emit_u8(inout c, ((av & 7) << 3) + 5);
+            let site: i64 = c.code_len;
+            emit_u32(inout c, 0);
+            if c.n_rip_fix < 4096 {
+                let ri: i64 = c.n_rip_fix;
+                c.rip_fix_off[ri] = site;
+                c.rip_fix_kind[ri] = 0;
+                c.rip_fix_val[ri] = bv;
+                c.n_rip_fix += 1;
+            }
+        } else if op == N_MOVSD_SLOT || op == N_MOVSS_SLOT {
+            emit_u8(inout c, 242);
+            if op == N_MOVSS_SLOT { emit_u8(inout c, 243); }
+            if av >= 8 { emit_u8(inout c, 68); }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 16);
+            emit_modrm_mem(inout c, av, REG_RBP, bv);
+        } else if op == N_MOVSD_SLOT_ST || op == N_MOVSS_SLOT_ST {
+            emit_u8(inout c, 242);
+            if op == N_MOVSS_SLOT_ST { emit_u8(inout c, 243); }
+            if bv >= 8 { emit_u8(inout c, 68); }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 17);
+            emit_modrm_mem(inout c, bv, REG_RBP, av);
+        } else if op == N_MOVSD_MEM || op == N_MOVSS_MEM {
+            emit_u8(inout c, 242);
+            if op == N_MOVSS_MEM { emit_u8(inout c, 243); }
+            if av >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, av, 0, bv)); }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 16);
+            emit_modrm_mem(inout c, av, bv, cv);
+        } else if op == N_MOVSD_MEM_ST || op == N_MOVSS_MEM_ST {
+            emit_u8(inout c, 242);
+            if op == N_MOVSS_MEM_ST { emit_u8(inout c, 243); }
+            if cv >= 8 || av >= 8 { emit_u8(inout c, rex_byte(0, cv, 0, av)); }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 17);
+            emit_modrm_mem(inout c, cv, av, bv);
+        } else if op == N_MOVSD_RR || op == N_MOVSS_RR {
+            emit_u8(inout c, 242);
+            if op == N_MOVSS_RR { emit_u8(inout c, 243); }
+            if av >= 8 || bv >= 8 {
+                emit_u8(inout c, rex_byte(0, av, 0, bv));
+            }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 16);
+            emit_u8(inout c, modrm_rr(av, bv));
+        } else if op == N_ALU_RR {
+            let subop: i64 = av;
+            if subop == ALU_IMUL {
+                emit_u8(inout c, rex_byte(1, bv, 0, cv));
+                emit_u8(inout c, 15);
+                emit_u8(inout c, 175);
+                emit_u8(inout c, modrm_rr(bv, cv));
+            } else {
+                var opc: i64 = 1;
+                if subop == ALU_SUB { opc = 41; }
+                else if subop == ALU_AND { opc = 33; }
+                else if subop == ALU_OR { opc = 9; }
+                else if subop == ALU_XOR { opc = 49; }
+                else if subop == ALU_CMP { opc = 57; }
+                else if subop == ALU_TEST { opc = 133; }
+                if subop == ALU_CMP {
+                    emit_u8(inout c, rex_byte(1, cv, 0, bv));
+                    emit_u8(inout c, opc);
+                    emit_u8(inout c, modrm_rr(cv, bv));
+                } else if subop == ALU_TEST {
+                    emit_u8(inout c, rex_byte(1, cv, 0, bv));
+                    emit_u8(inout c, opc);
+                    emit_u8(inout c, modrm_rr(cv, bv));
+                } else {
+                    emit_u8(inout c, rex_byte(1, cv, 0, bv));
+                    emit_u8(inout c, opc);
+                    emit_u8(inout c, modrm_rr(cv, bv));
+                }
+            }
+        } else if op == N_ALU_RI {
+            let subop: i64 = av;
+            let reg: i64 = bv;
+            let imm: i64 = cv;
+            if subop == ALU_IMUL {
+                emit_u8(inout c, rex_byte(1, reg, 0, reg));
+                if imm >= -128 && imm <= 127 {
+                    emit_u8(inout c, 107);
+                    emit_u8(inout c, modrm_rr(reg, reg));
+                    emit_u8(inout c, imm & 255);
+                } else {
+                    emit_u8(inout c, 105);
+                    emit_u8(inout c, modrm_rr(reg, reg));
+                    emit_i32(inout c, imm as i32);
+                }
+            } else {
+                var ext: i64 = 0;
+                if subop == ALU_OR { ext = 1; }
+                else if subop == ALU_AND { ext = 4; }
+                else if subop == ALU_SUB { ext = 5; }
+                else if subop == ALU_XOR { ext = 6; }
+                else if subop == ALU_CMP { ext = 7; }
+                emit_u8(inout c, rex_byte(1, 0, 0, reg));
+                if imm >= -128 && imm <= 127 {
+                    emit_u8(inout c, 131);
+                    emit_u8(inout c, modrm_rr(ext, reg));
+                    emit_u8(inout c, imm & 255);
+                } else {
+                    emit_u8(inout c, 129);
+                    emit_u8(inout c, modrm_rr(ext, reg));
+                    emit_i32(inout c, imm as i32);
+                }
+            }
+        } else if op == N_SHIFT_RC {
+            var ext: i64 = 4;
+            if av == SH_SAR { ext = 7; }
+            else if av == SH_SHR { ext = 5; }
+            emit_u8(inout c, rex_byte(1, 0, 0, bv));
+            emit_u8(inout c, 211);
+            emit_u8(inout c, modrm_rr(ext, bv));
+        } else if op == N_NEG_R {
+            emit_u8(inout c, rex_byte(1, 0, 0, av));
+            emit_u8(inout c, 247);
+            emit_u8(inout c, modrm_rr(3, av));
+        } else if op == N_NOT_R {
+            emit_u8(inout c, rex_byte(1, 0, 0, av));
+            emit_u8(inout c, 247);
+            emit_u8(inout c, modrm_rr(2, av));
+        } else if op == N_CQO {
+            emit_u8(inout c, 72);
+            emit_u8(inout c, 153);
+        } else if op == N_IDIV_R {
+            emit_u8(inout c, rex_byte(1, 0, 0, av));
+            emit_u8(inout c, 247);
+            emit_u8(inout c, modrm_rr(7, av));
+        } else if op == N_SETCC {
+            if av >= 8 {
+                emit_u8(inout c, 65);
+            }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 144 + (bv & 15));
+            emit_u8(inout c, modrm_rr(0, av));
+        } else if op == N_JCC {
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 128 + (av & 15));
+            let site: i64 = c.code_len;
+            emit_u32(inout c, 0);
+            if c.n_br_fix < 2048 {
+                let bi: i64 = c.n_br_fix;
+                c.br_fix_off[bi] = site;
+                c.br_fix_lbl[bi] = bv;
+                c.n_br_fix += 1;
+            }
+        } else if op == N_JMP {
+            emit_u8(inout c, 233);
+            let site: i64 = c.code_len;
+            emit_u32(inout c, 0);
+            if c.n_br_fix < 2048 {
+                let bi: i64 = c.n_br_fix;
+                c.br_fix_off[bi] = site;
+                c.br_fix_lbl[bi] = av;
+                c.n_br_fix += 1;
+            }
+        } else if op == N_LABEL {
+            if av >= 0 && av < 512 {
+                c.lbl_off[av] = c.code_len;
+            }
+        } else if op == N_CALL {
+            emit_u8(inout c, 232);
+            let site: i64 = c.code_len;
+            emit_u32(inout c, 0);
+            if c.n_call_fix < 2048 {
+                let ci: i64 = c.n_call_fix;
+                c.call_fix_off[ci] = site;
+                c.call_fix_name[ci] = av;
+                c.n_call_fix += 1;
+            }
+        } else if op == N_RET {
+            emit_u8(inout c, 195);
+        } else if op == N_SSE_BINOP {
+            // a=subop b=prec c=src d=dst
+            if bv == PREC_F32 {
+                emit_u8(inout c, 243);
+            } else {
+                emit_u8(inout c, 242);
+            }
+            if dv >= 8 || cv >= 8 {
+                emit_u8(inout c, rex_byte(0, dv, 0, cv));
+            }
+            emit_u8(inout c, 15);
+            var opc: i64 = 88; // addsd
+            if av == SSE_SUB { opc = 92; }
+            else if av == SSE_MUL { opc = 89; }
+            else if av == SSE_DIV { opc = 94; }
+            emit_u8(inout c, opc);
+            emit_u8(inout c, modrm_rr(dv, cv));
+        } else if op == N_UCOMIS {
+            if bv == PREC_F32 {
+                if cv >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, bv, 0, cv)); }
+            } else {
+                emit_u8(inout c, 102);
+                if cv >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, bv, 0, cv)); }
+            }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 46);
+            emit_u8(inout c, modrm_rr(bv, cv));
+        } else if op == N_CVT_I64_F {
+            if av == PREC_F32 { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
+            emit_u8(inout c, rex_byte(1, bv, 0, cv));
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 42);
+            emit_u8(inout c, modrm_rr(bv, cv));
+        } else if op == N_CVT_F_I64 {
+            if av == PREC_F32 { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
+            emit_u8(inout c, rex_byte(1, bv, 0, cv));
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 44);
+            emit_u8(inout c, modrm_rr(bv, cv));
+        } else if op == N_CVT_F32_F64 {
+            emit_u8(inout c, 243);
+            if av >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, av, 0, bv)); }
+            emit_u8(inout c, 15); emit_u8(inout c, 90);
+            emit_u8(inout c, modrm_rr(av, bv));
+        } else if op == N_CVT_F64_F32 {
+            emit_u8(inout c, 242);
+            if av >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, av, 0, bv)); }
+            emit_u8(inout c, 15); emit_u8(inout c, 90);
+            emit_u8(inout c, modrm_rr(av, bv));
+        } else if op == N_ZERO_R {
+            emit_u8(inout c, rex_byte(0, av, 0, av));
+            emit_u8(inout c, 49);
+            emit_u8(inout c, modrm_rr(av, av));
+        } else if op == N_SYSCALL {
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 5);
+        } else if op == N_MOV_STACK_R {
+            emit_u8(inout c, rex_byte(1, bv, 0, REG_RSP));
+            emit_u8(inout c, 137);
+            emit_modrm_mem(inout c, bv, REG_RSP, av);
+        } else if op == N_MOV_STACK_SD {
+            emit_u8(inout c, 242);
+            if bv >= 8 { emit_u8(inout c, rex_byte(0, bv, 0, REG_RSP)); }
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 17);
+            emit_modrm_mem(inout c, bv, REG_RSP, av);
+        } else if op == N_MOVQ_GPR_X {
+            emit_u8(inout c, 102);
+            emit_u8(inout c, rex_byte(1, av, 0, bv));
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 110);
+            emit_u8(inout c, modrm_rr(av, bv));
+        } else if op == N_MOVQ_X_GPR {
+            emit_u8(inout c, 102);
+            emit_u8(inout c, rex_byte(1, bv, 0, av));
+            emit_u8(inout c, 15);
+            emit_u8(inout c, 126);
+            emit_u8(inout c, modrm_rr(bv, av));
+        } else if op == N_SEXT32 {
+            emit_u8(inout c, rex_byte(1, av, 0, av));
+            emit_u8(inout c, 99);
+            emit_u8(inout c, modrm_rr(av, av));
+        } else if op == N_ZEXT32 {
+            emit_u8(inout c, rex_byte(0, av, 0, av));
+            emit_u8(inout c, 137);
+            emit_u8(inout c, modrm_rr(av, av));
+        } else if op == N_SEXT8 || op == N_SEXT16 {
+            emit_u8(inout c, rex_byte(1, av, 0, av));
+            emit_u8(inout c, 15);
+            if op == N_SEXT8 { emit_u8(inout c, 190); } else { emit_u8(inout c, 191); }
+            emit_u8(inout c, modrm_rr(av, av));
+        } else if op == N_ZEXT8 || op == N_ZEXT16 {
+            emit_u8(inout c, rex_byte(0, av, 0, av));
+            emit_u8(inout c, 15);
+            if op == N_ZEXT8 { emit_u8(inout c, 182); } else { emit_u8(inout c, 183); }
+            emit_u8(inout c, modrm_rr(av, av));
+        } else if op == N_TRAP {
+            emit_u8(inout c, 184); emit_i32(inout c, 60);
+            emit_u8(inout c, 191); emit_i32(inout c, av as i32);
+            emit_u8(inout c, 15); emit_u8(inout c, 5);
+        }
+        i += 1;
+    }
+    // Patch intra-function branches
+    var bi: i64 = br_start;
+    while bi < c.n_br_fix {
+        let lbl: i64 = c.br_fix_lbl[bi];
+        var target: i64 = c.code_len;
+        if lbl >= 0 && lbl < 512 && c.lbl_off[lbl] >= 0 {
+            target = c.lbl_off[lbl];
+        }
+        let boff: i64 = c.br_fix_off[bi];
+        patch_rel32(inout c, boff, target);
+        bi += 1;
+    }
+    c.n_br_fix = br_start;
+}
+
+// ---- Runtime helper NIR builders ----
+
+fn helper_begin(inout c: Compiler, frame: i64) {
+    nir_reset(inout c);
+    c.n_labels = 0;
+    n1(inout c, N_PROLOGUE, LK_IMM, frame);
+}
+
+fn helper_end(inout c: Compiler, name_id: i64) {
+    n0(inout c, N_EPILOGUE);
+    emit_nir_to_elf(inout c, name_id);
+}
+
+fn emit_helper_print_str(inout c: Compiler) {
+    let name_id: i64 = intern_cstr(inout c, "__fmx_print_str");
+    helper_begin(inout c, 0);
+    let l_loop: i64 = new_label(inout c);
+    let l_done: i64 = new_label(inout c);
+    emit_mov_rr(inout c, REG_R8, REG_RDI);
+    emit_mov_rr(inout c, REG_RCX, REG_RDI);
+    n1(inout c, N_ZERO_R, LK_REG, REG_RAX);
+    emit_label(inout c, l_loop);
+    n4(inout c, N_MOV_RMEM, LK_REG, REG_R11, LK_REG, REG_RCX, LK_IMM, 0, LK_IMM, 1 + 16);
+    emit_alu_rr(inout c, ALU_TEST, REG_R11, REG_R11);
+    emit_jcc(inout c, CC_E, l_done);
+    emit_alu_ri(inout c, ALU_ADD, REG_RCX, 1);
+    emit_alu_ri(inout c, ALU_ADD, REG_RAX, 1);
+    emit_jmp(inout c, l_loop);
+    emit_label(inout c, l_done);
+    emit_mov_rr(inout c, REG_RDX, REG_RAX);
+    emit_mov_rr(inout c, REG_RSI, REG_R8);
+    emit_mov_ri(inout c, REG_RDI, 1);
+    emit_mov_ri(inout c, REG_RAX, 1);
+    n0(inout c, N_SYSCALL);
+    helper_end(inout c, name_id);
+}
+
+fn emit_helper_strlen(inout c: Compiler, name_id: i64) {
+    helper_begin(inout c, 0);
+    let l_loop: i64 = new_label(inout c);
+    let l_done: i64 = new_label(inout c);
+    emit_mov_rr(inout c, REG_RCX, REG_RDI);
+    n1(inout c, N_ZERO_R, LK_REG, REG_RAX);
+    emit_label(inout c, l_loop);
+    n4(inout c, N_MOV_RMEM, LK_REG, REG_R11, LK_REG, REG_RCX, LK_IMM, 0, LK_IMM, 1 + 16);
+    emit_alu_rr(inout c, ALU_TEST, REG_R11, REG_R11);
+    emit_jcc(inout c, CC_E, l_done);
+    emit_alu_ri(inout c, ALU_ADD, REG_RCX, 1);
+    emit_alu_ri(inout c, ALU_ADD, REG_RAX, 1);
+    emit_jmp(inout c, l_loop);
+    emit_label(inout c, l_done);
+    helper_end(inout c, name_id);
+}
+
+fn emit_helper_print_i64(inout c: Compiler) {
+    let name_id: i64 = intern_cstr(inout c, "__fmx_print_i64");
+    let minus_ro: i64 = ro_add_cstr(inout c, "-", 1);
+    helper_begin(inout c, 0);
+    let l_pos: i64 = new_label(inout c);
+    let l_loop: i64 = new_label(inout c);
+    emit_alu_ri(inout c, ALU_CMP, REG_RDI, 0);
+    emit_jcc(inout c, CC_GE, l_pos);
+    // print '-'
+    emit_mov_rr(inout c, REG_R10, REG_RDI);
+    n2(inout c, N_LEA_RO, LK_REG, REG_RSI, LK_RO, minus_ro);
+    emit_mov_ri(inout c, REG_RDX, 1);
+    emit_mov_ri(inout c, REG_RDI, 1);
+    emit_mov_ri(inout c, REG_RAX, 1);
+    n0(inout c, N_SYSCALL);
+    emit_mov_rr(inout c, REG_RDI, REG_R10);
+    n1(inout c, N_NEG_R, LK_REG, REG_RDI);
+    emit_label(inout c, l_pos);
+    n2(inout c, N_LEA_SLOT, LK_REG, REG_RSI, LK_SLOT, 0);
+    n1(inout c, N_ZERO_R, LK_REG, REG_R9);
+    emit_label(inout c, l_loop);
+    emit_mov_rr(inout c, REG_RAX, REG_RDI);
+    n1(inout c, N_ZERO_R, LK_REG, REG_RDX);
+    emit_mov_ri(inout c, REG_RCX, 10);
+    n0(inout c, N_CQO);
+    n1(inout c, N_IDIV_R, LK_REG, REG_RCX);
+    emit_alu_ri(inout c, ALU_ADD, REG_RDX, 48);
+    emit_alu_ri(inout c, ALU_SUB, REG_RSI, 1);
+    emit_store_mem(inout c, REG_RSI, 0, REG_RDX, 1);
+    emit_alu_ri(inout c, ALU_ADD, REG_R9, 1);
+    emit_mov_rr(inout c, REG_RDI, REG_RAX);
+    emit_alu_ri(inout c, ALU_CMP, REG_RDI, 0);
+    emit_jcc(inout c, CC_NE, l_loop);
+    emit_mov_rr(inout c, REG_RDX, REG_R9);
+    emit_mov_ri(inout c, REG_RDI, 1);
+    emit_mov_ri(inout c, REG_RAX, 1);
+    n0(inout c, N_SYSCALL);
+    helper_end(inout c, name_id);
+}
+
+fn emit_helper_print_bool(inout c: Compiler) {
+    let name_id: i64 = intern_cstr(inout c, "__fmx_print_bool");
+    let true_ro: i64 = ro_add_cstr(inout c, "true", 1);
+    let false_ro: i64 = ro_add_cstr(inout c, "false", 1);
+    let str_call: i64 = intern_cstr(inout c, "__fmx_print_str");
+    helper_begin(inout c, 0);
+    let l_false: i64 = new_label(inout c);
+    let l_done: i64 = new_label(inout c);
+    emit_alu_ri(inout c, ALU_CMP, REG_RDI, 0);
+    emit_jcc(inout c, CC_E, l_false);
+    n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, true_ro);
+    emit_jmp(inout c, l_done);
+    emit_label(inout c, l_false);
+    n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, false_ro);
+    emit_label(inout c, l_done);
+    emit_call_sym(inout c, str_call);
+    helper_end(inout c, name_id);
+}
+
+fn emit_helper_print_f64(inout c: Compiler) {
+    let name_id: i64 = intern_cstr(inout c, "__fmx_print_f64");
+    let dot_ro: i64 = ro_add_cstr(inout c, ".", 1);
+    let minus_ro: i64 = ro_add_cstr(inout c, "-", 1);
+    let ten_bits: u64 = 4621819117588971520; // 10.0 IEEE754
+    let ten_ro: i64 = ro_add_u64_bits(inout c, ten_bits);
+    let str_call: i64 = intern_cstr(inout c, "__fmx_print_str");
+    let i64_call: i64 = intern_cstr(inout c, "__fmx_print_i64");
+    helper_begin(inout c, 64);
+    let l_pos: i64 = new_label(inout c);
+    let l_int: i64 = new_label(inout c);
+    let l_done: i64 = new_label(inout c);
+    let l_no_frac: i64 = new_label(inout c);
+    // x < 0 ?
+    emit_mov_ri(inout c, REG_RAX, 0);
+    n2(inout c, N_MOVQ_GPR_X, LK_XMM, 1, LK_REG, REG_RAX);
+    n3(inout c, N_UCOMIS, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+    emit_jcc(inout c, CC_AE, l_pos); // >= 0 -> pos
+    // negative: print '-', x = -x
+    n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, minus_ro);
+    emit_call_sym(inout c, str_call);
+    emit_mov_ri(inout c, REG_RAX, 0);
+    n2(inout c, N_MOVQ_GPR_X, LK_XMM, 1, LK_REG, REG_RAX);
+    n4(inout c, N_SSE_BINOP, LK_IMM, SSE_SUB, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+    n2(inout c, N_MOVSD_RR, LK_XMM, 0, LK_XMM, 1);
+    emit_label(inout c, l_pos);
+    // save x at -8
+    n2(inout c, N_MOVSD_SLOT_ST, LK_SLOT, -8, LK_XMM, 0);
+    // integral check
+    n3(inout c, N_CVT_F_I64, LK_IMM, PREC_F64, LK_REG, REG_RAX, LK_XMM, 0);
+    n3(inout c, N_CVT_I64_F, LK_IMM, PREC_F64, LK_XMM, 1, LK_REG, REG_RAX);
+    n3(inout c, N_UCOMIS, LK_IMM, PREC_F64, LK_XMM, 0, LK_XMM, 1);
+    emit_jcc(inout c, CC_NE, l_int);
+    // integral: print intpart then done
+    emit_mov_rr(inout c, REG_RDI, REG_RAX);
+    emit_call_sym(inout c, i64_call);
+    emit_jmp(inout c, l_done);
+    emit_label(inout c, l_int);
+    // print integer part
+    emit_mov_rr(inout c, REG_RDI, REG_RAX);
+    emit_call_sym(inout c, i64_call);
+    // frac = x - trunc(x)
+    n2(inout c, N_MOVSD_SLOT, LK_XMM, 0, LK_SLOT, -8);
+    n3(inout c, N_CVT_F_I64, LK_IMM, PREC_F64, LK_REG, REG_RAX, LK_XMM, 0);
+    n3(inout c, N_CVT_I64_F, LK_IMM, PREC_F64, LK_XMM, 1, LK_REG, REG_RAX);
+    n4(inout c, N_SSE_BINOP, LK_IMM, SSE_SUB, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+    // generate 6 digits into buffer at rbp-48+j, R9 = last nonzero count
+    n1(inout c, N_ZERO_R, LK_REG, REG_R9);
+    var j: i64 = 0;
+    while j < 6 {
+        n2(inout c, N_MOVSD_RO, LK_XMM, 1, LK_RO, ten_ro);
+        n4(inout c, N_SSE_BINOP, LK_IMM, SSE_MUL, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+        n3(inout c, N_CVT_F_I64, LK_IMM, PREC_F64, LK_REG, REG_RAX, LK_XMM, 0);
+        n3(inout c, N_CVT_I64_F, LK_IMM, PREC_F64, LK_XMM, 1, LK_REG, REG_RAX);
+        n4(inout c, N_SSE_BINOP, LK_IMM, SSE_SUB, LK_IMM, PREC_F64, LK_XMM, 1, LK_XMM, 0);
+        let l_skip: i64 = new_label(inout c);
+        emit_alu_ri(inout c, ALU_CMP, REG_RAX, 0);
+        emit_jcc(inout c, CC_E, l_skip);
+        emit_mov_ri(inout c, REG_R9, j + 1);
+        emit_label(inout c, l_skip);
+        emit_alu_ri(inout c, ALU_ADD, REG_RAX, 48);
+        emit_store_mem(inout c, REG_RBP, -48 + j, REG_RAX, 1);
+        j += 1;
+    }
+    emit_alu_ri(inout c, ALU_CMP, REG_R9, 0);
+    emit_jcc(inout c, CC_E, l_no_frac);
+    n2(inout c, N_LEA_RO, LK_REG, REG_RDI, LK_RO, dot_ro);
+    emit_call_sym(inout c, str_call);
+    n2(inout c, N_LEA_SLOT, LK_REG, REG_RSI, LK_SLOT, -48);
+    emit_mov_rr(inout c, REG_RDX, REG_R9);
+    emit_mov_ri(inout c, REG_RDI, 1);
+    emit_mov_ri(inout c, REG_RAX, 1);
+    n0(inout c, N_SYSCALL);
+    emit_label(inout c, l_no_frac);
+    emit_label(inout c, l_done);
+    helper_end(inout c, name_id);
+}
+
+fn emit_runtime_helpers(inout c: Compiler) {
+    emit_helper_print_str(inout c);
+    emit_helper_print_i64(inout c);
+    emit_helper_print_bool(inout c);
+    emit_helper_print_f64(inout c);
+    let sl1: i64 = intern_cstr(inout c, "strlen");
+    emit_helper_strlen(inout c, sl1);
+    let sl2: i64 = intern_cstr(inout c, "__fmx_strlen");
+    emit_helper_strlen(inout c, sl2);
+}
+
+// ---- Target hooks required by native_core ----
+
+fn tgt_emit_begin(inout c: Compiler) {
+    c.code_len = ELF_HDR_BYTES;
+    c.n_compiled = 0;
+    c.n_call_fix = 0;
+    c.n_rip_fix = 0;
+    c.elf_entry_off = c.code_len;
+    // _start: call main; mov edi,eax; mov eax,60; syscall
+    let main_id: i64 = intern_cstr(inout c, "main");
+    emit_u8(inout c, 232);
+    let site: i64 = c.code_len;
+    emit_u32(inout c, 0);
+    c.call_fix_off[0] = site;
+    c.call_fix_name[0] = main_id;
+    c.n_call_fix = 1;
+    emit_u8(inout c, 137); emit_u8(inout c, 199); // mov edi,eax
+    emit_u8(inout c, 184); emit_i32(inout c, 60);
+    emit_u8(inout c, 15); emit_u8(inout c, 5);
+    emit_runtime_helpers(inout c);
+}
+
+fn tgt_emit_function(inout c: Compiler, name_id: i64) {
+    emit_nir_to_elf(inout c, name_id);
+}
+
+fn tgt_emit_end(inout c: Compiler) using (FFI) {
+    let code_filesz: i64 = c.code_len;
+    // Patch calls
+    var ci: i64 = 0;
+    while ci < c.n_call_fix {
+        let target_name: i64 = c.call_fix_name[ci];
+        var target_off: i64 = -1;
+        var fi: i64 = 0;
+        while fi < c.n_compiled {
+            if c.compiled_name[fi] == target_name {
+                target_off = c.compiled_off[fi];
+                break;
+            }
+            fi += 1;
+        }
+        if target_off >= 0 {
+            let coff: i64 = c.call_fix_off[ci];
+            patch_rel32(inout c, coff, target_off);
+        }
+        ci += 1;
+    }
+    // Layout .rodata / .data on page boundaries
+    let ro_off: i64 = ((c.code_len + 4095) / 4096) * 4096;
+    if ro_off > 131072 {
+        c.has_error = 3;
+        return;
+    }
+    var ro_len: i64 = c.ro_len;
+    if ro_len < 1 {
+        ro_len = 1;
+    }
+    var i: i64 = 0;
+    while i < ro_len {
+        if i < c.ro_len && ro_off + i < 131072 {
+            c.code_buf[ro_off + i] = c.ro_buf[i];
+        } else if ro_off + i < 131072 {
+            c.code_buf[ro_off + i] = 0;
+        }
+        i += 1;
+    }
+    let data_off: i64 = ((ro_off + ro_len + 4095) / 4096) * 4096;
+    var data_len: i64 = c.data_len;
+    if data_len < 1 {
+        data_len = 1;
+    }
+    if data_off + data_len > 131072 {
+        c.has_error = 3;
+        return;
+    }
+    i = 0;
+    while i < data_len {
+        if i < c.data_len {
+            c.code_buf[data_off + i] = c.data_buf[i];
+        } else {
+            c.code_buf[data_off + i] = 0;
+        }
+        i += 1;
+    }
+    c.code_len = data_off + data_len;
+    c.elf_ro_off = ro_off;
+    c.elf_ro_len = ro_len;
+    c.elf_data_off = data_off;
+    c.elf_data_len = data_len;
+    // Patch RIP-relative data fixups
+    var ri: i64 = 0;
+    while ri < c.n_rip_fix {
+        var target: i64 = ro_off + c.rip_fix_val[ri];
+        if c.rip_fix_kind[ri] == 1 {
+            target = data_off + c.rip_fix_val[ri];
+        }
+        let site: i64 = c.rip_fix_off[ri];
+        let rel: i64 = target - (site + 4);
+        put_u32_at(inout c, site, rel & 4294967295);
+        ri += 1;
+    }
+    // Write ELF64 header + 3 PT_LOAD program headers
+    var p: i64 = 0;
+    put_u8_at(inout c, 0, 127);
+    put_u8_at(inout c, 1, 69);
+    put_u8_at(inout c, 2, 76);
+    put_u8_at(inout c, 3, 70);
+    put_u8_at(inout c, 4, 2);
+    put_u8_at(inout c, 5, 1);
+    put_u8_at(inout c, 6, 1);
+    put_u8_at(inout c, 7, 0);
+    p = 8;
+    while p < 16 {
+        put_u8_at(inout c, p, 0);
+        p += 1;
+    }
+    put_u16_at(inout c, 16, 2); // ET_EXEC
+    put_u16_at(inout c, 18, 62); // EM_X86_64
+    put_u32_at(inout c, 20, 1);
+    let entry_off: i64 = c.elf_entry_off;
+    put_u64_at(inout c, 24, ELF_VADDR_BASE + entry_off);
+    put_u64_at(inout c, 32, 64);
+    put_u64_at(inout c, 40, 0);
+    put_u32_at(inout c, 48, 0);
+    put_u16_at(inout c, 52, 64);
+    put_u16_at(inout c, 54, 56);
+    put_u16_at(inout c, 56, 3);
+    put_u16_at(inout c, 58, 0);
+    put_u16_at(inout c, 60, 0);
+    put_u16_at(inout c, 62, 0);
+    // PHDR0: R-X
+    emit_phdr_at(inout c, 64, 5, 0, ELF_VADDR_BASE, code_filesz, code_filesz);
+    // PHDR1: R--
+    emit_phdr_at(inout c, 120, 4, ro_off, ELF_VADDR_BASE + ro_off, ro_len, ro_len);
+    // PHDR2: RW-
+    emit_phdr_at(inout c, 176, 6, data_off, ELF_VADDR_BASE + data_off, data_len, data_len);
+    // Write file
+    var rc: i32 = -1;
+    let opath: str = c.out_path;
+    var fd: i32 = open(opath, 577, 493);
+    if fd >= 0 {
+        let wr: i64 = write(fd, c.code_buf as *u8, c.code_len as u64);
+        let cl: i32 = close(fd);
+        let ch: i32 = chmod(opath, 493);
+        var _u0: i32 = cl;
+        var _u1: i32 = ch;
+        if wr == c.code_len {
+            rc = 0;
+        }
+    }
+    if rc != 0 {
+        c.has_error = 3;
+    }
+}
+
+fn emit_phdr_at(inout c: Compiler, off: i64, flags: i64, foff: i64, vaddr: i64, filesz: i64, memsz: i64) {
+    put_u32_at(inout c, off, 1); // PT_LOAD
+    put_u32_at(inout c, off + 4, flags);
+    put_u64_at(inout c, off + 8, foff);
+    put_u64_at(inout c, off + 16, vaddr);
+    put_u64_at(inout c, off + 24, vaddr);
+    put_u64_at(inout c, off + 32, filesz);
+    put_u64_at(inout c, off + 40, memsz);
+    put_u64_at(inout c, off + 48, 4096);
+}
+
+// ---- CLI ----
+
+fn read_all_fd(inout c: Compiler, fd: i32) using (FFI) {
+    var buf: [u8; 4096] = @zeroed();
+    var total: i64 = 0;
+    while total < SRC_CAP - 1 {
+        let n: i64 = read(fd, buf as *u8, 4096);
+        if n <= 0 {
+            break;
+        }
+        var i: i64 = 0;
+        while i < n && total < SRC_CAP - 1 {
+            c.src[total] = buf[i];
+            total += 1;
+            i += 1;
+        }
+    }
+    c.src_len = total;
+}
+
+fn print_err_fd2(msg: str) using (FFI) {
+    let n: i64 = cstr_len(msg);
+    let _w: i64 = write(2, msg as *u8, n as u64);
+}
+
+fn main() -> i32 using (FFI) {
+    let arg_count: i64 = fermix_os_argc();
+    var opt_level: i64 = 2;
+    var has_in: bool = false;
+    var in_path: str = "";
+    var has_out: bool = false;
+    var out_path: str = "";
+    var expect_out: bool = false;
+    var i: i64 = 1;
+    while i < arg_count {
+        let arg: str = fermix_os_argv(i);
+        if expect_out {
+            out_path = arg;
+            has_out = true;
+            expect_out = false;
+        } else if cstr_eq(arg, "--O0") || cstr_eq(arg, "-O0") {
+            opt_level = 0;
+        } else if cstr_eq(arg, "--O2") || cstr_eq(arg, "-O2") {
+            opt_level = 2;
+        } else if cstr_eq(arg, "-o") {
+            expect_out = true;
+        } else if cstr_eq(arg, "-") {
+            has_in = false;
+        } else if cstr_eq(arg, "-h") || cstr_eq(arg, "--help") {
+            @print("Usage: fermix-native [--O0|--O2] [<in.fcore>|-] -o <out_elf>");
+            return 0;
+        } else if !has_in {
+            in_path = arg;
+            has_in = true;
+        } else if !has_out {
+            out_path = arg;
+            has_out = true;
+        }
+        i += 1;
+    }
+    if !has_out {
+        print_err_fd2("error: missing output path (-o <out_elf>)\n");
+        return 1;
+    }
+    var c: Compiler = @zeroed();
+    c.target = TARGET_ELF;
+    c.opt_level = opt_level;
+    c.out_path = out_path;
+    init_types(inout c);
+    if has_in {
+        let fd: i32 = open(in_path, 0, 0);
+        if fd < 0 {
+            print_err_fd2("error: failed to open input file\n");
+            return 1;
+        }
+        read_all_fd(inout c, fd);
+        let _cl: i32 = close(fd);
+    } else {
+        read_all_fd(inout c, 0);
+    }
+    c.cur = 0;
+    lex_all(inout c);
+    parse_tables_and_scan_fns(inout c, 1);
+    if c.has_error == 0 && c.overflow == 0 {
+        compile_all(inout c);
+    }
+    if c.has_error == 1 {
+        print_err_fd2("error: unsupported F-Core node CORE_ASSERT in experimental native backend (fail-closed)\n");
+        return 1;
+    }
+    if c.has_error == 2 {
+        print_err_fd2("error: unsupported F-Core node CORE_DROP in experimental native backend (fail-closed)\n");
+        return 1;
+    }
+    if c.overflow != 0 {
+        print_err_fd2("error: native backend capacity overflow\n");
+        return 1;
+    }
+    if c.has_error == 3 {
+        print_err_fd2("error: failed to write ELF64 file\n");
+        return 1;
+    }
+    return 0;
+}
