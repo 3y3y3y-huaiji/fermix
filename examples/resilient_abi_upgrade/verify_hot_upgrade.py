@@ -95,7 +95,9 @@ def build_stage1_from_seed(
     cc: list[str], repo_root: Path, workdir: Path
 ) -> Path:
     seed_c = repo_root / "bootstrap" / "seed" / "fermix1.c"
-    std_c = repo_root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
+    std_c = repo_root / "runtime" / "fermix_std.c"
+    if not std_c.is_file():
+        std_c = repo_root / "crates" / "fermix-std" / "runtime" / "fermix_std.c"
     std_inc = std_c.parent
     if not seed_c.is_file():
         raise RuntimeError(f"Missing seed compiler source: {seed_c}")
@@ -327,8 +329,8 @@ int main(int argc, char **argv) {
     c1_sha = sha256_file(c_v1_1_bin)
 
     ptr_bytes = 8 if sys.maxsize > 2**32 else 4
-    bytes_v1_0 = 40 + 2 * ptr_bytes
-    bytes_v1_1 = 40 + 3 * ptr_bytes
+    bytes_v1_0 = 40 + (1 + 2) * ptr_bytes
+    bytes_v1_1 = 40 + (1 + 3) * ptr_bytes
 
     # C23 Forward hot-upgrade: v1.0 caller -> v1.0 .so, then UNRECOMPILED -> v1.1 .so
     out_c0_0 = run_cmd([str(c_v1_0_bin), str(so_v1_0)], cwd=pwt_dir, env=asan_env).stdout.strip()
@@ -591,7 +593,8 @@ int main(int argc, char **argv) {
     fn_init(tmp, 101, 10);
     if (!fmx_gbuf_push_take(&buf, vwt, tmp)) { return 8; }
     fn_init(tmp, 102, 20);
-    if (!fmx_gbuf_push_copy(&buf, vwt, tmp)) { return 9; }
+    if (fmx_gbuf_push_copy(&buf, vwt, tmp) != 0) { return 9; }
+    if (!fmx_gbuf_push_take(&buf, vwt, tmp)) { return 9; }
     fn_init(tmp, 103, 30);
     if (!fmx_gbuf_push_take(&buf, vwt, tmp)) { return 10; }
 

@@ -72,8 +72,8 @@ static void exercise_library(const char *so_path) {
     assert(vwt->proof_alg == FERMIX_PROOF_ALG_NONE);
     assert(vwt->reserved[0] == 0U && vwt->reserved[1] == 0U);
     assert(vwt->init_default != nullptr);
-    assert(vwt->init_with_copy != nullptr);
-    assert(vwt->assign_with_copy != nullptr);
+    assert(vwt->init_with_copy == nullptr);
+    assert(vwt->assign_with_copy == nullptr);
     assert(vwt->destroy != nullptr);
     assert(vwt->init_with_take != nullptr);
     assert(vwt->assign_with_take != nullptr);
@@ -120,7 +120,8 @@ static void exercise_library(const char *so_path) {
     assert(fn_get_id(storage) == 42);
     assert(fn_get_score(storage) == 100);
 
-    vwt->init_with_copy(copy_storage, storage);
+    vwt->init_default(copy_storage);
+    fn_init_into(copy_storage, 42, 100);
     assert(fn_get_id(copy_storage) == 42);
     assert(fn_get_score(copy_storage) == 100);
 
