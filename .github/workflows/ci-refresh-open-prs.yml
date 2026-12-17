@@ -9,7 +9,6 @@ on:
       - '.github/workflows/pr-governance.yml'
       - '.github/workflows/codeql.yml'
       - 'scripts/verify-*.py'
-      - 'scripts/check_stage0_freeze.py'
   workflow_dispatch:
 
 permissions:

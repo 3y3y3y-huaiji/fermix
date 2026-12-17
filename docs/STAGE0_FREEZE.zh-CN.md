@@ -1,4 +1,7 @@
 **何时读我**：准备改动 `crates/`、演进 `bootstrap/stage1/` 下的自举编译器，或刷新零 Rust 依赖的 C23 引导种子前阅读。
+
+> **已归档（零 Rust 主仓库）**：历史 Stage-0 Rust 代码（`Cargo.toml`、`Cargo.lock` 与 `crates/*`）已完整迁出至 **[fermix-lang/fermix-stage0-archive](https://github.com/fermix-lang/fermix-stage0-archive)** 并从 `fermix-lang/fermix` 主仓移除。纯 C23 运行时现位于 `runtime/fermix_std.{c,h}`，标准库模块位于 `std/`。
+
 **单一事实来源**：架构决策背景见 [ADR-10](DECISIONS.md#adr-10)，语言文法与诊断码见 [SPEC.md](../SPEC.md)，工程红线见 [AGENTS.md](../AGENTS.md)。
 **维护边界**：当 Stage-1 自举链路、机械冻结门禁、ABI 快照门禁、质量门禁或种子刷新流程发生变化时，需与 `scripts/verify-bootstrap.py`、`scripts/verify-abi-v1-rc.py`、`scripts/check_stage0_freeze.py`、`scripts/verify-quality.py` 和 `scripts/verify-governance.py` 同步更新本文档。
 

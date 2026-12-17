@@ -37,16 +37,6 @@ jobs:
             python3 scripts/verify-governance.py --pr-only
           fi
 
-      - name: Enforce Rust Stage-0 mechanical freeze policy
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
-        run: |
-          python3 scripts/check_stage0_freeze.py \
-            --base-ref "$BASE_SHA" \
-            --head-ref "$HEAD_SHA" \
-            --run-bootstrap
 
   org-pr-governance:
     name: Org PR Governance & Actionlint
