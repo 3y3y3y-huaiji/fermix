@@ -102,11 +102,11 @@
       "patterns": [
         {
           "name": "support.function.intrinsic.fermix",
-          "match": "@(?:sat_add|sat_sub|sat_mul|wrap_add|wrap_sub|wrap_mul|checked_add|checked_sub|checked_mul)\\b"
+          "match": "@(?:sat_add|sat_sub|sat_mul|sat_clamp|wrap_add|wrap_sub|wrap_mul|checked_add|checked_sub|checked_mul|copy_slice|move_slice|fill_slice|bf_get|bf_set|sizeof|alignof|offset_of|asm|global_asm)\\b"
         },
         {
           "name": "entity.other.attribute-name.builtin.fermix",
-          "match": "@(?:zeroed|must_use|export|align|packed|comptime|bitfield|mmio|no_recursion)\\b"
+          "match": "@(?:zeroed|must_use|export|align|packed|comptime|bitfield|mmio|no_recursion|flatten|interrupt|naked)\\b"
         },
         {
           "name": "entity.other.attribute-name.fermix",
@@ -199,7 +199,7 @@
         },
         {
           "name": "storage.modifier.fermix",
-          "match": "\\b(?:pub|resilient|extern|static|raw|inout|sink)\\b"
+          "match": "\\b(?:pub|resilient|frozen|export|extern|static|raw|inout|sink)\\b"
         },
         {
           "name": "keyword.operator.cast.fermix",
@@ -211,7 +211,7 @@
       "patterns": [
         {
           "name": "support.type.capability.fermix",
-          "match": "\\b(?:Mem|Asm|FFI)\\b"
+          "match": "\\b(?:Mem|Asm|FFI|IO|Spawn|Alloc)\\b"
         }
       ]
     },

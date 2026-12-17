@@ -442,6 +442,127 @@ fn push_json_string_handle(out: i64, h: i64) using (FFI) {
     fmx_str_push_byte(out, 34);
 }
 
+fn json_find_key_from(src: i64, from: i64, key: str, inout val_start: i64) -> bool using (FFI) {
+    let n: i64 = fmx_str_len(src);
+    var i: i64 = from;
+    while i < n {
+        let c: i64 = fmx_str_byte_at(src, i);
+        if c == 34 {
+            let ks: i64 = i + 1;
+            let after: i64 = json_skip_string_raw(src, i);
+            let ke: i64 = after - 1;
+            let j: i64 = json_skip_ws(src, after);
+            if j < n && fmx_str_byte_at(src, j) == 58 {
+                if json_key_matches(src, ks, ke, key) {
+                    val_start = json_skip_ws(src, j + 1);
+                    return true;
+                }
+            }
+            i = after;
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn json_get_string_from(src: i64, from: i64, key: str, out: i64) -> bool using (FFI) {
+    var vs: i64 = 0;
+    if !json_find_key_from(src, from, key, inout vs) {
+        return false;
+    }
+    let n: i64 = fmx_str_len(src);
+    if vs >= n || fmx_str_byte_at(src, vs) != 34 {
+        return false;
+    }
+    json_decode_string(src, vs, out);
+    return true;
+}
+
+fn ls_parse_i64_at(src: i64, start: i64, inout out_val: i64) -> bool using (FFI) {
+    let n: i64 = fmx_str_len(src);
+    var i: i64 = json_skip_ws(src, start);
+    if i >= n {
+        return false;
+    }
+    var neg: bool = false;
+    if fmx_str_byte_at(src, i) == 45 {
+        neg = true;
+        i += 1;
+    }
+    var val: i64 = 0;
+    var digits: i64 = 0;
+    while i < n && is_digit(fmx_str_byte_at(src, i)) {
+        val = val * 10 + (fmx_str_byte_at(src, i) - 48);
+        i += 1;
+        digits += 1;
+    }
+    if digits == 0 {
+        return false;
+    }
+    if neg {
+        val = -val;
+    }
+    out_val = val;
+    return true;
+}
+
+fn json_get_i64_from(src: i64, from: i64, key: str, inout out_val: i64) -> bool using (FFI) {
+    var vs: i64 = 0;
+    if !json_find_key_from(src, from, key, inout vs) {
+        return false;
+    }
+    return ls_parse_i64_at(src, vs, inout out_val);
+}
+
+fn ls_find_substr(src: i64, from: i64, needle: str) -> i64 using (FFI) {
+    var nlen: i64 = 0;
+    raw(FFI) {
+        nlen = strlen(needle);
+    }
+    let n: i64 = fmx_str_len(src);
+    var i: i64 = from;
+    while i + nlen <= n {
+        var ok: bool = true;
+        var j: i64 = 0;
+        while j < nlen && ok {
+            if fmx_str_byte_at(src, i + j) != (needle[j] as i64) {
+                ok = false;
+            }
+            j += 1;
+        }
+        if ok {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn ls_handle_contains(h: i64, needle: str) -> bool using (FFI) {
+    var nlen: i64 = 0;
+    raw(FFI) {
+        nlen = strlen(needle);
+    }
+    let n: i64 = fmx_str_len(h);
+    var i: i64 = 0;
+    while i + nlen <= n {
+        var ok: bool = true;
+        var j: i64 = 0;
+        while j < nlen && ok {
+            if fmx_str_byte_at(h, i + j) != (needle[j] as i64) {
+                ok = false;
+            }
+            j += 1;
+        }
+        if ok {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // Transport framing
 // ---------------------------------------------------------------------------
@@ -1269,7 +1390,7 @@ fn ls_diag_method_mode(
                         }
                         if expected >= 0 && expected != mode {
                             let dstart: i64 = st.tok_start[i];
-                            let dend: i64 = st.tok_end[mtok] + 1;
+                            let dend: i64 = st.tok_end[mtok];
                             if mode == 0 && expected == 1 {
                                 ls_emit_diagnostic(out, inout first, text, dstart, dend, 1, "E1007",
                                     "method call mutates its receiver in place; missing `.inout.` receiver mode");
@@ -1483,8 +1604,16 @@ fn ls_infer_expr_type(inout st: LspState, start_tok: i64, end_tok: i64) -> i64 u
         fmx_str_push_cstr(out, "bool");
         return out;
     }
-    if ls_tok_is_word(inout st, start_tok, "vec_new") {
-        fmx_str_push_cstr(out, "Vec[");
+    if ls_tok_is_word(inout st, start_tok, "vec_new")
+        || ls_tok_is_word(inout st, start_tok, "hashmap_new")
+        || ls_tok_is_word(inout st, start_tok, "ringbuf_new") {
+        if ls_tok_is_word(inout st, start_tok, "vec_new") {
+            fmx_str_push_cstr(out, "Vec[");
+        } else if ls_tok_is_word(inout st, start_tok, "hashmap_new") {
+            fmx_str_push_cstr(out, "HashMap[");
+        } else {
+            fmx_str_push_cstr(out, "RingBuf[");
+        }
         var j: i64 = start_tok + 1;
         if j < end_tok && ls_tok_eq(inout st, j, ".") && ls_tok_eq(inout st, j + 1, "[") {
             let inside_s: i64 = j + 2;
@@ -1502,6 +1631,10 @@ fn ls_infer_expr_type(inout st: LspState, start_tok: i64, end_tok: i64) -> i64 u
                 inside_e += 1;
             }
             ls_emit_inline_tokens(inout st, out, inside_s, inside_e);
+        } else if ls_tok_is_word(inout st, start_tok, "vec_new") {
+            fmx_str_push_cstr(out, "T");
+        } else if ls_tok_is_word(inout st, start_tok, "hashmap_new") {
+            fmx_str_push_cstr(out, "K, V");
         } else {
             fmx_str_push_cstr(out, "T");
         }
@@ -1533,6 +1666,14 @@ fn ls_infer_expr_type(inout st: LspState, start_tok: i64, end_tok: i64) -> i64 u
                         return out;
                     }
                 }
+            }
+        }
+        if (start_tok + 2 < end_tok && ls_tok_eq(inout st, start_tok + 1, ".")
+                && ls_tok_eq(inout st, start_tok + 2, "{"))
+            || (start_tok + 1 < end_tok && ls_tok_eq(inout st, start_tok + 1, "{")) {
+            ls_push_token_text(inout st, out, start_tok);
+            if fmx_str_len(out) > 0 {
+                return out;
             }
         }
     }
@@ -1845,6 +1986,213 @@ fn ls_push_vec_completions(out: i64, inout first: bool) using (FFI) {
         "Consuming `.sink.` method: `v.sink.drop()` transfers ownership into `drop(sink self)` and frees storage.", "sink.drop()", "2a");
 }
 
+fn ls_push_hashmap_completions(out: i64, inout first: bool) using (FFI) {
+    ls_push_completion_item(out, inout first, "inout.len", "inout fn hashmap_len[K, V](inout m: HashMap[K, V]) -> i64",
+        "Mutating `.inout.` method: `m.inout.len()` desugars to `hashmap_len(inout m)`.", "inout.len()", "1a");
+    ls_push_completion_item(out, inout first, "inout.cap", "inout fn hashmap_cap[K, V](inout m: HashMap[K, V]) -> i64",
+        "Mutating `.inout.` method: `m.inout.cap()` desugars to `hashmap_cap(inout m)`.", "inout.cap()", "1b");
+    ls_push_completion_item(out, inout first, "inout.is_empty", "inout fn hashmap_is_empty[K, V](inout m: HashMap[K, V]) -> bool",
+        "Mutating `.inout.` method: `m.inout.is_empty()` desugars to `hashmap_is_empty(inout m)`.", "inout.is_empty()", "1c");
+    ls_push_completion_item(out, inout first, "inout.put", "inout fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem)",
+        "Mutating `.inout.` method: `m.inout.put(key, val)` desugars to `hashmap_put(inout m, key, val)`.", "inout.put(${1:key}, ${2:val})", "1d");
+    ls_push_completion_item(out, inout first, "inout.get", "inout fn hashmap_get[K, V](inout m: HashMap[K, V], key: K) -> V ! GenericStdErr",
+        "Mutating `.inout.` method: `m.inout.get(key)` desugars to `hashmap_get(inout m, key)`.", "inout.get(${1:key})", "1e");
+    ls_push_completion_item(out, inout first, "inout.contains", "inout fn hashmap_contains[K, V](inout m: HashMap[K, V], key: K) -> bool",
+        "Mutating `.inout.` method: `m.inout.contains(key)` desugars to `hashmap_contains(inout m, key)`.", "inout.contains(${1:key})", "1f");
+    ls_push_completion_item(out, inout first, "inout.remove", "inout fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool",
+        "Mutating `.inout.` method: `m.inout.remove(key)` desugars to `hashmap_remove(inout m, key)`.", "inout.remove(${1:key})", "1g");
+    ls_push_completion_item(out, inout first, "inout.clear", "inout fn hashmap_clear[K, V](inout m: HashMap[K, V])",
+        "Mutating `.inout.` method: `m.inout.clear()` desugars to `hashmap_clear(inout m)`.", "inout.clear()", "1h");
+    ls_push_completion_item(out, inout first, "sink.drop", "fn drop(sink self: HashMap[K, V]) using (Mem)",
+        "Consuming `.sink.` method: `m.sink.drop()` transfers ownership into `drop(sink self)` and frees storage.", "sink.drop()", "2a");
+}
+
+fn ls_push_ringbuf_completions(out: i64, inout first: bool) using (FFI) {
+    ls_push_completion_item(out, inout first, "inout.len", "inout fn ringbuf_len[T](inout rb: RingBuf[T]) -> i64",
+        "Mutating `.inout.` method: `rb.inout.len()` desugars to `ringbuf_len(inout rb)`.", "inout.len()", "1a");
+    ls_push_completion_item(out, inout first, "inout.cap", "inout fn ringbuf_cap[T](inout rb: RingBuf[T]) -> i64",
+        "Mutating `.inout.` method: `rb.inout.cap()` desugars to `ringbuf_cap(inout rb)`.", "inout.cap()", "1b");
+    ls_push_completion_item(out, inout first, "inout.is_empty", "inout fn ringbuf_is_empty[T](inout rb: RingBuf[T]) -> bool",
+        "Mutating `.inout.` method: `rb.inout.is_empty()` desugars to `ringbuf_is_empty(inout rb)`.", "inout.is_empty()", "1c");
+    ls_push_completion_item(out, inout first, "inout.is_full", "inout fn ringbuf_is_full[T](inout rb: RingBuf[T]) -> bool",
+        "Mutating `.inout.` method: `rb.inout.is_full()` desugars to `ringbuf_is_full(inout rb)`.", "inout.is_full()", "1d");
+    ls_push_completion_item(out, inout first, "inout.push", "inout fn ringbuf_push[T](inout rb: RingBuf[T], item: T) -> i64 ! GenericStdErr",
+        "Mutating `.inout.` method: `rb.inout.push(item)` desugars to `ringbuf_push(inout rb, item)`.", "inout.push(${1:item})", "1e");
+    ls_push_completion_item(out, inout first, "inout.pop", "inout fn ringbuf_pop[T](inout rb: RingBuf[T]) -> T ! GenericStdErr",
+        "Mutating `.inout.` method: `rb.inout.pop()` desugars to `ringbuf_pop(inout rb)`.", "inout.pop()", "1f");
+    ls_push_completion_item(out, inout first, "inout.peek", "inout fn ringbuf_peek[T](inout rb: RingBuf[T]) -> T ! GenericStdErr",
+        "Mutating `.inout.` method: `rb.inout.peek()` desugars to `ringbuf_peek(inout rb)`.", "inout.peek()", "1g");
+    ls_push_completion_item(out, inout first, "inout.clear", "inout fn ringbuf_clear[T](inout rb: RingBuf[T])",
+        "Mutating `.inout.` method: `rb.inout.clear()` desugars to `ringbuf_clear(inout rb)`.", "inout.clear()", "1h");
+    ls_push_completion_item(out, inout first, "sink.drop", "fn drop(sink self: RingBuf[T]) using (Mem)",
+        "Consuming `.sink.` method: `rb.sink.drop()` transfers ownership into `drop(sink self)` and frees storage.", "sink.drop()", "2a");
+}
+
+fn ls_push_field_completion(out: i64, inout first: bool, label_h: i64, detail_h: i64) using (FFI) {
+    if !first {
+        fmx_str_push_byte(out, 44);
+    }
+    first = false;
+    fmx_str_push_cstr(out, "{\"label\":");
+    push_json_string_handle(out, label_h);
+    fmx_str_push_cstr(out, ",\"kind\":5,\"detail\":");
+    push_json_string_handle(out, detail_h);
+    fmx_str_push_cstr(out, ",\"documentation\":{\"kind\":\"markdown\",\"value\":\"Field declared by a `struct` in the current document.\"},\"insertText\":");
+    push_json_string_handle(out, label_h);
+    fmx_str_push_cstr(out, ",\"insertTextFormat\":1,\"sortText\":\"0a\"}");
+}
+
+fn ls_handle_type_base_eq(h: i64, lit: str) -> bool using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(lit);
+    }
+    if fmx_str_len(h) < n {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < n {
+        if fmx_str_byte_at(h, i) != (lit[i] as i64) {
+            return false;
+        }
+        i += 1;
+    }
+    if fmx_str_len(h) == n {
+        return true;
+    }
+    let c: i64 = fmx_str_byte_at(h, n);
+    return c == 91 || c == 32 || c == 60;
+}
+
+fn ls_start_tok_matches_type_base(inout st: LspState, tok: i64, h: i64) -> bool using (FFI) {
+    if !ls_tok_is_ident(inout st, tok) {
+        return false;
+    }
+    let n: i64 = fmx_str_len(h);
+    let s: i64 = st.tok_start[tok];
+    let e: i64 = st.tok_end[tok];
+    var base_len: i64 = n;
+    var i: i64 = 0;
+    while i < n {
+        if fmx_str_byte_at(h, i) == 91 || fmx_str_byte_at(h, i) == 32 || fmx_str_byte_at(h, i) == 60 {
+            base_len = i;
+            break;
+        }
+        i += 1;
+    }
+    if e - s != base_len {
+        return false;
+    }
+    var k: i64 = 0;
+    while k < base_len {
+        if fmx_str_byte_at(st.src, s + k) != fmx_str_byte_at(h, k) {
+            return false;
+        }
+        k += 1;
+    }
+    return true;
+}
+
+fn ls_infer_name_type(inout st: LspState, ns: i64, ne: i64) -> i64 using (FFI) {
+    var i: i64 = 0;
+    while i < st.ntoks {
+        if ls_tok_is_ident(inout st, i) && ls_tok_name_eq(inout st, i, ns, ne) {
+            if !(i > 0 && ls_tok_eq(inout st, i - 1, ".")) && ls_tok_eq(inout st, i + 1, ":")
+                && ls_tok_is_ident(inout st, i + 2) {
+                let out: i64 = fmx_str_new();
+                ls_push_token_text(inout st, out, i + 2);
+                return out;
+            }
+            if i > 0 && (ls_tok_is_word(inout st, i - 1, "let") || ls_tok_is_word(inout st, i - 1, "var"))
+                && ls_tok_eq(inout st, i + 1, "=") {
+                let rs: i64 = i + 2;
+                var re: i64 = rs;
+                var depth: i64 = 0;
+                while re < st.ntoks {
+                    if ls_tok_eq(inout st, re, "(") || ls_tok_eq(inout st, re, "[") || ls_tok_eq(inout st, re, "{") {
+                        depth += 1;
+                    } else if ls_tok_eq(inout st, re, ")") || ls_tok_eq(inout st, re, "]") || ls_tok_eq(inout st, re, "}") {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    } else if depth == 0 && ls_tok_eq(inout st, re, ";") {
+                        break;
+                    }
+                    re += 1;
+                }
+                let th: i64 = ls_infer_expr_type(inout st, rs, re);
+                if th >= 0 {
+                    return th;
+                }
+            }
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn ls_push_struct_field_completions(inout st: LspState, type_h: i64, out: i64, inout first: bool) using (FFI) {
+    var i: i64 = 0;
+    while i < st.ntoks {
+        if ls_tok_is_word(inout st, i, "struct") && ls_tok_is_ident(inout st, i + 1)
+            && ls_start_tok_matches_type_base(inout st, i + 1, type_h) {
+            var j: i64 = i + 2;
+            if ls_tok_eq(inout st, j, "[") {
+                j = ls_skip_balanced(inout st, j, "[", "]");
+            }
+            while j < st.ntoks && !ls_tok_eq(inout st, j, "{") && !ls_tok_eq(inout st, j, ";") {
+                j += 1;
+            }
+            if j >= st.ntoks || !ls_tok_eq(inout st, j, "{") {
+                return;
+            }
+            let body_end: i64 = ls_skip_balanced(inout st, j, "{", "}");
+            var p: i64 = j + 1;
+            while p < body_end - 1 && p < st.ntoks {
+                var skip_to: i64 = -1;
+                if ls_tok_is_ident(inout st, p) && ls_tok_eq(inout st, p + 1, ":")
+                    && !(p > 0 && ls_tok_eq(inout st, p - 1, ".")) {
+                    let label_h: i64 = fmx_str_new();
+                    push_range(label_h, st.src, st.tok_start[p], st.tok_end[p]);
+                    let detail_h: i64 = fmx_str_new();
+                    fmx_str_push_cstr(detail_h, "field ");
+                    push_range(detail_h, st.src, st.tok_start[p], st.tok_end[p]);
+                    fmx_str_push_cstr(detail_h, ": ");
+                    var q: i64 = p + 2;
+                    var qend: i64 = q;
+                    var qdepth: i64 = 0;
+                    while qend < body_end - 1 {
+                        if ls_tok_eq(inout st, qend, "(") || ls_tok_eq(inout st, qend, "[") || ls_tok_eq(inout st, qend, "{") {
+                            qdepth += 1;
+                        } else if ls_tok_eq(inout st, qend, ")") || ls_tok_eq(inout st, qend, "]") || ls_tok_eq(inout st, qend, "}") {
+                            if qdepth == 0 {
+                                break;
+                            }
+                            qdepth -= 1;
+                        } else if qdepth == 0 && (ls_tok_eq(inout st, qend, ",") || ls_tok_eq(inout st, qend, "}")) {
+                            break;
+                        }
+                        qend += 1;
+                    }
+                    ls_emit_inline_tokens(inout st, detail_h, q, qend);
+                    ls_push_field_completion(out, inout first, label_h, detail_h);
+                    fmx_str_free(label_h);
+                    fmx_str_free(detail_h);
+                    skip_to = qend;
+                }
+                if skip_to >= 0 {
+                    p = skip_to + 1;
+                } else {
+                    p += 1;
+                }
+            }
+            return;
+        }
+        i += 1;
+    }
+}
+
 fn ls_line_before(text: i64, line: i64, ch: i64) -> i64 using (FFI) {
     let off: i64 = ls_pos_to_offset(text, line, ch);
     var i: i64 = 0;
@@ -1854,31 +2202,6 @@ fn ls_line_before(text: i64, line: i64, ch: i64) -> i64 using (FFI) {
         i += 1;
     }
     return out;
-}
-
-fn ls_is_vec_var(inout st: LspState, ns: i64, ne: i64) -> bool using (FFI) {
-    // `vec` literal identifier also triggers Vec completions
-    let vh: i64 = fmx_str_new();
-    push_range(vh, st.src, ns, ne);
-    let is_vec_lit: bool = fmx_str_eq_cstr(vh, "vec") != 0;
-    fmx_str_free(vh);
-    if is_vec_lit {
-        return true;
-    }
-    var i: i64 = 0;
-    while i < st.ntoks {
-        if ls_tok_is_ident(inout st, i) && ls_tok_eq(inout st, i + 1, ":") && ls_tok_is_ident(inout st, i + 2) {
-            let ins: i64 = st.tok_start[i];
-            let ine: i64 = st.tok_end[i];
-            if ls_range_eq(inout st, ins, ine, ns, ne) {
-                if ls_tok_is_word(inout st, i + 2, "Vec") {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    return false;
 }
 
 fn ls_handle_completion(inout st: LspState, body: i64, id_raw: i64) using (FFI) {
@@ -1901,26 +2224,298 @@ fn ls_handle_completion(inout st: LspState, body: i64, id_raw: i64) using (FFI) 
     ls_lex(inout st, text);
     let prefix: i64 = ls_line_before(text, line, ch);
     let pn: i64 = fmx_str_len(prefix);
-    var is_vec: bool = false;
+    var recv_s: i64 = -1;
+    var recv_e: i64 = -1;
     if pn >= 1 && fmx_str_byte_at(prefix, pn - 1) == 46 {
         var k: i64 = pn - 1;
-        while k > 0 && (is_alnum(fmx_str_byte_at(prefix, k - 1))) {
+        while k > 0 && is_alnum(fmx_str_byte_at(prefix, k - 1)) {
             k -= 1;
         }
         if k < pn - 1 {
-            is_vec = ls_is_vec_var(inout st, k, pn - 1);
+            recv_s = k;
+            recv_e = pn - 1;
         }
     }
     fmx_str_free(prefix);
-    if is_vec {
-        fmx_str_push_byte(resp, 91);
+    fmx_str_push_byte(resp, 91);
+    if recv_s >= 0 {
         var first: bool = true;
-        ls_push_vec_completions(resp, inout first);
-        fmx_str_push_byte(resp, 93);
-    } else {
-        fmx_str_push_cstr(resp, "[]");
+        let th: i64 = ls_infer_name_type(inout st, recv_s, recv_e);
+        var container_kind: i64 = 0;
+        if th >= 0 {
+            if ls_handle_type_base_eq(th, "Vec") {
+                container_kind = 1;
+            } else if ls_handle_type_base_eq(th, "HashMap") {
+                container_kind = 2;
+            } else if ls_handle_type_base_eq(th, "RingBuf") {
+                container_kind = 3;
+            }
+        } else {
+            let recv_h: i64 = fmx_str_new();
+            push_range(recv_h, text, recv_s, recv_e);
+            if fmx_str_eq_cstr(recv_h, "vec") != 0 {
+                container_kind = 1;
+            }
+            fmx_str_free(recv_h);
+        }
+        if container_kind == 1 {
+            ls_push_vec_completions(resp, inout first);
+        } else if container_kind == 2 {
+            ls_push_hashmap_completions(resp, inout first);
+        } else if container_kind == 3 {
+            ls_push_ringbuf_completions(resp, inout first);
+        } else if th >= 0 {
+            ls_push_struct_field_completions(inout st, th, resp, inout first);
+        }
+        if th >= 0 {
+            fmx_str_free(th);
+        }
     }
+    fmx_str_push_byte(resp, 93);
     send_response(id_raw, resp);
+    fmx_str_free(resp);
+    fmx_str_free(uri);
+}
+
+fn ls_push_range_offsets(out: i64, text: i64, s: i64, e: i64) using (FFI) {
+    var sl: i64 = 0;
+    var sc: i64 = 0;
+    var el: i64 = 0;
+    var ec: i64 = 0;
+    ls_offset_to_pos(text, s, inout sl, inout sc);
+    ls_offset_to_pos(text, e, inout el, inout ec);
+    fmx_str_push_cstr(out, "{\"start\":{\"line\":");
+    fmx_str_push_i64(out, sl);
+    fmx_str_push_cstr(out, ",\"character\":");
+    fmx_str_push_i64(out, sc);
+    fmx_str_push_cstr(out, "},\"end\":{\"line\":");
+    fmx_str_push_i64(out, el);
+    fmx_str_push_cstr(out, ",\"character\":");
+    fmx_str_push_i64(out, ec);
+    fmx_str_push_cstr(out, "}}");
+}
+
+fn ls_symbol_kind_for_kw(inout st: LspState, idx: i64) -> i64 {
+    if ls_tok_is_word(inout st, idx, "fn") {
+        return 12;
+    }
+    if ls_tok_is_word(inout st, idx, "struct") {
+        return 23;
+    }
+    if ls_tok_is_word(inout st, idx, "enum") {
+        return 10;
+    }
+    if ls_tok_is_word(inout st, idx, "interface") {
+        return 11;
+    }
+    if ls_tok_is_word(inout st, idx, "const") {
+        return 14;
+    }
+    if ls_tok_is_word(inout st, idx, "type") {
+        return 5;
+    }
+    return 0;
+}
+
+fn ls_decl_end_tok(inout st: LspState, kw_idx: i64) -> i64 {
+    var j: i64 = kw_idx + 1;
+    var depth: i64 = 0;
+    while j < st.ntoks {
+        if ls_tok_eq(inout st, j, "(") || ls_tok_eq(inout st, j, "[") {
+            depth += 1;
+        } else if ls_tok_eq(inout st, j, ")") || ls_tok_eq(inout st, j, "]") {
+            if depth > 0 {
+                depth -= 1;
+            }
+        } else if depth == 0 && ls_tok_eq(inout st, j, "{") {
+            return ls_skip_balanced(inout st, j, "{", "}");
+        } else if depth == 0 && ls_tok_eq(inout st, j, ";") {
+            return j + 1;
+        }
+        j += 1;
+    }
+    return st.ntoks;
+}
+
+fn ls_handle_document_symbol(inout st: LspState, body: i64, id_raw: i64) using (FFI) {
+    let uri: i64 = fmx_str_new();
+    let resp: i64 = fmx_str_new();
+    if !json_get_string(body, "uri", uri) {
+        fmx_str_push_cstr(resp, "[]");
+        send_response(id_raw, resp);
+        fmx_str_free(resp);
+        fmx_str_free(uri);
+        return;
+    }
+    let idx: i64 = ls_doc_find(inout st, uri);
+    if idx < 0 {
+        fmx_str_push_cstr(resp, "[]");
+        send_response(id_raw, resp);
+        fmx_str_free(resp);
+        fmx_str_free(uri);
+        return;
+    }
+    let text: i64 = st.doc_text[idx];
+    ls_lex(inout st, text);
+    fmx_str_push_byte(resp, 91);
+    var first: bool = true;
+    var i: i64 = 0;
+    while i < st.ntoks {
+        let kind: i64 = ls_symbol_kind_for_kw(inout st, i);
+        if kind > 0 && ls_tok_is_ident(inout st, i + 1) {
+            var end_tok: i64 = ls_decl_end_tok(inout st, i);
+            if end_tok <= i + 1 {
+                end_tok = i + 2;
+            }
+            if end_tok > st.ntoks {
+                end_tok = st.ntoks;
+            }
+            if !first {
+                fmx_str_push_byte(resp, 44);
+            }
+            first = false;
+            let name_h: i64 = fmx_str_new();
+            push_range(name_h, text, st.tok_start[i + 1], st.tok_end[i + 1]);
+            fmx_str_push_cstr(resp, "{\"name\":");
+            push_json_string_handle(resp, name_h);
+            fmx_str_push_cstr(resp, ",\"kind\":");
+            fmx_str_push_i64(resp, kind);
+            fmx_str_push_cstr(resp, ",\"range\":");
+            ls_push_range_offsets(resp, text, st.tok_start[i], st.tok_end[end_tok - 1]);
+            fmx_str_push_cstr(resp, ",\"selectionRange\":");
+            ls_push_range_offsets(resp, text, st.tok_start[i + 1], st.tok_end[i + 1]);
+            fmx_str_push_cstr(resp, ",\"children\":[]}");
+            fmx_str_free(name_h);
+            i = end_tok;
+            continue;
+        }
+        i += 1;
+    }
+    fmx_str_push_byte(resp, 93);
+    send_response(id_raw, resp);
+    fmx_str_free(resp);
+    fmx_str_free(uri);
+}
+
+fn ls_handle_code_action(inout st: LspState, body: i64, id_raw: i64) using (FFI) {
+    let uri: i64 = fmx_str_new();
+    let resp: i64 = fmx_str_new();
+    if !json_get_string(body, "uri", uri) {
+        fmx_str_push_cstr(resp, "[]");
+        send_response(id_raw, resp);
+        fmx_str_free(resp);
+        fmx_str_free(uri);
+        return;
+    }
+    let idx: i64 = ls_doc_find(inout st, uri);
+    var diag_pos: i64 = ls_find_substr(body, 0, "\"diagnostics\"");
+    var scan_from: i64 = 0;
+    if diag_pos >= 0 {
+        scan_from = diag_pos;
+    }
+    let code_h: i64 = fmx_str_new();
+    var has_code: bool = false;
+    if scan_from > 0 {
+        has_code = json_get_string_from(body, scan_from, "code", code_h);
+    }
+    if !has_code {
+        has_code = json_get_string(body, "code", code_h);
+    }
+    var is_e1007: bool = false;
+    if has_code {
+        is_e1007 = fmx_str_eq_cstr(code_h, "E1007") != 0;
+    }
+    fmx_str_free(code_h);
+    if idx < 0 || !is_e1007 {
+        fmx_str_push_cstr(resp, "[]");
+        send_response(id_raw, resp);
+        fmx_str_free(resp);
+        fmx_str_free(uri);
+        return;
+    }
+    let msg_h: i64 = fmx_str_new();
+    if scan_from > 0 {
+        json_get_string_from(body, scan_from, "message", msg_h);
+    } else {
+        json_get_string(body, "message", msg_h);
+    }
+    var sl: i64 = 0;
+    var sc: i64 = 0;
+    var el: i64 = 0;
+    var ec: i64 = 0;
+    var got_range: bool = false;
+    if scan_from > 0 {
+        if json_get_i64_from(body, scan_from, "line", inout sl)
+            && json_get_i64_from(body, scan_from, "character", inout sc) {
+            got_range = true;
+            var ev: i64 = 0;
+            if json_find_key_from(body, scan_from, "end", inout ev) {
+                json_get_i64_from(body, ev, "line", inout el);
+                json_get_i64_from(body, ev, "character", inout ec);
+            } else {
+                el = sl;
+                ec = sc;
+            }
+        }
+    }
+    if !got_range {
+        json_get_i64(body, "line", inout sl);
+        json_get_i64(body, "character", inout sc);
+        el = sl;
+        ec = sc;
+    }
+    let mode_h: i64 = fmx_str_new();
+    if ls_handle_contains(msg_h, "inout") {
+        fmx_str_push_cstr(mode_h, "inout");
+    } else if ls_handle_contains(msg_h, "sink") {
+        fmx_str_push_cstr(mode_h, "sink");
+    }
+    let has_mode: bool = fmx_str_len(mode_h) > 0 && ls_handle_contains(msg_h, "missing");
+    fmx_str_free(msg_h);
+    if !has_mode {
+        fmx_str_free(mode_h);
+        fmx_str_push_cstr(resp, "[]");
+        send_response(id_raw, resp);
+        fmx_str_free(resp);
+        fmx_str_free(uri);
+        return;
+    }
+    let text: i64 = st.doc_text[idx];
+    ls_lex(inout st, text);
+    let start_off: i64 = ls_pos_to_offset(text, sl, sc);
+    var end_off: i64 = ls_pos_to_offset(text, el, ec);
+    if end_off <= start_off {
+        end_off = start_off + 1;
+    }
+    let name_h: i64 = fmx_str_new();
+    if end_off > start_off + 1 {
+        push_range(name_h, text, start_off + 1, end_off);
+    } else {
+        push_range(name_h, text, start_off, end_off);
+    }
+    let new_text: i64 = fmx_str_new();
+    fmx_str_push_byte(new_text, 46);
+    fmx_str_push_handle(new_text, mode_h);
+    fmx_str_push_byte(new_text, 46);
+    fmx_str_push_handle(new_text, name_h);
+    let title_h: i64 = fmx_str_new();
+    fmx_str_push_cstr(title_h, "Add `.");
+    fmx_str_push_handle(title_h, mode_h);
+    fmx_str_push_cstr(title_h, ".` receiver mode");
+    fmx_str_push_cstr(resp, "[{\"title\":");
+    push_json_string_handle(resp, title_h);
+    fmx_str_push_cstr(resp, ",\"kind\":\"quickfix\",\"isPreferred\":true,\"edit\":{\"changes\":{");
+    push_json_string_handle(resp, uri);
+    fmx_str_push_cstr(resp, ":[{\"range\":");
+    ls_push_range_offsets(resp, text, start_off, end_off);
+    fmx_str_push_cstr(resp, ",\"newText\":");
+    push_json_string_handle(resp, new_text);
+    fmx_str_push_cstr(resp, "}]}}}]");
+    send_response(id_raw, resp);
+    fmx_str_free(title_h);
+    fmx_str_free(new_text);
+    fmx_str_free(name_h);
+    fmx_str_free(mode_h);
     fmx_str_free(resp);
     fmx_str_free(uri);
 }
@@ -1941,7 +2536,7 @@ fn handle_message(inout st: LspState, body: i64) -> bool using (FFI) {
     if fmx_str_eq_cstr(method, "initialize") != 0 {
         if has_id {
             let r: i64 = fmx_str_new();
-            fmx_str_push_cstr(r, "{\"capabilities\":{\"textDocumentSync\":1,\"definitionProvider\":true,\"hoverProvider\":true,\"completionProvider\":{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"fermix-lsp\",\"version\":\"0.1.0\"}}");
+            fmx_str_push_cstr(r, "{\"capabilities\":{\"textDocumentSync\":1,\"definitionProvider\":true,\"hoverProvider\":true,\"completionProvider\":{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true,\"codeActionProvider\":true},\"serverInfo\":{\"name\":\"fermix-lsp\",\"version\":\"0.1.0\"}}");
             send_response(id_raw, r);
             fmx_str_free(r);
         }
@@ -2073,6 +2668,22 @@ fn handle_message(inout st: LspState, body: i64) -> bool using (FFI) {
     if fmx_str_eq_cstr(method, "textDocument/completion") != 0 {
         if has_id {
             ls_handle_completion(inout st, body, id_raw);
+        }
+        fmx_str_free(id_raw);
+        fmx_str_free(method);
+        return true;
+    }
+    if fmx_str_eq_cstr(method, "textDocument/documentSymbol") != 0 {
+        if has_id {
+            ls_handle_document_symbol(inout st, body, id_raw);
+        }
+        fmx_str_free(id_raw);
+        fmx_str_free(method);
+        return true;
+    }
+    if fmx_str_eq_cstr(method, "textDocument/codeAction") != 0 {
+        if has_id {
+            ls_handle_code_action(inout st, body, id_raw);
         }
         fmx_str_free(id_raw);
         fmx_str_free(method);

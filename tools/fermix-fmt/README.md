@@ -11,17 +11,21 @@ Standalone pure-Fermix source formatter (zero Rust, sibling binary to `fermix`).
 - Keeps block braces multiline while keeping struct literals inline (`Point.{ x: 1, y: 2 }`).
 - Preserves line comments, nested block comments, trailing comments, blank lines, and
   user line breaks (continuation lines re-indented).
-- Formats stdin by default, or a file to stdout; `--write`/`-w` updates the file in place.
+- Formats stdin by default, or one or more file paths to stdout; `--write`/`-w`
+  updates each file in place.
+- `--check` prints the path of every unformatted file and exits `1`.
+- `--diff` prints a line diff (`---`/`+++` headers and `-`/`+` lines) without modifying
+  files and exits `1` when formatting would change the input.
 
 ## CLI
 
 ```text
-fermix-fmt [--check] [--write|-w] [file.fmx]
+fermix-fmt [--check] [--write|-w] [--diff] [file.fmx ...]
 fermix-fmt --version | --help
 ```
 
-Exit codes: `0` success / already formatted, `1` `--check` detected differences,
-`2` usage or I/O error.
+Exit codes: `0` success / already formatted, `1` `--check` or `--diff` detected
+differences, `2` usage or I/O error.
 
 ## Build & Test
 

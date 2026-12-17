@@ -122,6 +122,8 @@ class FermixLspContractTests(unittest.TestCase):
         self.assertTrue(caps["definitionProvider"])
         self.assertTrue(caps["hoverProvider"])
         self.assertTrue(caps["completionProvider"])
+        self.assertTrue(caps["documentSymbolProvider"])
+        self.assertTrue(caps["codeActionProvider"])
         self.assertIn(".", caps["completionProvider"]["triggerCharacters"])
         self.assertIn("textDocumentSync", caps)
 
@@ -253,6 +255,131 @@ class FermixLspContractTests(unittest.TestCase):
         serialized = json.dumps(items)
         self.assertIn(".inout.", serialized)
         self.assertIn(".sink.", serialized)
+
+    def test_completion_infers_container_types_and_struct_fields(self) -> None:
+        doc = (
+            "module comp2;\n"
+            "struct Point {\n"
+            "    pub x: i64,\n"
+            "    pub y: i64,\n"
+            "}\n"
+            "fn main() -> i32 {\n"
+            "    var v: Vec[i64] = vec_new.[i64]();\n"
+            "    let m = hashmap_new.[i64, i64]();\n"
+            "    var rb: RingBuf[u8] = ringbuf_new.[u8](4);\n"
+            "    var pt: Point = Point.{ x: 1, y: 2 };\n"
+            "    v.\n"
+            "    m.\n"
+            "    rb.\n"
+            "    pt.\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        self.client.notify(
+            "textDocument/didOpen",
+            {"textDocument": {"uri": self.uri, "languageId": "fermix", "version": 1, "text": doc}},
+        )
+        self.client.wait_notification("textDocument/publishDiagnostics")
+        lines = doc.splitlines()
+        expectations = {
+            10: {"inout.push", "inout.pop", "sink.drop"},
+            11: {"inout.put", "inout.get", "inout.contains", "inout.remove", "sink.drop"},
+            12: {"inout.push", "inout.pop", "inout.peek", "inout.is_full", "sink.drop"},
+        }
+        for line, expected_labels in expectations.items():
+            col = lines[line].index(".") + 1
+            resp = self.client.request(
+                "textDocument/completion",
+                {"textDocument": {"uri": self.uri}, "position": {"line": line, "character": col}},
+            )
+            items = resp["result"]
+            labels = {item["label"] for item in items}
+            self.assertTrue(expected_labels.issubset(labels), f"line {line}: {labels}")
+            self.assertTrue(all(item.get("kind") == 2 for item in items))
+
+        pt_col = lines[13].index(".") + 1
+        pt_resp = self.client.request(
+            "textDocument/completion",
+            {"textDocument": {"uri": self.uri}, "position": {"line": 13, "character": pt_col}},
+        )
+        fields = pt_resp["result"]
+        self.assertEqual({item["label"] for item in fields}, {"x", "y"})
+        self.assertTrue(all(item.get("kind") == 5 for item in fields))
+
+    def test_document_symbol_lists_top_level_declarations(self) -> None:
+        doc = (
+            "module syms;\n"
+            "struct Point { x: i64, y: i64 }\n"
+            "enum Color { Red, Blue }\n"
+            "interface Show { fn show(self: Point) -> i64; }\n"
+            "const LIMIT: i64 = 10;\n"
+            "type Alias = Point;\n"
+            "fn add(a: i64, b: i64) -> i64 { return a + b; }\n"
+        )
+        self.client.notify(
+            "textDocument/didOpen",
+            {"textDocument": {"uri": self.uri, "languageId": "fermix", "version": 1, "text": doc}},
+        )
+        self.client.wait_notification("textDocument/publishDiagnostics")
+        resp = self.client.request(
+            "textDocument/documentSymbol",
+            {"textDocument": {"uri": self.uri}},
+        )
+        symbols = resp["result"]
+        self.assertIsInstance(symbols, list)
+        by_name = {entry["name"]: entry for entry in symbols}
+        self.assertEqual(
+            {name: entry["kind"] for name, entry in by_name.items()},
+            {
+                "Point": 23,
+                "Color": 10,
+                "Show": 11,
+                "LIMIT": 14,
+                "Alias": 5,
+                "add": 12,
+            },
+        )
+        self.assertEqual(by_name["add"]["range"]["start"]["line"], 6)
+        self.assertEqual(by_name["add"]["selectionRange"]["start"]["character"], 3)
+
+    def test_code_action_quick_fixes_e1007_receiver_modes(self) -> None:
+        doc = (
+            "module fixes;\n"
+            "fn main() -> i32 {\n"
+            "    var vec: Vec[i64] = vec_new.[i64]();\n"
+            "    vec.push(1);\n"
+            "    vec.drop();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        self.client.notify(
+            "textDocument/didOpen",
+            {"textDocument": {"uri": self.uri, "languageId": "fermix", "version": 1, "text": doc}},
+        )
+        diagnostics = self.client.wait_notification("textDocument/publishDiagnostics")["params"]["diagnostics"]
+        e1007 = [d for d in diagnostics if d.get("code") == "E1007"]
+        self.assertEqual(len(e1007), 2)
+        for diag in e1007:
+            resp = self.client.request(
+                "textDocument/codeAction",
+                {
+                    "textDocument": {"uri": self.uri},
+                    "range": diag["range"],
+                    "context": {"diagnostics": [diag]},
+                },
+            )
+            actions = resp["result"]
+            self.assertEqual(len(actions), 1)
+            action = actions[0]
+            self.assertEqual(action["kind"], "quickfix")
+            edits = action["edit"]["changes"][self.uri]
+            self.assertEqual(len(edits), 1)
+            if ".inout." in diag["message"]:
+                self.assertIn(".inout.", action["title"])
+                self.assertEqual(edits[0]["newText"], ".inout.push")
+            else:
+                self.assertIn(".sink.", action["title"])
+                self.assertEqual(edits[0]["newText"], ".sink.drop")
 
     def test_did_change_and_close_lifecycle(self) -> None:
         doc = "module ok;\nfn main() -> i32 { return 0; }\n"

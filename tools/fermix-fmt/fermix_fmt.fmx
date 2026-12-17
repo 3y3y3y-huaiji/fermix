@@ -7,10 +7,10 @@ module fermix_fmt;
 // line breaks. Reads stdin when no path is given (or when the path is `-`).
 //
 // Usage:
-//   fermix-fmt [--check] [--write|-w] [file.fmx]
+//   fermix-fmt [--check] [--write|-w] [--diff] [file.fmx ...]
 //   fermix-fmt --version | --help
 //
-// Exit codes: 0 = success / already formatted, 1 = --check found differences,
+// Exit codes: 0 = success / already formatted, 1 = --check/--diff found differences,
 // 2 = usage or I/O error.
 
 extern "C" fn getchar() -> i32;
@@ -1149,23 +1149,177 @@ fn write_stderr_cstr(s: str) using (FFI) {
     fmx_str_free(h);
 }
 
+fn write_stdout_cstr(s: str) using (FFI) {
+    let h: i64 = fmx_str_new();
+    fmx_str_push_cstr(h, s);
+    write_stdout(h);
+    fmx_str_free(h);
+}
+
+fn next_line(text: i64, pos: i64, inout ls: i64, inout le: i64, inout next_pos: i64) -> bool using (FFI) {
+    let n: i64 = fmx_str_len(text);
+    if pos >= n {
+        return false;
+    }
+    ls = pos;
+    var i: i64 = pos;
+    while i < n && fmx_str_byte_at(text, i) != 10 {
+        i += 1;
+    }
+    le = i;
+    if i < n {
+        next_pos = i + 1;
+    } else {
+        next_pos = n;
+    }
+    return true;
+}
+
+fn line_text_eq(a: i64, as: i64, ae: i64, b: i64, bs: i64, be: i64) -> bool using (FFI) {
+    if ae - as != be - bs {
+        return false;
+    }
+    var i: i64 = 0;
+    while as + i < ae {
+        if fmx_str_byte_at(a, as + i) != fmx_str_byte_at(b, bs + i) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn push_prefixed_line(out: i64, prefix: str, text: i64, s: i64, e: i64) using (FFI) {
+    fmx_str_push_cstr(out, prefix);
+    push_range(out, text, s, e);
+    fmx_str_push_byte(out, 10);
+}
+
+fn diff_into(out: i64, path: str, src: i64, formatted: i64) -> bool using (FFI) {
+    var pa: i64 = 0;
+    var pb: i64 = 0;
+    var started: bool = false;
+    var changed: bool = false;
+    while true {
+        var as: i64 = 0;
+        var ae: i64 = 0;
+        var ap: i64 = 0;
+        var bs: i64 = 0;
+        var be: i64 = 0;
+        var bp: i64 = 0;
+        let has_a: bool = next_line(src, pa, inout as, inout ae, inout ap);
+        let has_b: bool = next_line(formatted, pb, inout bs, inout be, inout bp);
+        if !has_a && !has_b {
+            break;
+        }
+        if has_a && has_b && line_text_eq(src, as, ae, formatted, bs, be) {
+            pa = ap;
+            pb = bp;
+            continue;
+        }
+        if !started {
+            started = true;
+            changed = true;
+            fmx_str_push_cstr(out, "--- ");
+            fmx_str_push_cstr(out, path);
+            fmx_str_push_byte(out, 10);
+            fmx_str_push_cstr(out, "+++ ");
+            fmx_str_push_cstr(out, path);
+            fmx_str_push_byte(out, 10);
+        }
+        if has_a {
+            push_prefixed_line(out, "-", src, as, ae);
+            pa = ap;
+        }
+        if has_b {
+            push_prefixed_line(out, "+", formatted, bs, be);
+            pb = bp;
+        }
+    }
+    return changed;
+}
+
+fn process_file(
+    path: str,
+    use_stdin: bool,
+    check_only: bool,
+    write_in_place: bool,
+    diff_mode: bool
+) -> i32 using (FFI, Mem) {
+    var src: i64 = 0;
+    if use_stdin {
+        src = read_stdin();
+    } else {
+        src = fmx_file_read(path);
+        if src < 0 {
+            write_stderr_cstr("error: failed to read input file '");
+            write_stderr_cstr(path);
+            write_stderr_cstr("'\n");
+            return 2;
+        }
+    }
+    let formatted: i64 = format_source(src);
+    let same: i64 = fmx_str_eq(src, formatted);
+    var rc: i32 = 0;
+    if check_only && same == 0 {
+        if !use_stdin {
+            write_stdout_cstr(path);
+            write_stdout_cstr("\n");
+        }
+        rc = 1;
+    }
+    if diff_mode && same == 0 {
+        let dout: i64 = fmx_str_new();
+        var label: str = path;
+        if use_stdin {
+            label = "-";
+        }
+        let changed: bool = diff_into(dout, label, src, formatted);
+        if changed {
+            write_stdout(dout);
+            rc = 1;
+        }
+        fmx_str_free(dout);
+    }
+    if write_in_place {
+        let wrc: i64 = fmx_file_write(path, formatted);
+        if wrc != 0 {
+            fmx_str_free(formatted);
+            fmx_str_free(src);
+            write_stderr_cstr("error: failed to write formatted output\n");
+            return 2;
+        }
+    }
+    if !check_only && !write_in_place && !diff_mode {
+        write_stdout(formatted);
+    }
+    fmx_str_free(formatted);
+    fmx_str_free(src);
+    return rc;
+}
+
 fn print_help() using (FFI) {
     write_stdout_help();
 }
 
 fn write_stdout_help() using (FFI) {
     let h: i64 = fmx_str_new();
-    fmx_str_push_cstr(h, "fermix-fmt — pure Fermix source formatter\n\nUsage:\n  fermix-fmt [--check] [--write|-w] [file.fmx]\n  fermix-fmt --version | --help\n\nOptions:\n  --check        Exit 1 if the input is not already formatted (no write)\n  --write, -w    Format the file in place\n  -              Read from stdin (default when no file is given)\n");
+    fmx_str_push_cstr(h, "fermix-fmt — pure Fermix source formatter\n\nUsage:\n  fermix-fmt [--check] [--write|-w] [--diff] [file.fmx ...]\n  fermix-fmt --version | --help\n\nOptions:\n  --check        Exit 1 if any input is not already formatted (no write)\n  --write, -w    Format each file in place\n  --diff         Print line differences and exit 1 when formatted output differs\n  -              Read from stdin (default when no file is given)\n");
     write_stdout(h);
     fmx_str_free(h);
+}
+
+fn is_flag_arg(arg: str) -> bool using (FFI) {
+    return cstr_eq(arg, "--check") || cstr_eq(arg, "--write") || cstr_eq(arg, "-w")
+        || cstr_eq(arg, "--diff") || cstr_eq(arg, "-");
 }
 
 fn main() -> i32 using (FFI, Mem) {
     let arg_cnt: i64 = fermix_os_argc();
     var check_only: bool = false;
     var write_in_place: bool = false;
-    var has_file: bool = false;
-    var file_path: str = "";
+    var diff_mode: bool = false;
+    var file_count: i64 = 0;
     var i: i64 = 1;
     while i < arg_cnt {
         let arg: str = fermix_os_argv(i);
@@ -1175,7 +1329,7 @@ fn main() -> i32 using (FFI, Mem) {
         }
         if cstr_eq(arg, "--version") || cstr_eq(arg, "-V") {
             let vh: i64 = fmx_str_new();
-            fmx_str_push_cstr(vh, "fermix-fmt 0.1.0 (Fermix 1.0.0-beta.1)\n");
+            fmx_str_push_cstr(vh, "fermix-fmt 0.2.0 (Fermix 1.0.0-beta.1)\n");
             write_stdout(vh);
             fmx_str_free(vh);
             return 0;
@@ -1190,68 +1344,48 @@ fn main() -> i32 using (FFI, Mem) {
             i += 1;
             continue;
         }
-        if cstr_eq(arg, "-") {
-            has_file = false;
+        if cstr_eq(arg, "--diff") {
+            diff_mode = true;
             i += 1;
             continue;
         }
-        if cstr_starts_with(arg, "-") && !cstr_eq(arg, "-") {
+        if cstr_eq(arg, "-") {
+            i += 1;
+            continue;
+        }
+        if cstr_starts_with(arg, "-") {
             write_stderr_cstr("error: unknown option '");
             write_stderr_cstr(arg);
             write_stderr_cstr("'\n");
             return 2;
         }
-        if has_file {
-            write_stderr_cstr("error: unexpected extra input file\n");
-            return 2;
-        }
-        file_path = arg;
-        has_file = true;
+        file_count += 1;
         i += 1;
     }
 
-    if write_in_place && !has_file {
+    if write_in_place && file_count == 0 {
         write_stderr_cstr("error: --write requires an input file path\n");
         return 2;
     }
 
-    var src: i64 = 0;
-    if has_file {
-        src = fmx_file_read(file_path);
-        if src < 0 {
-            write_stderr_cstr("error: failed to read input file '");
-            write_stderr_cstr(file_path);
-            write_stderr_cstr("'\n");
-            return 2;
-        }
+    var exit_code: i32 = 0;
+    if file_count == 0 {
+        exit_code = process_file("-", true, check_only, write_in_place, diff_mode);
     } else {
-        src = read_stdin();
-    }
-
-    let formatted: i64 = format_source(src);
-    if check_only {
-        let same: i64 = fmx_str_eq(src, formatted);
-        if same == 0 {
-            fmx_str_free(formatted);
-            fmx_str_free(src);
-            return 1;
+        i = 1;
+        while i < arg_cnt {
+            let arg: str = fermix_os_argv(i);
+            if !is_flag_arg(arg) && !cstr_starts_with(arg, "-") {
+                let rc: i32 = process_file(arg, false, check_only, write_in_place, diff_mode);
+                if rc == 2 {
+                    return 2;
+                }
+                if rc == 1 {
+                    exit_code = 1;
+                }
+            }
+            i += 1;
         }
-        fmx_str_free(formatted);
-        fmx_str_free(src);
-        return 0;
     }
-    if write_in_place {
-        let rc: i64 = fmx_file_write(file_path, formatted);
-        fmx_str_free(formatted);
-        fmx_str_free(src);
-        if rc != 0 {
-            write_stderr_cstr("error: failed to write formatted output\n");
-            return 2;
-        }
-        return 0;
-    }
-    write_stdout(formatted);
-    fmx_str_free(formatted);
-    fmx_str_free(src);
-    return 0;
+    return exit_code;
 }

@@ -136,24 +136,50 @@ test("TextMate grammar covers all Fermix v0.2, bare-metal, and verification synt
 
   // Builtin bare-metal & verification attributes
   const builtinAttrRe = findRule("attributes", "entity.other.attribute-name.builtin.fermix");
-  for (const attr of ["@bitfield", "@mmio", "@no_recursion"]) {
+  for (const attr of [
+    "@bitfield",
+    "@mmio",
+    "@no_recursion",
+    "@flatten",
+    "@interrupt",
+    "@naked"
+  ]) {
     assert.ok(builtinAttrRe.test(attr), `builtin attribute not matched: ${attr}`);
   }
 
-  // Saturating, wrapping, and checked arithmetic intrinsics
+  // Saturating, wrapping, checked, layout, assembly, and slice intrinsics
   const intrinsicRe = findRule("attributes", "support.function.intrinsic.fermix");
   for (const intr of [
     "@sat_add",
     "@sat_sub",
     "@sat_mul",
+    "@sat_clamp",
     "@wrap_add",
     "@wrap_sub",
     "@wrap_mul",
     "@checked_add",
     "@checked_sub",
-    "@checked_mul"
+    "@checked_mul",
+    "@sizeof",
+    "@alignof",
+    "@offset_of",
+    "@asm",
+    "@global_asm",
+    "@copy_slice",
+    "@move_slice",
+    "@fill_slice",
+    "@bf_get"
   ]) {
     assert.ok(intrinsicRe.test(`${intr}(a, b)`), `intrinsic not matched: ${intr}`);
+  }
+
+  // Modern layout/visibility modifiers and capability names
+  for (const kw of ["frozen", "export"]) {
+    assert.ok(modifierRe.test(kw), `storage modifier not matched: ${kw}`);
+  }
+  const capabilityRe = findRule("capabilities", "support.type.capability.fermix");
+  for (const cap of ["Mem", "Asm", "FFI", "IO", "Spawn", "Alloc"]) {
+    assert.ok(capabilityRe.test(cap), `capability not matched: ${cap}`);
   }
 
   // Integer & pointer-width primitive types

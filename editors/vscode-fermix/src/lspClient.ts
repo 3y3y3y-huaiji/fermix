@@ -38,6 +38,32 @@ export interface LspCompletionItem {
   sortText?: string;
 }
 
+export interface LspDocumentSymbol {
+  name: string;
+  detail?: string;
+  kind: number;
+  range: LspRange;
+  selectionRange: LspRange;
+  children?: LspDocumentSymbol[];
+}
+
+export interface LspTextEdit {
+  range: LspRange;
+  newText: string;
+}
+
+export interface LspWorkspaceEdit {
+  changes?: Record<string, LspTextEdit[]>;
+}
+
+export interface LspCodeAction {
+  title: string;
+  kind?: string;
+  diagnostics?: LspDiagnostic[];
+  edit?: LspWorkspaceEdit;
+  isPreferred?: boolean;
+}
+
 export interface LspClientCallbacks {
   onDiagnostics: (uri: string, diagnostics: LspDiagnostic[]) => void;
   onLog?: (message: string) => void;
@@ -150,6 +176,12 @@ export class FermixLspClient {
               completionItem: {
                 snippetSupport: true,
                 documentationFormat: ["markdown", "plaintext"]
+              }
+            },
+            documentSymbol: {},
+            codeAction: {
+              codeActionLiteralSupport: {
+                codeActionKind: { valueSet: ["quickfix"] }
               }
             }
           }
