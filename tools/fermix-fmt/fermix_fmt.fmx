@@ -1,0 +1,950 @@
+module fermix_fmt;
+
+// Fermix standalone formatter (pure Fermix, zero Rust).
+//
+// Preserves comments and blank-line trivia while canonicalizing indentation
+// (4 spaces per block level), token spacing, struct literals, and statement
+// line breaks. Reads stdin when no path is given (or when the path is `-`).
+//
+// Usage:
+//   fermix-fmt [--check] [--write|-w] [file.fmx]
+//   fermix-fmt --version | --help
+//
+// Exit codes: 0 = success / already formatted, 1 = --check found differences,
+// 2 = usage or I/O error.
+
+extern "C" fn getchar() -> i32;
+extern "C" fn putchar(c: i32) -> i32;
+extern "C" fn strlen(s: str) -> i64;
+extern "C" fn fermix_os_argc() -> i64;
+extern "C" fn fermix_os_argv(idx: i64) -> str;
+extern "C" fn fmx_str_new() -> i64;
+extern "C" fn fmx_str_len(h: i64) -> i64;
+extern "C" fn fmx_str_byte_at(h: i64, idx: i64) -> i64;
+extern "C" fn fmx_str_push_byte(h: i64, byte_val: i64);
+extern "C" fn fmx_str_push_cstr(h: i64, s: str);
+extern "C" fn fmx_str_eq(h1: i64, h2: i64) -> i64;
+extern "C" fn fmx_str_free(h: i64);
+extern "C" fn fmx_file_read(path: str) -> i64;
+extern "C" fn fmx_file_write(path: str, str_h: i64) -> i64;
+
+const TK_IDENT: i64 = 1;
+const TK_NUM: i64 = 2;
+const TK_STR: i64 = 3;
+const TK_CHAR: i64 = 4;
+const TK_PUNCT: i64 = 5;
+const TK_LINE_COMMENT: i64 = 6;
+const TK_BLOCK_COMMENT: i64 = 7;
+
+const MAX_TOKS: i64 = 65536;
+const MAX_BRACES: i64 = 4096;
+
+static var g_src: i64 = 0;
+static var g_ntoks: i64 = 0;
+static var g_tok_kind: [i64; 65536] = @zeroed();
+static var g_tok_start: [i64; 65536] = @zeroed();
+static var g_tok_end: [i64; 65536] = @zeroed();
+static var g_tok_nl: [i64; 65536] = @zeroed();
+static var g_tok_bad: [i64; 65536] = @zeroed();
+static var g_brace_inline: [i64; 4096] = @zeroed();
+
+fn is_digit(c: i64) -> bool {
+    return c >= 48 && c <= 57;
+}
+
+fn is_alpha(c: i64) -> bool {
+    if c >= 65 && c <= 90 {
+        return true;
+    }
+    if c >= 97 && c <= 122 {
+        return true;
+    }
+    return c == 95;
+}
+
+fn is_alnum(c: i64) -> bool {
+    return is_alpha(c) || is_digit(c);
+}
+
+fn is_ws(c: i64) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+fn is_hex(c: i64) -> bool {
+    if is_digit(c) {
+        return true;
+    }
+    if c >= 65 && c <= 70 {
+        return true;
+    }
+    return c >= 97 && c <= 102;
+}
+
+fn push_range(out: i64, src: i64, s: i64, e: i64) using (FFI, Mem) {
+    var i: i64 = s;
+    while i < e {
+        fmx_str_push_byte(out, fmx_str_byte_at(src, i));
+        i += 1;
+    }
+}
+
+fn cstr_eq(a: str, b: str) -> bool using (FFI, Mem) {
+    var na: i64 = 0;
+    var nb: i64 = 0;
+    raw(FFI) {
+        na = strlen(a);
+        nb = strlen(b);
+    }
+    if na != nb {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < na {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn cstr_starts_with(s: str, prefix: str) -> bool using (FFI, Mem) {
+    var ns: i64 = 0;
+    var np: i64 = 0;
+    raw(FFI) {
+        ns = strlen(s);
+        np = strlen(prefix);
+    }
+    if ns < np {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < np {
+        if s[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn tok_eq(idx: i64, lit: str) -> bool using (FFI, Mem) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(lit);
+    }
+    raw(Mem) {
+        if idx < 0 || idx >= g_ntoks {
+            return false;
+        }
+        let a: i64 = g_tok_start[idx];
+        let b: i64 = g_tok_end[idx];
+        if b - a != n {
+            return false;
+        }
+        var i: i64 = 0;
+        while i < n {
+            if fmx_str_byte_at(g_src, a + i) != (lit[i] as i64) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Lexer
+// ---------------------------------------------------------------------------
+
+fn match3(src: i64, n: i64, i: i64, a: i64, b: i64, c: i64) -> bool using (FFI, Mem) {
+    if i + 2 >= n {
+        return false;
+    }
+    return fmx_str_byte_at(src, i) == a && fmx_str_byte_at(src, i + 1) == b && fmx_str_byte_at(src, i + 2) == c;
+}
+
+fn match2(src: i64, n: i64, i: i64, a: i64, b: i64) -> bool using (FFI, Mem) {
+    if i + 1 >= n {
+        return false;
+    }
+    return fmx_str_byte_at(src, i) == a && fmx_str_byte_at(src, i + 1) == b;
+}
+
+fn lex_all() using (FFI, Mem) {
+    raw(Mem) {
+    let src: i64 = g_src;
+    let n: i64 = fmx_str_len(src);
+    var i: i64 = 0;
+    var nt: i64 = 0;
+    var pending_nl: i64 = 0;
+
+    while i < n {
+        let c: i64 = fmx_str_byte_at(src, i);
+        if is_ws(c) {
+            if c == 10 {
+                pending_nl += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if nt >= MAX_TOKS {
+            break;
+        }
+        let start: i64 = i;
+        var kind: i64 = TK_PUNCT;
+        var bad: i64 = 0;
+
+        if c == 47 && i + 1 < n && fmx_str_byte_at(src, i + 1) == 47 {
+            kind = TK_LINE_COMMENT;
+            i += 2;
+            while i < n && fmx_str_byte_at(src, i) != 10 {
+                i += 1;
+            }
+        } else if c == 47 && i + 1 < n && fmx_str_byte_at(src, i + 1) == 42 {
+            kind = TK_BLOCK_COMMENT;
+            i += 2;
+            var depth: i64 = 1;
+            while i < n && depth > 0 {
+                if match2(src, n, i, 47, 42) {
+                    depth += 1;
+                    i += 2;
+                } else if match2(src, n, i, 42, 47) {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                bad = 1;
+            }
+        } else if c == 34 {
+            kind = TK_STR;
+            i += 1;
+            var closed: bool = false;
+            while i < n {
+                let sc: i64 = fmx_str_byte_at(src, i);
+                if sc == 92 && i + 1 < n {
+                    i += 2;
+                    continue;
+                }
+                if sc == 34 {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                bad = 1;
+            }
+        } else if c == 39 {
+            kind = TK_CHAR;
+            i += 1;
+            var closed_c: bool = false;
+            while i < n {
+                let cc: i64 = fmx_str_byte_at(src, i);
+                if cc == 92 && i + 1 < n {
+                    i += 2;
+                    continue;
+                }
+                if cc == 39 {
+                    i += 1;
+                    closed_c = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed_c {
+                bad = 1;
+            }
+        } else if is_alpha(c) {
+            kind = TK_IDENT;
+            i += 1;
+            while i < n && is_alnum(fmx_str_byte_at(src, i)) {
+                i += 1;
+            }
+        } else if is_digit(c) {
+            kind = TK_NUM;
+            i += 1;
+            while i < n {
+                let d: i64 = fmx_str_byte_at(src, i);
+                if is_alnum(d) || d == 95 {
+                    i += 1;
+                    continue;
+                }
+                if d == 46 && i + 1 < n && is_digit(fmx_str_byte_at(src, i + 1)) {
+                    i += 1;
+                    continue;
+                }
+                if (d == 43 || d == 45) && i > start {
+                    let prev: i64 = fmx_str_byte_at(src, i - 1);
+                    if (prev == 101 || prev == 69) && i + 1 < n && is_digit(fmx_str_byte_at(src, i + 1)) {
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+        } else {
+            kind = TK_PUNCT;
+            if match3(src, n, i, 60, 60, 61) || match3(src, n, i, 62, 62, 61) || match3(src, n, i, 46, 46, 61) {
+                i += 3;
+            } else if match2(src, n, i, 45, 62) || match2(src, n, i, 61, 62)
+                || match2(src, n, i, 61, 61) || match2(src, n, i, 33, 61)
+                || match2(src, n, i, 60, 61) || match2(src, n, i, 62, 61)
+                || match2(src, n, i, 38, 38) || match2(src, n, i, 124, 124)
+                || match2(src, n, i, 43, 61) || match2(src, n, i, 45, 61)
+                || match2(src, n, i, 42, 61) || match2(src, n, i, 47, 61)
+                || match2(src, n, i, 37, 61) || match2(src, n, i, 38, 61)
+                || match2(src, n, i, 124, 61) || match2(src, n, i, 94, 61)
+                || match2(src, n, i, 60, 60) || match2(src, n, i, 62, 62)
+                || match2(src, n, i, 46, 46) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+
+        g_tok_kind[nt] = kind;
+        g_tok_start[nt] = start;
+        g_tok_end[nt] = i;
+        g_tok_nl[nt] = pending_nl;
+        g_tok_bad[nt] = bad;
+        pending_nl = 0;
+        nt += 1;
+    }
+    g_ntoks = nt;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Spacing / classification
+// ---------------------------------------------------------------------------
+
+fn is_comment_kind(k: i64) -> bool {
+    return k == TK_LINE_COMMENT || k == TK_BLOCK_COMMENT;
+}
+
+fn is_open_delim(idx: i64) -> bool using (FFI, Mem) {
+    return tok_eq(idx, "(") || tok_eq(idx, "[") || tok_eq(idx, "{") || tok_eq(idx, ",");
+}
+
+fn is_binary_op(idx: i64) -> bool using (FFI, Mem) {
+    if tok_eq(idx, "=") || tok_eq(idx, "+") || tok_eq(idx, "-") || tok_eq(idx, "*") || tok_eq(idx, "/") || tok_eq(idx, "%") {
+        return true;
+    }
+    if tok_eq(idx, "==") || tok_eq(idx, "!=") || tok_eq(idx, "<") || tok_eq(idx, "<=") || tok_eq(idx, ">") || tok_eq(idx, ">=") {
+        return true;
+    }
+    if tok_eq(idx, "&&") || tok_eq(idx, "||") || tok_eq(idx, "&") || tok_eq(idx, "|") || tok_eq(idx, "^") {
+        return true;
+    }
+    if tok_eq(idx, "<<") || tok_eq(idx, ">>") || tok_eq(idx, "->") || tok_eq(idx, "=>") {
+        return true;
+    }
+    if tok_eq(idx, "+=") || tok_eq(idx, "-=") || tok_eq(idx, "*=") || tok_eq(idx, "/=") || tok_eq(idx, "%=") {
+        return true;
+    }
+    if tok_eq(idx, "&=") || tok_eq(idx, "|=") || tok_eq(idx, "^=") || tok_eq(idx, "<<=") || tok_eq(idx, ">>=") {
+        return true;
+    }
+    return false;
+}
+
+fn is_prefix_keyword(idx: i64) -> bool using (FFI, Mem) {
+    if tok_eq(idx, "return") || tok_eq(idx, "fail") || tok_eq(idx, "yield") || tok_eq(idx, "if") {
+        return true;
+    }
+    if tok_eq(idx, "while") || tok_eq(idx, "match") || tok_eq(idx, "else") || tok_eq(idx, "in") {
+        return true;
+    }
+    if tok_eq(idx, "where") || tok_eq(idx, "requires") || tok_eq(idx, "ensures") || tok_eq(idx, "invariant") {
+        return true;
+    }
+    if tok_eq(idx, "as") || tok_eq(idx, "let") || tok_eq(idx, "var") || tok_eq(idx, "const") {
+        return true;
+    }
+    if tok_eq(idx, "type") || tok_eq(idx, "catch") || tok_eq(idx, "defer") || tok_eq(idx, "errdefer") {
+        return true;
+    }
+    if tok_eq(idx, "comptime") || tok_eq(idx, "static") || tok_eq(idx, "pub") {
+        return true;
+    }
+    return false;
+}
+
+fn prev_expects_operand(prev: i64) -> bool using (FFI, Mem) {
+    if prev < 0 {
+        return true;
+    }
+    var k: i64 = 0;
+    raw(Mem) {
+        k = g_tok_kind[prev];
+    }
+    if k != TK_PUNCT {
+        return is_prefix_keyword(prev);
+    }
+    if tok_eq(prev, "(") || tok_eq(prev, "[") || tok_eq(prev, "{") || tok_eq(prev, ",") {
+        return true;
+    }
+    if tok_eq(prev, ";") || tok_eq(prev, ":") || tok_eq(prev, "?") || tok_eq(prev, ".") {
+        return true;
+    }
+    if tok_eq(prev, "..") || tok_eq(prev, "..=") {
+        return true;
+    }
+    return is_binary_op(prev) || tok_eq(prev, "!") || tok_eq(prev, "~") || tok_eq(prev, "@");
+}
+
+fn token_is_prefix(idx: i64, prev: i64) -> bool using (FFI, Mem) {
+    if !prev_expects_operand(prev) {
+        return false;
+    }
+    if tok_eq(idx, "!") || tok_eq(idx, "~") || tok_eq(idx, "-") || tok_eq(idx, "*") {
+        return true;
+    }
+    return false;
+}
+
+fn keyword_wants_space_before_paren(idx: i64) -> bool using (FFI, Mem) {
+    return tok_eq(idx, "if") || tok_eq(idx, "while") || tok_eq(idx, "for")
+        || tok_eq(idx, "match") || tok_eq(idx, "using") || tok_eq(idx, "return")
+        || tok_eq(idx, "catch");
+}
+
+fn is_ident_like(idx: i64) -> bool using (Mem) {
+    var k: i64 = 0;
+    raw(Mem) {
+        k = g_tok_kind[idx];
+    }
+    return k == TK_IDENT || k == TK_NUM || k == TK_STR || k == TK_CHAR;
+}
+
+fn bracket_needs_space_before(prev: i64) -> bool using (FFI, Mem) {
+    if tok_eq(prev, "in") || tok_eq(prev, "return") || tok_eq(prev, "if") || tok_eq(prev, "while") {
+        return true;
+    }
+    if tok_eq(prev, "for") || tok_eq(prev, "match") || tok_eq(prev, "let") || tok_eq(prev, "var") {
+        return true;
+    }
+    if tok_eq(prev, "const") || tok_eq(prev, "type") || tok_eq(prev, "as") || tok_eq(prev, "where") {
+        return true;
+    }
+    if tok_eq(prev, "requires") || tok_eq(prev, "ensures") || tok_eq(prev, "invariant") {
+        return true;
+    }
+    if tok_eq(prev, "fail") || tok_eq(prev, "yield") || tok_eq(prev, "catch") || tok_eq(prev, "defer") {
+        return true;
+    }
+    if tok_eq(prev, "errdefer") || tok_eq(prev, "else") || tok_eq(prev, "static") || tok_eq(prev, "pub") {
+        return true;
+    }
+    return false;
+}
+
+fn space_between(p: i64, c: i64, last_prefix: bool) -> bool using (FFI, Mem) {
+    if p < 0 {
+        return false;
+    }
+    if last_prefix {
+        return false;
+    }
+    if tok_eq(c, ".") || tok_eq(p, ".") {
+        return false;
+    }
+    if tok_eq(p, "@") {
+        return false;
+    }
+    if tok_eq(c, ",") || tok_eq(c, ";") || tok_eq(c, ")") || tok_eq(c, "]") || tok_eq(c, ":") || tok_eq(c, "?") {
+        return false;
+    }
+    if tok_eq(p, "(") || tok_eq(p, "[") {
+        return false;
+    }
+    if tok_eq(p, "{") {
+        return !tok_eq(c, "}");
+    }
+    if tok_eq(c, "}") {
+        return !tok_eq(p, "{");
+    }
+    if tok_eq(c, "(") {
+        return keyword_wants_space_before_paren(p);
+    }
+    if tok_eq(c, "[") {
+        if bracket_needs_space_before(p) {
+            return true;
+        }
+        if is_ident_like(p) || tok_eq(p, ")") || tok_eq(p, "]") || tok_eq(p, "?") || tok_eq(p, "@") {
+            return false;
+        }
+        return true;
+    }
+    if tok_eq(c, "!") || tok_eq(c, "~") {
+        return !is_open_delim(p);
+    }
+    if tok_eq(c, "..") || tok_eq(c, "..=") || tok_eq(p, "..") || tok_eq(p, "..=") {
+        return false;
+    }
+    if is_binary_op(c) || is_binary_op(p) {
+        return true;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Output helpers
+// ---------------------------------------------------------------------------
+
+fn newline_to(out: i64, inout line_start: bool, inout line_indent: i64, ind: i64) using (FFI, Mem) {
+    if line_start {
+        line_indent = ind;
+    } else {
+        fmx_str_push_byte(out, 10);
+        line_start = true;
+        line_indent = ind;
+    }
+}
+
+fn write_indent(out: i64, n: i64) using (FFI, Mem) {
+    var i: i64 = 0;
+    while i < n * 4 {
+        fmx_str_push_byte(out, 32);
+        i += 1;
+    }
+}
+
+fn write_token(out: i64, inout line_start: bool, line_indent: i64, idx: i64, inout line_first: i64) using (FFI, Mem) {
+    if line_start {
+        write_indent(out, line_indent);
+        line_start = false;
+        line_first = idx;
+    }
+    raw(Mem) {
+        push_range(out, g_src, g_tok_start[idx], g_tok_end[idx]);
+    }
+}
+
+fn next_needs_newline(cur: i64, n: i64) -> bool using (FFI, Mem) {
+    var j: i64 = cur + 1;
+    if j >= n {
+        return false;
+    }
+    var k: i64 = 0;
+    var nl: i64 = 0;
+    raw(Mem) {
+        k = g_tok_kind[j];
+        nl = g_tok_nl[j];
+    }
+    if is_comment_kind(k) {
+        return nl > 0;
+    }
+    if tok_eq(j, ";") || tok_eq(j, ",") || tok_eq(j, ")") || tok_eq(j, "]") {
+        return false;
+    }
+    if tok_eq(j, ".") || tok_eq(j, "?") || tok_eq(j, ":") {
+        return false;
+    }
+    if tok_eq(j, "else") || tok_eq(j, "catch") {
+        return false;
+    }
+    return true;
+}
+
+fn format_source(src: i64) -> i64 using (FFI, Mem) {
+    raw(Mem) {
+    g_src = src;
+    g_ntoks = 0;
+    lex_all();
+
+    let out: i64 = fmx_str_new();
+    let n: i64 = g_ntoks;
+    var i: i64 = 0;
+    var indent: i64 = 0;
+    var brace_sp: i64 = 0;
+    var paren: i64 = 0;
+    var bracket: i64 = 0;
+    var line_start: bool = true;
+    var line_indent: i64 = 0;
+    var prev_sig: i64 = -1;
+    var last_prefix: bool = false;
+    var prev_inline_open: bool = false;
+    var force_space: bool = false;
+    var stmt_break: bool = false;
+    var block_open_break: bool = false;
+    var line_first: i64 = -1;
+
+    while i < n {
+        let kind: i64 = g_tok_kind[i];
+        let nl: i64 = g_tok_nl[i];
+
+        if is_comment_kind(kind) {
+            if nl == 0 && !line_start {
+                fmx_str_push_byte(out, 32);
+                push_range(out, g_src, g_tok_start[i], g_tok_end[i]);
+                force_space = false;
+                if kind == TK_LINE_COMMENT {
+                    newline_to(out, inout line_start, inout line_indent, indent);
+                    stmt_break = false;
+                    block_open_break = false;
+                    line_first = -1;
+                } else {
+                    force_space = true;
+                }
+            } else {
+                if block_open_break && !line_start {
+                    newline_to(out, inout line_start, inout line_indent, indent);
+                    block_open_break = false;
+                    line_first = -1;
+                }
+                if stmt_break && !line_start {
+                    newline_to(out, inout line_start, inout line_indent, indent);
+                    stmt_break = false;
+                    line_first = -1;
+                }
+                if nl >= 1 && !line_start {
+                    newline_to(out, inout line_start, inout line_indent, indent);
+                }
+                if nl >= 2 {
+                    fmx_str_push_byte(out, 10);
+                }
+                write_token(out, inout line_start, line_indent, i, inout line_first);
+                if kind == TK_LINE_COMMENT {
+                    newline_to(out, inout line_start, inout line_indent, indent);
+                    line_first = -1;
+                } else {
+                    force_space = true;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        let is_block_close: bool = tok_eq(i, "}") && brace_sp > 0 && g_brace_inline[brace_sp - 1] == 0;
+        if block_open_break && !is_block_close && !line_start {
+            newline_to(out, inout line_start, inout line_indent, indent);
+            block_open_break = false;
+            line_first = -1;
+        }
+        if stmt_break && !tok_eq(i, "}") {
+            if !line_start {
+                newline_to(out, inout line_start, inout line_indent, indent);
+                line_first = -1;
+            }
+            stmt_break = false;
+        }
+        if !is_block_close && nl >= 1 {
+            if !line_start {
+                var cont: i64 = indent + 1;
+                if line_first >= 0 && tok_eq(line_first, "@") {
+                    cont = indent;
+                }
+                newline_to(out, inout line_start, inout line_indent, cont);
+                line_first = -1;
+            }
+            if nl >= 2 {
+                fmx_str_push_byte(out, 10);
+            }
+        }
+
+        if tok_eq(i, "{") {
+            let is_inline: bool = prev_sig >= 0 && tok_eq(prev_sig, ".");
+            if is_inline {
+                write_token(out, inout line_start, line_indent, i, inout line_first);
+                if brace_sp < MAX_BRACES {
+                    g_brace_inline[brace_sp] = 1;
+                    brace_sp += 1;
+                }
+                force_space = true;
+                block_open_break = false;
+                prev_sig = i;
+                last_prefix = false;
+                prev_inline_open = true;
+                i += 1;
+                continue;
+            }
+            if line_start {
+                line_indent = indent;
+            } else if force_space {
+                fmx_str_push_byte(out, 32);
+                force_space = false;
+            } else if prev_sig >= 0 && space_between(prev_sig, i, last_prefix) {
+                fmx_str_push_byte(out, 32);
+            }
+            write_token(out, inout line_start, line_indent, i, inout line_first);
+            if brace_sp < MAX_BRACES {
+                g_brace_inline[brace_sp] = 0;
+                brace_sp += 1;
+            }
+            indent += 1;
+            block_open_break = true;
+            prev_sig = i;
+            last_prefix = false;
+            prev_inline_open = false;
+            force_space = false;
+            i += 1;
+            continue;
+        }
+
+        if tok_eq(i, "}") {
+            let is_inline: bool = brace_sp > 0 && g_brace_inline[brace_sp - 1] == 1;
+            if is_inline {
+                if !line_start && !(prev_inline_open && force_space) {
+                    if force_space {
+                        fmx_str_push_byte(out, 32);
+                        force_space = false;
+                    } else if prev_sig >= 0 && !prev_inline_open && space_between(prev_sig, i, last_prefix) {
+                        fmx_str_push_byte(out, 32);
+                    }
+                } else {
+                    force_space = false;
+                }
+                write_token(out, inout line_start, line_indent, i, inout line_first);
+                if brace_sp > 0 {
+                    brace_sp -= 1;
+                }
+                force_space = false;
+                prev_sig = i;
+                last_prefix = false;
+                prev_inline_open = false;
+                i += 1;
+                continue;
+            }
+            stmt_break = false;
+            block_open_break = false;
+            if indent > 0 {
+                indent -= 1;
+            }
+            if brace_sp > 0 {
+                brace_sp -= 1;
+            }
+            force_space = false;
+            newline_to(out, inout line_start, inout line_indent, indent);
+            write_token(out, inout line_start, line_indent, i, inout line_first);
+            if next_needs_newline(i, n) {
+                newline_to(out, inout line_start, inout line_indent, indent);
+            }
+            prev_sig = i;
+            last_prefix = false;
+            prev_inline_open = false;
+            i += 1;
+            continue;
+        }
+
+        if tok_eq(i, ";") {
+            write_token(out, inout line_start, line_indent, i, inout line_first);
+            stmt_break = true;
+            force_space = false;
+            prev_sig = i;
+            last_prefix = false;
+            prev_inline_open = false;
+            i += 1;
+            continue;
+        }
+
+        if tok_eq(i, ",") {
+            if !line_start && force_space {
+                fmx_str_push_byte(out, 32);
+                force_space = false;
+            }
+            write_token(out, inout line_start, line_indent, i, inout line_first);
+            let in_inline: bool = brace_sp > 0 && g_brace_inline[brace_sp - 1] == 1;
+            if !in_inline && paren == 0 && bracket == 0 && brace_sp > 0 {
+                newline_to(out, inout line_start, inout line_indent, indent);
+            } else {
+                force_space = true;
+            }
+            prev_sig = i;
+            last_prefix = false;
+            prev_inline_open = false;
+            i += 1;
+            continue;
+        }
+
+        let cur_prefix: bool = token_is_prefix(i, prev_sig);
+        if !line_start {
+            if force_space {
+                fmx_str_push_byte(out, 32);
+                force_space = false;
+            } else if prev_sig >= 0 && space_between(prev_sig, i, last_prefix) {
+                fmx_str_push_byte(out, 32);
+            }
+        }
+        write_token(out, inout line_start, line_indent, i, inout line_first);
+
+        if tok_eq(i, "(") {
+            paren += 1;
+        } else if tok_eq(i, ")") {
+            if paren > 0 {
+                paren -= 1;
+            }
+        } else if tok_eq(i, "[") {
+            bracket += 1;
+        } else if tok_eq(i, "]") {
+            if bracket > 0 {
+                bracket -= 1;
+            }
+        }
+
+        prev_sig = i;
+        last_prefix = cur_prefix;
+        prev_inline_open = false;
+        i += 1;
+    }
+
+    if !line_start {
+        fmx_str_push_byte(out, 10);
+    }
+    return out;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// CLI / IO
+// ---------------------------------------------------------------------------
+
+fn read_stdin() -> i64 using (FFI, Mem) {
+    let h: i64 = fmx_str_new();
+    while true {
+        var c: i32 = 0;
+        raw(FFI) {
+            c = getchar();
+        }
+        if c < 0 {
+            break;
+        }
+        fmx_str_push_byte(h, c as i64);
+    }
+    return h;
+}
+
+fn write_stdout(h: i64) using (FFI, Mem) {
+    let n: i64 = fmx_str_len(h);
+    var i: i64 = 0;
+    while i < n {
+        raw(FFI) {
+            putchar(fmx_str_byte_at(h, i) as i32);
+        }
+        i += 1;
+    }
+}
+
+fn write_stderr_cstr(s: str) using (FFI, Mem) {
+    let h: i64 = fmx_str_new();
+    fmx_str_push_cstr(h, s);
+    if fmx_file_write("/dev/stderr", h) != 0 {
+        fmx_str_free(h);
+        return;
+    }
+    fmx_str_free(h);
+}
+
+fn print_help() using (FFI, Mem) {
+    write_stdout_help();
+}
+
+fn write_stdout_help() using (FFI, Mem) {
+    let h: i64 = fmx_str_new();
+    fmx_str_push_cstr(h, "fermix-fmt — pure Fermix source formatter\n\nUsage:\n  fermix-fmt [--check] [--write|-w] [file.fmx]\n  fermix-fmt --version | --help\n\nOptions:\n  --check        Exit 1 if the input is not already formatted (no write)\n  --write, -w    Format the file in place\n  -              Read from stdin (default when no file is given)\n");
+    write_stdout(h);
+    fmx_str_free(h);
+}
+
+fn main() -> i32 using (FFI, Mem) {
+    let arg_cnt: i64 = fermix_os_argc();
+    var check_only: bool = false;
+    var write_in_place: bool = false;
+    var has_file: bool = false;
+    var file_path: str = "";
+    var i: i64 = 1;
+    while i < arg_cnt {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
+            print_help();
+            return 0;
+        }
+        if cstr_eq(arg, "--version") || cstr_eq(arg, "-V") {
+            let vh: i64 = fmx_str_new();
+            fmx_str_push_cstr(vh, "fermix-fmt 0.1.0 (Fermix 1.0.0-beta.1)\n");
+            write_stdout(vh);
+            fmx_str_free(vh);
+            return 0;
+        }
+        if cstr_eq(arg, "--check") {
+            check_only = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--write") || cstr_eq(arg, "-w") {
+            write_in_place = true;
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "-") {
+            has_file = false;
+            i += 1;
+            continue;
+        }
+        if cstr_starts_with(arg, "-") && !cstr_eq(arg, "-") {
+            write_stderr_cstr("error: unknown option '");
+            write_stderr_cstr(arg);
+            write_stderr_cstr("'\n");
+            return 2;
+        }
+        if has_file {
+            write_stderr_cstr("error: unexpected extra input file\n");
+            return 2;
+        }
+        file_path = arg;
+        has_file = true;
+        i += 1;
+    }
+
+    if write_in_place && !has_file {
+        write_stderr_cstr("error: --write requires an input file path\n");
+        return 2;
+    }
+
+    var src: i64 = 0;
+    if has_file {
+        src = fmx_file_read(file_path);
+        if src < 0 {
+            write_stderr_cstr("error: failed to read input file '");
+            write_stderr_cstr(file_path);
+            write_stderr_cstr("'\n");
+            return 2;
+        }
+    } else {
+        src = read_stdin();
+    }
+
+    let formatted: i64 = format_source(src);
+    if check_only {
+        let same: i64 = fmx_str_eq(src, formatted);
+        if same == 0 {
+            fmx_str_free(formatted);
+            fmx_str_free(src);
+            return 1;
+        }
+        fmx_str_free(formatted);
+        fmx_str_free(src);
+        return 0;
+    }
+    if write_in_place {
+        let rc: i64 = fmx_file_write(file_path, formatted);
+        fmx_str_free(formatted);
+        fmx_str_free(src);
+        if rc != 0 {
+            write_stderr_cstr("error: failed to write formatted output\n");
+            return 2;
+        }
+        return 0;
+    }
+    write_stdout(formatted);
+    fmx_str_free(formatted);
+    fmx_str_free(src);
+    return 0;
+}

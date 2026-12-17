@@ -3,7 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.FermixLspClient = void 0;
 const child_process_1 = require("child_process");
 /**
- * Minimal zero-dependency JSON-RPC 2.0 stdio client for `fermix lsp` fallback.
+ * Minimal zero-dependency JSON-RPC 2.0 stdio client for the standalone
+ * `fermix-lsp` server (and legacy `fermix lsp` fallback).
  */
 class FermixLspClient {
     command;
@@ -13,8 +14,10 @@ class FermixLspClient {
     proc = null;
     buffer = Buffer.alloc(0);
     nextId = 1;
+    initId = null;
     initialized = false;
     pendingMessages = [];
+    pendingRequests = new Map();
     disposed = false;
     constructor(command, args, cwd, callbacks) {
         this.command = command;
@@ -49,15 +52,18 @@ class FermixLspClient {
         });
         this.proc.on("error", (err) => {
             this.callbacks.onError?.(err);
+            this.rejectAllPending(err);
             this.proc = null;
             this.initialized = false;
         });
         this.proc.on("exit", (code, signal) => {
             this.callbacks.onLog?.(`[fermix lsp] exited (code=${String(code)}, signal=${String(signal)})`);
+            this.rejectAllPending(new Error("fermix-lsp exited"));
             this.proc = null;
             this.initialized = false;
         });
         const initId = this.nextId++;
+        this.initId = initId;
         this.sendRaw({
             jsonrpc: "2.0",
             id: initId,
@@ -67,12 +73,33 @@ class FermixLspClient {
                 rootUri,
                 capabilities: {
                     textDocument: {
-                        publishDiagnostics: {}
+                        publishDiagnostics: {},
+                        definition: {},
+                        hover: {},
+                        completion: {
+                            completionItem: {
+                                snippetSupport: true,
+                                documentationFormat: ["markdown", "plaintext"]
+                            }
+                        }
                     }
                 }
             }
         });
         return true;
+    }
+    request(method, params) {
+        if (this.disposed || !this.proc) {
+            return Promise.reject(new Error("fermix-lsp client is not running"));
+        }
+        const id = this.nextId++;
+        return new Promise((resolve, reject) => {
+            this.pendingRequests.set(id, {
+                resolve: (value) => resolve(value),
+                reject
+            });
+            this.sendOrQueue({ jsonrpc: "2.0", id, method, params });
+        });
     }
     didOpen(uri, languageId, version, text) {
         this.sendOrQueue({
@@ -117,6 +144,7 @@ class FermixLspClient {
             return;
         }
         this.disposed = true;
+        this.rejectAllPending(new Error("fermix-lsp client disposed"));
         if (this.proc) {
             try {
                 this.sendRaw({ jsonrpc: "2.0", id: this.nextId++, method: "shutdown", params: null });
@@ -130,6 +158,12 @@ class FermixLspClient {
         }
         this.initialized = false;
         this.pendingMessages = [];
+    }
+    rejectAllPending(error) {
+        for (const pending of this.pendingRequests.values()) {
+            pending.reject(error);
+        }
+        this.pendingRequests.clear();
     }
     sendOrQueue(message) {
         if (!this.initialized) {
@@ -176,9 +210,12 @@ class FermixLspClient {
         }
     }
     handleMessage(msg) {
-        // Response to initialize request (id === 1).
-        if (msg.id === 1 && !this.initialized) {
+        if (this.initId !== null && msg.id === this.initId && !this.initialized) {
+            if (msg.error) {
+                this.callbacks.onError?.(new Error(msg.error.message));
+            }
             this.initialized = true;
+            this.initId = null;
             this.sendRaw({ jsonrpc: "2.0", method: "initialized", params: {} });
             for (const queued of this.pendingMessages) {
                 this.sendRaw(queued);
@@ -186,7 +223,24 @@ class FermixLspClient {
             this.pendingMessages = [];
             return;
         }
-        if (msg.method === "textDocument/publishDiagnostics" && msg.params && typeof msg.params === "object") {
+        if (msg.id !== undefined && msg.method === undefined) {
+            if (typeof msg.id === "number") {
+                const pending = this.pendingRequests.get(msg.id);
+                if (pending) {
+                    this.pendingRequests.delete(msg.id);
+                    if (msg.error) {
+                        pending.reject(new Error(msg.error.message));
+                    }
+                    else {
+                        pending.resolve(msg.result ?? null);
+                    }
+                }
+            }
+            return;
+        }
+        if (msg.method === "textDocument/publishDiagnostics" &&
+            msg.params &&
+            typeof msg.params === "object") {
             const params = msg.params;
             if (typeof params.uri === "string" && Array.isArray(params.diagnostics)) {
                 this.callbacks.onDiagnostics(params.uri, params.diagnostics);

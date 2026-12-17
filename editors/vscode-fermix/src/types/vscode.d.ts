@@ -40,6 +40,106 @@ declare module "vscode" {
     constructor(uri: Uri, rangeOrPosition: Range | Position);
   }
 
+  export class MarkdownString {
+    value: string;
+    constructor(value?: string);
+  }
+
+  export class Hover {
+    contents: MarkdownString | string;
+    range?: Range;
+    constructor(contents: MarkdownString | string, range?: Range);
+  }
+
+  export enum CompletionItemKind {
+    Text = 0,
+    Method = 1,
+    Function = 2,
+    Constructor = 3,
+    Field = 4,
+    Variable = 5,
+    Class = 6,
+    Interface = 7,
+    Module = 8,
+    Property = 9,
+    Keyword = 10,
+    Snippet = 11
+  }
+
+  export class CompletionItem {
+    label: string;
+    kind?: CompletionItemKind;
+    detail?: string;
+    documentation?: string | MarkdownString;
+    insertText?: string;
+    sortText?: string;
+    filterText?: string;
+    constructor(label: string, kind?: CompletionItemKind);
+  }
+
+  export interface CompletionList {
+    isIncomplete: boolean;
+    items: CompletionItem[];
+  }
+
+  export class TextEdit {
+    range: Range;
+    newText: string;
+    constructor(range: Range, newText: string);
+  }
+
+  export interface CancellationToken {
+    readonly isCancellationRequested: boolean;
+    onCancellationRequested(listener: () => unknown): Disposable;
+  }
+
+  export type ProviderResult<T> =
+    | T
+    | undefined
+    | null
+    | PromiseLike<T | undefined | null>;
+
+  export type DocumentSelector =
+    | string
+    | { language?: string; scheme?: string }
+    | { language?: string; scheme?: string }[];
+
+  export interface DefinitionProvider {
+    provideDefinition(
+      document: TextDocument,
+      position: Position,
+      token: CancellationToken
+    ): ProviderResult<Location | Location[]>;
+  }
+
+  export interface HoverProvider {
+    provideHover(
+      document: TextDocument,
+      position: Position,
+      token: CancellationToken
+    ): ProviderResult<Hover>;
+  }
+
+  export interface CompletionItemProvider {
+    provideCompletionItems(
+      document: TextDocument,
+      position: Position,
+      token: CancellationToken
+    ): ProviderResult<CompletionItem[] | CompletionList>;
+    resolveCompletionItem?(
+      item: CompletionItem,
+      token: CancellationToken
+    ): ProviderResult<CompletionItem>;
+  }
+
+  export interface DocumentFormattingEditProvider {
+    provideDocumentFormattingEdits(
+      document: TextDocument,
+      options: unknown,
+      token: CancellationToken
+    ): ProviderResult<TextEdit[]>;
+  }
+
   export enum DiagnosticSeverity {
     Error = 0,
     Warning = 1,
@@ -126,6 +226,23 @@ declare module "vscode" {
 
   export namespace languages {
     export function createDiagnosticCollection(name?: string): DiagnosticCollection;
+    export function registerDefinitionProvider(
+      selector: DocumentSelector,
+      provider: DefinitionProvider
+    ): Disposable;
+    export function registerHoverProvider(
+      selector: DocumentSelector,
+      provider: HoverProvider
+    ): Disposable;
+    export function registerCompletionItemProvider(
+      selector: DocumentSelector,
+      provider: CompletionItemProvider,
+      ...triggerCharacters: string[]
+    ): Disposable;
+    export function registerDocumentFormattingEditProvider(
+      selector: DocumentSelector,
+      provider: DocumentFormattingEditProvider
+    ): Disposable;
   }
 
   export namespace workspace {
@@ -151,5 +268,9 @@ declare module "vscode" {
       command: string,
       callback: (...args: unknown[]) => unknown
     ): Disposable;
+    export function executeCommand<T = unknown>(
+      command: string,
+      ...rest: unknown[]
+    ): PromiseLike<T | undefined>;
   }
 }
