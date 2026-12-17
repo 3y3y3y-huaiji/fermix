@@ -121,7 +121,8 @@ def _cmd_extract_obj(args: argparse.Namespace) -> int:
 
 
 def _cmd_check_manifest(args: argparse.Namespace) -> int:
-    manifest_path = Path(args.manifest)
+    raw_path = Path(args.manifest)
+    manifest_path = manifest.find_manifest_file(raw_path) if raw_path.is_dir() else raw_path
     parsed = manifest.load_manifest(manifest_path)
     if args.check_lock:
         lock_path = Path(args.lockfile) if args.lockfile else manifest_path.parent / "fermix.lock"
@@ -134,7 +135,8 @@ def _cmd_check_manifest(args: argparse.Namespace) -> int:
 
 
 def _cmd_lock(args: argparse.Namespace) -> int:
-    manifest_path = Path(args.manifest)
+    raw_path = Path(args.manifest)
+    manifest_path = manifest.find_manifest_file(raw_path) if raw_path.is_dir() else raw_path
     lock_path = Path(args.output) if args.output else manifest_path.parent / "fermix.lock"
     if args.check:
         manifest.check_lockfile(manifest_path, lock_path)

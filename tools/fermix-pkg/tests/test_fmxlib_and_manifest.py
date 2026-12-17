@@ -383,5 +383,110 @@ math_wheel = {{ wheel = "fermix-math", version = "0.2.0", sha256 = "{wheel_sha}"
                 )
 
 
+    def test_fmxpkg_and_wheel_toml_path_deps_lock_and_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # Dependency with fmxpkg.toml (FMXPKG/1) and wheel.toml -> fmxpkg.toml must win
+            crc_dir = root / "wheels" / "fmx_crc32"
+            crc_dir.mkdir(parents=True)
+            fmxpkg_content = (
+                '[package]\n'
+                'format = "FMXPKG/1"\n'
+                'name = "fmx_crc32"\n'
+                'version = "0.1.0"\n'
+                'kind = "library"\n'
+                '\n'
+                '[entrypoints]\n'
+                'source = "fmx_crc32.fmx"\n'
+                '\n'
+                '[capabilities]\n'
+                'using = ["Mem"]\n'
+                'forbid_raw_ffi = true\n'
+                'freestanding = true\n'
+            )
+            (crc_dir / "fmxpkg.toml").write_text(fmxpkg_content, encoding="utf-8")
+            (crc_dir / "wheel.toml").write_text(
+                '[wheel]\nname = "fmx_crc32"\ncategory = "checksums"\nentry = "fmx_crc32.fmx"\n',
+                encoding="utf-8",
+            )
+
+            # Dependency with only wheel.toml
+            legacy_dir = root / "wheels" / "legacy_pkg"
+            legacy_dir.mkdir(parents=True)
+            wheel_content = (
+                '[wheel]\n'
+                'name = "legacy_pkg"\n'
+                'category = "misc"\n'
+                'entry = "legacy_pkg.fmx"\n'
+            )
+            (legacy_dir / "wheel.toml").write_text(wheel_content, encoding="utf-8")
+
+            # Verify resolution priority
+            self.assertEqual(manifest.find_manifest_file(crc_dir).name, "fmxpkg.toml")
+            self.assertEqual(manifest.find_manifest_file(legacy_dir).name, "wheel.toml")
+
+            parsed_crc = manifest.load_manifest(crc_dir / "fmxpkg.toml")
+            self.assertEqual(parsed_crc.package.name, "fmx_crc32")
+            self.assertEqual(parsed_crc.package.version, "0.1.0")
+            self.assertEqual(parsed_crc.package.abi_version, fmxlib.DEFAULT_ABI_VERSION)
+            self.assertEqual(parsed_crc.package.capabilities, ("Mem",))
+
+            parsed_legacy = manifest.load_manifest(legacy_dir / "wheel.toml")
+            self.assertEqual(parsed_legacy.package.name, "legacy_pkg")
+            self.assertEqual(parsed_legacy.package.version, "0.0.0")
+            self.assertEqual(parsed_legacy.package.abi_version, fmxlib.DEFAULT_ABI_VERSION)
+
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[dependencies]\n'
+                'fmx_crc32 = { path = "wheels/fmx_crc32" }\n'
+                'legacy_pkg = { path = "wheels/legacy_pkg" }\n',
+                encoding="utf-8",
+            )
+            lock_text = manifest.generate_lockfile(manifest_path)
+            self.assertIn(fmxlib.sha256_hex(fmxpkg_content.encode("utf-8")), lock_text)
+            self.assertIn(fmxlib.sha256_hex(wheel_content.encode("utf-8")), lock_text)
+            self.assertIn('version = "0.1.0"', lock_text)
+            self.assertIn('version = "0.0.0"', lock_text)
+
+            lock_path = root / "fermix.lock"
+            lock_path.write_text(lock_text, encoding="utf-8")
+            manifest.check_lockfile(manifest_path, lock_path)
+
+            # Mutating fmxpkg.toml must trigger drift detection
+            (crc_dir / "fmxpkg.toml").write_text(
+                fmxpkg_content.replace('version = "0.1.0"', 'version = "0.1.1"'),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "drift detected"):
+                manifest.check_lockfile(manifest_path, lock_path)
+
+            # Mutating back restores match; mutating wheel.toml triggers drift
+            (crc_dir / "fmxpkg.toml").write_text(fmxpkg_content, encoding="utf-8")
+            manifest.check_lockfile(manifest_path, lock_path)
+            (legacy_dir / "wheel.toml").write_text(
+                wheel_content + 'description = "updated"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "drift detected"):
+                manifest.check_lockfile(manifest_path, lock_path)
+
+            # Adding fermix.toml to crc_dir must take priority over fmxpkg.toml
+            (crc_dir / "fermix.toml").write_text(
+                '[package]\nname = "fmx_crc32"\nversion = "1.0.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(manifest.find_manifest_file(crc_dir).name, "fermix.toml")
+
+            # CLI accepts directory path directly
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(fermix_pkg.main(["check-manifest", str(crc_dir)]), 0)
+                self.assertEqual(
+                    fermix_pkg.main(["lock", str(crc_dir), "-o", str(root / "crc.lock")]),
+                    0,
+                )
+
 if __name__ == "__main__":
     unittest.main()
