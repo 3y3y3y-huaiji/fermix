@@ -2,12 +2,13 @@ name: CI · PR Governance Gate
 run-name: CI · PR Governance · ${{ github.head_ref || github.ref_name }}
 
 on:
+  merge_group:
   pull_request:
     types: [opened, edited, reopened, synchronize, labeled, unlabeled]
 
 concurrency:
   group: pr-governance-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,13 +20,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Merge queue pass-through
+        if: github.event_name == 'merge_group'
+        run: echo "PR Governance Gate was already verified on pull_request; passing for merge_group."
+
       - name: Checkout
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Run PR metadata governance checks
+        if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -46,9 +53,9 @@ jobs:
             python3 scripts/verify-governance.py --pr-only
           fi
 
-
   org-pr-governance:
     name: Org PR Governance & Actionlint
+    if: github.event_name == 'pull_request'
     uses: fermix-lang/.github/.github/workflows/pr-governance.yml@2d98bc79cede081d50c0c7912e68e2a1cc6278d3
     with:
       control_plane_ref: 2d98bc79cede081d50c0c7912e68e2a1cc6278d3
