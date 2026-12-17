@@ -1,4 +1,4 @@
-"""Unit tests for decoupled Stage-1 bootstrap, seed refresh, and seed-refresh.yml workflow."""
+"""Unit tests for decoupled Stage-1 bootstrap, seed refresh, no-seed governance, and CI wiring."""
 
 from __future__ import annotations
 
@@ -117,9 +117,7 @@ class DecoupledAndRefreshExecutionTests(unittest.TestCase):
             self.assertTrue(out_stage1.is_file())
             self.assertEqual(out_stage1.read_bytes(), b"ELF_BIN_SMALL")
             suite_mock.assert_called_once()
-            # Verify stage3 (not stage1_old or stage2) was passed to verify_stage1_suite
             self.assertEqual(suite_mock.call_args.args[1].name, "stage3")
-            # Verify 3 C compilations + 3 Stage-1 self-compile steps
             self.assertEqual(len(called_cmds), 6)
 
     def test_verify_decoupled_fails_when_stage3_and_stage4_diverge(self) -> None:
@@ -178,7 +176,6 @@ class DecoupledAndRefreshExecutionTests(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             self.assertEqual(seed.read_bytes(), fixed_point_bytes)
-            # Ensure no leftover temporary files remain in bootstrap/seed/
             self.assertEqual(sorted(p.name for p in seed.parent.iterdir()), ["fermix1.c"])
             verify_seed_mock.assert_called_once()
 
@@ -213,24 +210,68 @@ class DecoupledAndRefreshExecutionTests(unittest.TestCase):
             verify_seed_mock.assert_not_called()
 
 
+class SeedGovernanceGuardTests(unittest.TestCase):
+    VALID_BODY = (
+        "## 简体中文\n\n测试变更。\n\n"
+        "## Summary\n\nTest change.\n\n"
+        "Tracking: none\n\n"
+        "## Verification\n\n- [x] Verified\n"
+    )
+
+    def test_pr_metadata_blocks_seed_edit_without_break_glass_label(self) -> None:
+        env = {
+            "PR_TITLE": "feat(stage1): add optimizer pass",
+            "PR_BODY": self.VALID_BODY,
+            "PR_CHANGED_FILES": "bootstrap/stage1/src/emit_c23.fmx\nbootstrap/seed/fermix1.c",
+            "PR_LABELS": "enhancement,ci",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            errors = governance.check_pr_metadata()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("bootstrap/seed/fermix1.c", errors[0])
+        self.assertIn("seed-break-glass", errors[0])
+        self.assertIn("track:no-seed", errors[0])
+
+    def test_pr_metadata_allows_seed_edit_with_break_glass_label(self) -> None:
+        env = {
+            "PR_TITLE": "chore(seed): refresh bootstrap/seed/fermix1.c",
+            "PR_BODY": self.VALID_BODY,
+            "PR_CHANGED_FILES": "bootstrap/seed/fermix1.c",
+            "PR_LABELS": "chore,seed-break-glass",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            errors = governance.check_pr_metadata()
+        self.assertEqual(errors, [])
+
+    def test_pr_metadata_allows_non_seed_pr_and_empty_changed_files(self) -> None:
+        for changed in ("", "bootstrap/stage1/src/checker.fmx,tests/test_seed_refresh_automation.py"):
+            env = {
+                "PR_TITLE": "feat(stage1): checker update",
+                "PR_BODY": self.VALID_BODY,
+                "PR_CHANGED_FILES": changed,
+                "PR_LABELS": "",
+            }
+            with self.subTest(changed=changed), mock.patch.dict(os.environ, env, clear=False):
+                self.assertEqual(governance.check_pr_metadata(), [])
+
+
 class SeedRefreshWorkflowTests(unittest.TestCase):
     def test_seed_refresh_workflow_meets_governance_and_contract(self) -> None:
         wf_path = ROOT / ".github" / "workflows" / "seed-refresh.yml"
         self.assertTrue(wf_path.is_file(), "Missing .github/workflows/seed-refresh.yml")
         text = wf_path.read_text(encoding="utf-8")
 
-        # Governance SHA-pinning, permissions, timeout-minutes, persist-credentials: false
         errors = governance.check_actions_sha_pinning(ROOT, skip_pin_check=True)
         seed_errors = [e for e in errors if "seed-refresh.yml" in e]
         self.assertEqual(seed_errors, [])
 
-        # Required triggers, concurrency, permissions, and commands
         self.assertIn("bootstrap/stage1/**", text)
         self.assertIn('cron: "30 20 * * *"', text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("group: seed-refresh-main", text)
         self.assertIn("cancel-in-progress: true", text)
         self.assertIn("contents: write", text)
+        self.assertIn("issues: write", text)
         self.assertIn("pull-requests: write", text)
         self.assertIn("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", text)
         self.assertIn("persist-credentials: false", text)
@@ -238,10 +279,12 @@ class SeedRefreshWorkflowTests(unittest.TestCase):
         self.assertIn("git diff --quiet bootstrap/seed/fermix1.c", text)
         self.assertIn("chore/seed-refresh", text)
         self.assertIn("chore(seed): refresh bootstrap/seed/fermix1.c", text)
+        self.assertIn("gh label create seed-break-glass", text)
+        self.assertIn("--label seed-break-glass", text)
+        self.assertIn("--add-label seed-break-glass", text)
         self.assertIn("gh pr merge", text)
         self.assertIn("--auto --squash", text)
 
-        # Verify embedded PR body passes PR governance checks verbatim
         m = re.search(r"cat <<EOF > /tmp/seed_refresh_pr_body\.md\n(.*?)\n\s*EOF", text, re.DOTALL)
         self.assertIsNotNone(m, "Workflow must construct a PR body heredoc")
         assert m is not None
@@ -251,11 +294,31 @@ class SeedRefreshWorkflowTests(unittest.TestCase):
             {
                 "PR_TITLE": "chore(seed): refresh bootstrap/seed/fermix1.c",
                 "PR_BODY": pr_body,
+                "PR_CHANGED_FILES": "bootstrap/seed/fermix1.c",
+                "PR_LABELS": "seed-break-glass",
             },
             clear=False,
         ):
             self.assertEqual(governance.check_pr_metadata(), [])
         self.assertIn("Tracking: none", pr_body)
+
+    def test_pr_governance_workflow_wires_changed_files_and_labels(self) -> None:
+        wf_path = ROOT / ".github" / "workflows" / "pr-governance.yml"
+        text = wf_path.read_text(encoding="utf-8")
+        self.assertIn("PR_LABELS:", text)
+        self.assertIn("github.event.pull_request.labels.*.name", text)
+        self.assertIn("PR_CHANGED_FILES", text)
+        self.assertIn("git diff --name-only", text)
+        self.assertIn("python3 scripts/verify-governance.py --pr-only", text)
+
+    def test_ci_workflow_wires_merge_group_and_decoupled_pr_bootstrap(self) -> None:
+        wf_path = ROOT / ".github" / "workflows" / "ci.yml"
+        text = wf_path.read_text(encoding="utf-8")
+        self.assertIn("merge_group:", text)
+        self.assertIn('"$EVENT_NAME" = "pull_request"', text)
+        self.assertIn('"$EVENT_NAME" = "merge_group"', text)
+        self.assertIn("python3 scripts/verify-bootstrap.py --decoupled --out-stage1 /tmp/fermix1_ci", text)
+        self.assertIn("python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci", text)
 
 
 if __name__ == "__main__":
