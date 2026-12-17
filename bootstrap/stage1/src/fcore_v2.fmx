@@ -100,6 +100,7 @@ const FC2_DFLAG_GENERIC: i64 = 16;
 const FC2_DFLAG_MAIN: i64 = 32;
 const FC2_DFLAG_EXPORT_GENERIC: i64 = 64;
 const FC2_DFLAG_SUBSCRIPT: i64 = 128;
+const FC2_DFLAG_ASYNC: i64 = 256;
 
 pub struct FcoreV2Module {
     // types[id]: (kind, elem_or_name_pos, count_or_lanes, layout_id)
@@ -820,6 +821,11 @@ fn fcore_v2_build(toks: i64, src: i64, ctx: i64) -> FcoreV2Module using (FFI) {
             continue;
         }
 
+        // Optional `async` modifier before `fn` (#98b Wave 2c)
+        if tok_is_kw(toks, src, p, "async") && tok_is_kw(toks, src, p + 1, "fn") {
+            dflags = dflags | FC2_DFLAG_ASYNC;
+            p += 1;
+        }
         // Function Signature: `fn name(...) -> Ret ! Err using(...)` (and `subscript`)
         if (tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript")) && tok_kind(toks, p + 1) == TOK_IDENT {
             let is_sub: bool = tok_is_kw(toks, src, p, "subscript");

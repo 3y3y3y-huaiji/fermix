@@ -591,5 +591,8 @@ All Fermix frontend tools emit diagnostics in both human-readable form and deter
 | `E4002` | Verification / Purity | Ghost / observe purity violation (`ghost` or `observe` code mutated runtime state, used `raw(...)`, or called a non-pure/FFI function) |
 | `E5001` | Concurrency | Non-Send value transferred across thread boundary (ADR-12) |
 | `E5002` | Concurrency | Thread spawning without explicit `using(Spawn)` capability (ADR-12) |
+| `E5003` | Async Safety | `inout` borrow, `[T]` slice view, or `subscript` projection held live across `.await` (No-Self-Referential Future Rule) |
+| `E5004` | Async Safety | Synthesized future frame size exceeds `@max_future_bytes(N)` ceiling |
+| `E5005` | Async Safety | `@no_await` guard type (e.g. spinlock / DMA guard) held live across `.await` |
 | `E6001` | Zero-Cost Flatten | `@flatten` function violates zero-overhead flattening guarantee (address escape, raw pointer aliasing, indirect call, unguarded/wrapping interval, non-pure effect / residual runtime assert, >64B pass-by-value parameter, or mixing `@flatten` with cross-boundary ABI-erased resilient generics) |
 | `E6002` | SIMD ABI Boundary | By-value `Simd[T, N]` passed or returned across `@export` / `export "C"` / `extern "C"` boundary or stored directly as a field in a `resilient struct` |
