@@ -407,9 +407,12 @@ pub fn check_pos(x: i64) -> i64 {
         c_text = lib_c.read_text(encoding="utf-8")
         self.assertRegex(c_text.splitlines()[0], prov_re)
         self.assertNotIn("#include <stdio.h>", c_text)
+        self.assertNotIn("#include <stdlib.h>", c_text)
+        self.assertNotIn("#include <string.h>", c_text)
         self.assertNotIn("abort();", c_text)
-        self.assertIn("fmx_trap_dispatch", c_text)
-        self.assertIn("fmx_trap_handler", c_text)
+        self.assertNotIn("g_fmx_trap_handler", c_text)
+        self.assertIn("FMX_NORETURN void fermix_trap_code(uint32_t trap_code);", c_text)
+        self.assertIn("#define FMX_TRAP(code) do { fermix_trap_code((uint32_t)(code)); for (;;) {} } while (0)", c_text)
         proc = _run(
             [
                 self.cc,
@@ -449,7 +452,8 @@ pub fn check_pos(x: i64) -> i64 {
         c_path = Path(f"{lib_prefix}.c")
         self.assertRegex(h_path.read_text(encoding="utf-8").splitlines()[0], prov_re)
         self.assertRegex(c_path.read_text(encoding="utf-8").splitlines()[0], prov_re)
-        self.assertIn("fmx_trap_dispatch", c_path.read_text(encoding="utf-8"))
+        self.assertIn("fermix_trap_code", c_path.read_text(encoding="utf-8"))
+        self.assertNotIn("g_fmx_trap_handler", c_path.read_text(encoding="utf-8"))
         h_text = h_path.read_text(encoding="utf-8")
         self.assertIn("get_elem(", h_text)
         self.assertIn("check_pos(", h_text)
