@@ -468,7 +468,7 @@ diff --git a/bootstrap/seed/fermix1.c b/bootstrap/seed/fermix1.c
 
 
     def test_render_pr_summary_has_collapsible_zh_i18n(self) -> None:
-        report = abi_diff.build_pr_semantic_report(
+        report = abi_diff.analyze_pr_diff(
             "diff --git a/docs/guide.md b/docs/guide.md\n--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-a\n+b\n",
             base_ref="origin/main",
             head_ref="HEAD",
