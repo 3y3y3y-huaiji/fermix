@@ -310,3 +310,162 @@ fn run_cache_cmd(argc: i64) -> i32 using (FFI) {
     }
     return 2;
 }
+
+// ============================================================================
+// Pure-Fermix FIPS 180-4 SHA-256 & Provenance Header Emitter (issue #201)
+// ============================================================================
+
+pub struct Sha256Words {
+    pub v: [i64; 64],
+}
+
+fn sha256_rotr(x: i64, n: i64) -> i64 {
+    return ((x >> n) | ((x << (32 - n)) & 4294967295)) & 4294967295;
+}
+
+fn sha256_padded_byte(buf: i64, n: i64, padded_len: i64, pos: i64) -> i64 using (FFI) {
+    if pos < n {
+        return fmx_str_byte_at(buf, pos) & 255;
+    }
+    if pos == n {
+        return 128;
+    }
+    if pos < padded_len - 8 {
+        return 0;
+    }
+    let shift: i64 = (padded_len - 1 - pos) * 8;
+    return ((n * 8) >> shift) & 255;
+}
+
+fn sha256_hex_buf(buf: i64) -> i64 using (FFI) {
+    var k: Sha256Words = Sha256Words.{ v: @zeroed() };
+    k.v[0] = 1116352408; k.v[1] = 1899447441; k.v[2] = 3049323471; k.v[3] = 3921009573;
+    k.v[4] = 961987163; k.v[5] = 1508970993; k.v[6] = 2453635748; k.v[7] = 2870763221;
+    k.v[8] = 3624381080; k.v[9] = 310598401; k.v[10] = 607225278; k.v[11] = 1426881987;
+    k.v[12] = 1925078388; k.v[13] = 2162078206; k.v[14] = 2614888103; k.v[15] = 3248222580;
+    k.v[16] = 3835390401; k.v[17] = 4022224774; k.v[18] = 264347078; k.v[19] = 604807628;
+    k.v[20] = 770255983; k.v[21] = 1249150122; k.v[22] = 1555081692; k.v[23] = 1996064986;
+    k.v[24] = 2554220882; k.v[25] = 2821834349; k.v[26] = 2952996808; k.v[27] = 3210313671;
+    k.v[28] = 3336571891; k.v[29] = 3584528711; k.v[30] = 113926993; k.v[31] = 338241895;
+    k.v[32] = 666307205; k.v[33] = 773529912; k.v[34] = 1294757372; k.v[35] = 1396182291;
+    k.v[36] = 1695183700; k.v[37] = 1986661051; k.v[38] = 2177026350; k.v[39] = 2456956037;
+    k.v[40] = 2730485921; k.v[41] = 2820302411; k.v[42] = 3259730800; k.v[43] = 3345764771;
+    k.v[44] = 3516065817; k.v[45] = 3600352804; k.v[46] = 4094571909; k.v[47] = 275423344;
+    k.v[48] = 430227734; k.v[49] = 506948616; k.v[50] = 659060556; k.v[51] = 883997877;
+    k.v[52] = 958139571; k.v[53] = 1322822218; k.v[54] = 1537002063; k.v[55] = 1747873779;
+    k.v[56] = 1955562222; k.v[57] = 2024104815; k.v[58] = 2227730452; k.v[59] = 2361852424;
+    k.v[60] = 2428436474; k.v[61] = 2756734187; k.v[62] = 3204031479; k.v[63] = 3329325298;
+
+    var h0: i64 = 1779033703;
+    var h1: i64 = 3144134277;
+    var h2: i64 = 1013904242;
+    var h3: i64 = 2773480762;
+    var h4: i64 = 1359893119;
+    var h5: i64 = 2600822924;
+    var h6: i64 = 528734635;
+    var h7: i64 = 1541459225;
+
+    let n: i64 = fmx_str_len(buf);
+    let padded_len: i64 = ((n + 9 + 63) / 64) * 64;
+    var w: Sha256Words = Sha256Words.{ v: @zeroed() };
+
+    var off: i64 = 0;
+    while off < padded_len {
+        var j: i64 = 0;
+        while j < 16 {
+            let b0: i64 = sha256_padded_byte(buf, n, padded_len, off + j * 4);
+            let b1: i64 = sha256_padded_byte(buf, n, padded_len, off + j * 4 + 1);
+            let b2: i64 = sha256_padded_byte(buf, n, padded_len, off + j * 4 + 2);
+            let b3: i64 = sha256_padded_byte(buf, n, padded_len, off + j * 4 + 3);
+            w.v[j] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+            j += 1;
+        }
+        while j < 64 {
+            let wm15: i64 = w.v[j - 15];
+            let wm2: i64 = w.v[j - 2];
+            let s0: i64 = sha256_rotr(wm15, 7) ^ sha256_rotr(wm15, 18) ^ (wm15 >> 3);
+            let s1: i64 = sha256_rotr(wm2, 17) ^ sha256_rotr(wm2, 19) ^ (wm2 >> 10);
+            w.v[j] = (w.v[j - 16] + s0 + w.v[j - 7] + s1) & 4294967295;
+            j += 1;
+        }
+
+        var a: i64 = h0;
+        var b: i64 = h1;
+        var c: i64 = h2;
+        var d: i64 = h3;
+        var e: i64 = h4;
+        var f: i64 = h5;
+        var g: i64 = h6;
+        var h: i64 = h7;
+
+        var r: i64 = 0;
+        while r < 64 {
+            let s1_e: i64 = sha256_rotr(e, 6) ^ sha256_rotr(e, 11) ^ sha256_rotr(e, 25);
+            let ch: i64 = (e & f) ^ ((e ^ 4294967295) & g);
+            let t1: i64 = (h + s1_e + ch + k.v[r] + w.v[r]) & 4294967295;
+            let s0_a: i64 = sha256_rotr(a, 2) ^ sha256_rotr(a, 13) ^ sha256_rotr(a, 22);
+            let maj: i64 = (a & b) ^ (a & c) ^ (b & c);
+            let t2: i64 = (s0_a + maj) & 4294967295;
+
+            h = g;
+            g = f;
+            f = e;
+            e = (d + t1) & 4294967295;
+            d = c;
+            c = b;
+            b = a;
+            a = (t1 + t2) & 4294967295;
+            r += 1;
+        }
+
+        h0 = (h0 + a) & 4294967295;
+        h1 = (h1 + b) & 4294967295;
+        h2 = (h2 + c) & 4294967295;
+        h3 = (h3 + d) & 4294967295;
+        h4 = (h4 + e) & 4294967295;
+        h5 = (h5 + f) & 4294967295;
+        h6 = (h6 + g) & 4294967295;
+        h7 = (h7 + h) & 4294967295;
+        off += 64;
+    }
+
+    let hex: i64 = fmx_str_new();
+    cache_push_hex32(hex, h0);
+    cache_push_hex32(hex, h1);
+    cache_push_hex32(hex, h2);
+    cache_push_hex32(hex, h3);
+    cache_push_hex32(hex, h4);
+    cache_push_hex32(hex, h5);
+    cache_push_hex32(hex, h6);
+    cache_push_hex32(hex, h7);
+    return hex;
+}
+
+fn sha256_hex_file(in_path: str) -> i64 using (FFI) {
+    let fbuf: i64 = fmx_file_read(in_path);
+    if fbuf < 0 {
+        return fmx_str_from_cstr("0000000000000000000000000000000000000000000000000000000000000000");
+    }
+    let hex: i64 = sha256_hex_buf(fbuf);
+    fmx_str_free(fbuf);
+    return hex;
+}
+
+fn push_provenance_header(out: i64, in_path: str, profile_name: str, is_rust: bool) using (FFI) {
+    let hex: i64 = sha256_hex_file(in_path);
+    if is_rust {
+        fmx_str_push_cstr(out, "// fermix-provenance: source_sha256=");
+    } else {
+        fmx_str_push_cstr(out, "/* fermix-provenance: source_sha256=");
+    }
+    fmx_str_push_handle(out, hex);
+    fmx_str_free(hex);
+    fmx_str_push_cstr(out, " abi=1.0.0-beta.1 profile=");
+    fmx_str_push_cstr(out, profile_name);
+    fmx_str_push_cstr(out, " compiler=fermix-1.0.0-beta.1");
+    if is_rust {
+        fmx_str_push_cstr(out, "\n");
+    } else {
+        fmx_str_push_cstr(out, " */\n");
+    }
+}

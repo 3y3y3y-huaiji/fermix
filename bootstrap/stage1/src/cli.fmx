@@ -13,6 +13,7 @@ import cache;
 import core_ir;
 import lower_core;
 import fcore_v2;
+import import_h;
 
 // ============================================================================
 // Unified CLI Subcommand Drivers
@@ -147,6 +148,25 @@ fn parse_profile_flag_val(val: str) -> i64 using (FFI) {
     return -1;
 }
 
+fn profile_name_cstr(profile: i64) -> str {
+    if profile == PROFILE_FREESTANDING {
+        return "freestanding";
+    }
+    if profile == PROFILE_AUDIT {
+        return "audit";
+    }
+    if profile == PROFILE_VERIFY {
+        return "verify";
+    }
+    if profile == PROFILE_KERNEL {
+        return "kernel";
+    }
+    if profile == PROFILE_LIBRARY {
+        return "library";
+    }
+    return "hosted";
+}
+
 fn parse_c_std_flag_val(val: str) -> i64 using (FFI) {
     if cstr_eq(val, "c23") || cstr_eq(val, "C23") {
         return C_STD_C23;
@@ -178,17 +198,17 @@ fn parse_backend_flag_val(val: str) -> i64 using (FFI) {
 // ============================================================================
 
 fn print_global_help() using (FFI) {
-    puts("Fermix Self-Hosting Compiler (fermix 1.0.0-beta.1, ABI 1.0.0-beta.1)\n\nUsage:\n  fermix <command> [options] [args]\n  fermix <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1/v2/v3 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  emit-fmxi      Emit stable plain-text .fmxi module interface (ABI v1.0 B26)\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n  --relaxed                  Downgrade unused-capability errors to warnings (check/emit/build/run/test)\n\nRun 'fermix <command> --help' for more information on a command.");
+    puts("Fermix Self-Hosting Compiler (fermix 1.0.0-beta.1, ABI 1.0.0-beta.1)\n\nUsage:\n  fermix <command> [options] [args]\n  fermix <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1/v2/v3 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header (supports --explain-abi)\n  explain-abi    Print human/agent-readable ABI boundary report from AbiModule\n  import-h       Import C header into Fermix declarations via clang AST\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  emit-fmxi      Emit stable plain-text .fmxi module interface (ABI v1.0 B26)\n  capabilities   Emit machine-readable compiler capabilities JSON manifest\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix <command> --help' for more information on a command.");
 }
 
 fn print_subcmd_help(sub: str) -> bool using (FFI) {
     while true {
     if cstr_eq(sub, "check") {
-        puts("Usage: fermix check [options] <in.fmx> [diag_out.txt]\n\nRun static semantic, safety, and comptime-fuel checks.\n\nOptions:\n  --format=<text|json>       Diagnostic output format (default: text)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix check [options] <in.fmx> [diag_out.txt]\n\nRun static semantic, safety, and comptime-fuel checks.\n\nOptions:\n  --format=<text|json>       Diagnostic output format (default: text)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "emit") {
-        puts("Usage: fermix emit [options] <in.fmx> <out>\n\nEmit ISO C23/C99/C89 source, library (.h + .c), or Lean 4 proof obligations.\n\nOptions:\n  --lib                      Emit <out>.h and <out>.c library pair\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix emit [options] <in.fmx> <out>\n\nEmit ISO C23/C99/C89 source, library (.h + .c), or Lean 4 proof obligations.\n\nOptions:\n  --lib                      Emit <out>.h and <out>.c library pair\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  --with-provenance          Prepend fermix-provenance metadata comment header\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "emit-lean") {
@@ -200,23 +220,35 @@ fn print_subcmd_help(sub: str) -> bool using (FFI) {
         return true;
     }
     if cstr_eq(sub, "build") {
-        puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --backend=<name>           Codegen backend: c23|experimental-native|experimental-native-O0 (default: c23)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix build [options] <in.fmx> -o <out_bin>\n       fermix build --emit-c [options] <in.fmx> [-o <out.c>]\n\nCompile a Fermix program using the ADR-08 cached C23 build pipeline.\n\nOptions:\n  -o <path>                  Output binary or C file path\n  --emit-c                   Emit C source instead of compiling a binary\n  --std                      Link fermix_std C runtime\n  --static                   Link a static ELF binary (auto-detects musl-gcc or uses gcc -static)\n  --no-cache                 Bypass the ADR-08 build cache\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --backend=<name>           Codegen backend: c23|experimental-native|experimental-native-O0 (default: c23)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "run") {
-        puts("Usage: fermix run [options] <in.fmx>\n\nBuild and execute a Fermix program.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --no-cache                 Bypass the ADR-08 build cache\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix run [options] <in.fmx>\n\nBuild and execute a Fermix program.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --no-cache                 Bypass the ADR-08 build cache\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "test") {
-        puts("Usage: fermix test [options] <in.fmx>\n\nDiscover and execute top-level fn test_*() functions.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --relaxed                  Downgrade unused-capability errors (E2008) to warnings\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix test [options] <in.fmx>\n\nDiscover and execute top-level fn test_*() functions.\n\nOptions:\n  --std                      Link fermix_std C runtime\n  --comptime-fuel=<N>        Set comptime fuel limit (positive integer, default: 1000000)\n  -h, --help                 Show this help message");
+        return true;
+    }
+    if cstr_eq(sub, "import-h") {
+        print_import_h_help();
         return true;
     }
     if cstr_eq(sub, "export-h") {
-        puts("Usage: fermix export-h [options] <in.fmx> [-o <out.h>]\n\nEmit C23/C99/C89 public ABI header.\n\nOptions:\n  -o <out.h>                 Output header path (default: <stem>.h)\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix export-h [options] <in.fmx> [-o <out.h>]\n\nEmit C23/C99/C89 public ABI header (or ABI boundary report with --explain-abi).\n\nOptions:\n  -o <out.h>                 Output header path (default: <stem>.h)\n  --explain-abi              Print human/agent-readable ABI boundary report from AbiModule\n  --profile=<p>              Compilation profile: hosted|freestanding|audit|verify|library\n  --freestanding             Shorthand for --profile=freestanding\n  --trap=<mode>              Trap handler mode: hook (zero-stdio weak/registerable)\n  --c-std=<std>              Target C standard: c23|c99|c89 (default: c23)\n  --with-provenance          Prepend fermix-provenance metadata comment header\n  -h, --help                 Show this help message");
+        return true;
+    }
+    if cstr_eq(sub, "explain-abi") {
+        puts("Usage: fermix explain-abi [options] <in.fmx> [-o <out.txt>]\n\nWalk the canonical AbiModule SSOT and emit an ABI boundary report.\n\nOptions:\n  -o <out.txt>               Write report to file instead of stdout\n  -h, --help                 Show this help message");
+        return true;
+    }
+    if cstr_eq(sub, "capabilities") {
+        puts("Usage: fermix capabilities [--format=json]\n\nEmit the machine-readable fmx-capabilities-v1 JSON manifest.\n\nOptions:\n  --format=<json>            Output format (default: json)\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "bindgen-rust") {
-        puts("Usage: fermix bindgen-rust [options] <in.fmx> [-o <out.rs>]\n\nEmit zero-unsafe Rust FFI bindings from the canonical AbiModule IR.\n\nOptions:\n  -o <out.rs>                Output Rust file path (default: <stem>.rs)\n  -h, --help                 Show this help message");
+        puts("Usage: fermix bindgen-rust [options] <in.fmx> [-o <out.rs>]\n\nEmit zero-unsafe Rust FFI bindings from the canonical AbiModule IR.\n\nOptions:\n  -o <out.rs>                Output Rust file path (default: <stem>.rs)\n  --with-provenance          Prepend fermix-provenance metadata comment header\n  -h, --help                 Show this help message");
         return true;
     }
     if cstr_eq(sub, "emit-fmxi") {
@@ -290,6 +322,45 @@ fn run_version_cmd(argc: i64) -> i32 using (FFI) {
     return 0;
 }
 
+fn run_capabilities_cmd(argc: i64) -> i32 using (FFI) {
+    while true {
+    var i: i64 = 2;
+    while i < argc {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
+            print_subcmd_help("capabilities");
+            return 0;
+        }
+        if cstr_eq(arg, "--format=json") {
+            i += 1;
+            continue;
+        }
+        if cstr_eq(arg, "--format") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "capabilities");
+                return 2;
+            }
+            let fv: str = fermix_os_argv(i + 1);
+            if !cstr_eq(fv, "json") {
+                eprint_cli_err("invalid format '", fv, "' (expected 'json')", "capabilities");
+                return 2;
+            }
+            i += 2;
+            continue;
+        }
+        if cstr_starts_with_dash(arg) {
+            eprint_cli_err("unknown option '", arg, "' for 'capabilities'", "capabilities");
+            return 2;
+        }
+        eprint_cli_err("unexpected argument '", arg, "' for 'capabilities'", "capabilities");
+        return 2;
+    }
+    puts("{\"schema\":\"fmx-capabilities-v1\",\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.1\",\"abi\":\"1.0.0-beta.1\",\"abi_protocol\":\"FMX1\",\"commands\":[\"check\",\"emit\",\"emit-lean\",\"emit-tv\",\"build\",\"run\",\"test\",\"export-h\",\"explain-abi\",\"bindgen-rust\",\"emit-fmxi\",\"capabilities\",\"cache\",\"version\",\"help\"],\"profiles\":[\"hosted\",\"freestanding\",\"audit\",\"verify\",\"library\"],\"c_standards\":[\"c23\",\"c99\",\"c89\"],\"features\":[\"dyn_interface\",\"escaping_closures\",\"async_await\",\"library_trap_hook\",\"json_diagnostics\",\"diagnostic_fix_ids\",\"explain_abi\",\"resilient_abi_vwt\",\"bindgen_rust\",\"emit_fmxi\"]}");
+    return 0;
+    }
+    return 0;
+}
+
 fn parse_comptime_fuel_eq(arg: str) -> i64 using (FFI) {
     while true {
     let h: i64 = fmx_str_from_cstr(arg);
@@ -325,10 +396,10 @@ fn enforce_comptime_fuel_or_stderr(toks: i64, src: i64, base_path: str, fuel_lim
     return true;
 }
 
-fn enforce_unused_caps_or_stderr(toks: i64, src: i64, relaxed: i64) -> bool using (FFI) {
+fn enforce_unused_caps_or_stderr(toks: i64, src: i64) -> bool using (FFI) {
     while true {
     let diag: i64 = fmx_str_new();
-    let errs: i64 = check_unused_capabilities_with_mode(toks, src, diag, relaxed);
+    let errs: i64 = check_unused_capabilities(toks, src, diag);
     if fmx_str_len(diag) > 0 {
         eprint_str_handle(diag);
     }
@@ -338,7 +409,7 @@ fn enforce_unused_caps_or_stderr(toks: i64, src: i64, relaxed: i64) -> bool usin
     return true;
 }
 
-fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
+fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_limit: i64) -> i64 using (FFI) {
     while true {
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
@@ -352,7 +423,7 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
         fmx_str_free(src);
         return -2;
     }
-    if tok_count >= 0 && !enforce_unused_caps_or_stderr(toks, src, relaxed) {
+    if tok_count >= 0 && !enforce_unused_caps_or_stderr(toks, src) {
         fmx_ast_free(toks);
         fmx_str_free(src);
         return -2;
@@ -388,23 +459,36 @@ fn compile_file_to_c_buf_with_fuel(in_path: str, profile: i64, c_std: i64, fuel_
 }
 
 fn compile_file_to_c_buf_with_config(in_path: str, profile: i64, c_std: i64) -> i64 using (FFI) {
-    return compile_file_to_c_buf_with_fuel(in_path, profile, c_std, DEFAULT_COMPTIME_FUEL, 0);
+    return compile_file_to_c_buf_with_fuel(in_path, profile, c_std, DEFAULT_COMPTIME_FUEL);
 }
 
 fn compile_file_to_c_buf(in_path: str) -> i64 using (FFI) {
-    return compile_file_to_c_buf_with_fuel(in_path, PROFILE_HOSTED, C_STD_C23, DEFAULT_COMPTIME_FUEL, 0);
+    return compile_file_to_c_buf_with_fuel(in_path, PROFILE_HOSTED, C_STD_C23, DEFAULT_COMPTIME_FUEL);
 }
 
-fn compile_file_to_c_with_fuel(in_path: str, out_path: str, profile: i64, c_std: i64, fuel_limit: i64, relaxed: i64) -> i32 using (FFI) {
+fn compile_file_to_c_with_fuel(in_path: str, out_path: str, profile: i64, c_std: i64, fuel_limit: i64) -> i32 using (FFI) {
+    return compile_file_to_c_with_provenance(in_path, out_path, profile, c_std, fuel_limit, false);
+}
+
+fn compile_file_to_c_with_provenance(in_path: str, out_path: str, profile: i64, c_std: i64, fuel_limit: i64, with_provenance: bool) -> i32 using (FFI) {
     while true {
-    let out: i64 = compile_file_to_c_buf_with_fuel(in_path, profile, c_std, fuel_limit, relaxed);
+    let out: i64 = compile_file_to_c_buf_with_fuel(in_path, profile, c_std, fuel_limit);
     if out == -2 {
         return 1;
     }
     if out < 0 {
         return 3;
     }
-    let wr: i64 = fmx_file_write(out_path, out);
+    var wr: i64 = 0;
+    if with_provenance {
+        let final_out: i64 = fmx_str_new();
+        push_provenance_header(final_out, in_path, profile_name_cstr(profile), false);
+        fmx_str_push_handle(final_out, out);
+        wr = fmx_file_write(out_path, final_out);
+        fmx_str_free(final_out);
+    } else {
+        wr = fmx_file_write(out_path, out);
+    }
     fmx_str_free(out);
     if wr != 0 {
         return 4;
@@ -415,7 +499,7 @@ fn compile_file_to_c_with_fuel(in_path: str, out_path: str, profile: i64, c_std:
 }
 
 fn compile_file_to_c_with_config(in_path: str, out_path: str, profile: i64, c_std: i64) -> i32 using (FFI) {
-    return compile_file_to_c_with_fuel(in_path, out_path, profile, c_std, DEFAULT_COMPTIME_FUEL, 0);
+    return compile_file_to_c_with_fuel(in_path, out_path, profile, c_std, DEFAULT_COMPTIME_FUEL);
 }
 
 fn compile_file_to_c(in_path: str, out_path: str) -> i32 using (FFI) {
@@ -429,14 +513,18 @@ fn emit_c_header(toks: i64, src: i64, h_out: i64, ctx: i64, include_internal: bo
 }
 
 fn compile_file_to_lib(in_path: str, out_prefix: str) -> i32 using (FFI) {
-    return compile_file_to_lib_with_fuel(in_path, out_prefix, PROFILE_HOSTED, C_STD_C23, DEFAULT_COMPTIME_FUEL, 0);
+    return compile_file_to_lib_with_fuel(in_path, out_prefix, PROFILE_HOSTED, C_STD_C23, DEFAULT_COMPTIME_FUEL);
 }
 
 fn compile_file_to_lib_with_config(in_path: str, out_prefix: str, profile: i64, c_std: i64) -> i32 using (FFI) {
-    return compile_file_to_lib_with_fuel(in_path, out_prefix, profile, c_std, DEFAULT_COMPTIME_FUEL, 0);
+    return compile_file_to_lib_with_fuel(in_path, out_prefix, profile, c_std, DEFAULT_COMPTIME_FUEL);
 }
 
-fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_std: i64, fuel_limit: i64, relaxed: i64) -> i32 using (FFI) {
+fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_std: i64, fuel_limit: i64) -> i32 using (FFI) {
+    return compile_file_to_lib_with_provenance(in_path, out_prefix, profile, c_std, fuel_limit, false);
+}
+
+fn compile_file_to_lib_with_provenance(in_path: str, out_prefix: str, profile: i64, c_std: i64, fuel_limit: i64, with_provenance: bool) -> i32 using (FFI) {
     while true {
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
@@ -450,13 +538,18 @@ fn compile_file_to_lib_with_fuel(in_path: str, out_prefix: str, profile: i64, c_
         fmx_str_free(src);
         return 1;
     }
-    if tok_count >= 0 && !enforce_unused_caps_or_stderr(toks, src, relaxed) {
+    if tok_count >= 0 && !enforce_unused_caps_or_stderr(toks, src) {
         fmx_ast_free(toks);
         fmx_str_free(src);
         return 1;
     }
     let h_out: i64 = fmx_str_new();
     let c_out: i64 = fmx_str_new();
+    if with_provenance {
+        let pname: str = profile_name_cstr(profile);
+        push_provenance_header(h_out, in_path, pname, false);
+        push_provenance_header(c_out, in_path, pname, false);
+    }
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, true, profile, c_std, in_path);
@@ -548,7 +641,6 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     var has_diag: bool = false;
     var json_mode: bool = false;
     var json_contracts_mode: bool = false;
-    var relaxed: i64 = 0;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
 
     var i: i64 = 2;
@@ -557,11 +649,6 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
             print_subcmd_help("check");
             return 0;
-        }
-        if cstr_eq(arg, "--relaxed") {
-            relaxed = 1;
-            i += 1;
-            continue;
         }
         if cstr_eq(arg, "--json-contracts") || cstr_eq(arg, "--json") {
             json_contracts_mode = true;
@@ -653,11 +740,11 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
 
     if tok_count >= 0 {
         if json_contracts_mode {
-            errs = check_module_contracts_json_mode(toks, src, in_path, diag_out, fuel_limit, relaxed);
+            errs = check_module_contracts_json(toks, src, in_path, diag_out, fuel_limit);
         } else if json_mode {
-            errs = check_module_json_mode(toks, src, in_path, diag_out, fuel_limit, relaxed);
+            errs = check_module_json_with_fuel(toks, src, in_path, diag_out, fuel_limit);
         } else {
-            errs = check_module_with_path_fuel_mode(toks, src, in_path, diag_out, fuel_limit, relaxed);
+            errs = check_module_with_path_and_fuel(toks, src, in_path, diag_out, fuel_limit);
         }
     }
 
@@ -686,8 +773,8 @@ fn run_check_cmd(argc: i64) -> i32 using (FFI) {
     return 0;
 }
 
-fn build_file_to_bin_ex(in_path: str, out_bin: str, link_std: bool, static_link: bool, no_cache: bool, fuel_limit: i64, relaxed: i64) -> i32 using (FFI) {
-    let c_buf: i64 = compile_file_to_c_buf_with_fuel(in_path, PROFILE_HOSTED, C_STD_C23, fuel_limit, relaxed);
+fn build_file_to_bin_ex(in_path: str, out_bin: str, link_std: bool, static_link: bool, no_cache: bool, fuel_limit: i64) -> i32 using (FFI) {
+    let c_buf: i64 = compile_file_to_c_buf_with_fuel(in_path, PROFILE_HOSTED, C_STD_C23, fuel_limit);
     if c_buf == -2 {
         return 1;
     }
@@ -775,15 +862,15 @@ fn build_file_to_bin_ex(in_path: str, out_bin: str, link_std: bool, static_link:
     return rc;
 }
 
-fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_cache: bool, fuel_limit: i64, relaxed: i64) -> i32 using (FFI) {
-    return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, fuel_limit, relaxed);
+fn build_file_to_bin_with_fuel(in_path: str, out_bin: str, link_std: bool, no_cache: bool, fuel_limit: i64) -> i32 using (FFI) {
+    return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, fuel_limit);
 }
 
 fn build_file_to_bin(in_path: str, out_bin: str, link_std: bool, no_cache: bool) -> i32 using (FFI) {
-    return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, DEFAULT_COMPTIME_FUEL, 0);
+    return build_file_to_bin_ex(in_path, out_bin, link_std, false, no_cache, DEFAULT_COMPTIME_FUEL);
 }
 
-fn build_file_to_native_bin(in_path: str, out_bin: str, opt_o2: bool, relaxed: i64) -> i32 using (FFI) {
+fn build_file_to_native_bin(in_path: str, out_bin: str, opt_o2: bool) -> i32 using (FFI) {
     let src: i64 = load_source_with_imports(in_path);
     if src < 0 {
         return 3;
@@ -792,7 +879,7 @@ fn build_file_to_native_bin(in_path: str, out_bin: str, opt_o2: bool, relaxed: i
     let tok_count: i64 = lex_source(src, toks);
     if tok_count >= 0 {
         let diag_out: i64 = fmx_str_new();
-        let chk_errs: i64 = check_module_with_path_fuel_mode(toks, src, in_path, diag_out, DEFAULT_COMPTIME_FUEL, relaxed);
+        let chk_errs: i64 = check_module_with_path_and_fuel(toks, src, in_path, diag_out, DEFAULT_COMPTIME_FUEL);
         if chk_errs > 0 {
             eprint_str_handle(diag_out);
             fmx_str_free(diag_out);
@@ -950,7 +1037,7 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
     var profile: i64 = PROFILE_HOSTED;
     var c_std: i64 = C_STD_C23;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
-    var relaxed: i64 = 0;
+    var with_provenance: bool = false;
     var in_path: str = "";
     var has_in: bool = false;
     var out_path: str = "";
@@ -963,13 +1050,13 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
             print_subcmd_help("emit");
             return 0;
         }
-        if cstr_eq(arg, "--relaxed") {
-            relaxed = 1;
+        if cstr_eq(arg, "--lib") {
+            lib_mode = true;
             i += 1;
             continue;
         }
-        if cstr_eq(arg, "--lib") {
-            lib_mode = true;
+        if cstr_eq(arg, "--with-provenance") {
+            with_provenance = true;
             i += 1;
             continue;
         }
@@ -1109,9 +1196,9 @@ fn run_emit_cmd(argc: i64) -> i32 using (FFI) {
         return compile_file_to_lean(in_path, out_path);
     }
     if lib_mode {
-        return compile_file_to_lib_with_fuel(in_path, out_path, profile, c_std, fuel_limit, relaxed);
+        return compile_file_to_lib_with_provenance(in_path, out_path, profile, c_std, fuel_limit, with_provenance);
     }
-    return compile_file_to_c_with_fuel(in_path, out_path, profile, c_std, fuel_limit, relaxed);
+    return compile_file_to_c_with_provenance(in_path, out_path, profile, c_std, fuel_limit, with_provenance);
     }
     return 0;
 }
@@ -1137,7 +1224,6 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     var backend: i64 = 0;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
     var has_fuel: bool = false;
-    var relaxed: i64 = 0;
 
     var i: i64 = 2;
     while i < argc {
@@ -1145,11 +1231,6 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
             print_subcmd_help("build");
             return 0;
-        }
-        if cstr_eq(arg, "--relaxed") {
-            relaxed = 1;
-            i += 1;
-            continue;
         }
         if cstr_eq(arg, "-o") {
             if i + 1 >= argc {
@@ -1389,10 +1470,10 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     }
     if emit_c {
         if has_out {
-            return compile_file_to_c_with_fuel(in_path, out_bin, profile, c_std, fuel_limit, relaxed);
+            return compile_file_to_c_with_fuel(in_path, out_bin, profile, c_std, fuel_limit);
         }
         let derived: i64 = derive_out_path_with_ext(in_path, ".c");
-        let rc: i32 = compile_file_to_c_with_fuel(in_path, fmx_str_as_cstr(derived), profile, c_std, fuel_limit, relaxed);
+        let rc: i32 = compile_file_to_c_with_fuel(in_path, fmx_str_as_cstr(derived), profile, c_std, fuel_limit);
         fmx_str_free(derived);
         return rc;
     }
@@ -1402,12 +1483,12 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     }
 
     if backend == 1 {
-        return build_file_to_native_bin(in_path, out_bin, true, relaxed);
+        return build_file_to_native_bin(in_path, out_bin, true);
     }
     if backend == 2 {
-        return build_file_to_native_bin(in_path, out_bin, false, relaxed);
+        return build_file_to_native_bin(in_path, out_bin, false);
     }
-    return build_file_to_bin_ex(in_path, out_bin, link_std, static_link, no_cache, fuel_limit, relaxed);
+    return build_file_to_bin_ex(in_path, out_bin, link_std, static_link, no_cache, fuel_limit);
     }
     return 0;
 }
@@ -1423,7 +1504,6 @@ fn run_run_cmd(argc: i64) -> i32 using (FFI) {
     var link_std: bool = false;
     var no_cache: bool = false;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
-    var relaxed: i64 = 0;
 
     var i: i64 = 2;
     while i < argc {
@@ -1431,11 +1511,6 @@ fn run_run_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
             print_subcmd_help("run");
             return 0;
-        }
-        if cstr_eq(arg, "--relaxed") {
-            relaxed = 1;
-            i += 1;
-            continue;
         }
         if cstr_eq(arg, "--std") {
             link_std = true;
@@ -1496,7 +1571,7 @@ fn run_run_cmd(argc: i64) -> i32 using (FFI) {
     fmx_str_push_handle(tmp_bin, base_h);
     fmx_str_free(base_h);
 
-    let build_rc: i32 = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, no_cache, fuel_limit, relaxed);
+    let build_rc: i32 = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, no_cache, fuel_limit);
     if build_rc != 0 {
         fmx_str_free(tmp_bin);
         return build_rc;
@@ -1528,7 +1603,6 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     var has_in: bool = false;
     var link_std: bool = false;
     var fuel_limit: i64 = DEFAULT_COMPTIME_FUEL;
-    var relaxed: i64 = 0;
 
     var i: i64 = 2;
     while i < argc {
@@ -1536,11 +1610,6 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
             print_subcmd_help("test");
             return 0;
-        }
-        if cstr_eq(arg, "--relaxed") {
-            relaxed = 1;
-            i += 1;
-            continue;
         }
         if cstr_eq(arg, "--std") {
             link_std = true;
@@ -1602,7 +1671,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
         fmx_str_free(src);
         return 1;
     }
-    if tok_count >= 0 && !enforce_unused_caps_or_stderr(toks, src, relaxed) {
+    if tok_count >= 0 && !enforce_unused_caps_or_stderr(toks, src) {
         fmx_ast_free(toks);
         fmx_str_free(src);
         return 1;
@@ -1687,7 +1756,7 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
         fmx_str_push_handle(tmp_bin, base_h);
         fmx_str_free(base_h);
 
-        let brc: i32 = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, false, fuel_limit, relaxed);
+        let brc: i32 = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, false, fuel_limit);
         if brc != 0 {
             fmx_str_free(tmp_bin);
             return brc;
@@ -1832,6 +1901,8 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     var has_out: bool = false;
     var profile: i64 = PROFILE_HOSTED;
     var c_std: i64 = C_STD_C23;
+    var with_provenance: bool = false;
+    var explain_abi: bool = false;
 
     var i: i64 = 2;
     while i < argc {
@@ -1839,6 +1910,11 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
         if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
             print_subcmd_help("export-h");
             return 0;
+        }
+        if cstr_eq(arg, "--explain-abi") {
+            explain_abi = true;
+            i += 1;
+            continue;
         }
         if cstr_eq(arg, "-o") {
             if i + 1 >= argc {
@@ -1937,6 +2013,11 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
             i += 2;
             continue;
         }
+        if cstr_eq(arg, "--with-provenance") {
+            with_provenance = true;
+            i += 1;
+            continue;
+        }
         if cstr_starts_with_dash(arg) {
             eprint_cli_err("unknown option '", arg, "' for 'export-h'", "export-h");
             return 2;
@@ -1964,23 +2045,120 @@ fn run_export_h_cmd(argc: i64) -> i32 using (FFI) {
     let toks: i64 = fmx_ast_new();
     let tok_count: i64 = lex_source(src, toks);
     let h_out: i64 = fmx_str_new();
+    if with_provenance {
+        push_provenance_header(h_out, in_path, profile_name_cstr(profile), false);
+    }
+    let explain_out: i64 = fmx_str_new();
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, true, profile, c_std, in_path);
-        emit_c_header(toks, src, h_out, ctx, false);
+        let amod: AbiModule = extract_abi_module(toks, src, ctx);
+        if !explain_abi || has_out {
+            abi_emit_c_header(amod, toks, src, h_out, ctx, false);
+        }
+        if explain_abi {
+            abi_emit_explain_report(amod, toks, src, ctx, explain_out);
+        }
+        free_abi_module(amod);
         free_ctx(ctx);
     }
 
     var wr: i64 = 0;
     if has_out {
         wr = fmx_file_write(out_path, h_out);
-    } else {
+    } else if !explain_abi {
         let derived: i64 = derive_out_path_with_ext(in_path, ".h");
         wr = fmx_file_write(fmx_str_as_cstr(derived), h_out);
         fmx_str_free(derived);
     }
+    if explain_abi {
+        puts(fmx_str_as_cstr(explain_out));
+    }
 
+    fmx_str_free(explain_out);
     fmx_str_free(h_out);
+    fmx_ast_free(toks);
+    fmx_str_free(src);
+    if wr != 0 {
+        return 4;
+    }
+    return 0;
+    }
+    return 0;
+}
+
+fn run_explain_abi_cmd(argc: i64) -> i32 using (FFI) {
+    while true {
+    if argc < 3 {
+        eprint_cli_err("missing required input file for 'explain-abi'", "", "", "explain-abi");
+        return 2;
+    }
+    var in_path: str = "";
+    var has_in: bool = false;
+    var out_path: str = "";
+    var has_out: bool = false;
+
+    var i: i64 = 2;
+    while i < argc {
+        let arg: str = fermix_os_argv(i);
+        if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
+            print_subcmd_help("explain-abi");
+            return 0;
+        }
+        if cstr_eq(arg, "-o") {
+            if i + 1 >= argc {
+                eprint_cli_err("missing value for option '", arg, "'", "explain-abi");
+                return 2;
+            }
+            out_path = fermix_os_argv(i + 1);
+            has_out = true;
+            i += 2;
+            continue;
+        }
+        if cstr_starts_with_dash(arg) {
+            eprint_cli_err("unknown option '", arg, "' for 'explain-abi'", "explain-abi");
+            return 2;
+        }
+        if !has_in {
+            in_path = arg;
+            has_in = true;
+        } else {
+            eprint_cli_err("unexpected argument '", arg, "' for 'explain-abi'", "explain-abi");
+            return 2;
+        }
+        i += 1;
+    }
+
+    if !has_in {
+        eprint_cli_err("missing required input file for 'explain-abi'", "", "", "explain-abi");
+        return 2;
+    }
+
+    let src: i64 = load_source_with_imports(in_path);
+    if src < 0 {
+        return 3;
+    }
+
+    let toks: i64 = fmx_ast_new();
+    let tok_count: i64 = lex_source(src, toks);
+    let report_out: i64 = fmx_str_new();
+
+    if tok_count >= 0 {
+        let ctx: i64 = prescan_module_with_path(toks, src, true, PROFILE_HOSTED, C_STD_C23, in_path);
+        let amod: AbiModule = extract_abi_module(toks, src, ctx);
+        abi_emit_explain_report(amod, toks, src, ctx, report_out);
+        free_abi_module(amod);
+        free_ctx(ctx);
+    }
+
+    var wr: i64 = 0;
+    if has_out {
+        wr = fmx_file_write(out_path, report_out);
+    } else {
+        puts(fmx_str_as_cstr(report_out));
+    }
+
+    fmx_str_free(report_out);
     fmx_ast_free(toks);
     fmx_str_free(src);
     if wr != 0 {
@@ -2005,6 +2183,7 @@ fn run_bindgen_rust_cmd(argc: i64) -> i32 using (FFI) {
     var has_in: bool = false;
     var out_path: str = "";
     var has_out: bool = false;
+    var with_provenance: bool = false;
 
     var i: i64 = 2;
     while i < argc {
@@ -2021,6 +2200,11 @@ fn run_bindgen_rust_cmd(argc: i64) -> i32 using (FFI) {
             out_path = fermix_os_argv(i + 1);
             has_out = true;
             i += 2;
+            continue;
+        }
+        if cstr_eq(arg, "--with-provenance") {
+            with_provenance = true;
+            i += 1;
             continue;
         }
         if cstr_starts_with_dash(arg) {
@@ -2050,6 +2234,9 @@ fn run_bindgen_rust_cmd(argc: i64) -> i32 using (FFI) {
     let toks: i64 = fmx_ast_new();
     let tok_count: i64 = lex_source(src, toks);
     let rs_out: i64 = fmx_str_new();
+    if with_provenance {
+        push_provenance_header(rs_out, in_path, profile_name_cstr(PROFILE_HOSTED), true);
+    }
 
     if tok_count >= 0 {
         let ctx: i64 = prescan_module_with_path(toks, src, true, PROFILE_HOSTED, C_STD_C23, in_path);

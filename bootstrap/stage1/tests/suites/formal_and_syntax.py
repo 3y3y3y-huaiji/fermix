@@ -1899,7 +1899,7 @@ def verify_unused_capability_strict_policy(
     work: Path,
     env: dict[str, str],
 ) -> None:
-    """Verify strict-by-default unused-capability E2008 diagnostics and explicit --relaxed opt-out."""
+    """Verify strict-always unused-capability E2008 diagnostics and rejection of removed --relaxed flag."""
     d = work / "unused_capability_policy"
     d.mkdir(parents=True, exist_ok=True)
 
@@ -1944,6 +1944,8 @@ def verify_unused_capability_strict_policy(
         raise RuntimeError(f"Strict check missing E2008/function context:\n{strict_out}")
     if "`FFI`" not in strict_out or "`Asm`" not in strict_out:
         raise RuntimeError(f"Strict E2008 hint must list unused expanded alias capabilities:\n{strict_out}")
+    if "--relaxed" in strict_out:
+        raise RuntimeError(f"E2008 hint must not reference removed --relaxed flag:\n{strict_out}")
 
     strict_json = run_cmd(
         [str(stage1), "check", "--format=json", str(negative)],
@@ -1958,29 +1960,10 @@ def verify_unused_capability_strict_policy(
         and it.get("function") == "leaf"
         and "FFI" in (it.get("hint") or "")
         and "Asm" in (it.get("hint") or "")
+        and "--relaxed" not in (it.get("hint") or "")
         for it in strict_items
     ):
         raise RuntimeError(f"Strict JSON E2008 diagnostic mismatch: {strict_items!r}")
-
-    relaxed_check = run_cmd(
-        [str(stage1), "check", "--relaxed", str(negative)],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    relaxed_out = relaxed_check.stdout + relaxed_check.stderr
-    if "warning[E2008]" not in relaxed_out:
-        raise RuntimeError(f"Relaxed check must emit warning[E2008]:\n{relaxed_out}")
-
-    relaxed_json = run_cmd(
-        [str(stage1), "check", "--relaxed", "--format=json", str(negative)],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    relaxed_items = json.loads(relaxed_json.stdout)
-    if not any(it.get("code") == "E2008" and it.get("severity") == "warning" for it in relaxed_items):
-        raise RuntimeError(f"Relaxed JSON must report E2008 warning: {relaxed_items!r}")
 
     strict_emit = run_cmd(
         [str(stage1), "emit", str(negative), str(d / "unused_cap_negative.c")],
@@ -1990,12 +1973,6 @@ def verify_unused_capability_strict_policy(
     )
     if strict_emit.returncode == 0 or "E2008" not in (strict_emit.stdout + strict_emit.stderr):
         raise RuntimeError("Strict `emit` must reject unused capabilities with E2008")
-    run_cmd(
-        [str(stage1), "emit", "--relaxed", str(negative), str(d / "unused_cap_negative.c")],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
 
     build_fixture = d / "unused_cap_build.fmx"
     build_fixture.write_text(
@@ -2012,19 +1989,20 @@ def verify_unused_capability_strict_policy(
     )
     if strict_build.returncode == 0 or "E2008" not in (strict_build.stdout + strict_build.stderr):
         raise RuntimeError("Strict `build --emit-c` must reject unused capabilities with E2008")
-    run_cmd(
-        [str(stage1), "build", "--emit-c", "--relaxed", str(build_fixture), "-o", str(d / "unused_cap_build.c")],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    relaxed_bin = d / ("unused_cap_build_bin" + (".exe" if os.name == "nt" else ""))
-    run_cmd(
-        [str(stage1), "build", "--relaxed", str(build_fixture), "-o", str(relaxed_bin)],
-        cwd=root,
-        env=env,
-        expect_success=True,
-    )
-    run_cmd([str(relaxed_bin)], cwd=root, env=env, expect_success=False)
 
-    print("[PASS] strict-by-default unused-capability E2008 + --relaxed opt-out (check/emit/build, positive+negative+alias)")
+    # Passing removed `--relaxed` flag must be rejected with non-zero exit code across all subcommands.
+    for cmd_args in (
+        ["check", "--relaxed", str(positive)],
+        ["emit", "--relaxed", str(positive), str(d / "unused_cap_rejected.c")],
+        ["build", "--relaxed", "--emit-c", str(positive), "-o", str(d / "unused_cap_rejected.c")],
+        ["run", "--relaxed", str(positive)],
+        ["test", "--relaxed", str(positive)],
+    ):
+        rej = run_cmd([str(stage1), *cmd_args], cwd=root, env=env, expect_success=False)
+        if rej.returncode == 0:
+            raise RuntimeError(f"`fermix {' '.join(cmd_args)}` unexpectedly accepted removed --relaxed flag")
+        rej_out = rej.stdout + rej.stderr
+        if "unknown option" not in rej_out or "--relaxed" not in rej_out:
+            raise RuntimeError(f"`fermix {' '.join(cmd_args)}` missing unknown-option error:\n{rej_out}")
+
+    print("[PASS] strict-always unused-capability E2008 + --relaxed rejection (check/emit/build/run/test, positive+negative+alias)")

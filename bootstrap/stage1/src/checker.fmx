@@ -802,7 +802,7 @@ fn build_unused_cap_hint(unused: i64) -> i64 using (FFI) {
         append_unused_cap_name(hint, "Avx2", first);
         first = false;
     }
-    fmx_str_push_cstr(hint, " from the `using(...)` clause (or consume it in the function body); pass `--relaxed` to downgrade to a warning");
+    fmx_str_push_cstr(hint, " from the `using(...)` clause (or consume it in the function body)");
     return hint;
 }
 
@@ -829,7 +829,7 @@ fn tok_name_has_method_suffix(toks: i64, src: i64, fn_tok_pos: i64, method_tok_p
     return true;
 }
 
-fn check_unused_capabilities_with_mode(toks: i64, src: i64, diag_out: i64, relaxed: i64) -> i64 using (FFI) {
+fn check_unused_capabilities(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     let ext_env: i64 = fmx_ast_new();
     var ext_head: i64 = -1;
     let cap_env: i64 = fmx_ast_new();
@@ -1041,15 +1041,9 @@ fn check_unused_capabilities_with_mode(toks: i64, src: i64, diag_out: i64, relax
                     use_pos = name_pos;
                 }
                 let hint_buf: i64 = build_unused_cap_hint(unused);
-                var severity: str = "error";
-                if relaxed != 0 {
-                    severity = "warning";
-                }
-                emit_diag_core(diag_out, src, toks, use_pos, severity, "E2008", name_pos, "unused capability declared in `using(...)`", -1, "", "", hint_buf);
+                emit_diag_core(diag_out, src, toks, use_pos, "error", "E2008", name_pos, "unused capability declared in `using(...)`", -1, "", "", hint_buf);
                 fmx_str_free(hint_buf);
-                if relaxed == 0 {
-                    errs += 1;
-                }
+                errs += 1;
             }
         }
         fi += 1;
@@ -7513,7 +7507,7 @@ fn check_operator_overloads(toks: i64, src: i64, diag_out: i64) -> i64 using (FF
     return errs;
 }
 
-fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
+fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     while true {
         let ctx: i64 = prescan_module(toks, src, false);
         var errs: i64 = 0;
@@ -7524,7 +7518,7 @@ fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_ou
         errs += check_loop_control(toks, src, diag_out);
         errs += check_scoped_raw(toks, src, diag_out);
         errs += check_capability_propagation(toks, src, diag_out);
-        errs += check_unused_capabilities_with_mode(toks, src, diag_out, relaxed);
+        errs += check_unused_capabilities(toks, src, diag_out);
         errs += check_mvs_immutability_and_aliasing(toks, src, diag_out, ctx);
         errs += check_hir_cfg_module(toks, src, diag_out, ctx);
         errs += check_flatten_audit_module(toks, src, diag_out, ctx);
@@ -7555,18 +7549,89 @@ fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_ou
     return 0;
 }
 
-fn check_module_with_path_and_fuel(toks: i64, src: i64, base_path: str, diag_out: i64, fuel_limit: i64) -> i64 using (FFI) {
-    return check_module_with_path_fuel_mode(toks, src, base_path, diag_out, fuel_limit, 0);
-}
-
 fn check_module(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
     return check_module_with_path_and_fuel(toks, src, "", diag_out, DEFAULT_COMPTIME_FUEL);
 }
 
-fn check_module_json_mode(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
+fn buf_range_eq_cstr(buf: i64, start: i64, end: i64, lit: str) -> bool using (FFI) {
+    let lh: i64 = fmx_str_from_cstr(lit);
+    let ln: i64 = fmx_str_len(lh);
+    if end - start != ln {
+        fmx_str_free(lh);
+        return false;
+    }
+    var i: i64 = 0;
+    while i < ln {
+        if fmx_str_byte_at(buf, start + i) != fmx_str_byte_at(lh, i) {
+            fmx_str_free(lh);
+            return false;
+        }
+        i += 1;
+    }
+    fmx_str_free(lh);
+    return true;
+}
+
+fn buf_range_starts_with_cstr(buf: i64, start: i64, end: i64, lit: str) -> bool using (FFI) {
+    let lh: i64 = fmx_str_from_cstr(lit);
+    let ln: i64 = fmx_str_len(lh);
+    if end - start < ln {
+        fmx_str_free(lh);
+        return false;
+    }
+    var i: i64 = 0;
+    while i < ln {
+        if fmx_str_byte_at(buf, start + i) != fmx_str_byte_at(lh, i) {
+            fmx_str_free(lh);
+            return false;
+        }
+        i += 1;
+    }
+    fmx_str_free(lh);
+    return true;
+}
+
+fn infer_diag_fix_id(buf: i64, code_s: i64, code_e: i64, msg_s: i64, msg_e: i64) -> str using (FFI) {
+    if buf_range_eq_cstr(buf, code_s, code_e, "E2008") {
+        return "remove_unused_capability";
+    }
+    if buf_range_eq_cstr(buf, code_s, code_e, "E2004") || buf_range_eq_cstr(buf, code_s, code_e, "E2007") || buf_range_eq_cstr(buf, code_s, code_e, "E2001") {
+        return "add_missing_capability";
+    }
+    if buf_range_eq_cstr(buf, code_s, code_e, "E1005") {
+        if buf_range_starts_with_cstr(buf, msg_s, msg_e, "`let mut`") {
+            return "replace_let_mut_with_var";
+        }
+        if buf_range_starts_with_cstr(buf, msg_s, msg_e, "dotless struct") {
+            return "use_dot_struct_literal";
+        }
+        if buf_range_starts_with_cstr(buf, msg_s, msg_e, "`mut` parameter") {
+            return "replace_mut_param_with_inout";
+        }
+    }
+    if buf_range_eq_cstr(buf, code_s, code_e, "E1008") {
+        return "declare_var_for_mutation";
+    }
+    if buf_range_eq_cstr(buf, code_s, code_e, "E2006") {
+        if buf_range_starts_with_cstr(buf, msg_s, msg_e, "`unsafe`") {
+            return "replace_unsafe_with_raw";
+        }
+    }
+    if buf_range_eq_cstr(buf, code_s, code_e, "E1006") {
+        if buf_range_starts_with_cstr(buf, msg_s, msg_e, "`@aligned(N)`") {
+            return "replace_aligned_with_align";
+        }
+        if buf_range_starts_with_cstr(buf, msg_s, msg_e, "`using(...)` clause") {
+            return "move_using_after_return_type";
+        }
+    }
+    return "none";
+}
+
+fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     let raw_buf: i64 = fmx_str_new();
     fmx_str_push_byte(raw_buf, 1);
-    let errs: i64 = check_module_with_path_fuel_mode(toks, src, file_path, raw_buf, fuel_limit, relaxed);
+    let errs: i64 = check_module_with_path_and_fuel(toks, src, file_path, raw_buf, fuel_limit);
     let n: i64 = fmx_str_len(raw_buf);
     fmx_str_push_cstr(json_out, "[");
     var i: i64 = 1;
@@ -7631,7 +7696,10 @@ fn check_module_json_mode(toks: i64, src: i64, file_path: str, json_out: i64, fu
         } else {
             fmx_str_push_cstr(json_out, "null");
         }
-        fmx_str_push_cstr(json_out, "}");
+        fmx_str_push_cstr(json_out, ",\"fix_id\":\"");
+        let fid: str = infer_diag_fix_id(raw_buf, t4 + 1, t5, t6 + 1, t7);
+        fmx_str_push_cstr(json_out, fid);
+        fmx_str_push_cstr(json_out, "\"}");
         count += 1;
         i = rec_end + 1;
     }
@@ -7642,10 +7710,6 @@ fn check_module_json_mode(toks: i64, src: i64, file_path: str, json_out: i64, fu
     }
     fmx_str_free(raw_buf);
     return errs;
-}
-
-fn check_module_json_with_fuel(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
-    return check_module_json_mode(toks, src, file_path, json_out, fuel_limit, 0);
 }
 
 fn check_module_json(toks: i64, src: i64, file_path: str, json_out: i64) -> i64 using (FFI) {
@@ -7931,10 +7995,10 @@ fn emit_json_cmp_op_text(out: i64, op: i64) using (FFI) {
     }
 }
 
-fn check_module_contracts_json_mode(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64, relaxed: i64) -> i64 using (FFI) {
+fn check_module_contracts_json(toks: i64, src: i64, file_path: str, json_out: i64, fuel_limit: i64) -> i64 using (FFI) {
     while true {
         let diag_json: i64 = fmx_str_new();
-        let errs: i64 = check_module_json_mode(toks, src, file_path, diag_json, fuel_limit, relaxed);
+        let errs: i64 = check_module_json_with_fuel(toks, src, file_path, diag_json, fuel_limit);
         let cmod: CoreModule = core_lower_module(toks, src);
 
         var n_proven: i64 = 0;

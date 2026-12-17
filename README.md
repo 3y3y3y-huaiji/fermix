@@ -135,7 +135,9 @@ fermix check [--comptime-fuel=N] [--format=json] <file.fmx>
 
 # C/Rust interop, C emission (hosted | freestanding | audit | verify), and formal extraction
 fermix emit [--lib] [--profile=hosted|freestanding|audit|verify] [--c-std=c23|c99|c89] <file.fmx> <out_prefix>
-fermix export-h <file.fmx> -o <out.h>
+fermix export-h [--explain-abi] <file.fmx> -o <out.h>
+fermix explain-abi <file.fmx> [-o <out.txt>]
+fermix import-h <header.h> [out.fmx]
 fermix bindgen-rust <file.fmx> -o <out.rs>
 fermix emit-fmxi <file.fmx> <out.fmxi>
 fermix emit-lean <file.fmx> <out.lean>     # Lean 4 schema: fmx-lean-v2
@@ -145,6 +147,7 @@ fermix emit-tv <file.fmx> <out.json>       # Translation-validation witness: fmx
 
 # Cache, version, and help
 fermix cache status|gc|clean [--format=json]
+fermix capabilities [--format=json]        # fmx-capabilities-v1 JSON manifest
 fermix version [--format=json]             # or: fermix --version
 fermix help                                # or: fermix --help | fermix -h
 ```
@@ -181,7 +184,7 @@ See [tools/fermix-full/README.md](tools/fermix-full/README.md) for the bundle ar
 - **Tooling**: standalone `fermix-fmt`, `fermix-lsp`, `fermix-native`, and the `<= 2 MiB` unified `fermix-full` bundle; the VS Code extension adds syntax highlighting, compiler diagnostics, LSP definition/hover/completion, and formatting.
 
 ### Open Roadmap & Known Limitations (Not Yet Shipped in Stage-1)
-- **C header import (`#84`)**: Stage-1 currently supports unidirectional `export-h`; `import-h` / `.fmxlib` is still in progress.
+- **C header import (`#84`)**: Stage-1 supports `export-h` and `import-h` (deterministic core C subset via host `clang -Xclang -ast-dump=json`); `.fmxlib` packaging remains tracked.
 - **ABI `v1.0.0-beta.2` & GA (`#144`)**: `"FMX1"` VWT/PWT hardening continues toward GA; monotonic-prefix PWT and explicit `@export` resilient generics are already implemented and covered by golden/adversarial gates.
 - **Syntax ergonomics (`#139`)**: Local type/generic argument inference and UFCS remain tracked for an upcoming beta wave.
 - **Long-term backends & features (`#121`, `#98`, `#97`)**: Broader native backend ABI coverage, interface polymorphism / escaping closures / async / SIMD, and direct FPGA `emit-verilog` RTL output.

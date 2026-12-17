@@ -135,7 +135,9 @@ fermix check [--comptime-fuel=N] [--format=json] <file.fmx>
 
 # C/Rust 互操作、C 代码生成（hosted | freestanding | audit | verify）与形式化导出
 fermix emit [--lib] [--profile=hosted|freestanding|audit|verify] [--c-std=c23|c99|c89] <file.fmx> <out_prefix>
-fermix export-h <file.fmx> -o <out.h>
+fermix export-h [--explain-abi] <file.fmx> -o <out.h>
+fermix explain-abi <file.fmx> [-o <out.txt>]
+fermix import-h <header.h> [out.fmx]
 fermix bindgen-rust <file.fmx> -o <out.rs>
 fermix emit-fmxi <file.fmx> <out.fmxi>
 fermix emit-lean <file.fmx> <out.lean>     # 导出 Lean 4 形式化证明目标（fmx-lean-v2）
@@ -145,6 +147,7 @@ fermix emit-tv <file.fmx> <out.json>       # 导出翻译验证见证（fmx-tv-v
 
 # 缓存、版本与帮助
 fermix cache status|gc|clean [--format=json]
+fermix capabilities [--format=json]        # 导出 fmx-capabilities-v1 JSON 能力清单
 fermix version [--format=json]             # 或 fermix --version
 fermix help                                # 或 fermix --help | fermix -h
 ```
@@ -181,7 +184,7 @@ fermix-full native /tmp/out.fcore2 -o /tmp/out.elf
 - **工具链生态**：独立 `fermix-fmt`、`fermix-lsp`、`fermix-native` 以及 `<= 2 MiB` 的统一合体包 `fermix-full`；VS Code 扩展提供语法高亮、编译器诊断、LSP 跳转/悬停/补全与格式化。
 
 ### 仍在演进的路线图与已知限制（Stage-1 尚未支持）
-- **C 头文件导入（`#84`）**：Stage-1 当前仅支持单向 `export-h`；`import-h` 与 `.fmxlib` 仍在开发中。
+- **C 头文件导入（`#84`）**：Stage-1 已支持 `export-h` 与 `import-h`（基于宿主机 `clang -Xclang -ast-dump=json` 的确定性核心 C 子集导入）；`.fmxlib` 封装仍在推进中。
 - **ABI `v1.0.0-beta.2` 与 GA 加固（`#144`）**：`"FMX1"` VWT/PWT 仍处 GA 前加固期；单调前缀 PWT 与显式 `@export` 弹性泛型已落地并纳入黄金快照与对抗门禁。
 - **语法易用性（`#139`）**：局部类型/泛型实参推导与 UFCS 计划在后续 beta 波次落地。
 - **中长期后端与语言特性（`#121`、`#98`、`#97`）**：原生后端 ABI 覆盖面扩展、接口多态/逃逸闭包/async/SIMD，以及 FPGA `emit-verilog` RTL 直出。
