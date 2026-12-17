@@ -985,10 +985,89 @@ def analyze_pr_diff(
     )
 
 
+_ABI_CLASSIFICATION_ZH: dict[str, str] = {
+    ABI_CLASS_NONE: "无 ABI 变更",
+    ABI_CLASS_ADDITIVE: "向后兼容新增",
+    ABI_CLASS_BREAKING: "破坏性变更",
+}
+
+
+def _render_pr_summary_zh_lines(report: PrSemanticReport) -> list[str]:
+    """Render a compact Simplified Chinese summary block for collapsible Qedium-style i18n."""
+    cls_zh = _ABI_CLASSIFICATION_ZH.get(report.abi.classification, report.abi.classification)
+    delta_sign = (
+        f"+{report.assertions.net_delta}"
+        if report.assertions.net_delta > 0
+        else str(report.assertions.net_delta)
+    )
+    zh_lines: list[str] = [
+        "<details>",
+        "<summary>简体中文</summary>",
+        "",
+        f"对比范围：`{report.base_ref}...{report.head_ref}`（共变更 **{report.total_files}** 个文件 | Schema `{PR_DIFF_SCHEMA}`）",
+        "自动标签：" + "、".join(f"`{lbl}`" for lbl in report.all_labels),
+        "",
+        f"- **L1 · 契约与 ABI 面**：**{cls_zh}**（`{report.abi.classification}`）",
+    ]
+    if report.abi.touched_files:
+        zh_lines.append(
+            "  - 涉及 ABI 文件：" + "、".join(f"`{p}`" for p in report.abi.touched_files)
+        )
+    if report.abi.added_declarations:
+        zh_lines.append(
+            f"  - 新增声明（{len(report.abi.added_declarations)}）："
+            + "、".join(report.abi.added_declarations[:8])
+        )
+    if report.abi.modified_declarations:
+        zh_lines.append(
+            f"  - 修改声明（{len(report.abi.modified_declarations)}）："
+            + "、".join(report.abi.modified_declarations[:8])
+        )
+    if report.abi.removed_declarations:
+        zh_lines.append(
+            f"  - 删除声明（{len(report.abi.removed_declarations)}）："
+            + "、".join(report.abi.removed_declarations[:8])
+        )
+    if report.capability_tcb.red_team_recommended:
+        zh_lines.append(
+            "- **L2 · 能力与 TCB 边界**：**命中高风险/TCB 边界**，建议合入前做独立红队 / Doc Tavern v4 审查"
+        )
+    else:
+        zh_lines.append("- **L2 · 能力与 TCB 边界**：未触及高风险核心文件")
+    if report.capability_tcb.high_risk_files:
+        zh_lines.append(
+            "  - 高风险核心文件：" + "、".join(f"`{p}`" for p in report.capability_tcb.high_risk_files)
+        )
+    if report.capability_tcb.added_raw_capabilities:
+        kinds = "、".join(f"`raw({k})`" for k in report.capability_tcb.added_raw_kinds)
+        zh_lines.append(
+            f"  - 新增 `raw(...)` 能力（{len(report.capability_tcb.added_raw_capabilities)} 处）：{kinds}"
+        )
+    else:
+        zh_lines.append("  - 新增 `raw(...)` 能力：无")
+    zh_lines.append(
+        f"- **L3 · 测试与熵健康**：断言新增 `{report.assertions.added}` / 删除 `{report.assertions.removed}` / 净增 `{delta_sign}`"
+    )
+    if report.assertions.net_delta < 0:
+        zh_lines.append(
+            f"  - 警告：测试断言净减少（`{report.assertions.net_delta}`），请确认未削弱回归覆盖或安全不变量"
+        )
+    if report.test_entropy.naming_violations:
+        zh_lines.append(
+            f"  - 测试命名违规（{len(report.test_entropy.naming_violations)} 处，请改为契约语义命名）："
+            + "、".join(f"`{v.file}`" for v in report.test_entropy.naming_violations[:6])
+        )
+    else:
+        zh_lines.append("  - 测试命名违规：无")
+    zh_lines.extend(["", "</details>", ""])
+    return zh_lines
+
+
 def render_pr_summary_markdown(report: PrSemanticReport) -> str:
     """Render *report* as a concise, structured 3-layer Markdown PR comment."""
     lines: list[str] = [
         STICKY_COMMENT_MARKER,
+        *_render_pr_summary_zh_lines(report),
         "## Fermix PR ABI & Structured Diff Summary",
         "",
         f"Diff range: `{report.base_ref}...{report.head_ref}` ({report.total_files} file(s) changed | schema `{PR_DIFF_SCHEMA}`)",
