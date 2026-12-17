@@ -511,6 +511,147 @@ fn toks_has_owned_closure(toks: i64, src: i64) -> bool using (FFI) {
     return false;
 }
 
+fn is_async_fn_decl(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    return pos >= 0 && tok_is_kw(toks, src, pos, "async") && tok_is_kw(toks, src, pos + 1, "fn") && tok_kind(toks, pos + 2) == TOK_IDENT;
+}
+
+fn toks_has_async_fn(toks: i64, src: i64) -> bool using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if is_async_fn_decl(toks, src, p) {
+            return true;
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn fn_max_future_bytes(toks: i64, src: i64, fn_kw_pos: i64) -> i64 using (FFI) {
+    var q: i64 = fn_kw_pos - 1;
+    while q >= 0 && (tok_is_kw(toks, src, q, "async") || tok_is_kw(toks, src, q, "pub")) {
+        q -= 1;
+    }
+    while q >= 0 {
+        if tok_kind(toks, q) == TOK_RPAREN {
+            var depth: i64 = 1;
+            var lp: i64 = q - 1;
+            while lp >= 0 && depth > 0 {
+                let k: i64 = tok_kind(toks, lp);
+                if k == TOK_RPAREN { depth += 1; }
+                else if k == TOK_LPAREN { depth -= 1; }
+                lp -= 1;
+            }
+            let open_p: i64 = lp + 1;
+            if open_p >= 2 && tok_kind(toks, open_p - 2) == TOK_AT && tok_is_kw(toks, src, open_p - 1, "max_future_bytes") {
+                if tok_kind(toks, open_p + 1) == TOK_INT {
+                    return fmx_ast_c(toks, open_p + 1);
+                }
+                return -1;
+            }
+            if open_p >= 2 && tok_kind(toks, open_p - 2) == TOK_AT {
+                q = open_p - 3;
+                continue;
+            }
+            break;
+        } else if q >= 1 && tok_kind(toks, q - 1) == TOK_AT {
+            q -= 2;
+            continue;
+        }
+        break;
+    }
+    return -1;
+}
+
+fn type_is_no_await(toks: i64, src: i64, type_pos: i64) -> bool using (FFI) {
+    if type_pos < 0 || tok_kind(toks, type_pos) != TOK_IDENT {
+        return false;
+    }
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT && tok_is_kw(toks, src, p + 1, "no_await") {
+            var q: i64 = skip_decorator(toks, p);
+            while tok_kind(toks, q) == TOK_AT {
+                q = skip_decorator(toks, q);
+            }
+            if tok_is_kw(toks, src, q, "pub") {
+                q += 1;
+            }
+            if (tok_is_kw(toks, src, q, "struct") || tok_is_kw(toks, src, q, "enum") || tok_is_kw(toks, src, q, "type")) && tok_kind(toks, q + 1) == TOK_IDENT {
+                if tok_eq_tok(toks, src, q + 1, type_pos) {
+                    return true;
+                }
+            }
+            p = q + 1;
+            continue;
+        }
+        p += 1;
+    }
+    return false;
+}
+
+fn async_type_est_bytes(toks: i64, src: i64, type_pos: i64) -> i64 using (FFI) {
+    if type_pos < 0 {
+        return 8;
+    }
+    let k: i64 = tok_kind(toks, type_pos);
+    if k == TOK_STAR {
+        return 8;
+    }
+    if k == TOK_LBRACKET {
+        let flen: i64 = parse_fixed_array_len(toks, type_pos);
+        if flen > 0 {
+            return flen * async_type_est_bytes(toks, src, type_pos + 1);
+        }
+        return 16;
+    }
+    if tok_is_kw(toks, src, type_pos, "bool") || tok_is_kw(toks, src, type_pos, "i8") || tok_is_kw(toks, src, type_pos, "u8") {
+        return 1;
+    }
+    if tok_is_kw(toks, src, type_pos, "i16") || tok_is_kw(toks, src, type_pos, "u16") {
+        return 2;
+    }
+    if tok_is_kw(toks, src, type_pos, "i32") || tok_is_kw(toks, src, type_pos, "u32") || tok_is_kw(toks, src, type_pos, "f32") {
+        return 4;
+    }
+    if tok_is_kw(toks, src, type_pos, "i64") || tok_is_kw(toks, src, type_pos, "u64") || tok_is_kw(toks, src, type_pos, "f64") || tok_is_kw(toks, src, type_pos, "usize") || tok_is_kw(toks, src, type_pos, "isize") || tok_is_kw(toks, src, type_pos, "str") {
+        return 8;
+    }
+    // Check struct field sum
+    var sp: i64 = 0;
+    while tok_kind(toks, sp) != TOK_EOF {
+        if tok_is_kw(toks, src, sp, "struct") && tok_kind(toks, sp + 1) == TOK_IDENT && tok_eq_tok(toks, src, sp + 1, type_pos) {
+            var lb: i64 = sp + 2;
+            while tok_kind(toks, lb) != TOK_LBRACE && tok_kind(toks, lb) != TOK_SEMI && tok_kind(toks, lb) != TOK_EOF {
+                lb += 1;
+            }
+            if tok_kind(toks, lb) == TOK_LBRACE {
+                let rb: i64 = skip_balanced(toks, lb, TOK_LBRACE, TOK_RBRACE);
+                var fp: i64 = lb + 1;
+                var total: i64 = 0;
+                while fp < rb - 1 {
+                    if tok_kind(toks, fp) == TOK_AT {
+                        fp = skip_decorator(toks, fp);
+                        continue;
+                    }
+                    if tok_kind(toks, fp) == TOK_IDENT && tok_kind(toks, fp + 1) == TOK_COLON {
+                        let fb: i64 = async_type_est_bytes(toks, src, fp + 2);
+                        total += fb;
+                        fp = skip_c_type_tokens(toks, src, fp + 2);
+                    } else {
+                        fp += 1;
+                    }
+                }
+                if total > 0 {
+                    return total;
+                }
+            }
+            return 8;
+        }
+        sp += 1;
+    }
+    return 8;
+}
+
 fn is_slice_type(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
     if tok_kind(toks, pos) == TOK_LBRACKET {
         if parse_fixed_array_len(toks, pos) >= 0 {
@@ -1397,6 +1538,9 @@ fn prescan_module_with_path(toks: i64, src: i64, lib_mode: bool, profile: i64, c
             }
             p = skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
             continue;
+        }
+        if tok_is_kw(toks, src, p, "async") && tok_is_kw(toks, src, p + 1, "fn") {
+            p += 1;
         }
         if tok_is_kw(toks, src, p, "fn") || tok_is_kw(toks, src, p, "subscript") {
             let fn_kw_pos: i64 = p;

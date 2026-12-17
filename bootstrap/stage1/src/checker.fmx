@@ -4871,6 +4871,173 @@ fn check_owned_closures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
 }
 
 // ============================================================================
+// ============================================================================
+// Check 10c: Async/Await Safety Gates (`E5003`, `E5004`, `E5005`, #98b Wave 2c)
+// ============================================================================
+
+fn check_async_futures(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) {
+    var errs: i64 = 0;
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if is_async_fn_decl(toks, src, p) {
+            let fn_kw_pos: i64 = p + 1;
+            let fname: i64 = p + 2;
+            var q: i64 = fname + 1;
+            if tok_kind(toks, q) == TOK_LBRACKET {
+                q = skip_balanced(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            }
+            if tok_kind(toks, q) != TOK_LPAREN {
+                p += 1;
+                continue;
+            }
+            let plp: i64 = q;
+            let prp: i64 = skip_balanced(toks, plp, TOK_LPAREN, TOK_RPAREN);
+            q = prp;
+            while tok_kind(toks, q) != TOK_LBRACE && tok_kind(toks, q) != TOK_SEMI && tok_kind(toks, q) != TOK_EOF {
+                q += 1;
+            }
+            if tok_kind(toks, q) == TOK_LBRACE {
+                let brb: i64 = skip_balanced(toks, q, TOK_LBRACE, TOK_RBRACE);
+                // vars: tag = flags (bit0=borrow, bit1=no_await, bit2=is_param), a=ident_pos, b=type_pos, c=decl_pos
+                let vars: i64 = fmx_ast_new();
+                var var_n: i64 = 0;
+
+                // 1. Collect parameters
+                var pp: i64 = plp + 1;
+                while pp < prp - 1 {
+                    var vflags: i64 = 4;
+                    if tok_is_kw(toks, src, pp, "inout") {
+                        vflags = vflags | 1;
+                        pp += 1;
+                    } else if tok_is_kw(toks, src, pp, "in") || tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
+                        pp += 1;
+                    }
+                    if tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
+                        let tpos: i64 = pp + 2;
+                        if is_slice_type(toks, src, tpos) {
+                            vflags = vflags | 1;
+                        }
+                        if type_is_no_await(toks, src, tpos) {
+                            vflags = vflags | 2;
+                        }
+                        fmx_ast_push(vars, vflags, pp, tpos, plp);
+                        var_n += 1;
+                        pp = skip_c_type_tokens(toks, src, tpos);
+                    } else {
+                        pp += 1;
+                    }
+                }
+
+                // 2. Collect local bindings and `.await` points inside body
+                let awaits: i64 = fmx_ast_new();
+                var await_n: i64 = 0;
+                var bp: i64 = q + 1;
+                while bp < brb - 1 {
+                    if (tok_is_kw(toks, src, bp, "let") || tok_is_kw(toks, src, bp, "var")) && tok_kind(toks, bp + 1) == TOK_IDENT {
+                        let lident: i64 = bp + 1;
+                        var lflags: i64 = 0;
+                        var ltpos: i64 = -1;
+                        if tok_kind(toks, bp + 2) == TOK_COLON {
+                            ltpos = bp + 3;
+                            if is_slice_type(toks, src, ltpos) {
+                                lflags = lflags | 1;
+                            }
+                            if type_is_no_await(toks, src, ltpos) {
+                                lflags = lflags | 2;
+                            }
+                        }
+                        fmx_ast_push(vars, lflags, lident, ltpos, bp);
+                        var_n += 1;
+                    }
+                    if tok_kind(toks, bp) == TOK_DOT && tok_is_kw(toks, src, bp + 1, "await") {
+                        fmx_ast_push(awaits, 0, bp, 0, 0);
+                        await_n += 1;
+                    }
+                    bp += 1;
+                }
+
+                // 3. Check live-across-await invariants (E5003, E5005) and compute frame bytes (E5004)
+                var frame_bytes: i64 = 8;
+                var vi: i64 = 0;
+                while vi < var_n {
+                    let vflags: i64 = fmx_ast_tag(vars, vi);
+                    let vident: i64 = fmx_ast_a(vars, vi);
+                    let vtpos: i64 = fmx_ast_b(vars, vi);
+                    let vdecl: i64 = fmx_ast_c(vars, vi);
+                    let is_param: bool = (vflags & 4) != 0;
+                    let is_borrow: bool = (vflags & 1) != 0;
+                    let is_no_await: bool = (vflags & 2) != 0;
+
+                    var live_across: bool = false;
+                    var live_await_pos: i64 = -1;
+                    var ai: i64 = 0;
+                    while ai < await_n {
+                        let apos: i64 = fmx_ast_a(awaits, ai);
+                        if is_param || vdecl < apos {
+                            var rp: i64 = apos + 2;
+                            while rp < brb - 1 {
+                                if tok_kind(toks, rp) == TOK_IDENT && tok_kind(toks, rp - 1) != TOK_DOT && tok_eq_tok(toks, src, rp, vident) {
+                                    live_across = true;
+                                    live_await_pos = apos;
+                                    break;
+                                }
+                                rp += 1;
+                            }
+                        }
+                        if live_across {
+                            break;
+                        }
+                        ai += 1;
+                    }
+
+                    if live_across {
+                        if is_borrow {
+                            emit_diag_ident(diag_out, src, toks, live_await_pos, "E5003", fname, "borrow or slice view `", vident, "` held live across `.await` violates No-Self-Referential Future Rule");
+                            errs += 1;
+                        }
+                        if is_no_await {
+                            emit_diag_ident(diag_out, src, toks, live_await_pos, "E5005", fname, "`@no_await` guard `", vident, "` held live across `.await`");
+                            errs += 1;
+                        }
+                    }
+
+                    if is_param || live_across {
+                        var sz: i64 = async_type_est_bytes(toks, src, vtpos);
+                        // Align each field conservatively to 8-byte boundary for C23 struct estimate
+                        if sz < 8 {
+                            sz = 8;
+                        }
+                        frame_bytes += sz;
+                    }
+                    vi += 1;
+                }
+
+                // 4. Static @max_future_bytes(N) ceiling check (E5004)
+                let max_b: i64 = fn_max_future_bytes(toks, src, fn_kw_pos);
+                if max_b >= 0 && frame_bytes > max_b {
+                    let msg: i64 = fmx_str_new();
+                    fmx_str_push_cstr(msg, "synthesized future frame size (");
+                    fmx_str_push_i64(msg, frame_bytes);
+                    fmx_str_push_cstr(msg, " bytes) exceeds @max_future_bytes(");
+                    fmx_str_push_i64(msg, max_b);
+                    fmx_str_push_cstr(msg, ")");
+                    emit_diag(diag_out, src, toks, fname, "E5004", fname, fmx_str_as_cstr(msg));
+                    fmx_str_free(msg);
+                    errs += 1;
+                }
+
+                fmx_ast_free(awaits);
+                fmx_ast_free(vars);
+                p = brb;
+                continue;
+            }
+        }
+        p += 1;
+    }
+    return errs;
+}
+
+// ============================================================================
 // Check 11: Deterministic Comptime / Constant-Evaluation Fuel Budget (`E0401`)
 // ============================================================================
 
@@ -7377,6 +7544,7 @@ fn check_module_with_path_fuel_mode(toks: i64, src: i64, base_path: str, diag_ou
         errs += check_operator_overloads(toks, src, diag_out);
         errs += check_dyn_interfaces(toks, src, diag_out, ctx);
         errs += check_owned_closures(toks, src, diag_out);
+        errs += check_async_futures(toks, src, diag_out);
         errs += check_ghost_purity(toks, src, diag_out);
         errs += check_embed_bytes(toks, src, base_path, diag_out);
         errs += check_comptime_fuel(toks, src, diag_out, fuel_limit);
