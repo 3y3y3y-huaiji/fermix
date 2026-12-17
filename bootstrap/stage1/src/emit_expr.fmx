@@ -22,6 +22,9 @@ fn skip_c_type_tokens(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
     if tok_kind(toks, p) == TOK_LPAREN {
         return skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
     }
+    if tok_is_kw(toks, src, p, "sink") && tok_is_kw(toks, src, p + 1, "fn") && tok_kind(toks, p + 2) == TOK_LPAREN {
+        return skip_c_type_tokens(toks, src, p + 1);
+    }
     if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {
         p = skip_balanced(toks, p + 1, TOK_LPAREN, TOK_RPAREN);
         if tok_kind(toks, p) == TOK_ARROW {
@@ -236,6 +239,10 @@ fn emit_c_type_subst(toks: i64, src: i64, out: i64, pos: i64, fc: i64) -> i64 us
     if tok_kind(toks, pos) == TOK_LPAREN && tok_kind(toks, pos + 1) == TOK_RPAREN {
         fmx_str_push_cstr(out, "void");
         return pos + 2;
+    }
+    if is_owned_closure_type(toks, src, pos) {
+        fmx_str_push_cstr(out, "FmxOwnedClosure");
+        return skip_c_type_tokens(toks, src, pos);
     }
     if tok_is_kw(toks, src, pos, "fn") && tok_kind(toks, pos + 1) == TOK_LPAREN {
         fmx_str_push_cstr(out, "FmxClosure");
@@ -2669,6 +2676,45 @@ fn emit_closure_literal_ctx(toks: i64, src: i64, out: i64, p: i64, ctx: i64) -> 
     return -1;
 }
 
+fn emit_owned_closure_literal_ctx(toks: i64, src: i64, out: i64, fn_p: i64, ctx: i64, fc: i64, cur_top: i64) -> i64 using (FFI) {
+    var _w: i64 = 0;
+    while _w == 0 {
+        _w = 1;
+        let cl_idx: i64 = ctx_find_closure_idx(ctx, fn_p);
+        if cl_idx < 0 {
+            return -1;
+        }
+        let cl_arr: i64 = fmx_ast_tag(ctx, CTX_CLOSURES);
+        let caps_h: i64 = fmx_ast_a(cl_arr, cl_idx);
+        let cap_n: i64 = fmx_ast_b(cl_arr, cl_idx);
+        fmx_str_push_cstr(out, "__fmx_mkocl_");
+        fmx_str_push_i64(out, fn_p);
+        fmx_str_push_cstr(out, "(");
+        var ci: i64 = 0;
+        while ci < cap_n {
+            if ci > 0 {
+                fmx_str_push_cstr(out, ", ");
+            }
+            let cap_name: i64 = fmx_ast_a(caps_h, ci);
+            let cap_type: i64 = fmx_ast_b(caps_h, ci);
+            let need_drop_flag: bool = fc >= 0 && (is_drop_local(toks, src, fc_cleanups(fc), cur_top, cap_name) || is_owned_closure_type(toks, src, cap_type));
+            if need_drop_flag {
+                fmx_str_push_cstr(out, "(_fmx_drop_");
+                emit_tok_text(toks, src, out, cap_name);
+                fmx_str_push_cstr(out, " = false, ");
+                emit_tok_text(toks, src, out, cap_name);
+                fmx_str_push_cstr(out, ")");
+            } else {
+                emit_tok_text(toks, src, out, cap_name);
+            }
+            ci += 1;
+        }
+        fmx_str_push_cstr(out, ")");
+        return core_skip_closure_end(toks, src, fn_p);
+    }
+    return -1;
+}
+
 fn emit_closure_var_call(
     toks: i64,
     src: i64,
@@ -2685,14 +2731,20 @@ fn emit_closure_var_call(
         _w = 1;
         let cl_ltag: i64 = locals_lookup(fc_locals(fc), src, locals_head, fmx_ast_a(toks, ident_pos), fmx_ast_b(toks, ident_pos));
         let cl_tp: i64 = local_tag_type(cl_ltag);
-        if cl_tp < 0 || !tok_is_kw(toks, src, cl_tp, "fn") || tok_kind(toks, cl_tp + 1) != TOK_LPAREN {
+        let is_owned: bool = cl_tp >= 0 && is_owned_closure_type(toks, src, cl_tp);
+        let fn_tp: i64 = if is_owned { cl_tp + 1 } else { cl_tp };
+        if fn_tp < 0 || !tok_is_kw(toks, src, fn_tp, "fn") || tok_kind(toks, fn_tp + 1) != TOK_LPAREN {
             return -1;
         }
         fmx_str_push_cstr(out, "(");
-        emit_closure_fn_ptr_cast(toks, src, out, cl_tp, fc);
+        emit_closure_fn_ptr_cast(toks, src, out, fn_tp, fc);
         fmx_str_push_cstr(out, "(");
         emit_tok_text(toks, src, out, ident_pos);
-        fmx_str_push_cstr(out, ").fn)((");
+        if is_owned {
+            fmx_str_push_cstr(out, ").vtable->call)((");
+        } else {
+            fmx_str_push_cstr(out, ").fn)((");
+        }
         emit_tok_text(toks, src, out, ident_pos);
         fmx_str_push_cstr(out, ").env");
         var ap: i64 = lp + 1;
@@ -3674,6 +3726,13 @@ fn emit_primary_ctx(
             let gi_next: i64 = emit_generic_inferred_call(toks, src, out, p, p + 1, ctx, fc, locals_head, cur_top);
             if gi_next >= 0 {
                 return gi_next;
+            }
+        }
+        if is_owned_closure_expr(toks, src, p) {
+            let fn_p: i64 = owned_closure_fn_pos(toks, src, p);
+            let cl_next: i64 = emit_owned_closure_literal_ctx(toks, src, out, fn_p, ctx, fc, cur_top);
+            if cl_next >= 0 {
+                return cl_next;
             }
         }
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {

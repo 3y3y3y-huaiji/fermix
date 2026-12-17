@@ -3414,7 +3414,7 @@ fn emit_block_body(
                 } else {
                     locals_head = fmx_ast_push(locals, -2, fmx_ast_a(toks, name_pos), fmx_ast_b(toks, name_pos), locals_head);
                 }
-                if ctx >= 0 && ctx_is_drop_type(ctx, toks, src, type_pos) {
+                if ctx >= 0 && (ctx_is_drop_type(ctx, toks, src, type_pos) || is_owned_closure_type(toks, src, type_pos)) {
                     if c89_hoist {
                         emit_indent(decl_buf, depth);
                         fmx_str_push_cstr(decl_buf, "bool _fmx_drop_");
@@ -3577,10 +3577,16 @@ fn emit_cleanup_entry(
         fmx_str_push_cstr(out, "if (_fmx_drop_");
         emit_tok_text(toks, src, out, name_pos);
         fmx_str_push_cstr(out, ") { ");
-        emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
-        fmx_str_push_cstr(out, "_drop(");
-        emit_tok_text(toks, src, out, name_pos);
-        fmx_str_push_cstr(out, "); }\n");
+        if is_owned_closure_type(toks, src, type_pos) {
+            fmx_str_push_cstr(out, "__fmx_ocl_drop(&");
+            emit_tok_text(toks, src, out, name_pos);
+            fmx_str_push_cstr(out, "); }\n");
+        } else {
+            emit_drop_type_name(ctx, toks, src, out, type_pos, fc);
+            fmx_str_push_cstr(out, "_drop(");
+            emit_tok_text(toks, src, out, name_pos);
+            fmx_str_push_cstr(out, "); }\n");
+        }
         return;
     }
     let defer_pos: i64 = fmx_ast_a(cleanups, entry_id);
@@ -5545,7 +5551,8 @@ fn emit_fcore_lifted_closure(
     c_start: i64,
     cap_n: i64,
     core_matches: i64,
-    core_n_matches: i64
+    core_n_matches: i64,
+    is_owned: bool
 ) using (FFI) {
     var _w: i64 = 0;
     while _w == 0 {
@@ -5572,6 +5579,9 @@ fn emit_fcore_lifted_closure(
             emit_tok_text(toks, src, out, fmx_ast_a(caps, ci));
             fmx_str_push_cstr(out, ";\n");
             ci += 1;
+        }
+        if is_owned {
+            fmx_str_push_cstr(out, "    bool _fmx_heap_backed;\n");
         }
         fmx_str_push_cstr(out, "} __fmx_cenv_");
         fmx_str_push_i64(out, cl_pos);
@@ -5660,6 +5670,108 @@ fn emit_fcore_lifted_closure(
         fmx_str_push_cstr(out, "; c.env = NULL; return c; }\n\n");
     }
 
+    if is_owned {
+        if cap_n > 0 {
+            fmx_str_push_cstr(out, "static void __fmx_cl_drop_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, "(void *__fmx_env_raw) {\n    if (__fmx_env_raw == NULL) { return; }\n    __fmx_cenv_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, " *__fmx_env = (__fmx_cenv_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, " *)__fmx_env_raw;\n");
+            var di: i64 = cap_n - 1;
+            while di >= 0 {
+                let dname: i64 = fmx_ast_a(caps, di);
+                let dtype: i64 = fmx_ast_b(caps, di);
+                if is_owned_closure_type(toks, src, dtype) {
+                    fmx_str_push_cstr(out, "    __fmx_ocl_drop(&__fmx_env->");
+                    emit_tok_text(toks, src, out, dname);
+                    fmx_str_push_cstr(out, ");\n");
+                } else if ctx >= 0 && ctx_is_drop_type(ctx, toks, src, dtype) {
+                    fmx_str_push_cstr(out, "    ");
+                    emit_drop_type_name(ctx, toks, src, out, dtype, cl_fc);
+                    fmx_str_push_cstr(out, "_drop(__fmx_env->");
+                    emit_tok_text(toks, src, out, dname);
+                    fmx_str_push_cstr(out, ");\n");
+                }
+                di -= 1;
+            }
+            if !ctx_is_freestanding(ctx) {
+                fmx_str_push_cstr(out, "    if (__fmx_env->_fmx_heap_backed) { free(__fmx_env); }\n");
+            } else {
+                fmx_str_push_cstr(out, "    (void)__fmx_env;\n");
+            }
+            fmx_str_push_cstr(out, "}\n\n");
+        }
+        fmx_str_push_cstr(out, "static const FmxClosureVTable __fmx_cl_vt_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, " = { (void (*)(void))__fmx_cl_");
+        fmx_str_push_i64(out, cl_pos);
+        if cap_n > 0 {
+            fmx_str_push_cstr(out, ", __fmx_cl_drop_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, ", sizeof(__fmx_cenv_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, "), _Alignof(__fmx_cenv_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, ") };\n\n");
+        } else {
+            fmx_str_push_cstr(out, ", NULL, 0, 0 };\n\n");
+        }
+        fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE FmxOwnedClosure __fmx_mkocl_");
+        fmx_str_push_i64(out, cl_pos);
+        fmx_str_push_cstr(out, "(");
+        if cap_n == 0 {
+            fmx_str_push_cstr(out, "void) { FmxOwnedClosure c = { NULL, &__fmx_cl_vt_");
+            fmx_str_push_i64(out, cl_pos);
+            fmx_str_push_cstr(out, " }; return c; }\n\n");
+        } else {
+            ci = 0;
+            while ci < cap_n {
+                if ci > 0 {
+                    fmx_str_push_cstr(out, ", ");
+                }
+                emit_c_type(toks, src, out, fmx_ast_b(caps, ci));
+                fmx_str_push_cstr(out, " ");
+                emit_tok_text(toks, src, out, fmx_ast_a(caps, ci));
+                ci += 1;
+            }
+            fmx_str_push_cstr(out, ") {\n");
+            if !ctx_is_freestanding(ctx) {
+                fmx_str_push_cstr(out, "    __fmx_cenv_");
+                fmx_str_push_i64(out, cl_pos);
+                fmx_str_push_cstr(out, " *__fmx_e = (__fmx_cenv_");
+                fmx_str_push_i64(out, cl_pos);
+                fmx_str_push_cstr(out, " *)malloc(sizeof(__fmx_cenv_");
+                fmx_str_push_i64(out, cl_pos);
+                fmx_str_push_cstr(out, "));\n    if (__fmx_e != NULL) {\n");
+                ci = 0;
+                while ci < cap_n {
+                    fmx_str_push_cstr(out, "        __fmx_e->");
+                    emit_tok_text(toks, src, out, fmx_ast_a(caps, ci));
+                    fmx_str_push_cstr(out, " = ");
+                    emit_tok_text(toks, src, out, fmx_ast_a(caps, ci));
+                    fmx_str_push_cstr(out, ";\n");
+                    ci += 1;
+                }
+                fmx_str_push_cstr(out, "        __fmx_e->_fmx_heap_backed = true;\n    }\n    FmxOwnedClosure c = { __fmx_e, &__fmx_cl_vt_");
+                fmx_str_push_i64(out, cl_pos);
+                fmx_str_push_cstr(out, " };\n    return c;\n}\n\n");
+            } else {
+                ci = 0;
+                while ci < cap_n {
+                    fmx_str_push_cstr(out, "    (void)");
+                    emit_tok_text(toks, src, out, fmx_ast_a(caps, ci));
+                    fmx_str_push_cstr(out, ";\n");
+                    ci += 1;
+                }
+                fmx_str_push_cstr(out, "    FmxOwnedClosure c = { NULL, &__fmx_cl_vt_");
+                fmx_str_push_i64(out, cl_pos);
+                fmx_str_push_cstr(out, " };\n    return c;\n}\n\n");
+            }
+        }
+    }
+
     ctx_register_closure(ctx, cl_pos, caps, cap_n);
     fmx_ast_free(cl_fc);
     fmx_ast_free(cl_cleanups);
@@ -5690,7 +5802,8 @@ fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI
             let cap_n: i64 = fmx_ast_c(cl_meta, meta_idx);
             let p_start: i64 = fmx_ast_tag(cl_ranges, meta_idx);
             let c_start: i64 = fmx_ast_a(cl_ranges, meta_idx);
-            emit_fcore_lifted_closure(toks, src, out, ctx, cl_pos, body_s, is_block, ret_pos, cl_params, p_start, cp_n, cl_caps, c_start, cap_n, cl_cmod.matches, cl_cmod.n_matches);
+            let is_owned: bool = fmx_ast_b(cl_ranges, meta_idx) != 0;
+            emit_fcore_lifted_closure(toks, src, out, ctx, cl_pos, body_s, is_block, ret_pos, cl_params, p_start, cp_n, cl_caps, c_start, cap_n, cl_cmod.matches, cl_cmod.n_matches, is_owned);
             i += 1;
         }
         core_module_free(cl_cmod);
@@ -5922,6 +6035,9 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mo
     fmx_str_push_cstr(out, "\n");
     emit_portable_macros(out, ctx);
     fmx_str_push_cstr(out, "#ifndef FMX_CLOSURE_DEFINED\n#define FMX_CLOSURE_DEFINED\ntypedef void (*FmxClosureFn)(void);\ntypedef struct { FmxClosureFn fn; void *env; } FmxClosure;\n#endif\n\n");
+    if toks_has_owned_closure(toks, src) {
+        fmx_str_push_cstr(out, "#ifndef FMX_OWNED_CLOSURE_DEFINED\n#define FMX_OWNED_CLOSURE_DEFINED\ntypedef struct FmxClosureVTable { void (*call)(void); void (*drop)(void *env); size_t env_size; size_t env_align; } FmxClosureVTable;\ntypedef struct FmxOwnedClosure { void *env; const FmxClosureVTable *vtable; } FmxOwnedClosure;\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n_Static_assert(sizeof(FmxOwnedClosure) == 2 * sizeof(void *), \"owned closure must be 2 words\");\n#endif\nstatic inline void __fmx_ocl_drop(FmxOwnedClosure *c) { if (c != NULL && c->env != NULL && c->vtable != NULL && c->vtable->drop != NULL) { c->vtable->drop(c->env); } if (c != NULL) { c->env = NULL; } }\n#endif\n\n");
+    }
     emit_c_preamble_helpers(out, ctx, v2, emit_os_args);
     emit_simd_typedefs_v2(v2, out);
     emit_types_pass_v2(toks, src, out, ctx, v2, true);

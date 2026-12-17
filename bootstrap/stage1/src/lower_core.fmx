@@ -92,6 +92,9 @@ fn core_skip_type(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
         if tok_kind(toks, p) == TOK_LBRACKET {
             return core_skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET);
         }
+        if tok_is_kw(toks, src, p, "sink") && tok_is_kw(toks, src, p + 1, "fn") && tok_kind(toks, p + 2) == TOK_LPAREN {
+            return core_skip_type(toks, src, p + 1);
+        }
         if tok_is_kw(toks, src, p, "fn") && tok_kind(toks, p + 1) == TOK_LPAREN {
             p = core_skip_balanced(toks, p + 1, TOK_LPAREN, TOK_RPAREN);
             if tok_kind(toks, p) == TOK_ARROW {
@@ -3904,7 +3907,27 @@ fn core_collect_closures_in_range(
                 fmx_ast_push(cur_locals, lflag, bp + 1, bp + 3, 0);
                 cur_n += 1;
             }
-            if tok_is_kw(toks, src, bp, "fn") && tok_kind(toks, bp + 1) == TOK_LPAREN {
+            var is_owned_cl: i64 = 0;
+            var cap_list_s: i64 = -1;
+            var cap_list_e: i64 = -1;
+            var fn_tok: i64 = bp;
+            if tok_is_kw(toks, src, bp, "sink") {
+                if tok_is_kw(toks, src, bp + 1, "fn") && tok_kind(toks, bp + 2) == TOK_LPAREN {
+                    is_owned_cl = 1;
+                    fn_tok = bp + 1;
+                } else if tok_kind(toks, bp + 1) == TOK_LBRACKET {
+                    let cl_rb: i64 = core_skip_balanced(toks, bp + 1, TOK_LBRACKET, TOK_RBRACKET);
+                    if tok_is_kw(toks, src, cl_rb, "fn") && tok_kind(toks, cl_rb + 1) == TOK_LPAREN {
+                        is_owned_cl = 1;
+                        cap_list_s = bp + 2;
+                        cap_list_e = cl_rb - 1;
+                        fn_tok = cl_rb;
+                    }
+                }
+            }
+            if tok_is_kw(toks, src, fn_tok, "fn") && tok_kind(toks, fn_tok + 1) == TOK_LPAREN {
+                let cl_bp_save: i64 = bp;
+                bp = fn_tok;
                 let lp: i64 = bp + 1;
                 let rp_end: i64 = core_skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
                 var after_cl: i64 = rp_end;
@@ -3957,9 +3980,47 @@ fn core_collect_closures_in_range(
                         }
                     }
 
-                    // Collect captures from cur_locals referenced anywhere inside [body_s, body_e)
+                    // Collect captures from cur_locals (explicit capture list first for deterministic LIFO order)
                     let local_caps: i64 = fmx_ast_new();
                     var lc_n: i64 = 0;
+                    if cap_list_s >= 0 && cap_list_e > cap_list_s {
+                        var clp: i64 = cap_list_s;
+                        while clp < cap_list_e {
+                            if tok_kind(toks, clp) == TOK_IDENT {
+                                var ki0: i64 = cur_n - 1;
+                                while ki0 >= 0 {
+                                    let oname0: i64 = fmx_ast_a(cur_locals, ki0);
+                                    let otype0: i64 = fmx_ast_b(cur_locals, ki0);
+                                    let oflag0: i64 = fmx_ast_tag(cur_locals, ki0);
+                                    if tok_eq_tok(toks, src, oname0, clp) {
+                                        if oflag0 != 0 {
+                                            if cl_errs_out >= 0 {
+                                                fmx_ast_push(cl_errs_out, CORE_ERR_UNSUPPORTED_CAPTURE, clp, fn_name_pos, 0);
+                                                err_cnt += 1;
+                                            }
+                                        } else {
+                                            var already0: bool = false;
+                                            var dj0: i64 = 0;
+                                            while dj0 < lc_n {
+                                                if tok_eq_tok(toks, src, fmx_ast_a(local_caps, dj0), oname0) {
+                                                    already0 = true;
+                                                    break;
+                                                }
+                                                dj0 += 1;
+                                            }
+                                            if !already0 {
+                                                fmx_ast_push(local_caps, 1, oname0, otype0, 0);
+                                                lc_n += 1;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    ki0 -= 1;
+                                }
+                            }
+                            clp += 1;
+                        }
+                    }
                     var t: i64 = body_s;
                     while t < body_e {
                         if tok_kind(toks, t) == TOK_IDENT && (t == body_s || tok_kind(toks, t - 1) != TOK_DOT) {
@@ -4052,7 +4113,7 @@ fn core_collect_closures_in_range(
                         cj += 1;
                     }
                     fmx_ast_push(cl_meta, is_block, ret_pos, lp_n, lc_n);
-                    fmx_ast_push(cl_ranges, p_start, c_start, 0, 0);
+                    fmx_ast_push(cl_ranges, p_start, c_start, is_owned_cl, 0);
                     fmx_ast_push(cl_out, bp, body_s, body_e, meta_idx);
                     cl_cnt += 1;
                     p_total += lp_n;
@@ -4062,6 +4123,7 @@ fn core_collect_closures_in_range(
                     bp = body_e;
                     continue;
                 }
+                bp = cl_bp_save;
             }
             bp += 1;
         }
@@ -4283,7 +4345,9 @@ fn core_validate_module_exprs(toks: i64, src: i64, errs_out: i64) -> i64 using (
                 // 2. Validate `fn(...)` in expression position (skip type annotations after `:` / `->`)
                 if tok_is_kw(toks, src, bp, "fn") && tok_kind(toks, bp + 1) == TOK_LPAREN {
                     let prev_k: i64 = tok_kind(toks, bp - 1);
-                    let in_type_pos: bool = prev_k == TOK_COLON || prev_k == TOK_ARROW;
+                    let prev2_k: i64 = if bp >= 2 { tok_kind(toks, bp - 2) } else { TOK_EOF };
+                    let in_owned_ty_pos: bool = bp >= 2 && tok_is_kw(toks, src, bp - 1, "sink") && (prev2_k == TOK_COLON || prev2_k == TOK_ARROW || prev2_k == TOK_COMMA || prev2_k == TOK_LPAREN);
+                    let in_type_pos: bool = prev_k == TOK_COLON || prev_k == TOK_ARROW || in_owned_ty_pos;
                     if !in_type_pos {
                         let cl_lp: i64 = bp + 1;
                         let cl_rp: i64 = core_skip_balanced(toks, cl_lp, TOK_LPAREN, TOK_RPAREN);

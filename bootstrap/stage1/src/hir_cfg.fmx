@@ -1707,6 +1707,29 @@ fn hir_transfer_move_expr(
             q += 1;
             continue;
         }
+        if is_owned_closure_expr(g.toks, g.src, q) {
+            let fn_tok: i64 = owned_closure_fn_pos(g.toks, g.src, q);
+            if tok_kind(g.toks, q + 1) == TOK_LBRACKET {
+                var cp: i64 = q + 2;
+                while cp < fn_tok - 1 {
+                    if tok_kind(g.toks, cp) == TOK_IDENT {
+                        let csym: i64 = hir_scope_lookup_tok(g, scope_head, cp);
+                        if csym >= 0 {
+                            let cmv: i64 = move_state_get(st, csym);
+                            if (cmv & MOVE_MOVED) != 0 && emit_diags {
+                                emit_diag_ident(g.diag_out, g.src, g.toks, cp, "E1002", g.fn_pos, "use of moved value `", cp, "`");
+                                g.errs += 1;
+                            } else {
+                                move_state_set(inout st, csym, MOVE_MOVED);
+                            }
+                        }
+                    }
+                    cp += 1;
+                }
+            }
+            q = core_skip_closure_end(g.toks, g.src, fn_tok);
+            continue;
+        }
         if tok_is_kw(g.toks, g.src, q, "sink") && q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_IDENT {
             let vpos: i64 = q + 1;
             let sym_id: i64 = hir_scope_lookup_tok(g, scope_head, vpos);
@@ -2739,6 +2762,23 @@ fn hir_tv_step_move_expr(
                 call_depth -= 1;
             }
             q += 1;
+            continue;
+        }
+        if is_owned_closure_expr(g.toks, g.src, q) {
+            let fn_tok: i64 = owned_closure_fn_pos(g.toks, g.src, q);
+            if tok_kind(g.toks, q + 1) == TOK_LBRACKET {
+                var cp: i64 = q + 2;
+                while cp < fn_tok - 1 {
+                    if tok_kind(g.toks, cp) == TOK_IDENT {
+                        let csym: i64 = hir_scope_lookup_tok(g, scope_head, cp);
+                        if csym >= 0 {
+                            move_state_set(inout st, csym, MOVE_MOVED);
+                        }
+                    }
+                    cp += 1;
+                }
+            }
+            q = core_skip_closure_end(g.toks, g.src, fn_tok);
             continue;
         }
         if tok_is_kw(g.toks, g.src, q, "sink") && q + 1 < end_p && tok_kind(g.toks, q + 1) == TOK_IDENT {
