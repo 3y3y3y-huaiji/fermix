@@ -483,7 +483,7 @@ fn ih_map_primitive(s: i64) -> i64 using (FFI) {
     if fmx_str_eq_cstr(s, "float") != 0 {
         return fmx_str_from_cstr("f32");
     }
-    if fmx_str_eq_cstr(s, "double") != 0 || fmx_str_eq_cstr(s, "long double") != 0 {
+    if fmx_str_eq_cstr(s, "double") != 0 {
         return fmx_str_from_cstr("f64");
     }
     if fmx_str_eq_cstr(s, "bool") != 0 || fmx_str_eq_cstr(s, "_Bool") != 0 {
@@ -495,7 +495,7 @@ fn ih_map_primitive(s: i64) -> i64 using (FFI) {
     return fmx_str_new();
 }
 
-fn ih_err_new(msg: str) -> i64 {
+fn ih_err_new(msg: str) -> i64 using (FFI) {
     let h: i64 = fmx_str_new();
     fmx_str_push_cstr(h, "import-h: error: ");
     fmx_str_push_cstr(h, msg);
@@ -591,6 +591,12 @@ fn ih_map_c_type_inner(qual_raw: i64, desug_raw: i64, depth: i64) -> i64 using (
             let elem_fmx: i64 = ih_map_c_type_inner(elem_raw, empty_h, depth + 1);
             fmx_str_free(empty_h);
             fmx_str_free(elem_raw);
+            if fmx_str_len(elem_fmx) == 0 {
+                fmx_str_free(elem_fmx);
+                fmx_str_free(len_t);
+                fmx_str_free(s0);
+                return fmx_str_new();
+            }
             let res: i64 = fmx_str_new();
             if fmx_str_len(len_t) > 0 {
                 fmx_str_push_byte(res, 91);
@@ -672,6 +678,11 @@ fn ih_map_c_type_inner(qual_raw: i64, desug_raw: i64, depth: i64) -> i64 using (
         let inner_fmx: i64 = ih_map_c_type_inner(inner_t, empty_h, depth + 1);
         fmx_str_free(empty_h);
         fmx_str_free(inner_t);
+        if fmx_str_len(inner_fmx) == 0 {
+            fmx_str_free(res);
+            fmx_str_free(inner_fmx);
+            return fmx_str_new();
+        }
 
         if is_const {
             fmx_str_push_byte(res, 42);
@@ -707,6 +718,10 @@ fn ih_map_c_type_inner(qual_raw: i64, desug_raw: i64, depth: i64) -> i64 using (
     }
     fmx_str_free(prim);
 
+    if ih_str_starts_with(s, "__") {
+        fmx_str_free(s);
+        return fmx_str_new();
+    }
     if ih_is_valid_ident(s) {
         return s;
     }
@@ -792,7 +807,7 @@ fn ih_is_hex_digit(c: i64) -> bool {
     return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
 }
 
-fn ih_parse_u64_capped(s: i64, start: i64, end: i64, is_hex: bool, inout overflow: bool) -> i64 {
+fn ih_parse_u64_capped(s: i64, start: i64, end: i64, is_hex: bool, inout overflow: bool) -> i64 using (FFI) {
     var acc: i64 = 0;
     let base: i64 = if is_hex { 16 } else { 10 };
     let max_i64: i64 = 9223372036854775807;
@@ -1584,13 +1599,19 @@ fn run_import_h_cmd(argc: i64) -> i32 using (FFI) {
     var has_out: bool = false;
 
     var i: i64 = 2;
+    var end_of_opts: bool = false;
     while i < argc {
         let arg: str = fermix_os_argv(i);
-        if cstr_eq(arg, "--help") || cstr_eq(arg, "-h") {
+        if !end_of_opts && cstr_eq(arg, "--") {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if !end_of_opts && (cstr_eq(arg, "--help") || cstr_eq(arg, "-h")) {
             print_import_h_help();
             return 0;
         }
-        if cstr_eq(arg, "-o") {
+        if !end_of_opts && cstr_eq(arg, "-o") {
             if i + 1 >= argc {
                 eprint_cli_err("missing value for option '", arg, "'", "import-h");
                 return 2;
@@ -1600,7 +1621,7 @@ fn run_import_h_cmd(argc: i64) -> i32 using (FFI) {
             i += 2;
             continue;
         }
-        if cstr_starts_with_dash(arg) {
+        if !end_of_opts && cstr_starts_with_dash(arg) {
             eprint_cli_err("unknown option '", arg, "' for 'import-h'", "import-h");
             return 2;
         }

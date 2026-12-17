@@ -422,7 +422,7 @@ fn cap_flags_missing(req: i64, have: i64) -> i64 {
     return miss;
 }
 
-fn cap_append_one(out: i64, name: str, first: bool) {
+fn cap_append_one(out: i64, name: str, first: bool) using (FFI) {
     if !first {
         fmx_str_push_cstr(out, ", ");
     }
@@ -431,7 +431,7 @@ fn cap_append_one(out: i64, name: str, first: bool) {
     fmx_str_push_cstr(out, "`");
 }
 
-fn cap_flags_label(flags: i64, out: i64) {
+fn cap_flags_label(flags: i64, out: i64) using (FFI) {
     var first: bool = true;
     if has_flag_ffi(flags) { cap_append_one(out, "FFI", first); first = false; }
     if has_flag_raw_mem(flags) { cap_append_one(out, "Mem", first); first = false; }
@@ -4831,7 +4831,7 @@ fn check_closures_and_aliases(toks: i64, src: i64, diag_out: i64) -> i64 using (
     return errs;
 }
 
-fn cap_map_lookup(names: i64, flags_arr: i64, n: i64, toks: i64, src: i64, tok_pos: i64) -> i64 {
+fn cap_map_lookup(names: i64, flags_arr: i64, n: i64, toks: i64, src: i64, tok_pos: i64) -> i64 using (FFI) {
     var i: i64 = n - 1;
     while i >= 0 {
         if tok_eq_tok(toks, src, fmx_ast_a(names, i), tok_pos) {
@@ -4842,7 +4842,7 @@ fn cap_map_lookup(names: i64, flags_arr: i64, n: i64, toks: i64, src: i64, tok_p
     return 0;
 }
 
-fn collect_cap_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 {
+fn collect_cap_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 using (FFI) {
     var n: i64 = 0;
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -4869,7 +4869,7 @@ fn collect_cap_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 {
     return n;
 }
 
-fn collect_drop_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 {
+fn collect_drop_map(toks: i64, src: i64, names: i64, flags_arr: i64) -> i64 using (FFI) {
     var n: i64 = 0;
     var p: i64 = 0;
     while tok_kind(toks, p) != TOK_EOF {
@@ -4910,7 +4910,7 @@ fn drop_flags_for_type(
     toks: i64,
     src: i64,
     type_pos: i64
-) -> i64 {
+) -> i64 using (FFI) {
     if type_pos < 0 || tok_kind(toks, type_pos) != TOK_IDENT {
         return 0;
     }
@@ -4932,7 +4932,7 @@ fn scan_closure_body_caps(
     cap_names: i64,
     cap_flags_arr: i64,
     cap_n: i64
-) -> i64 {
+) -> i64 using (FFI) {
     var req: i64 = 0;
     var t: i64 = start_q;
     while t < end_q && tok_kind(toks, t) != TOK_EOF {

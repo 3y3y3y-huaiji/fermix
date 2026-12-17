@@ -1549,3 +1549,182 @@ fn main() -> i32 {
             raise RuntimeError(f"Bug #10 negative case {fname} expected E1002, got rc={pr.returncode}, out={pr.stdout!r}")
     print("[PASS] wave15 bug #10 loop-local match pattern move (pos + 2 E1002 neg checks)")
 
+
+def verify_closure_and_dyn_capability_contracts(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify escaping sink closure `Alloc` contract and contravariant `using(...)` checks."""
+    d = work / "closure_dyn_caps"
+    d.mkdir(parents=True, exist_ok=True)
+
+    # 1. Hosted check rejects heap-boxed escaping closure captures without `using (Alloc)`.
+    no_alloc = d / "no_alloc.fmx"
+    no_alloc.write_text(
+        """module no_alloc;
+
+fn make(x: i64) -> sink fn(i64) -> i64 {
+    return sink [x] fn(y: i64) -> i64 { return x + y; };
+}
+
+fn main() -> i32 { return 0; }
+""",
+        encoding="utf-8",
+    )
+    proc = run_cmd([str(stage1), "check", str(no_alloc)], cwd=root, env=env, expect_success=False)
+    out = proc.stdout + proc.stderr
+    if proc.returncode == 0 or "E2001" not in out or "Alloc" not in out:
+        raise RuntimeError(f"Expected E2001 for missing Alloc on escaping sink capture, got rc={proc.returncode}: {out}")
+
+    # 2. Freestanding emit fails closed instead of silently dropping captures.
+    no_alloc_c = d / "no_alloc_fs.c"
+    proc = run_cmd(
+        [str(stage1), "emit", "--profile=freestanding", str(no_alloc), str(no_alloc_c)],
+        cwd=root,
+        env=env,
+        expect_success=False,
+    )
+    out = proc.stdout + proc.stderr
+    if proc.returncode == 0 or "E2001" not in out or "freestanding" not in out:
+        raise RuntimeError(f"Expected freestanding E2001 failure for missing Alloc, got rc={proc.returncode}: {out}")
+
+    # 3. `using (Alloc)` accepts captures, emits heap boxing, and runs correctly.
+    with_alloc = d / "with_alloc.fmx"
+    with_alloc.write_text(
+        """module with_alloc;
+
+fn make(x: i64) -> sink fn(i64) -> i64 using (Alloc) {
+    return sink [x] fn(y: i64) -> i64 { return x + y; };
+}
+
+fn main() -> i32 {
+    let f: sink fn(i64) -> i64 = make(40);
+    if f(2) == 42 { return 0; }
+    return 1;
+}
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(with_alloc)], cwd=root, env=env)
+    with_alloc_c = d / "with_alloc.c"
+    run_cmd([str(stage1), "emit", str(with_alloc), str(with_alloc_c)], cwd=root, env=env)
+    c_text = with_alloc_c.read_text(encoding="utf-8")
+    if "malloc(" not in c_text:
+        raise RuntimeError("Expected heap boxing `malloc(` in emitted C for captured sink closure with using (Alloc)")
+    with_alloc_bin = d / f"with_alloc{exe_suffix}"
+    run_cmd([cc, *C23_FLAGS, str(with_alloc_c), "-o", str(with_alloc_bin)], cwd=root, env=env)
+    proc = run_cmd([str(with_alloc_bin)], cwd=root, env=env, expect_success=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"with_alloc runtime failed with rc={proc.returncode}: {proc.stdout}{proc.stderr}")
+
+    # 4. `sink` parameter / local Drop capabilities must be declared by the enclosing function.
+    for name, body in (
+        (
+            "sink_drop_param_missing",
+            'module t;\nstruct Res { v: i64 }\nimpl Drop for Res {\n    fn drop(sink self: Res) using (IO) {}\n}\n'
+            "fn take(sink r: Res) -> i64 { return r.v; }\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "local_drop_missing",
+            'module t;\nstruct Res { v: i64 }\nimpl Drop for Res {\n    fn drop(sink self: Res) using (IO) {}\n}\n'
+            "fn make_local() -> i64 { let r: Res = Res.{ v: 1 }; return r.v; }\nfn main() -> i32 { return 0; }\n",
+        ),
+    ):
+        nf = d / f"{name}.fmx"
+        nf.write_text(body, encoding="utf-8")
+        proc = run_cmd([str(stage1), "check", str(nf)], cwd=root, env=env, expect_success=False)
+        out = proc.stdout + proc.stderr
+        if proc.returncode == 0 or "E2001" not in out or "IO" not in out:
+            raise RuntimeError(f"Expected E2001 Drop capability failure for {name}, got rc={proc.returncode}: {out}")
+
+    drop_ok = d / "drop_cap_ok.fmx"
+    drop_ok.write_text(
+        """module t;
+struct Res { v: i64 }
+impl Drop for Res {
+    fn drop(sink self: Res) using (IO) {}
+}
+fn take(sink r: Res) -> i64 using (IO) { return r.v; }
+fn make_local() -> i64 using (IO) { let r: Res = Res.{ v: 1 }; return r.v; }
+fn main() -> i32 { return 0; }
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(drop_ok)], cwd=root, env=env)
+
+    # 5. Closure-level `using(...)` must stay within the enclosing function's capabilities.
+    smuggle = d / "closure_using_smuggle.fmx"
+    smuggle.write_text(
+        """module smuggle;
+
+fn make(x: i64) -> sink fn(i64) -> i64 using (Alloc) {
+    return sink [x] fn(y: i64) -> i64 using (FFI) { return x + y; };
+}
+
+fn main() -> i32 { return 0; }
+""",
+        encoding="utf-8",
+    )
+    proc = run_cmd([str(stage1), "check", str(smuggle)], cwd=root, env=env, expect_success=False)
+    out = proc.stdout + proc.stderr
+    if proc.returncode == 0 or "E2001" not in out or "FFI" not in out:
+        raise RuntimeError(f"Expected E2001 for closure using(...) smuggling, got rc={proc.returncode}: {out}")
+
+    # 6. Generic impl method capabilities must be covered contravariantly by interface or dyn using(...).
+    dyn_bad = d / "dyn_generic_bad.fmx"
+    dyn_bad.write_text(
+        """module dyn_generic_bad;
+
+interface Pure {
+    fn compute(self: Self, x: i64) -> i64;
+}
+
+struct Wrap[T] {
+    v: T,
+}
+
+impl[T] Pure for Wrap[T] {
+    fn compute(self: Wrap[T], x: i64) -> i64 using (IO) { return x; }
+}
+
+fn call_it(p: dyn Pure, x: i64) -> i64 { return p.compute(x); }
+
+fn main() -> i32 { return 0; }
+""",
+        encoding="utf-8",
+    )
+    proc = run_cmd([str(stage1), "check", str(dyn_bad)], cwd=root, env=env, expect_success=False)
+    out = proc.stdout + proc.stderr
+    if proc.returncode == 0 or "E2001" not in out:
+        raise RuntimeError(f"Expected E2001 for generic impl capability mismatch, got rc={proc.returncode}: {out}")
+
+    dyn_ok = d / "dyn_generic_using_ok.fmx"
+    dyn_ok.write_text(
+        """module dyn_generic_using_ok;
+
+interface Pure {
+    fn compute(self: Self, x: i64) -> i64;
+}
+
+struct Wrap[T] {
+    v: T,
+}
+
+impl[T] Pure for Wrap[T] {
+    fn compute(self: Wrap[T], x: i64) -> i64 using (IO) { return x; }
+}
+
+fn call_it(p: dyn Pure using (IO), x: i64) -> i64 { return p.compute(x); }
+
+fn main() -> i32 { return 0; }
+""",
+        encoding="utf-8",
+    )
+    run_cmd([str(stage1), "check", str(dyn_ok)], cwd=root, env=env)
+
+    print("[PASS] closure/Drop/dyn capability contracts (Alloc gate, freestanding fail-closed, contravariant using)")
+

@@ -28,7 +28,7 @@ struct Pipeline {
     pub rx: RingBuf[u8],
 }
 
-fn consume_vec_i64(sink v: Vec[i64]) -> i64 {
+fn consume_vec_i64(sink v: Vec[i64]) -> i64 using (Mem) {
     return v.len;
 }
 

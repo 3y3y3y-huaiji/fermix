@@ -1641,3 +1641,141 @@ int64_t c_real_mul(int64_t a, int64_t b) { return a * b; }
 
     print("[PASS] stage1 #77 P2b/P3 primitives (errdefer, ms_abi/efiapi, @embed_bytes, @used/@weak/@link_name, 8 negative checks)")
 
+
+def verify_import_h_safety_contracts(
+    stage1: Path,
+    cc: str,
+    root: Path,
+    work: Path,
+    env: dict[str, str],
+    exe_suffix: str,
+) -> None:
+    """Verify `import-h` fail-closed C layout diagnostics, 64-bit macros, and CLI hardening."""
+    if not shutil.which("clang"):
+        print("[SKIP] host clang is required for import-h safety contracts")
+        return
+
+    d = work / "import_h_safety"
+    d.mkdir(parents=True, exist_ok=True)
+    tmp_dir = d / "tmp"
+    tmp_dir.mkdir(exist_ok=True)
+    run_env = dict(env)
+    run_env["TMPDIR"] = str(tmp_dir)
+
+    def _import(header: Path, out: Path | None = None, cwd: Path = root) -> subprocess.CompletedProcess[str]:
+        cmd = [str(stage1), "import-h", str(header)]
+        if out is not None:
+            cmd.extend(["-o", str(out)])
+        return subprocess.run(cmd, cwd=cwd, env=run_env, capture_output=True, text=True, check=False)
+
+    # 1. 64-bit and unsigned integer macros keep accurate widths and values.
+    macros_h = d / "macros64.h"
+    macros_h.write_text(
+        """#include <stdint.h>
+#define SMALL_OFF 3
+#define NEG_SMALL -2
+#define BIG_DEC 3000000000
+#define NEG_BIG -3000000000
+#define BIG_HEX 0x100000000ULL
+#define U32_MAX 4000000000U
+#define U64_MAX 0xFFFFFFFFFFFFFFFFULL
+""",
+        encoding="utf-8",
+    )
+    macros_out = d / "macros64.fmx"
+    proc = _import(macros_h, macros_out)
+    if proc.returncode != 0:
+        raise RuntimeError(f"import-h macros64 failed: {proc.stdout}\n{proc.stderr}")
+    text = macros_out.read_text(encoding="utf-8")
+    for expected in (
+        "const SMALL_OFF: i32 = 3;",
+        "const NEG_SMALL: i32 = -2;",
+        "const BIG_DEC: i64 = 3000000000;",
+        "const NEG_BIG: i64 = -3000000000;",
+        "const BIG_HEX: u64 = 0x100000000;",
+        "const U32_MAX: u32 = 4000000000;",
+        "const U64_MAX: u64 = 0xFFFFFFFFFFFFFFFF;",
+    ):
+        if expected not in text:
+            raise RuntimeError(f"Missing expected 64-bit macro declaration `{expected}` in:\n{text}")
+    run_cmd([str(stage1), "check", str(macros_out)], cwd=root, env=env)
+
+    # 2. Unsupported layouts / types fail closed with clear diagnostics and no output file.
+    neg_headers: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+        (
+            "bitfield.h",
+            "struct Flags { unsigned a : 3; unsigned b : 5; };\n",
+            ("bitfield",),
+        ),
+        (
+            "packed_attr.h",
+            "struct __attribute__((packed)) Packed { char c; int x; };\n",
+            ("packed", "attribute"),
+        ),
+        (
+            "aligned_attr.h",
+            "struct __attribute__((aligned(16))) Aligned { int x; };\n",
+            ("aligned", "attribute"),
+        ),
+        (
+            "pragma_pack.h",
+            "#pragma pack(push, 1)\nstruct PackedPragma { char c; int x; };\n#pragma pack(pop)\n",
+            ("packed", "attribute"),
+        ),
+        (
+            "union.h",
+            "union Value { int i; long l; };\n",
+            ("union",),
+        ),
+        (
+            "anon_nested.h",
+            "struct Outer { union { int a; int b; }; };\n",
+            ("anonymous", "nested", "union"),
+        ),
+        (
+            "flexible.h",
+            "struct Flex { int len; unsigned char data[]; };\n",
+            ("flexible array",),
+        ),
+        (
+            "unsupported_fp80.h",
+            "struct Wide { long double v; };\n",
+            ("unsupported c type",),
+        ),
+        (
+            "unsupported_int128_ptr.h",
+            "struct Ptr128 { __int128 *p; };\n",
+            ("unsupported c type",),
+        ),
+    )
+    for name, source, needles in neg_headers:
+        hdr = d / name
+        hdr.write_text(source, encoding="utf-8")
+        out = d / f"{name}.fmx"
+        proc = _import(hdr, out)
+        combined = (proc.stdout + proc.stderr).lower()
+        if proc.returncode == 0:
+            raise RuntimeError(f"Expected fail-closed import-h rejection for {name}, got success:\n{combined}")
+        if not any(n in combined for n in needles):
+            raise RuntimeError(f"Expected diagnostic {needles} for {name}, got:\n{combined}")
+        if out.exists():
+            raise RuntimeError(f"import-h must not write output file on fail-closed error for {name}")
+
+    # 3. Input header path starting with `-` is protected by clang `--`.
+    dash_dir = d / "dash_cwd"
+    dash_dir.mkdir(exist_ok=True)
+    dash_hdr = dash_dir / "-dash_api.h"
+    dash_hdr.write_text("struct Dash { int v; };\n", encoding="utf-8")
+    proc = subprocess.run(
+        [str(stage1), "import-h", "--", "./-dash_api.h"],
+        cwd=dash_dir,
+        env=run_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or "frozen struct Dash" not in proc.stdout:
+        raise RuntimeError(f"Expected dash-prefixed header import success via `--`, got rc={proc.returncode}: {proc.stdout}\n{proc.stderr}")
+
+    print("[PASS] import-h safety contracts (64-bit macros, fail-closed layouts/types, `--` path hardening)")
+

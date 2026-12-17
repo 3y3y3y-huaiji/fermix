@@ -172,7 +172,7 @@ impl Drop for Token {
     }
 }
 
-fn make_adder(scale: i64) -> sink fn(i64) -> i64 {
+fn make_adder(scale: i64) -> sink fn(i64) -> i64 using (IO, Alloc) {
     let first: Token = Token.{ tag: 101, val: 10 };
     let second: Token = Token.{ tag: 202, val: 20 };
     return sink [first, second, scale] fn(x: i64) -> i64 {
@@ -220,7 +220,7 @@ impl Drop for Item {
     }
 }
 
-fn make_cl(a: i64) -> sink fn(i64) -> i64 {
+fn make_cl(a: i64) -> sink fn(i64) -> i64 using (IO, Alloc) {
     let item: Item = Item.{ id: a };
     return sink [item] fn(x: i64) -> i64 {
         return item.id + x;
@@ -303,7 +303,7 @@ struct Res {
     v: i64,
 }
 
-fn bad() -> i64 {
+fn bad() -> i64 using (Alloc) {
     let r: Res = Res.{ v: 7 };
     let f: sink fn(i64) -> i64 = sink [r] fn(x: i64) -> i64 {
         return r.v + x;
