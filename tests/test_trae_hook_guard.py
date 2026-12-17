@@ -73,7 +73,7 @@ class TraeHookGuardTest(unittest.TestCase):
         self.assertLessEqual(len(lines), 12)
         self.assertIn("lane:agent-N,status:in-progress", ctx)
         self.assertIn("track:no-seed", ctx)
-        self.assertIn("## 简体中文", ctx)
+        self.assertIn("<details><summary>简体中文</summary>", ctx)
         self.assertIn("## Verification", ctx)
 
     def test_cli_protocol_outputs_official_json_shapes(self) -> None:

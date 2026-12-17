@@ -66,13 +66,16 @@ jobs:
             --force || true
 
           cat <<EOF > /tmp/seed_refresh_pr_body.md
-          ## 简体中文
+          <details>
+          <summary>简体中文</summary>
 
           本 PR 由自动化工作流 \`.github/workflows/seed-refresh.yml\` 生成，用于将 \`bootstrap/seed/fermix1.c\` 刷新为当前 \`main\` 分支（\`${SOURCE_SHA}\`）上 \`bootstrap/stage1/fermix1.fmx\` 的严格自举不动点输出。
 
           - 触发事件：\`${TRIGGER_EVENT}\`
           - 刷新后种子大小：\`${seed_bytes}\` bytes
           - 刷新后种子 SHA-256：\`${seed_sha}\`
+
+          </details>
 
           ## Summary
 

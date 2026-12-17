@@ -871,24 +871,22 @@ def check_pr_metadata() -> list[str]:
             f"PR title `{pr_title}` must follow English Conventional Commits (e.g. `feat(check): ...`)."
         )
     if pr_body:
-        has_zh_heading = bool(re.search(r"(?m)^##\s+简体中文\s*$", pr_body))
-        has_collapsed_zh = bool(re.search(r"(?m)^\s*<details\b[^>]*>\s*<summary>\s*简体中文\s*</summary>", pr_body))
-        if has_collapsed_zh:
+        collapsed_zh_match = re.search(
+            r"(?ms)^\s*<details\b[^>]*>\s*<summary>\s*简体中文\s*</summary>.*?</details>",
+            pr_body,
+        )
+        if not collapsed_zh_match:
             errors.append(
-                "PR body must use a plain `## 简体中文` heading instead of `<details><summary>简体中文</summary>` (GitHub Mobile collapses `<details open>`)."
-            )
-        elif not has_zh_heading:
-            errors.append(
-                "PR body must include a top-level `## 简体中文` section."
+                "PR body must include a collapsible `<details><summary>简体中文</summary>...</details>` block (Qedium bilingual format)."
             )
         if "## Summary" not in pr_body:
             errors.append("PR body must include an English `## Summary` section.")
-        elif has_zh_heading:
-            zh_pos = re.search(r"(?m)^##\s+简体中文\s*$", pr_body).start()
+        elif collapsed_zh_match:
+            zh_pos = collapsed_zh_match.start()
             en_pos = pr_body.index("## Summary")
             if zh_pos > en_pos:
                 errors.append(
-                    "PR body must place `## 简体中文` before `## Summary`."
+                    "PR body must place `<details><summary>简体中文</summary>` before `## Summary`."
                 )
         if "## Verification" not in pr_body or "- [" not in pr_body:
             errors.append("PR body must include a `## Verification` checklist with checkboxes.")
