@@ -15,6 +15,40 @@ permissions:
   contents: read
 
 jobs:
+  route:
+    name: CI Manifest Route
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      reason: ${{ steps.route.outputs.reason }}
+      governance: ${{ steps.route.outputs.governance }}
+      compiler_bootstrap: ${{ steps.route.outputs.compiler_bootstrap }}
+      abi_and_examples: ${{ steps.route.outputs.abi_and_examples }}
+      stress_and_asm: ${{ steps.route.outputs.stress_and_asm }}
+      lean_formal: ${{ steps.route.outputs.lean_formal }}
+      tools_and_editor: ${{ steps.route.outputs.tools_and_editor }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Evaluate CI manifest routes
+        id: route
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/ci_router.py \
+            --event "$EVENT_NAME" \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
   governance-and-lint:
     name: Governance, Format & Clippy
     runs-on: ubuntu-latest
@@ -46,43 +80,29 @@ jobs:
 
   lean-triple-check:
     name: Lean 4.36 Triple-Check Gate
+    needs: [route]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Skip notice when Lean formal lane is not affected
+        if: needs.route.outputs.lean_formal != 'true'
+        run: echo "CI route skipped lean_formal lane (mode=${{ needs.route.outputs.mode }})."
+
       - name: Checkout
+        if: needs.route.outputs.lean_formal == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check whether Lean formal verification is needed
-        id: filter
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(bootstrap/|runtime/|std/|scripts/verify-(lean-triple-check|translation-validation)\.py|SPEC\.md|\.github/workflows/ci\.yml)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No compiler/formal/SPEC files modified; skipping Lean 4.36 job on this PR."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Cache Lean 4.36.0 toolchain
-        if: steps.filter.outputs.run == 'true'
+        if: needs.route.outputs.lean_formal == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.elan
           key: elan-lean-${{ runner.os }}-v4.36.0
 
       - name: Install Lean 4.36.0 via elan
-        if: steps.filter.outputs.run == 'true'
+        if: needs.route.outputs.lean_formal == 'true'
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.elan/bin/lean" ]; then
@@ -93,7 +113,7 @@ jobs:
           "$HOME/.elan/bin/lean" --version
 
       - name: Build shared Stage-1 binary for Lean & TV gates
-        if: steps.filter.outputs.run == 'true'
+        if: needs.route.outputs.lean_formal == 'true'
         run: |
           gcc -std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror \
             -Iruntime \
@@ -102,16 +122,16 @@ jobs:
             -o /tmp/fermix1_lean
 
       - name: Run Lean 4.36.0 Triple-Check Gate (zero-Rust Stage-1)
-        if: steps.filter.outputs.run == 'true'
+        if: needs.route.outputs.lean_formal == 'true'
         run: python3 scripts/verify-lean-triple-check.py --compiler /tmp/fermix1_lean --require-lean
 
       - name: Run Lean 4.36.0 Translation Validation Gate (`fmx-tv-v1` & `fmx-tv-v2`, Issue #106)
-        if: steps.filter.outputs.run == 'true'
+        if: needs.route.outputs.lean_formal == 'true'
         run: python3 scripts/verify-translation-validation.py --check-v2 --stage1 /tmp/fermix1_lean
 
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
-    needs: [governance-and-lint]
+    needs: [route, governance-and-lint]
     strategy:
       fail-fast: false
       matrix:
@@ -123,25 +143,37 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
+      - name: Skip notice when Windows lanes are not affected
+        if: runner.os == 'Windows' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true'
+        shell: pwsh
+        run: Write-Host "CI route skipped Windows compiler/example lanes (mode=${{ needs.route.outputs.mode }})."
+
+      - name: Skip notice when Linux test lanes are not affected
+        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_and_editor != 'true'
+        run: echo "CI route skipped all Linux test-matrix lanes (mode=${{ needs.route.outputs.mode }})."
+
       - name: Checkout
+        if: |
+          (runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')) ||
+          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true' || needs.route.outputs.tools_and_editor == 'true'))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Verify C23 & FFI host toolchains (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true')
         run: |
           gcc --version
           rustc --version
 
       - name: Verify C23 toolchain (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')
         shell: pwsh
         run: |
           gcc --version
 
       - name: Build zero-Rust Stage-1 C23 seed & check Fermix examples (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')
         shell: pwsh
         run: |
           gcc -std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections "-Wl,--gc-sections" -Wall -Wextra -Werror -Iruntime bootstrap/seed/fermix1.c runtime/fermix_std.c -o fermix.exe
@@ -154,8 +186,8 @@ jobs:
           .\fermix.exe check examples\static_contracts.fmx
           .\fermix.exe check examples\generic_bounds.fmx
 
-      - name: Run zero-Rust Stage-1 bootstrap, ABI, quality & showcase gates (Linux)
-        if: runner.os == 'Linux'
+      - name: Build zero-Rust Stage-1 bootstrap compiler (Linux)
+        if: runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true')
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -165,19 +197,27 @@ jobs:
           else
             python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci
           fi
+
+      - name: Run Stage-1 ABI RC & showcase gates (Linux)
+        if: runner.os == 'Linux' && needs.route.outputs.abi_and_examples == 'true'
+        run: |
           python3 scripts/verify-abi-v1-rc.py --compiler /tmp/fermix1_ci
-          python3 scripts/verify-quality.py --stage1 /tmp/fermix1_ci
           python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py --stage1 /tmp/fermix1_ci
           python3 examples/fmx_motor_ctrl/verify_motor_ctrl.py --compiler /tmp/fermix1_ci
 
+      - name: Run Stage-1 quality gate (Linux)
+        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap == 'true'
+        run: |
+          python3 scripts/verify-quality.py --stage1 /tmp/fermix1_ci
+
       - name: Run Stage-1 adversarial stress suite & @flatten asm gate (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.route.outputs.stress_and_asm == 'true'
         run: |
           python3 scripts/verify-stress.py --stage1 /tmp/fermix1_ci
           python3 scripts/verify-flatten-asm.py --stage1 /tmp/fermix1_ci
 
       - name: Run standalone fermix-fmt, fermix-lsp & vscode-fermix tests (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.route.outputs.tools_and_editor == 'true'
         run: |
           python3 -m unittest discover -s tools -v
           (cd editors/vscode-fermix && npm test)
