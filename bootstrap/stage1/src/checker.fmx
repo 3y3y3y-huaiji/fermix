@@ -6,6 +6,7 @@ import prescan;
 import core_ir;
 import lower_core;
 import hir_cfg;
+import flatten_audit;
 
 // ============================================================================
 // Integrated Stage-1 Semantic Checker (E1010, E2006, E2007, E2004, E1007, E1008, E1002, E1003)

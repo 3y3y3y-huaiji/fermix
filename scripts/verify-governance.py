@@ -468,6 +468,7 @@ def check_spec_diagnostic_codes(root: Path = ROOT) -> list[str]:
     sources: tuple[tuple[str, Path], ...] = (
         ("bootstrap/stage1/src/checker.fmx", checker_fmx),
         ("bootstrap/stage1/src/hir_cfg.fmx", root / "bootstrap" / "stage1" / "src" / "hir_cfg.fmx"),
+        ("bootstrap/stage1/src/flatten_audit.fmx", root / "bootstrap" / "stage1" / "src" / "flatten_audit.fmx"),
         ("scripts/verify-stress.py", root / "scripts" / "verify-stress.py"),
     )
     diag_code_re = re.compile(r"""['"](E\d{4})['"]""")
