@@ -2295,7 +2295,7 @@ fn ls_push_range_offsets(out: i64, text: i64, s: i64, e: i64) using (FFI) {
     fmx_str_push_cstr(out, "}}");
 }
 
-fn ls_symbol_kind_for_kw(inout st: LspState, idx: i64) -> i64 {
+fn ls_symbol_kind_for_kw(inout st: LspState, idx: i64) -> i64 using (FFI) {
     if ls_tok_is_word(inout st, idx, "fn") {
         return 12;
     }
@@ -2317,7 +2317,7 @@ fn ls_symbol_kind_for_kw(inout st: LspState, idx: i64) -> i64 {
     return 0;
 }
 
-fn ls_decl_end_tok(inout st: LspState, kw_idx: i64) -> i64 {
+fn ls_decl_end_tok(inout st: LspState, kw_idx: i64) -> i64 using (FFI) {
     var j: i64 = kw_idx + 1;
     var depth: i64 = 0;
     while j < st.ntoks {
