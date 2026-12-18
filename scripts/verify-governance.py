@@ -91,6 +91,9 @@ CONTROL_PLANE_REF_RE = re.compile(
 SSOT_WHEELS_COUNT_RE = re.compile(
     r"<!--\s*SSOT:fermix_wheels_count\s*-->(\d+)<!--\s*/SSOT\s*-->"
 )
+AGENTS_SEMVER_RE = re.compile(
+    r"(?<![\d.])\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![\w.-])"
+)
 SPEC_PARAM_MODE_RE = re.compile(r"(?m)^ParamMode\s*=\s*([^;]+);")
 ORG_PINNED_WORKFLOWS: tuple[str, ...] = (
     ".github/workflows/ci.yml",
@@ -636,7 +639,7 @@ def _extract_markdown_section(text: str, start_heading: str, end_heading_re: str
 
 
 def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
-    """Verify ssot/manifest.json stays synchronized with CLI, SPEC, TV pin, org workflows, and READMEs."""
+    """Verify ssot/manifest.json stays synchronized with CLI, SPEC, TV pin, org workflows, READMEs, and AGENTS.md."""
     errors: list[str] = []
     manifest_path = root / "ssot" / "manifest.json"
     if not manifest_path.is_file():
@@ -791,6 +794,25 @@ def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
         doc_text = doc.read_text(encoding="utf-8")
         if lean_schema not in doc_text:
             errors.append(f"{rel}: missing ssot/manifest.json lean_schema `{lean_schema}`")
+
+    # 7. AGENTS.md (`abi_version` parity and stale semver drift rejection)
+    agents_path = root / "AGENTS.md"
+    if agents_path.is_file():
+        agents_text = agents_path.read_text(encoding="utf-8")
+        expected_abi_label = f"ABI v{abi_version}"
+        expected_abi_code = f"`{abi_version}`"
+        if expected_abi_label not in agents_text or expected_abi_code not in agents_text:
+            errors.append(
+                f"AGENTS.md: missing ssot/manifest.json abi_version `{expected_abi_label}` / {expected_abi_code}"
+            )
+        for lineno, line in enumerate(agents_text.splitlines(), start=1):
+            for m_ver in AGENTS_SEMVER_RE.finditer(line):
+                found_ver = m_ver.group(1)
+                if found_ver != abi_version:
+                    errors.append(
+                        f"AGENTS.md:{lineno}: stale semver `{found_ver}` != "
+                        f"ssot/manifest.json abi_version `{abi_version}`"
+                    )
 
     return errors
 
