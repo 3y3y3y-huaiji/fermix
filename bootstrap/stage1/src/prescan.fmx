@@ -2004,6 +2004,23 @@ fn ctx_find_fn_ret(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 using (F
     return -1;
 }
 
+fn ctx_find_fn_def_name_pos(ctx: i64, toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    if ctx < 0 || name_pos < 0 {
+        return -1;
+    }
+    let arr: i64 = fmx_ast_tag(ctx, CTX_FN_RETS);
+    let n: i64 = fmx_ast_a(ctx, CTX_FN_RETS);
+    var i: i64 = 0;
+    while i < n {
+        let def_pos: i64 = fmx_ast_a(arr, i);
+        if tok_eq_tok(toks, src, def_pos, name_pos) {
+            return def_pos;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
 fn ctx_free(ctx: i64) using (FFI) {
     if ctx < 0 {
         return;
@@ -2853,6 +2870,31 @@ fn bounds_is_var_le_var(locals: i64, toks: i64, src: i64, head: i64, lo_pos: i64
             }
         } else if tag <= BOUND_VAR_LE_VAR_BASE {
             let bound_lo_pos: i64 = BOUND_VAR_LE_VAR_BASE - tag;
+            if tok_eq_tok(toks, src, bound_lo_pos, lo_pos) {
+                if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), hi_start, hi_end) {
+                    return true;
+                }
+            }
+        }
+        cur = fmx_ast_c(locals, cur);
+    }
+    return false;
+}
+
+fn bounds_is_var_lt(locals: i64, toks: i64, src: i64, head: i64, lo_pos: i64, hi_start: i64, hi_end: i64) -> bool using (FFI) {
+    let lo_start: i64 = fmx_ast_a(toks, lo_pos);
+    let lo_end: i64 = fmx_ast_b(toks, lo_pos);
+    var cur: i64 = head;
+    while cur >= 0 {
+        let tag: i64 = fmx_ast_tag(locals, cur);
+        if tag == BOUND_INVAL_TAG {
+            let va: i64 = fmx_ast_a(locals, cur);
+            let vb: i64 = fmx_ast_b(locals, cur);
+            if str_eq_range(src, va, vb, lo_start, lo_end) || str_eq_range(src, va, vb, hi_start, hi_end) {
+                return false;
+            }
+        } else if tag <= BOUND_VAR_LT_BASE && tag > BOUND_ARR_ELEM_BASE {
+            let bound_lo_pos: i64 = BOUND_VAR_LT_BASE - tag;
             if tok_eq_tok(toks, src, bound_lo_pos, lo_pos) {
                 if str_eq_range(src, fmx_ast_a(locals, cur), fmx_ast_b(locals, cur), hi_start, hi_end) {
                     return true;
