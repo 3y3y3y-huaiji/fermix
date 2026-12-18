@@ -1,0 +1,52 @@
+module std.io;
+
+import "./collections.fmx";
+
+// Fermix Safe RAII I/O Standard Library (`std/io.fmx`)
+//
+// All `extern "C"` declarations and `raw(FFI)` blocks are strictly encapsulated
+// inside this trusted `std.*` module. All public I/O operations require
+// explicit `using (IO)` capability and return RAII `SafeString` values with
+// deterministic `impl Drop` deallocation.
+
+extern "C" fn fermix_io_write_file(path: str, data: str, len: usize) -> bool using (IO);
+extern "C" fn fermix_io_read_file(path: str, inout out_ok: bool) -> FermixStr using (IO);
+extern "C" fn fermix_io_println_str(inout s: FermixStr) using (IO);
+extern "C" fn fermix_io_println_i64(value: i64) using (IO);
+extern "C" fn fermix_io_println_f64(value: f64) using (IO);
+
+pub fn write_file(path: str, inout content: SafeString) -> bool using (IO, FFI) {
+    let data: str = string_as_cstr(inout content);
+    let n: usize = string_len(inout content);
+    let ok: bool = raw(FFI) { fermix_io_write_file(path, data, n) };
+    return ok;
+}
+
+pub fn write_file_cstr(path: str, data: str, len: usize) -> bool using (IO, FFI) {
+    let ok: bool = raw(FFI) { fermix_io_write_file(path, data, len) };
+    return ok;
+}
+
+pub fn read_file(path: str, inout ok: bool) -> SafeString using (IO, FFI) {
+    let raw_s: FermixStr = raw(FFI) { fermix_io_read_file(path, inout ok) };
+    return string_from_raw(raw_s);
+}
+
+pub fn println_str(inout s: SafeString) using (IO, FFI) {
+    var tmp: FermixStr = string_raw_view(inout s);
+    raw(FFI) {
+        fermix_io_println_str(inout tmp);
+    }
+}
+
+pub fn println_i64(value: i64) using (IO, FFI) {
+    raw(FFI) {
+        fermix_io_println_i64(value);
+    }
+}
+
+pub fn println_f64(value: f64) using (IO, FFI) {
+    raw(FFI) {
+        fermix_io_println_f64(value);
+    }
+}

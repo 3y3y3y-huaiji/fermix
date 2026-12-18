@@ -1,0 +1,23 @@
+module std.os;
+
+import "./collections.fmx";
+
+// Fermix Safe RAII OS Standard Library (`std/os.fmx`)
+//
+// All `extern "C"` declarations and `raw(FFI)` blocks are strictly encapsulated
+// inside this trusted `std.*` module. All public OS operations require explicit
+// `using (IO)` capability and return RAII `SafeString` values with
+// deterministic `impl Drop` deallocation.
+
+extern "C" fn fermix_os_time_ns() -> u64 using (IO);
+extern "C" fn fermix_os_env_get(name: str, inout out_found: bool) -> FermixStr using (IO);
+
+pub fn time_ns() -> u64 using (IO, FFI) {
+    let t: u64 = raw(FFI) { fermix_os_time_ns() };
+    return t;
+}
+
+pub fn env_get(name: str, inout found: bool) -> SafeString using (IO, FFI) {
+    let raw_s: FermixStr = raw(FFI) { fermix_os_env_get(name, inout found) };
+    return string_from_raw(raw_s);
+}
