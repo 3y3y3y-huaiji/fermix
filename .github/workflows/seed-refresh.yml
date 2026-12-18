@@ -114,6 +114,16 @@ jobs:
               --body-file /tmp/seed_refresh_pr_body.md \
               --label seed-break-glass 2>"$pr_err")"; then
               cat "$pr_err" >&2
+              if [ "${HAS_ORG_SYNC_TOKEN}" != "true" ] && grep -qi "not permitted to create or approve pull requests" "$pr_err"; then
+                echo "::notice::Branch chore/seed-refresh was refreshed and pushed, but GITHUB_TOKEN is not permitted to open PRs. Open PR manually or enable 'Allow GitHub Actions to create and approve pull requests' / configure FERMIX_ORG_SYNC_TOKEN."
+                {
+                  echo "### Seed Refresh Pushed (Manual PR Creation Needed)"
+                  echo "- Branch: \`chore/seed-refresh\` (from \`${SOURCE_SHA}\`)"
+                  echo "- Refreshed seed: \`${seed_bytes}\` bytes (\`${seed_sha}\`)"
+                  echo "- Open PR: https://github.com/${GITHUB_REPOSITORY}/compare/main...chore/seed-refresh?expand=1"
+                } >> "${GITHUB_STEP_SUMMARY}"
+                exit 0
+              fi
               if [ "${HAS_ORG_SYNC_TOKEN}" != "true" ]; then
                 echo "::warning::gh pr create failed without FERMIX_ORG_SYNC_TOKEN (GitHub Actions may be blocked from creating PRs with GITHUB_TOKEN). Branch chore/seed-refresh was pushed; configure FERMIX_ORG_SYNC_TOKEN or open the PR manually."
               fi
