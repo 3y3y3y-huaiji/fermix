@@ -42,6 +42,7 @@ from suites import (  # noqa: E402
     core_examples,
     fcore_bce_contracts,
     formal_and_syntax,
+    negative_soundness,
     safety_and_types,
 )
 from suites._common import resolve_c_compiler  # noqa: E402
@@ -146,6 +147,7 @@ def _build_tasks(
         ("unused_binding_resilient", lambda w: formal_and_syntax.verify_unused_binding_resilient_guard(stage1, cc, root, w, env, exe_suffix)),
         ("match_tuples_for_bce", lambda w: formal_and_syntax.verify_match_tuples_for_bce(stage1, cc, root, w, env, exe_suffix)),
         ("const_bce_if_expr_diag", lambda w: formal_and_syntax.verify_const_bce_if_expr_diag(stage1, cc, root, w, env, exe_suffix)),
+        ("negative_soundness_suite", lambda w: negative_soundness.verify_negative_soundness_suite(stage1, root, w, env, cc, exe_suffix)),
     ]
 
 

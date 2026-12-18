@@ -55,9 +55,12 @@ fn irq_noop_handler() using (Asm) {
     }
 }
 
-fn test_atomics() -> u64 {
+fn test_atomics() -> u64 using (Mem) {
     var counter: u64 = 0;
     var flag: u32 = 0;
+    var prev: u64 = 0;
+    var cur: u64 = 0;
+    var fval: u32 = 0;
 
     @atomic_fence(SeqCst);
     @atomic_fence(Acquire);
@@ -65,12 +68,13 @@ fn test_atomics() -> u64 {
     @atomic_fence(AcqRel);
     @atomic_fence(Relaxed);
 
-    @atomic_store(@ptr_mut(counter), 40, Release);
-    let prev: u64 = @atomic_fetch_add(@ptr_mut(counter), 2, AcqRel);
-    let cur: u64 = @atomic_load(@ptr_of(counter), Acquire);
-
-    @atomic_store.[u32](@ptr_mut(flag), 7, Relaxed);
-    let fval: u32 = @atomic_load.[u32](@ptr_of(flag), Relaxed);
+    raw(Mem) {
+        @atomic_store(@ptr_mut(counter), 40, Release);
+        prev = @atomic_fetch_add(@ptr_mut(counter), 2, AcqRel);
+        cur = @atomic_load(@ptr_of(counter), Acquire);
+        @atomic_store.[u32](@ptr_mut(flag), 7, Relaxed);
+        fval = @atomic_load.[u32](@ptr_of(flag), Relaxed);
+    }
 
     if prev != 40 || cur != 42 || fval != 7 {
         return 0;
@@ -78,7 +82,7 @@ fn test_atomics() -> u64 {
     return cur + (fval as u64);
 }
 
-fn main() -> i32 using (Asm) {
+fn main() -> i32 using (Asm, Mem) {
     let cl: CacheLine = CacheLine.{ head: 10, tail: 32 };
     let ab: AlignedBlock = AlignedBlock.{ tag: 1, payload: 2 };
     if @sizeof.[CacheLine]() < 64 {

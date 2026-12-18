@@ -186,11 +186,7 @@ fn move_state_word_count(n_syms: i64) -> i64 {
     if n_syms <= 0 {
         return 1;
     }
-    var n: i64 = (n_syms + 29) / 30;
-    if n > HIR_MAX_MOVE_WORDS {
-        n = HIR_MAX_MOVE_WORDS;
-    }
-    return n;
+    return (n_syms + 29) / 30;
 }
 
 fn move_state_push_snapshot(pool: i64, st: MoveState, n_words: i64) -> i64 using (FFI) {
@@ -616,8 +612,10 @@ fn hir_bind_sym(
     let sym_id: i64 = g.n_syms;
     let flags: i64 = tinfo.flags | extra_flags;
     var buf_slot: i64 = -1;
-    if (flags & HIR_SYM_UNINIT_BUF) != 0 && g.n_bufs < HIR_MAX_BUFS {
-        buf_slot = g.n_bufs;
+    if (flags & HIR_SYM_UNINIT_BUF) != 0 {
+        if g.n_bufs < HIR_MAX_BUFS {
+            buf_slot = g.n_bufs;
+        }
         g.n_bufs += 1;
     }
     fmx_ast_push(g.syms, name_tok, tinfo.kind, tinfo.tok, flags);
@@ -2178,12 +2176,27 @@ fn hir_check_spawn_block(inout g: HirCfg, stmt_start: i64, stmt_end: i64) using 
 // ============================================================================
 
 fn hir_cfg_solve_and_check(inout g: HirCfg) using (FFI) {
+    if g.n_blocks > HIR_MAX_BLOCKS {
+        emit_diag(g.diag_out, g.src, g.toks, g.fn_pos, "E3003", g.fn_pos, "HIR CFG basic block limit exceeded (max 2048 per function)");
+        g.errs += 1;
+        return;
+    }
+    if g.n_syms > HIR_MAX_MOVE_WORDS * 30 {
+        emit_diag(g.diag_out, g.src, g.toks, g.fn_pos, "E3003", g.fn_pos, "HIR CFG symbol limit exceeded (max 960 per function)");
+        g.errs += 1;
+        return;
+    }
+    if g.n_bufs > HIR_MAX_BUFS {
+        emit_diag(g.diag_out, g.src, g.toks, g.fn_pos, "E3003", g.fn_pos, "HIR CFG `UninitBuf` local limit exceeded (max 32 per function)");
+        g.errs += 1;
+        return;
+    }
+    if g.errs > 0 {
+        return;
+    }
     var n_bb: i64 = g.n_blocks;
     if n_bb <= 0 {
         return;
-    }
-    if n_bb > HIR_MAX_BLOCKS {
-        n_bb = HIR_MAX_BLOCKS;
     }
 
     // 1. Index basic block statement spans & predecessor/successor adjacency lists
@@ -2962,12 +2975,27 @@ fn hir_tv_step_and_emit_block_ops(
 }
 
 fn hir_cfg_solve_and_emit_tv(inout g: HirCfg, out: i64) using (FFI) {
+    if g.n_blocks > HIR_MAX_BLOCKS {
+        emit_diag(g.diag_out, g.src, g.toks, g.fn_pos, "E3003", g.fn_pos, "HIR CFG basic block limit exceeded (max 2048 per function)");
+        g.errs += 1;
+        return;
+    }
+    if g.n_syms > HIR_MAX_MOVE_WORDS * 30 {
+        emit_diag(g.diag_out, g.src, g.toks, g.fn_pos, "E3003", g.fn_pos, "HIR CFG symbol limit exceeded (max 960 per function)");
+        g.errs += 1;
+        return;
+    }
+    if g.n_bufs > HIR_MAX_BUFS {
+        emit_diag(g.diag_out, g.src, g.toks, g.fn_pos, "E3003", g.fn_pos, "HIR CFG `UninitBuf` local limit exceeded (max 32 per function)");
+        g.errs += 1;
+        return;
+    }
+    if g.errs > 0 {
+        return;
+    }
     var n_bb: i64 = g.n_blocks;
     if n_bb <= 0 {
         return;
-    }
-    if n_bb > HIR_MAX_BLOCKS {
-        n_bb = HIR_MAX_BLOCKS;
     }
 
     var bb_sstart: [i64; 2048] = @zeroed();

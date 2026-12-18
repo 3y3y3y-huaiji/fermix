@@ -1051,16 +1051,21 @@ pub struct CpuSlot {
 
 @section(".text.boot")
 @align(16)
-export "C" fn fs_boot_tick(inout slot: CpuSlot, delta: u64) -> u64 using (Asm) {
+export "C" fn fs_boot_tick(inout slot: CpuSlot, delta: u64) -> u64 using (Asm, Mem) {
     var acc: u64 = slot.ticks;
     raw(Asm) {
         @asm("nop");
         @asm("add %1, %0", inout("+r", acc), in("r", delta), clobber("cc"));
     }
     @atomic_fence(SeqCst);
-    @atomic_store(@ptr_mut(slot.ticks), acc, Release);
-    let prev: u64 = @atomic_fetch_add(@ptr_mut(slot.flags), 1, AcqRel);
-    return @atomic_load(@ptr_of(slot.ticks), Acquire) + prev;
+    var prev: u64 = 0;
+    var cur: u64 = 0;
+    raw(Mem) {
+        @atomic_store(@ptr_mut(slot.ticks), acc, Release);
+        prev = @atomic_fetch_add(@ptr_mut(slot.flags), 1, AcqRel);
+        cur = @atomic_load(@ptr_of(slot.ticks), Acquire);
+    }
+    return cur + prev;
 }
 
 @interrupt
