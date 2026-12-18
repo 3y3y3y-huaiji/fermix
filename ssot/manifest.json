@@ -1,15 +1,16 @@
 {
   "compiler_version": "1.0.0-beta.1",
   "abi_version": "1.0.0-beta.1",
+  "abi_spec_version": "1.0.0-beta.2",
   "abi_protocol": "FMX1",
   "lean_schema": "fmx-lean-v2",
   "tv_schema": "fmx-tv-v3",
   "pins": {
-    "fermix_formal_sha": "0cacf565469c668de4c4fd3eaa5276550cc669fe",
-    "org_github_workflow_sha": "a663f606c9eafce266d8ec3f57824bdd54d94054"
+    "fermix_formal_sha": "e73233670018e5220b0b06876a8aaa62cb665a28",
+    "org_github_workflow_sha": "2ebaf9fbe2576ed8ffa8ab4369e2fda863bf71eb"
   },
   "ecosystem": {
-    "fermix_wheels_count": 45
+    "fermix_wheels_count": 59
   },
   "lean_obligation_schema": "fmx-lean-v1",
   "lean_bridge_schema": "fmx-lean-v2"

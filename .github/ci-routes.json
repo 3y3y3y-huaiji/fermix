@@ -7,8 +7,24 @@
   ],
   "always_full_paths": [
     ".github/ci-routes.json",
-    "scripts/ci_router.py",
-    ".github/workflows/ci.yml"
+    ".github/workflows/ci.yml",
+    "SPEC.md",
+    "docs/abi.md"
+  ],
+  "docs_only_routable_events": [
+    "merge_group"
+  ],
+  "docs_only_patterns": [
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "CONTRIBUTING.en.md",
+    "SECURITY.md",
+    "AGENTS.md",
+    "LICENSE",
+    "LICENSE-MULAN",
+    "docs/**"
   ],
   "known_top_level_paths": [
     ".gitattributes",

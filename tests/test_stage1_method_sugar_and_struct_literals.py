@@ -1,151 +1,21 @@
-"""End-to-end Stage-1 regression tests for fermix-lang/fermix#190.
-
-Covers both Stage-1 regressions across `check`, C23 `emit`, strict C23
-compilation (`-std=c23 -O2 -Wall -Wextra -Werror`), and native execution:
-1. `if` expressions whose binary comparison RHS is an uppercase identifier /
-   constant followed by an identifier then-branch (`if v == C { a } else { b }`)
-   must not be misparsed as a dotless struct literal.
-2. `.inout.` (and plain) UFCS method sugar calling a free function with slice
-   (`[T]`) arguments — fixed arrays, existing `[T]` slices, subslices, both
-   read-only and `inout` — must pass both the pointer and hidden slice length.
-"""
+"""End-to-end Stage-1 contract tests for UFCS `.inout.` slice sugar and `if`-expr struct-literal disambiguation."""
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
-
-
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH (set CC or install gcc/clang)")
+try:
+    from tests._stage1_harness import Stage1TestCase, run_cmd as _run
+except ModuleNotFoundError:
+    from _stage1_harness import Stage1TestCase, run_cmd as _run
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _resolve_stage1_compiler(work: Path, cc: str) -> Path:
-    override = os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")
-    if override:
-        override_path = Path(override)
-        if not override_path.is_file():
-            raise RuntimeError(f"Configured Stage-1 compiler binary does not exist: {override_path}")
-        return override_path
-
-    exe = ".exe" if os.name == "nt" else ""
-    out = work / f"fermix1{exe}"
-    proc = _run(
-        [
-            cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(SEED_C),
-            str(RUNTIME_C),
-            f"-I{RUNTIME_DIR}",
-            "-o",
-            str(out),
-        ]
-    )
-    if proc.returncode != 0 or not out.is_file():
-        detail = (proc.stderr or proc.stdout).strip()
-        raise RuntimeError(f"Failed to compile Stage-1 seed with {cc}: {detail}")
-    return out
-
-
-class Stage1Issue190RegressionTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-    stage1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fermix_issue_190_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-        cls.stage1 = _resolve_stage1_compiler(cls.work, cls.cc)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class Stage1MethodSugarAndStructLiteralTests(Stage1TestCase):
+    work_prefix = "fermix_method_sugar_"
 
     def _run_e2e(self, case_name: str, source: str, expected_rc: int = 0) -> str:
-        src_path = self.work / f"{case_name}.fmx"
-        c_path = self.work / f"{case_name}.c"
-        exe = ".exe" if os.name == "nt" else ""
-        bin_path = self.work / f"{case_name}{exe}"
-        src_path.write_text(source, encoding="utf-8")
-
-        chk = _run([str(self.stage1), "check", str(src_path)])
-        self.assertEqual(
-            chk.returncode,
-            0,
-            f"[{case_name}] check failed (rc={chk.returncode}):\n"
-            f"stdout:\n{chk.stdout}\nstderr:\n{chk.stderr}",
-        )
-
-        emit = _run([str(self.stage1), "emit", str(src_path), str(c_path)])
-        self.assertEqual(
-            emit.returncode,
-            0,
-            f"[{case_name}] emit failed (rc={emit.returncode}):\n"
-            f"stdout:\n{emit.stdout}\nstderr:\n{emit.stderr}",
-        )
-
-        comp = _run(
-            [
-                self.cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                str(c_path),
-                str(RUNTIME_C),
-                f"-I{RUNTIME_DIR}",
-                "-o",
-                str(bin_path),
-            ]
-        )
-        self.assertEqual(
-            comp.returncode,
-            0,
-            f"[{case_name}] C23 compile failed (rc={comp.returncode}):\n"
-            f"stdout:\n{comp.stdout}\nstderr:\n{comp.stderr}\n"
-            f"emitted C:\n{c_path.read_text(encoding='utf-8')}",
-        )
-
-        run = _run([str(bin_path)])
-        self.assertEqual(
-            run.returncode,
-            expected_rc,
-            f"[{case_name}] execution rc={run.returncode}, expected {expected_rc}:\n"
-            f"stdout:\n{run.stdout}\nstderr:\n{run.stderr}",
-        )
-        return c_path.read_text(encoding="utf-8")
+        c_text, _ = self.check_emit_compile_run(case_name, source, expected_rc=expected_rc)
+        return c_text
 
     def test_if_expr_uppercase_const_comparison_not_struct_lit(self) -> None:
         """Issue #190 bug 1: `if v == C { a } else { b }` must not parse `C { a }` as struct literal."""

@@ -22,12 +22,12 @@ jobs:
     outputs:
       mode: ${{ steps.route.outputs.mode }}
       reason: ${{ steps.route.outputs.reason }}
-      governance: ${{ steps.route.outputs.governance }}
-      compiler_bootstrap: ${{ steps.route.outputs.compiler_bootstrap }}
-      abi_and_examples: ${{ steps.route.outputs.abi_and_examples }}
-      stress_and_asm: ${{ steps.route.outputs.stress_and_asm }}
-      lean_formal: ${{ steps.route.outputs.lean_formal }}
-      tools_and_editor: ${{ steps.route.outputs.tools_and_editor }}
+      governance: ${{ fromJSON(steps.route.outputs.lanes-json).governance }}
+      compiler_bootstrap: ${{ fromJSON(steps.route.outputs.lanes-json).compiler_bootstrap }}
+      abi_and_examples: ${{ fromJSON(steps.route.outputs.lanes-json).abi_and_examples }}
+      stress_and_asm: ${{ fromJSON(steps.route.outputs.lanes-json).stress_and_asm }}
+      lean_formal: ${{ fromJSON(steps.route.outputs.lanes-json).lean_formal }}
+      tools_and_editor: ${{ fromJSON(steps.route.outputs.lanes-json).tools_and_editor }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -37,17 +37,12 @@ jobs:
 
       - name: Evaluate CI manifest routes
         id: route
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 scripts/ci_router.py \
-            --event "$EVENT_NAME" \
-            --base-sha "$BASE_SHA" \
-            --head-sha "$HEAD_SHA" \
-            --github-output "$GITHUB_OUTPUT" \
-            --step-summary "$GITHUB_STEP_SUMMARY"
+        uses: fermix-lang/.github/.github/actions/ci-route@2ebaf9fbe2576ed8ffa8ab4369e2fda863bf71eb
+        with:
+          manifest: .github/ci-routes.json
+          event: ${{ github.event_name }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          head-sha: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
 
   governance-and-lint:
     name: Governance, Format & Clippy

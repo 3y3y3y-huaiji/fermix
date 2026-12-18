@@ -3,72 +3,26 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-
-
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang"):
-        if cand and shutil.which(cand):
-            return cand
-    raise RuntimeError("No C compiler (CC/gcc/clang) found on PATH")
+try:
+    from tests._stage1_harness import Stage1TestCase, run_cmd
+except ModuleNotFoundError:
+    from _stage1_harness import Stage1TestCase, run_cmd
 
 
 def _run(exe: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(exe), *args],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    return run_cmd([str(exe), *args])
 
 
-class FcoreV2AndSimdGuardTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    stage1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fermix_fcore_v2_simd_")
-        cls.work = Path(cls.work_dir.name)
-        exe = ".exe" if os.name == "nt" else ""
-        cls.stage1 = cls.work / f"stage1{exe}"
-        cc = _find_cc()
-        subprocess.run(
-            [
-                cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                str(ROOT / "bootstrap" / "seed" / "fermix1.c"),
-                str(ROOT / "runtime" / "fermix_std.c"),
-                f"-I{ROOT / 'runtime'}",
-                "-o",
-                str(cls.stage1),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class FcoreV2AndSimdGuardTests(Stage1TestCase):
+    work_prefix = "fermix_fcore_v2_simd_"
 
     def _write(self, name: str, src: str) -> Path:
-        p = self.work / name
-        p.write_text(src, encoding="utf-8")
-        return p
+        return self.write_file(name, src)
 
     def test_fcore_v2_tables_resilient_opaque_and_determinism(self) -> None:
         src = self._write(

@@ -2,16 +2,18 @@ module std.collections;
 
 // Fermix Safe RAII Collections Standard Library (`std/collections.fmx`)
 //
-// `SafeString` and `VecI64` own raw buffer pointers directly (`*var i8` / `*var i64`)
-// with deterministic `impl Drop` deallocation. Holding raw pointers directly makes
-// both types automatically non-`Send` (ADR-12) and move-only (non-Copy), eliminating
-// double-frees and use-after-free. All `raw(FFI)` blocks are encapsulated inside this
-// trusted `std.*` module with no FFI capability leakage on public APIs.
+// `SafeString`, `VecI64`, `VecF64`, `HashMapI64`, `Arena`, `ArenaCompaction`,
+// and `UninitBuf` own raw buffer pointers directly with deterministic
+// `impl Drop` deallocation. Holding raw pointers directly makes these types
+// automatically non-`Send` (ADR-12) and move-only (non-Copy), eliminating
+// double-frees and use-after-free. All `extern "C"` declarations and `raw(FFI)`
+// / `raw(Mem)` blocks are strictly encapsulated inside this trusted `std.*`
+// module so user code never writes `raw(FFI)` or manual `*_free` calls.
 
-frozen struct FermixStr {
-    data: *var i8,
-    len: usize,
-    cap: usize,
+pub frozen struct FermixStr {
+    pub data: *var i8,
+    pub len: usize,
+    pub cap: usize,
 }
 
 frozen struct FermixVecI64 {
@@ -20,19 +22,110 @@ frozen struct FermixVecI64 {
     cap: usize,
 }
 
+frozen struct FermixVecF64 {
+    data: *var f64,
+    len: usize,
+    cap: usize,
+}
+
+frozen struct FermixHashMapI64Entry {
+    key: i64,
+    value: i64,
+    state: u8,
+}
+
+frozen struct FermixHashMapI64 {
+    entries: *var FermixHashMapI64Entry,
+    len: usize,
+    tombstones: usize,
+    cap: usize,
+}
+
+pub frozen struct FermixHandle {
+    pub index: u32,
+    pub gen: u32,
+}
+
+frozen struct FermixArenaSlot {
+    value: i64,
+    gen: u32,
+    next_free: u32,
+    occupied: bool,
+}
+
+frozen struct FermixArena {
+    slots: *var FermixArenaSlot,
+    len: usize,
+    cap: usize,
+    live_count: usize,
+    free_head: u32,
+    max_gen: u32,
+}
+
+frozen struct FermixHandleRemap {
+    old_handle: FermixHandle,
+    new_handle: FermixHandle,
+}
+
+frozen struct FermixArenaCompaction {
+    remaps: *var FermixHandleRemap,
+    count: usize,
+    old_capacity: usize,
+    new_capacity: usize,
+    reclaimed_slots: usize,
+}
+
+frozen struct FermixUninitBuf {
+    data: *var u8,
+    len_init: usize,
+    cap: usize,
+}
+
 extern "C" fn fermix_str_new() -> FermixStr;
 extern "C" fn fermix_str_from_cstr(s: str) -> FermixStr;
 extern "C" fn fermix_str_push_cstr(inout s: FermixStr, suffix: str);
 extern "C" fn fermix_str_push_i64(inout s: FermixStr, val: i64);
+extern "C" fn fermix_str_eq(inout a: FermixStr, inout b: FermixStr) -> bool;
+extern "C" fn fermix_str_contains(inout haystack: FermixStr, needle: str) -> bool;
 extern "C" fn fermix_str_as_cstr(inout s: FermixStr) -> str;
 extern "C" fn fermix_str_free(inout s: FermixStr);
 
 extern "C" fn fermix_vec_i64_new() -> FermixVecI64;
+extern "C" fn fermix_vec_i64_with_capacity(cap: usize) -> FermixVecI64;
 extern "C" fn fermix_vec_i64_push(inout v: FermixVecI64, value: i64);
 extern "C" fn fermix_vec_i64_pop(inout v: FermixVecI64) -> i64;
 extern "C" fn fermix_vec_i64_get(inout v: FermixVecI64, index: usize) -> i64;
 extern "C" fn fermix_vec_i64_set(inout v: FermixVecI64, index: usize, value: i64);
 extern "C" fn fermix_vec_i64_free(inout v: FermixVecI64);
+
+extern "C" fn fermix_vec_f64_new() -> FermixVecF64;
+extern "C" fn fermix_vec_f64_with_capacity(cap: usize) -> FermixVecF64;
+extern "C" fn fermix_vec_f64_push(inout v: FermixVecF64, value: f64);
+extern "C" fn fermix_vec_f64_pop(inout v: FermixVecF64) -> f64;
+extern "C" fn fermix_vec_f64_get(inout v: FermixVecF64, index: usize) -> f64;
+extern "C" fn fermix_vec_f64_set(inout v: FermixVecF64, index: usize, value: f64);
+extern "C" fn fermix_vec_f64_free(inout v: FermixVecF64);
+
+extern "C" fn fermix_hashmap_i64_new() -> FermixHashMapI64;
+extern "C" fn fermix_hashmap_i64_insert(inout m: FermixHashMapI64, key: i64, value: i64) -> bool;
+extern "C" fn fermix_hashmap_i64_get(inout m: FermixHashMapI64, key: i64, inout out_value: i64) -> bool;
+extern "C" fn fermix_hashmap_i64_remove(inout m: FermixHashMapI64, key: i64) -> bool;
+extern "C" fn fermix_hashmap_i64_free(inout m: FermixHashMapI64);
+
+extern "C" fn fermix_arena_new() -> FermixArena;
+extern "C" fn fermix_arena_alloc(inout a: FermixArena, value: i64) -> FermixHandle;
+extern "C" fn fermix_arena_get(inout a: FermixArena, h: FermixHandle, inout out_value: i64) -> bool;
+extern "C" fn fermix_arena_set(inout a: FermixArena, h: FermixHandle, value: i64) -> bool;
+extern "C" fn fermix_arena_remove(inout a: FermixArena, h: FermixHandle) -> bool;
+extern "C" fn fermix_arena_compact(inout a: FermixArena) -> FermixArenaCompaction;
+extern "C" fn fermix_arena_compaction_free(inout c: FermixArenaCompaction);
+extern "C" fn fermix_arena_free(inout a: FermixArena);
+
+extern "C" fn fermix_uninit_buf_alloc_uninit(cap: usize) -> FermixUninitBuf;
+extern "C" fn fermix_uninit_buf_write_slice(inout b: FermixUninitBuf, src: *u8, len: usize) -> bool;
+extern "C" fn fermix_uninit_buf_read_byte(inout b: FermixUninitBuf, index: usize) -> u8;
+extern "C" fn fermix_uninit_buf_reset(inout b: FermixUninitBuf);
+extern "C" fn fermix_uninit_buf_free(inout b: FermixUninitBuf);
 
 // =========================================================================
 // SafeString (RAII Owned UTF-8 String, Non-Send, Move-Only)
@@ -45,7 +138,7 @@ pub struct SafeString {
 }
 
 impl Drop for SafeString {
-    fn drop(sink self: SafeString) {
+    fn drop(sink self: SafeString) using (FFI) {
         var tmp: FermixStr = FermixStr.{
             data: self.data,
             len: self.len,
@@ -57,7 +150,23 @@ impl Drop for SafeString {
     }
 }
 
-pub fn string_new() -> SafeString {
+pub fn string_from_raw(raw_s: FermixStr) -> SafeString {
+    return SafeString.{
+        data: raw_s.data,
+        len: raw_s.len,
+        cap: raw_s.cap,
+    };
+}
+
+pub fn string_raw_view(inout s: SafeString) -> FermixStr {
+    return FermixStr.{
+        data: s.data,
+        len: s.len,
+        cap: s.cap,
+    };
+}
+
+pub fn string_new() -> SafeString using (FFI) {
     let raw_s: FermixStr = raw(FFI) { fermix_str_new() };
     return SafeString.{
         data: raw_s.data,
@@ -66,7 +175,7 @@ pub fn string_new() -> SafeString {
     };
 }
 
-pub fn string_from_cstr(s: str) -> SafeString {
+pub fn string_from_cstr(s: str) -> SafeString using (FFI) {
     let raw_s: FermixStr = raw(FFI) { fermix_str_from_cstr(s) };
     return SafeString.{
         data: raw_s.data,
@@ -75,7 +184,7 @@ pub fn string_from_cstr(s: str) -> SafeString {
     };
 }
 
-pub fn string_push_cstr(inout s: SafeString, suffix: str) {
+pub fn string_push_cstr(inout s: SafeString, suffix: str) using (FFI) {
     var tmp: FermixStr = FermixStr.{
         data: s.data,
         len: s.len,
@@ -89,7 +198,7 @@ pub fn string_push_cstr(inout s: SafeString, suffix: str) {
     s.cap = tmp.cap;
 }
 
-pub fn string_push_i64(inout s: SafeString, val: i64) {
+pub fn string_push_i64(inout s: SafeString, val: i64) using (FFI) {
     var tmp: FermixStr = FermixStr.{
         data: s.data,
         len: s.len,
@@ -103,11 +212,36 @@ pub fn string_push_i64(inout s: SafeString, val: i64) {
     s.cap = tmp.cap;
 }
 
-pub fn string_len(let s: SafeString) -> usize {
+pub fn string_len(inout s: SafeString) -> usize {
     return s.len;
 }
 
-pub fn string_as_cstr(let s: SafeString) -> str {
+pub fn string_eq(inout a: SafeString, inout b: SafeString) -> bool using (FFI) {
+    var ta: FermixStr = FermixStr.{
+        data: a.data,
+        len: a.len,
+        cap: a.cap,
+    };
+    var tb: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    let eq: bool = raw(FFI) { fermix_str_eq(inout ta, inout tb) };
+    return eq;
+}
+
+pub fn string_contains(inout haystack: SafeString, needle: str) -> bool using (FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: haystack.data,
+        len: haystack.len,
+        cap: haystack.cap,
+    };
+    let found: bool = raw(FFI) { fermix_str_contains(inout tmp, needle) };
+    return found;
+}
+
+pub fn string_as_cstr(inout s: SafeString) -> str using (FFI) {
     var tmp: FermixStr = FermixStr.{
         data: s.data,
         len: s.len,
@@ -118,7 +252,7 @@ pub fn string_as_cstr(let s: SafeString) -> str {
 }
 
 // =========================================================================
-// VecI64 (RAII Bounds-Checked Dynamic Vector, Non-Send, Move-Only)
+// VecI64 (RAII Bounds-Checked Dynamic Vector of i64, Non-Send, Move-Only)
 // =========================================================================
 
 pub struct VecI64 {
@@ -128,7 +262,7 @@ pub struct VecI64 {
 }
 
 impl Drop for VecI64 {
-    fn drop(sink self: VecI64) {
+    fn drop(sink self: VecI64) using (FFI) {
         var tmp: FermixVecI64 = FermixVecI64.{
             data: self.data,
             len: self.len,
@@ -140,7 +274,7 @@ impl Drop for VecI64 {
     }
 }
 
-pub fn vec_i64_new() -> VecI64 {
+pub fn vec_i64_new() -> VecI64 using (FFI) {
     let raw_v: FermixVecI64 = raw(FFI) { fermix_vec_i64_new() };
     return VecI64.{
         data: raw_v.data,
@@ -149,7 +283,16 @@ pub fn vec_i64_new() -> VecI64 {
     };
 }
 
-pub fn vec_i64_push(inout v: VecI64, value: i64) {
+pub fn vec_i64_with_capacity(cap: usize) -> VecI64 using (FFI) {
+    let raw_v: FermixVecI64 = raw(FFI) { fermix_vec_i64_with_capacity(cap) };
+    return VecI64.{
+        data: raw_v.data,
+        len: raw_v.len,
+        cap: raw_v.cap,
+    };
+}
+
+pub fn vec_i64_push(inout v: VecI64, value: i64) using (FFI) {
     var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
@@ -163,7 +306,7 @@ pub fn vec_i64_push(inout v: VecI64, value: i64) {
     v.cap = tmp.cap;
 }
 
-pub fn vec_i64_pop(inout v: VecI64) -> i64 {
+pub fn vec_i64_pop(inout v: VecI64) -> i64 using (FFI) {
     var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
@@ -176,7 +319,7 @@ pub fn vec_i64_pop(inout v: VecI64) -> i64 {
     return val;
 }
 
-pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 {
+pub fn vec_i64_get(inout v: VecI64, index: usize) -> i64 using (FFI) {
     var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
@@ -186,7 +329,7 @@ pub fn vec_i64_get(let v: VecI64, index: usize) -> i64 {
     return val;
 }
 
-pub fn vec_i64_set(inout v: VecI64, index: usize, value: i64) {
+pub fn vec_i64_set(inout v: VecI64, index: usize, value: i64) using (FFI) {
     var tmp: FermixVecI64 = FermixVecI64.{
         data: v.data,
         len: v.len,
@@ -200,6 +343,506 @@ pub fn vec_i64_set(inout v: VecI64, index: usize, value: i64) {
     v.cap = tmp.cap;
 }
 
-pub fn vec_i64_len(let v: VecI64) -> usize {
+pub fn vec_i64_len(inout v: VecI64) -> usize {
     return v.len;
+}
+
+pub fn vec_i64_cap(inout v: VecI64) -> usize {
+    return v.cap;
+}
+
+// =========================================================================
+// VecF64 (RAII Bounds-Checked Dynamic Vector of f64, Non-Send, Move-Only)
+// =========================================================================
+
+pub struct VecF64 {
+    data: *var f64,
+    len: usize,
+    cap: usize,
+}
+
+impl Drop for VecF64 {
+    fn drop(sink self: VecF64) using (FFI) {
+        var tmp: FermixVecF64 = FermixVecF64.{
+            data: self.data,
+            len: self.len,
+            cap: self.cap,
+        };
+        raw(FFI) {
+            fermix_vec_f64_free(inout tmp);
+        }
+    }
+}
+
+pub fn vec_f64_new() -> VecF64 using (FFI) {
+    let raw_v: FermixVecF64 = raw(FFI) { fermix_vec_f64_new() };
+    return VecF64.{
+        data: raw_v.data,
+        len: raw_v.len,
+        cap: raw_v.cap,
+    };
+}
+
+pub fn vec_f64_with_capacity(cap: usize) -> VecF64 using (FFI) {
+    let raw_v: FermixVecF64 = raw(FFI) { fermix_vec_f64_with_capacity(cap) };
+    return VecF64.{
+        data: raw_v.data,
+        len: raw_v.len,
+        cap: raw_v.cap,
+    };
+}
+
+pub fn vec_f64_push(inout v: VecF64, value: f64) using (FFI) {
+    var tmp: FermixVecF64 = FermixVecF64.{
+        data: v.data,
+        len: v.len,
+        cap: v.cap,
+    };
+    raw(FFI) {
+        fermix_vec_f64_push(inout tmp, value);
+    }
+    v.data = tmp.data;
+    v.len = tmp.len;
+    v.cap = tmp.cap;
+}
+
+pub fn vec_f64_pop(inout v: VecF64) -> f64 using (FFI) {
+    var tmp: FermixVecF64 = FermixVecF64.{
+        data: v.data,
+        len: v.len,
+        cap: v.cap,
+    };
+    let val: f64 = raw(FFI) { fermix_vec_f64_pop(inout tmp) };
+    v.data = tmp.data;
+    v.len = tmp.len;
+    v.cap = tmp.cap;
+    return val;
+}
+
+pub fn vec_f64_get(inout v: VecF64, index: usize) -> f64 using (FFI) {
+    var tmp: FermixVecF64 = FermixVecF64.{
+        data: v.data,
+        len: v.len,
+        cap: v.cap,
+    };
+    let val: f64 = raw(FFI) { fermix_vec_f64_get(inout tmp, index) };
+    return val;
+}
+
+pub fn vec_f64_set(inout v: VecF64, index: usize, value: f64) using (FFI) {
+    var tmp: FermixVecF64 = FermixVecF64.{
+        data: v.data,
+        len: v.len,
+        cap: v.cap,
+    };
+    raw(FFI) {
+        fermix_vec_f64_set(inout tmp, index, value);
+    }
+    v.data = tmp.data;
+    v.len = tmp.len;
+    v.cap = tmp.cap;
+}
+
+pub fn vec_f64_len(inout v: VecF64) -> usize {
+    return v.len;
+}
+
+pub fn vec_f64_cap(inout v: VecF64) -> usize {
+    return v.cap;
+}
+
+// =========================================================================
+// HashMapI64 (RAII Open-Addressing Hash Map i64 -> i64, Non-Send, Move-Only)
+// =========================================================================
+
+pub struct HashMapI64 {
+    entries: *var FermixHashMapI64Entry,
+    len: usize,
+    tombstones: usize,
+    cap: usize,
+}
+
+impl Drop for HashMapI64 {
+    fn drop(sink self: HashMapI64) using (FFI) {
+        var tmp: FermixHashMapI64 = FermixHashMapI64.{
+            entries: self.entries,
+            len: self.len,
+            tombstones: self.tombstones,
+            cap: self.cap,
+        };
+        raw(FFI) {
+            fermix_hashmap_i64_free(inout tmp);
+        }
+    }
+}
+
+pub fn hashmap_i64_new() -> HashMapI64 using (FFI) {
+    let raw_m: FermixHashMapI64 = raw(FFI) { fermix_hashmap_i64_new() };
+    return HashMapI64.{
+        entries: raw_m.entries,
+        len: raw_m.len,
+        tombstones: raw_m.tombstones,
+        cap: raw_m.cap,
+    };
+}
+
+pub fn hashmap_i64_insert(inout m: HashMapI64, key: i64, value: i64) -> bool using (FFI) {
+    var tmp: FermixHashMapI64 = FermixHashMapI64.{
+        entries: m.entries,
+        len: m.len,
+        tombstones: m.tombstones,
+        cap: m.cap,
+    };
+    let inserted: bool = raw(FFI) { fermix_hashmap_i64_insert(inout tmp, key, value) };
+    m.entries = tmp.entries;
+    m.len = tmp.len;
+    m.tombstones = tmp.tombstones;
+    m.cap = tmp.cap;
+    return inserted;
+}
+
+pub fn hashmap_i64_get(inout m: HashMapI64, key: i64, inout out_value: i64) -> bool using (FFI) {
+    var tmp: FermixHashMapI64 = FermixHashMapI64.{
+        entries: m.entries,
+        len: m.len,
+        tombstones: m.tombstones,
+        cap: m.cap,
+    };
+    let found: bool = raw(FFI) { fermix_hashmap_i64_get(inout tmp, key, inout out_value) };
+    return found;
+}
+
+pub fn hashmap_i64_contains(inout m: HashMapI64, key: i64) -> bool using (FFI) {
+    var dummy: i64 = 0;
+    return hashmap_i64_get(inout m, key, inout dummy);
+}
+
+pub fn hashmap_i64_remove(inout m: HashMapI64, key: i64) -> bool using (FFI) {
+    var tmp: FermixHashMapI64 = FermixHashMapI64.{
+        entries: m.entries,
+        len: m.len,
+        tombstones: m.tombstones,
+        cap: m.cap,
+    };
+    let removed: bool = raw(FFI) { fermix_hashmap_i64_remove(inout tmp, key) };
+    m.entries = tmp.entries;
+    m.len = tmp.len;
+    m.tombstones = tmp.tombstones;
+    m.cap = tmp.cap;
+    return removed;
+}
+
+pub fn hashmap_i64_len(inout m: HashMapI64) -> usize {
+    return m.len;
+}
+
+pub fn hashmap_i64_cap(inout m: HashMapI64) -> usize {
+    return m.cap;
+}
+
+// =========================================================================
+// Arena & ArenaCompaction (RAII Generational Arena with Compaction)
+// =========================================================================
+
+pub fn handle_eq(a: FermixHandle, b: FermixHandle) -> bool {
+    return a.index == b.index && a.gen == b.gen;
+}
+
+pub struct ArenaCompaction {
+    remaps: *var FermixHandleRemap,
+    count: usize,
+    old_capacity: usize,
+    new_capacity: usize,
+    reclaimed_slots: usize,
+}
+
+impl Drop for ArenaCompaction {
+    fn drop(sink self: ArenaCompaction) using (FFI) {
+        var tmp: FermixArenaCompaction = FermixArenaCompaction.{
+            remaps: self.remaps,
+            count: self.count,
+            old_capacity: self.old_capacity,
+            new_capacity: self.new_capacity,
+            reclaimed_slots: self.reclaimed_slots,
+        };
+        raw(FFI) {
+            fermix_arena_compaction_free(inout tmp);
+        }
+    }
+}
+
+pub fn arena_compaction_count(inout c: ArenaCompaction) -> usize {
+    return c.count;
+}
+
+pub fn arena_compaction_old_capacity(inout c: ArenaCompaction) -> usize {
+    return c.old_capacity;
+}
+
+pub fn arena_compaction_new_capacity(inout c: ArenaCompaction) -> usize {
+    return c.new_capacity;
+}
+
+pub fn arena_compaction_reclaimed_slots(inout c: ArenaCompaction) -> usize {
+    return c.reclaimed_slots;
+}
+
+pub fn arena_compaction_remap(inout c: ArenaCompaction, old_h: FermixHandle, inout out_new: FermixHandle) -> bool using (Mem) {
+    var i: usize = 0;
+    while i < c.count {
+        var oh: FermixHandle = FermixHandle.{ index: 0, gen: 0 };
+        var nh: FermixHandle = FermixHandle.{ index: 0, gen: 0 };
+        raw(Mem) {
+            oh = c.remaps[i].old_handle;
+            nh = c.remaps[i].new_handle;
+        }
+        if oh.index == old_h.index && oh.gen == old_h.gen {
+            out_new = nh;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+pub struct Arena {
+    slots: *var FermixArenaSlot,
+    len: usize,
+    cap: usize,
+    live_count: usize,
+    free_head: u32,
+    max_gen: u32,
+}
+
+impl Drop for Arena {
+    fn drop(sink self: Arena) using (FFI) {
+        var tmp: FermixArena = FermixArena.{
+            slots: self.slots,
+            len: self.len,
+            cap: self.cap,
+            live_count: self.live_count,
+            free_head: self.free_head,
+            max_gen: self.max_gen,
+        };
+        raw(FFI) {
+            fermix_arena_free(inout tmp);
+        }
+    }
+}
+
+pub fn arena_new() -> Arena using (FFI) {
+    let raw_a: FermixArena = raw(FFI) { fermix_arena_new() };
+    return Arena.{
+        slots: raw_a.slots,
+        len: raw_a.len,
+        cap: raw_a.cap,
+        live_count: raw_a.live_count,
+        free_head: raw_a.free_head,
+        max_gen: raw_a.max_gen,
+    };
+}
+
+pub fn arena_alloc(inout a: Arena, value: i64) -> FermixHandle using (FFI) {
+    var tmp: FermixArena = FermixArena.{
+        slots: a.slots,
+        len: a.len,
+        cap: a.cap,
+        live_count: a.live_count,
+        free_head: a.free_head,
+        max_gen: a.max_gen,
+    };
+    let h: FermixHandle = raw(FFI) { fermix_arena_alloc(inout tmp, value) };
+    a.slots = tmp.slots;
+    a.len = tmp.len;
+    a.cap = tmp.cap;
+    a.live_count = tmp.live_count;
+    a.free_head = tmp.free_head;
+    a.max_gen = tmp.max_gen;
+    return h;
+}
+
+pub fn arena_get(inout a: Arena, h: FermixHandle, inout out_value: i64) -> bool using (FFI) {
+    var tmp: FermixArena = FermixArena.{
+        slots: a.slots,
+        len: a.len,
+        cap: a.cap,
+        live_count: a.live_count,
+        free_head: a.free_head,
+        max_gen: a.max_gen,
+    };
+    let ok: bool = raw(FFI) { fermix_arena_get(inout tmp, h, inout out_value) };
+    return ok;
+}
+
+pub fn arena_set(inout a: Arena, h: FermixHandle, value: i64) -> bool using (FFI) {
+    var tmp: FermixArena = FermixArena.{
+        slots: a.slots,
+        len: a.len,
+        cap: a.cap,
+        live_count: a.live_count,
+        free_head: a.free_head,
+        max_gen: a.max_gen,
+    };
+    let ok: bool = raw(FFI) { fermix_arena_set(inout tmp, h, value) };
+    a.slots = tmp.slots;
+    a.len = tmp.len;
+    a.cap = tmp.cap;
+    a.live_count = tmp.live_count;
+    a.free_head = tmp.free_head;
+    a.max_gen = tmp.max_gen;
+    return ok;
+}
+
+pub fn arena_remove(inout a: Arena, h: FermixHandle) -> bool using (FFI) {
+    var tmp: FermixArena = FermixArena.{
+        slots: a.slots,
+        len: a.len,
+        cap: a.cap,
+        live_count: a.live_count,
+        free_head: a.free_head,
+        max_gen: a.max_gen,
+    };
+    let ok: bool = raw(FFI) { fermix_arena_remove(inout tmp, h) };
+    a.slots = tmp.slots;
+    a.len = tmp.len;
+    a.cap = tmp.cap;
+    a.live_count = tmp.live_count;
+    a.free_head = tmp.free_head;
+    a.max_gen = tmp.max_gen;
+    return ok;
+}
+
+pub fn arena_live_count(inout a: Arena) -> usize {
+    return a.live_count;
+}
+
+pub fn arena_capacity(inout a: Arena) -> usize {
+    return a.cap;
+}
+
+pub fn arena_compact(inout a: Arena) -> ArenaCompaction using (FFI) {
+    var tmp: FermixArena = FermixArena.{
+        slots: a.slots,
+        len: a.len,
+        cap: a.cap,
+        live_count: a.live_count,
+        free_head: a.free_head,
+        max_gen: a.max_gen,
+    };
+    let raw_c: FermixArenaCompaction = raw(FFI) { fermix_arena_compact(inout tmp) };
+    a.slots = tmp.slots;
+    a.len = tmp.len;
+    a.cap = tmp.cap;
+    a.live_count = tmp.live_count;
+    a.free_head = tmp.free_head;
+    a.max_gen = tmp.max_gen;
+    return ArenaCompaction.{
+        remaps: raw_c.remaps,
+        count: raw_c.count,
+        old_capacity: raw_c.old_capacity,
+        new_capacity: raw_c.new_capacity,
+        reclaimed_slots: raw_c.reclaimed_slots,
+    };
+}
+
+// =========================================================================
+// UninitBuf (RAII Zero-Fill-Free Byte Buffer, Non-Send, Move-Only)
+// =========================================================================
+
+pub struct UninitBuf {
+    data: *var u8,
+    len_init: usize,
+    cap: usize,
+}
+
+impl Drop for UninitBuf {
+    fn drop(sink self: UninitBuf) using (FFI) {
+        var tmp: FermixUninitBuf = FermixUninitBuf.{
+            data: self.data,
+            len_init: self.len_init,
+            cap: self.cap,
+        };
+        raw(FFI) {
+            fermix_uninit_buf_free(inout tmp);
+        }
+    }
+}
+
+pub fn uninit_buf_alloc_uninit(cap: usize) -> UninitBuf using (FFI) {
+    let raw_b: FermixUninitBuf = raw(FFI) { fermix_uninit_buf_alloc_uninit(cap) };
+    return UninitBuf.{
+        data: raw_b.data,
+        len_init: raw_b.len_init,
+        cap: raw_b.cap,
+    };
+}
+
+pub fn uninit_buf_write_byte(inout b: UninitBuf, byte: u8) -> bool using (Mem, FFI) {
+    var single: u8 = byte;
+    var tmp: FermixUninitBuf = FermixUninitBuf.{
+        data: b.data,
+        len_init: b.len_init,
+        cap: b.cap,
+    };
+    var p: *u8 = @null_ptr.[u8]();
+    raw(Mem) {
+        p = @ptr_of(single);
+    }
+    let ok: bool = raw(FFI) { fermix_uninit_buf_write_slice(inout tmp, p, 1) };
+    b.data = tmp.data;
+    b.len_init = tmp.len_init;
+    b.cap = tmp.cap;
+    return ok;
+}
+
+pub fn uninit_buf_write_slice(inout b: UninitBuf, src: [u8]) -> bool using (Mem, FFI) {
+    if src.len == 0 {
+        return true;
+    }
+    var tmp: FermixUninitBuf = FermixUninitBuf.{
+        data: b.data,
+        len_init: b.len_init,
+        cap: b.cap,
+    };
+    var p: *u8 = @null_ptr.[u8]();
+    raw(Mem) {
+        p = @ptr_of(src[0]);
+    }
+    let ok: bool = raw(FFI) { fermix_uninit_buf_write_slice(inout tmp, p, src.len) };
+    b.data = tmp.data;
+    b.len_init = tmp.len_init;
+    b.cap = tmp.cap;
+    return ok;
+}
+
+pub fn uninit_buf_len_init(inout b: UninitBuf) -> usize {
+    return b.len_init;
+}
+
+pub fn uninit_buf_cap(inout b: UninitBuf) -> usize {
+    return b.cap;
+}
+
+pub fn uninit_buf_read_byte(inout b: UninitBuf, index: usize) -> u8 using (FFI) {
+    var tmp: FermixUninitBuf = FermixUninitBuf.{
+        data: b.data,
+        len_init: b.len_init,
+        cap: b.cap,
+    };
+    let val: u8 = raw(FFI) { fermix_uninit_buf_read_byte(inout tmp, index) };
+    return val;
+}
+
+pub fn uninit_buf_reset(inout b: UninitBuf) using (FFI) {
+    var tmp: FermixUninitBuf = FermixUninitBuf.{
+        data: b.data,
+        len_init: b.len_init,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_uninit_buf_reset(inout tmp);
+    }
+    b.data = tmp.data;
+    b.len_init = tmp.len_init;
+    b.cap = tmp.cap;
 }
