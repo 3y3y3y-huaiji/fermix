@@ -2,11 +2,15 @@ module std.sync;
 
 // Fermix Safe RAII Concurrency Standard Library (`std/sync.fmx`)
 //
-// All `extern "C"` declarations and `raw(FFI)` blocks are strictly encapsulated
-// inside this trusted `std.*` module. Public APIs expose no FFI capability leakage;
-// callers interact exclusively through opaque RAII handles (`AtomicI64`, `MutexI64`,
-// `MutexGuardI64`, `ChannelI64`, `JoinHandle`) with deterministic `impl Drop` cleanup
-// and strongly typed `fn(...) -> unit` thread-spawn wrappers.
+// All `extern "C"` declarations and `raw(FFI)` blocks are encapsulated inside
+// this trusted `std.*` module. The public surface intentionally avoids
+// lifetime-free guard handles and raw function-pointer casts:
+//   - Mutex critical sections are exposed only through scoped `mutex_with`.
+//   - Thread entry is a `sink fn(i64) -> unit` owned closure, moved into the
+//     runtime and invoked through a standard `void *(*)(void *)` trampoline.
+//   - Shared state crosses threads via `Arc[T]` (an i64 handle, hence Send)
+//     and `thread_scope` performs deterministic join before scope exit.
+//   - Every handle is validated with `!= 0` instead of fragile positivity checks.
 
 extern "C" fn fmx_atomic_new(init: i64) -> i64;
 extern "C" fn fmx_atomic_load(h: i64) -> i64;
@@ -27,8 +31,10 @@ extern "C" fn fmx_chan_recv(h: i64) -> i64;
 extern "C" fn fmx_chan_close(h: i64);
 extern "C" fn fmx_chan_free(h: i64);
 
-extern "C" fn fmx_thread_spawn_i64(fn_ptr: fn(i64) -> unit, arg: i64) -> i64;
+@link_name("fmx_thread_spawn_owned")
+extern "C" fn scoped_spawn(sink closure: sink fn(i64) -> unit, arg: i64) -> i64;
 extern "C" fn fmx_thread_join(tid: i64) -> i64;
+extern "C" fn fmx_arc_ref_add(ref_addr: i64, delta: i64) -> i64;
 
 // =========================================================================
 // AtomicI64 (RAII Sequentially-Consistent Atomic Integer)
@@ -39,8 +45,8 @@ pub struct AtomicI64 {
 }
 
 impl Drop for AtomicI64 {
-    fn drop(sink self: AtomicI64) {
-        if self.handle > 0 {
+    fn drop(sink self: AtomicI64) using (FFI) {
+        if self.handle != 0 {
             raw(FFI) {
                 fmx_atomic_free(self.handle);
             }
@@ -48,76 +54,55 @@ impl Drop for AtomicI64 {
     }
 }
 
-pub fn atomic_new(init: i64) -> AtomicI64 {
-    let h: i64 = raw(FFI) { fmx_atomic_new(init) };
+pub fn atomic_new(init: i64) -> AtomicI64 using (FFI) {
+    var h: i64 = 0;
+    raw(FFI) {
+        h = fmx_atomic_new(init);
+    }
     return AtomicI64.{ handle: h };
 }
 
-pub fn atomic_load(let a: AtomicI64) -> i64 {
-    let v: i64 = raw(FFI) { fmx_atomic_load(a.handle) };
+pub fn atomic_load(inout a: AtomicI64) -> i64 using (FFI) {
+    var v: i64 = 0;
+    raw(FFI) {
+        v = fmx_atomic_load(a.handle);
+    }
     return v;
 }
 
-pub fn atomic_store(let a: AtomicI64, val: i64) {
+pub fn atomic_store(inout a: AtomicI64, val: i64) using (FFI) {
     raw(FFI) {
         fmx_atomic_store(a.handle, val);
     }
 }
 
-pub fn atomic_fetch_add(let a: AtomicI64, delta: i64) -> i64 {
-    let prev: i64 = raw(FFI) { fmx_atomic_fetch_add(a.handle, delta) };
+pub fn atomic_fetch_add(inout a: AtomicI64, delta: i64) -> i64 using (FFI) {
+    var prev: i64 = 0;
+    raw(FFI) {
+        prev = fmx_atomic_fetch_add(a.handle, delta);
+    }
     return prev;
 }
 
-pub fn atomic_cas(let a: AtomicI64, expected: i64, desired: i64) -> bool {
-    let ok: i64 = raw(FFI) { fmx_atomic_cas(a.handle, expected, desired) };
+pub fn atomic_cas(inout a: AtomicI64, expected: i64, desired: i64) -> bool using (FFI) {
+    var ok: i64 = 0;
+    raw(FFI) {
+        ok = fmx_atomic_cas(a.handle, expected, desired);
+    }
     return ok != 0;
 }
 
 // =========================================================================
-// MutexGuardI64 & MutexI64 (RAII Scoped Auto-Unlock Mutex)
+// MutexI64 (RAII Mutex with Scoped Closure Critical Sections)
 // =========================================================================
-
-pub struct MutexGuardI64 {
-    handle: i64,
-    pub value: i64,
-    active: bool,
-}
-
-impl Drop for MutexGuardI64 {
-    fn drop(sink self: MutexGuardI64) {
-        if self.active && self.handle > 0 {
-            raw(FFI) {
-                fmx_mutex_set_unlock(self.handle, self.value);
-            }
-        }
-    }
-}
-
-pub fn mutex_guard_get(let g: MutexGuardI64) -> i64 {
-    return g.value;
-}
-
-pub fn mutex_guard_set(inout g: MutexGuardI64, val: i64) {
-    g.value = val;
-}
-
-pub fn mutex_guard_unlock(inout g: MutexGuardI64) {
-    if g.active && g.handle > 0 {
-        raw(FFI) {
-            fmx_mutex_set_unlock(g.handle, g.value);
-        }
-        g.active = false;
-    }
-}
 
 pub struct MutexI64 {
     handle: i64,
 }
 
 impl Drop for MutexI64 {
-    fn drop(sink self: MutexI64) {
-        if self.handle > 0 {
+    fn drop(sink self: MutexI64) using (FFI) {
+        if self.handle != 0 {
             raw(FFI) {
                 fmx_mutex_free(self.handle);
             }
@@ -125,22 +110,34 @@ impl Drop for MutexI64 {
     }
 }
 
-pub fn mutex_new(init: i64) -> MutexI64 {
-    let h: i64 = raw(FFI) { fmx_mutex_new(init) };
+pub fn mutex_new(init: i64) -> MutexI64 using (FFI) {
+    var h: i64 = 0;
+    raw(FFI) {
+        h = fmx_mutex_new(init);
+    }
     return MutexI64.{ handle: h };
 }
 
-pub fn mutex_lock(let m: MutexI64) -> MutexGuardI64 {
-    let cur: i64 = raw(FFI) { fmx_mutex_lock_get(m.handle) };
-    return MutexGuardI64.{
-        handle: m.handle,
-        value: cur,
-        active: true,
-    };
+// Locks the mutex, invokes the non-escaping closure with the current value,
+// stores the returned value, and unlocks before returning. No guard value is
+// ever exposed to callers, so critical sections cannot outlive their lock.
+pub fn mutex_with(inout m: MutexI64, f: fn(i64) -> i64) -> i64 using (FFI) {
+    var cur: i64 = 0;
+    raw(FFI) {
+        cur = fmx_mutex_lock_get(m.handle);
+    }
+    let next: i64 = f(cur);
+    raw(FFI) {
+        fmx_mutex_set_unlock(m.handle, next);
+    }
+    return next;
 }
 
-pub fn mutex_with_add(let m: MutexI64, delta: i64) -> i64 {
-    let next: i64 = raw(FFI) { fmx_mutex_with_add(m.handle, delta) };
+pub fn mutex_with_add(inout m: MutexI64, delta: i64) -> i64 using (FFI) {
+    var next: i64 = 0;
+    raw(FFI) {
+        next = fmx_mutex_with_add(m.handle, delta);
+    }
     return next;
 }
 
@@ -153,8 +150,8 @@ pub struct ChannelI64 {
 }
 
 impl Drop for ChannelI64 {
-    fn drop(sink self: ChannelI64) {
-        if self.handle > 0 {
+    fn drop(sink self: ChannelI64) using (FFI) {
+        if self.handle != 0 {
             raw(FFI) {
                 fmx_chan_free(self.handle);
             }
@@ -162,30 +159,183 @@ impl Drop for ChannelI64 {
     }
 }
 
-pub fn chan_new(capacity: i64) -> ChannelI64 {
-    let h: i64 = raw(FFI) { fmx_chan_new(capacity) };
+pub fn chan_new(capacity: i64) -> ChannelI64 using (FFI) {
+    var h: i64 = 0;
+    raw(FFI) {
+        h = fmx_chan_new(capacity);
+    }
     return ChannelI64.{ handle: h };
 }
 
-pub fn chan_send(let ch: ChannelI64, val: i64) -> bool {
-    let ok: i64 = raw(FFI) { fmx_chan_send(ch.handle, val) };
+pub fn chan_send(inout ch: ChannelI64, val: i64) -> bool using (FFI) {
+    var ok: i64 = 0;
+    raw(FFI) {
+        ok = fmx_chan_send(ch.handle, val);
+    }
     return ok != 0;
 }
 
-pub fn chan_recv(let ch: ChannelI64) -> i64 {
-    let v: i64 = raw(FFI) { fmx_chan_recv(ch.handle) };
+pub fn chan_recv(inout ch: ChannelI64) -> i64 using (FFI) {
+    var v: i64 = 0;
+    raw(FFI) {
+        v = fmx_chan_recv(ch.handle);
+    }
     return v;
 }
 
-pub fn chan_close(let ch: ChannelI64) {
+pub fn chan_close(inout ch: ChannelI64) using (FFI) {
     raw(FFI) {
         fmx_chan_close(ch.handle);
     }
 }
 
 // =========================================================================
-// JoinHandle & Typed Thread Spawn Wrappers (RAII Auto-Join)
+// Arc[T] (Reference-Counted Shared Ownership, Send via Integer Handle)
 // =========================================================================
+
+struct ArcCell[T] {
+    refs: i64,
+    value: T,
+}
+
+pub struct Arc[T] {
+    addr: i64,
+}
+
+impl[T] Drop for Arc[T] {
+    fn drop(sink self: Arc[T]) using (Mem, FFI) {
+        if self.addr == 0 {
+            return;
+        }
+        var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
+        var ref_addr: i64 = 0;
+        raw(Mem) {
+            p = @int_to_ptr.[*var ArcCell[T]](self.addr as usize);
+            ref_addr = @ptr_to_int(@ptr_mut(p[0].refs)) as i64;
+        }
+        var prev: i64 = 0;
+        raw(FFI) {
+            prev = fmx_arc_ref_add(ref_addr, -1);
+        }
+        if prev == 1 {
+            let owned: T = raw(Mem) { p[0].value };
+            raw(Mem) {
+                @heap_free(p);
+            }
+        }
+    }
+}
+
+pub fn arc_new[T](value: T) -> Arc[T] using (Mem) {
+    var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
+    raw(Mem) {
+        p = @heap_alloc.[ArcCell[T]](1);
+        p[0].refs = 1;
+        p[0].value = value;
+    }
+    var addr: i64 = 0;
+    raw(Mem) {
+        addr = @ptr_to_int(p) as i64;
+    }
+    return Arc.[T].{ addr: addr };
+}
+
+pub fn arc_clone[T](inout a: Arc[T]) -> Arc[T] using (Mem, FFI) {
+    var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
+    var ref_addr: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[T]](a.addr as usize);
+        ref_addr = @ptr_to_int(@ptr_mut(p[0].refs)) as i64;
+    }
+    raw(FFI) {
+        fmx_arc_ref_add(ref_addr, 1);
+    }
+    return Arc.[T].{ addr: a.addr };
+}
+
+pub fn arc_addr[T](inout a: Arc[T]) -> i64 {
+    return a.addr;
+}
+
+pub fn arc_ptr[T](inout a: Arc[T]) -> *var T using (Mem) {
+    var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
+    var q: *var T = @null_ptr.[T]();
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[T]](a.addr as usize);
+        q = @ptr_mut(p[0].value);
+    }
+    return q;
+}
+
+pub fn arc_get[T](inout a: Arc[T]) -> T using (Mem) {
+    var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[T]](a.addr as usize);
+    }
+    let v: T = raw(Mem) { p[0].value };
+    return v;
+}
+
+// =========================================================================
+// Thread Scope & Owned Closure Spawn
+// =========================================================================
+
+pub const THREAD_SCOPE_MAX: i64 = 16;
+
+pub struct ThreadScope {
+    tids: [i64; 16],
+    count: i64,
+}
+
+pub fn thread_scope() -> ThreadScope {
+    return ThreadScope.{ tids: [0; 16], count: 0 };
+}
+
+pub fn thread_scope_spawn(
+    inout s: ThreadScope,
+    sink worker: sink fn(i64) -> unit,
+    arg: i64
+) using (Spawn, FFI) {
+    if s.count >= THREAD_SCOPE_MAX {
+        return;
+    }
+    var tid: i64 = 0;
+    raw(FFI) {
+        tid = scoped_spawn(sink worker, arg);
+    }
+    s.tids[s.count] = tid;
+    s.count += 1;
+}
+
+pub fn thread_scope_join(inout s: ThreadScope) using (FFI) {
+    var i: i64 = 0;
+    while i < s.count {
+        let tid: i64 = s.tids[i];
+        if tid != 0 {
+            raw(FFI) {
+                fmx_thread_join(tid);
+            }
+        }
+        s.tids[i] = 0;
+        i += 1;
+    }
+    s.count = 0;
+}
+
+impl Drop for ThreadScope {
+    fn drop(sink self: ThreadScope) using (FFI) {
+        var i: i64 = 0;
+        while i < self.count {
+            let tid: i64 = self.tids[i];
+            if tid != 0 {
+                raw(FFI) {
+                    fmx_thread_join(tid);
+                }
+            }
+            i += 1;
+        }
+    }
+}
 
 pub struct JoinHandle {
     tid: i64,
@@ -193,8 +343,8 @@ pub struct JoinHandle {
 }
 
 impl Drop for JoinHandle {
-    fn drop(sink self: JoinHandle) {
-        if !self.joined && self.tid > 0 {
+    fn drop(sink self: JoinHandle) using (FFI) {
+        if !self.joined && self.tid != 0 {
             raw(FFI) {
                 fmx_thread_join(self.tid);
             }
@@ -202,32 +352,127 @@ impl Drop for JoinHandle {
     }
 }
 
-pub fn join_handle_join(inout h: JoinHandle) -> i64 {
-    if h.joined || h.tid <= 0 {
+pub fn join_handle_join(inout h: JoinHandle) -> i64 using (FFI) {
+    if h.joined || h.tid == 0 {
         return 0;
     }
-    let rc: i64 = raw(FFI) { fmx_thread_join(h.tid) };
+    var rc: i64 = 0;
+    raw(FFI) {
+        rc = fmx_thread_join(h.tid);
+    }
     h.joined = true;
     h.tid = 0;
     return rc;
 }
 
-pub fn spawn_atomic(worker: fn(let AtomicI64) -> unit, let a: AtomicI64) -> JoinHandle using(Spawn) {
-    let tid: i64 = raw(FFI) { fmx_thread_spawn_i64(worker, a.handle) };
+pub fn spawn(worker: sink fn(i64) -> unit, arg: i64) -> JoinHandle using (Spawn, FFI) {
+    var tid: i64 = 0;
+    raw(FFI) {
+        tid = scoped_spawn(sink worker, arg);
+    }
     return JoinHandle.{ tid: tid, joined: false };
 }
 
-pub fn spawn_mutex(worker: fn(let MutexI64) -> unit, let m: MutexI64) -> JoinHandle using(Spawn) {
-    let tid: i64 = raw(FFI) { fmx_thread_spawn_i64(worker, m.handle) };
-    return JoinHandle.{ tid: tid, joined: false };
+// =========================================================================
+// Arc Handles for Sync Primitives
+// =========================================================================
+
+pub fn arc_atomic_load(inout a: Arc[AtomicI64]) -> i64 using (Mem, FFI) {
+    var p: *var ArcCell[AtomicI64] = @null_ptr.[ArcCell[AtomicI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[AtomicI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    var v: i64 = 0;
+    raw(FFI) {
+        v = fmx_atomic_load(h);
+    }
+    return v;
 }
 
-pub fn spawn_chan(worker: fn(let ChannelI64) -> unit, let ch: ChannelI64) -> JoinHandle using(Spawn) {
-    let tid: i64 = raw(FFI) { fmx_thread_spawn_i64(worker, ch.handle) };
-    return JoinHandle.{ tid: tid, joined: false };
+pub fn arc_atomic_fetch_add(inout a: Arc[AtomicI64], delta: i64) -> i64 using (Mem, FFI) {
+    var p: *var ArcCell[AtomicI64] = @null_ptr.[ArcCell[AtomicI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[AtomicI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    var prev: i64 = 0;
+    raw(FFI) {
+        prev = fmx_atomic_fetch_add(h, delta);
+    }
+    return prev;
 }
 
-pub fn spawn_i64(worker: fn(i64) -> unit, arg: i64) -> JoinHandle using(Spawn) {
-    let tid: i64 = raw(FFI) { fmx_thread_spawn_i64(worker, arg) };
-    return JoinHandle.{ tid: tid, joined: false };
+pub fn arc_mutex_with(inout a: Arc[MutexI64], f: fn(i64) -> i64) -> i64 using (Mem, FFI) {
+    var p: *var ArcCell[MutexI64] = @null_ptr.[ArcCell[MutexI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[MutexI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    var cur: i64 = 0;
+    raw(FFI) {
+        cur = fmx_mutex_lock_get(h);
+    }
+    let next: i64 = f(cur);
+    raw(FFI) {
+        fmx_mutex_set_unlock(h, next);
+    }
+    return next;
+}
+
+pub fn arc_mutex_with_add(inout a: Arc[MutexI64], delta: i64) -> i64 using (Mem, FFI) {
+    var p: *var ArcCell[MutexI64] = @null_ptr.[ArcCell[MutexI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[MutexI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    var next: i64 = 0;
+    raw(FFI) {
+        next = fmx_mutex_with_add(h, delta);
+    }
+    return next;
+}
+
+pub fn arc_chan_send(inout a: Arc[ChannelI64], val: i64) -> bool using (Mem, FFI) {
+    var p: *var ArcCell[ChannelI64] = @null_ptr.[ArcCell[ChannelI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[ChannelI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    var ok: i64 = 0;
+    raw(FFI) {
+        ok = fmx_chan_send(h, val);
+    }
+    return ok != 0;
+}
+
+pub fn arc_chan_recv(inout a: Arc[ChannelI64]) -> i64 using (Mem, FFI) {
+    var p: *var ArcCell[ChannelI64] = @null_ptr.[ArcCell[ChannelI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[ChannelI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    var v: i64 = 0;
+    raw(FFI) {
+        v = fmx_chan_recv(h);
+    }
+    return v;
+}
+
+pub fn arc_chan_close(inout a: Arc[ChannelI64]) using (Mem, FFI) {
+    var p: *var ArcCell[ChannelI64] = @null_ptr.[ArcCell[ChannelI64]]();
+    var h: i64 = 0;
+    raw(Mem) {
+        p = @int_to_ptr.[*var ArcCell[ChannelI64]](a.addr as usize);
+        h = p[0].value.handle;
+    }
+    raw(FFI) {
+        fmx_chan_close(h);
+    }
 }

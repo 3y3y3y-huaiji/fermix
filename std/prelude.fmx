@@ -235,5 +235,6 @@ pub extern "C" fn fmx_chan_recv(h: i64) -> i64;
 pub extern "C" fn fmx_chan_close(h: i64) -> unit;
 pub extern "C" fn fmx_chan_free(h: i64) -> unit;
 
-pub extern "C" fn fmx_thread_spawn_i64(let fn_ptr: *u8, arg: i64) -> i64;
+pub extern "C" fn fmx_thread_spawn_i64(let fn_ptr: fn(i64) -> unit, arg: i64) -> i64;
+pub extern "C" fn fmx_thread_spawn_owned(sink closure: sink fn(i64) -> unit, arg: i64) -> i64;
 pub extern "C" fn fmx_thread_join(tid: i64) -> i64;
