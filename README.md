@@ -28,8 +28,8 @@ fn main() -> i32 {
     let frame: [u8; 4] = [10, 20, 30, 40];
     var sum: u64 = 0;
     let n: usize = sum_payload(frame, inout sum) catch e => 0;
-    @print("bytes", n);
-    @print("checksum", sum);
+    @print_kv("bytes", n);
+    @print_kv("checksum", sum);
     return 0;
 }
 ```
@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh 
 module hello;
 
 fn main() -> i32 {
-    @print("hello_fermix", 42);
+    @print_kv("hello_fermix", 42);
     return 0;
 }
 ```
@@ -179,12 +179,12 @@ See [tools/fermix-full/README.md](tools/fermix-full/README.md) for the bundle ar
 - **Self-hosted 3-stage compiler under 1 MiB**: `bootstrap/stage1/` (`fermix1.fmx`, `stdlib_core.fmx`, `stdlib_generic.fmx`, `src/`, `tests/`) compiles itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c` (stripped binary within the `1 MiB` budget; verify locally with `python3 scripts/verify-bootstrap.py`).
 - **ABI v1.0.0-beta.1 (`1.0.0-beta.1`) golden gate**: C89/C99/C23 freestanding headers, Rust bindings, `.fmxi` interfaces, and `"FMX1"` VWT outputs are verified byte-for-byte across `LP64` and `ILP32` (`python3 scripts/verify-abi-v1-rc.py`), including `E4001` rejection of non-`frozen` structs on `export "C"`.
 - **Memory safety, BCE, and formal extraction**: Bounds checks on arrays and slices by default, bitmask / fixed-array / multi-slice `min(len)` / fixed-window offset BCE, `@flatten` assembly audit, and Lean 4.36 extraction (`fmx-lean-v2`) + translation validation (`fmx-tv-v3`).
-- **Fermix ABI 1.0.0-beta.2 (`docs/abi.md`, wire-compatible `"FMX1"` header)**: Consolidates monotonic-prefix PWT, `@export` resilient generics, `dyn Interface` (`#197`), `sink fn` escaping closures (`#203`), non-binding `async fn`/`.await` (`#206`), `--profile=library`/`--trap=hook` (`#208`), `--with-provenance`/`scripts/abi_diff.py` (`#205`), `FMXPKG1` `.fmxlib` + crypto-agile inline signing (`#211`), and the C/C++/Rust adversarial ABI gate (`scripts/verify-abi-adversarial.py`).
-- **Native x86_64/ELF64 backend**: `fermix-native` emits 4096-byte page-aligned three-segment W^X ELF64 executables with RIP-relative addressing, covered by a three-layer C23/N1/N4 differential suite.
+- **Fermix ABI 1.0.0-beta.2 (`docs/abi.md`, wire-compatible `"FMX1"` header)**: Consolidates monotonic-prefix PWT, `@export` resilient generics, `dyn Interface` (`#197`), `sink fn` escaping closures (`#203`), non-binding `async fn`/`.await` (`#206`), `--profile=library`/`--trap=hook` (`#208`), `--with-provenance`/`scripts/abi_diff.py` (`#205`), and the C/C++/Rust adversarial ABI gate (`scripts/verify-abi-adversarial.py`).
+- **Native x86_64/ELF64 backend (experimental subset)**: `fermix-native` emits 4096-byte page-aligned three-segment W^X ELF64 executables with RIP-relative addressing, covered by a three-layer C23/N1/N4 differential suite. The N4 pure-Fermix direct emitter `backends/native/elf64_direct.fmx` is currently a minimal experimental subset with a fixed `BUF_CAP = 4096` byte code buffer; broader native backend ABI coverage remains tracked under `#121`.
 - **Tooling**: standalone `fermix-fmt`, `fermix-lsp`, `fermix-native`, and the `<= 2 MiB` unified `fermix-full` bundle; the VS Code extension adds syntax highlighting, compiler diagnostics, LSP definition/hover/completion, and formatting.
 
 ### Open Roadmap & Known Limitations (Not Yet Shipped in Stage-1)
-- **C header import & `.fmxlib` packaging (`#84`)**: Stage-1 supports `export-h`/`import-h` and `tools/fermix-pkg/` ships the `FMXPKG1` `.fmxlib` + crypto-agile signing reference CLI; native compiler-integrated `.fmxlib` linking remains tracked.
+- **C header import & `.fmxlib` packaging (`#84`, `#209`, `#211`)**: Stage-1 supports `export-h`/`import-h`; `tools/fermix-pkg/` provides the reference `FMXPKG1` `.fmxlib` container and `#209` crypto-agile signing envelope/algorithm-registry CLI, while a full cryptographic sign/verify engine is not shipped yet. Compiler-integrated `.fmxlib` linking and the `#211` binding of declared `using(...)` capabilities plus the `"FMX1"` ABI hash into compiler-emitted signing transcripts are planned contracts, not yet produced by the Stage-1 compiler.
 - **ABI GA (`1.0.0`, `#144`)**: `"FMX1"` VWT/PWT hardening continues toward final GA; monotonic-prefix PWT and explicit `@export` resilient generics are already implemented and covered by golden/adversarial gates.
 - **Syntax ergonomics (`#139`)**: Local type/generic argument inference and UFCS remain tracked for an upcoming beta wave.
 - **Long-term backends & features (`#121`, `#97`)**: Broader native backend ABI coverage and direct FPGA `emit-verilog` RTL output.

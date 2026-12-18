@@ -30,7 +30,7 @@ Create `hello.fmx`:
 module hello;
 
 fn main() -> i32 {
-    @print("hello_fermix", 42);
+    @print_kv("hello_fermix", 42);
     return 0;
 }
 ```
@@ -93,8 +93,8 @@ fn test_sum_to() -> bool {
 fn main() -> i32 {
     let p: Vec2 = Vec2.{ x: 2, y: 3 };
     let q: Vec2 = Vec2.{ x: 4, y: 5 };
-    @print("dot", dot(p, q));
-    @print("sum_to_10", sum_to(10));
+    @print_kv("dot", dot(p, q));
+    @print_kv("sum_to_10", sum_to(10));
     return 0;
 }
 ```
