@@ -38,7 +38,7 @@ ALG_ID_ECDSA_P384_ML_DSA_87 = 0x0008
 ALG_ID_ED448_ML_DSA_87 = 0x0009
 DEFAULT_CORE_ALG_ID = ALG_ID_ED25519_ML_DSA_65
 
-# Legacy Classical Low-Privilege Interop Band (0x0100-0x01FF: Ring 3-B only; NEVER RING0_EXEC or BRIDGE_CTL)
+# Legacy Classical Low-Privilege Interop Band (0x0100-0x01FF: Ring 3 only; NEVER RING0_EXEC or BRIDGE_CTL)
 ALG_ID_ECDSA_P256_RAW = 0x0101
 ALG_ID_RSA_PSS_3072 = 0x0102
 ALG_ID_SM2_SM3_RAW = 0x0103
@@ -304,7 +304,7 @@ class SignatureAlgorithm:
     is_pq: bool
     ring0_eligible: bool
     bridge_eligible: bool
-    ceiling_tier: str  # "ring0_and_bridge" | "ring3b_userspace"
+    ceiling_tier: str  # "ring0_and_bridge" | "ring3_userspace"
     default_for_fmxlib: bool = False
     deprecated: bool = False
 
@@ -465,13 +465,13 @@ LEGACY_INTEROP_ALGORITHMS: dict[int, SignatureAlgorithm] = {
         alg_id=ALG_ID_ECDSA_P256_RAW,
         name="ecdsa-p256-raw",
         display_name="ECDSA-P256-Raw",
-        standard="RFC 6979 deterministic 64B raw r||s, no ASN.1 (Ring 3-B legacy interop only)",
+        standard="RFC 6979 deterministic 64B raw r||s, no ASN.1 (Ring 3 legacy interop only)",
         band="legacy_interop",
         is_core=False,
         is_pq=False,
         ring0_eligible=False,
         bridge_eligible=False,
-        ceiling_tier="ring3b_userspace",
+        ceiling_tier="ring3_userspace",
         default_for_fmxlib=False,
         deprecated=True,
     ),
@@ -479,26 +479,26 @@ LEGACY_INTEROP_ALGORITHMS: dict[int, SignatureAlgorithm] = {
         alg_id=ALG_ID_RSA_PSS_3072,
         name="rsa-pss-3072",
         display_name="RSA-PSS-3072",
-        standard="RSA-PSS-3072 (Ring 3-B legacy enterprise PKI/HSM interop only)",
+        standard="RSA-PSS-3072 (Ring 3 legacy enterprise PKI/HSM interop only)",
         band="legacy_interop",
         is_core=False,
         is_pq=False,
         ring0_eligible=False,
         bridge_eligible=False,
-        ceiling_tier="ring3b_userspace",
+        ceiling_tier="ring3_userspace",
         default_for_fmxlib=False,
     ),
     ALG_ID_SM2_SM3_RAW: SignatureAlgorithm(
         alg_id=ALG_ID_SM2_SM3_RAW,
         name="sm2-sm3-raw",
         display_name="SM2-SM3-Raw",
-        standard="GB/T 32918 SM2 with SM3 raw 64B r||s, no ASN.1 (Ring 3-B legacy HSM/UKey interop only)",
+        standard="GB/T 32918 SM2 with SM3 raw 64B r||s, no ASN.1 (Ring 3 legacy HSM/UKey interop only)",
         band="legacy_interop",
         is_core=False,
         is_pq=False,
         ring0_eligible=False,
         bridge_eligible=False,
-        ceiling_tier="ring3b_userspace",
+        ceiling_tier="ring3_userspace",
         default_for_fmxlib=False,
     ),
 }
@@ -584,7 +584,7 @@ def _check_not_deprecated(
         raise CryptoPolicyError(
             f"fail-closed: deprecated legacy algorithm 0x{alg.alg_id:04x} ({alg.name}) is "
             "disabled by default; explicitly opt in with allow_deprecated_legacy=True "
-            "(remains strictly capped at Ring 3-B)"
+            "(remains strictly capped at Ring 3)"
         )
     return alg
 
@@ -598,7 +598,7 @@ def lookup_algorithm_by_id(
     """Resolve ``alg_id`` under fail-closed policy.
 
     - ``0x0002-0x0009``: Core Mandatory PQ/Hybrid registry (Ring 0 & Bridge eligible).
-    - ``0x0101-0x0103``: Legacy Classical Low-Privilege Interop (capped at Ring 3-B;
+    - ``0x0101-0x0103``: Legacy Classical Low-Privilege Interop (capped at Ring 3;
       NEVER eligible for ``RING0_EXEC`` or ``BRIDGE_CTL``; deprecated entries such as
       ``0x0101`` fail closed unless ``allow_deprecated_legacy=True``).
     - ``0x0200-0xFFFF``: Future standards / org plugins; rejected unless explicitly
@@ -623,7 +623,7 @@ def lookup_algorithm_by_id(
             is_pq=False,
             ring0_eligible=False,
             bridge_eligible=False,
-            ceiling_tier="ring3b_userspace",
+            ceiling_tier="ring3_userspace",
             default_for_fmxlib=False,
         )
     raise CryptoPolicyError(

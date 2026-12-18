@@ -106,7 +106,7 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
                 alg_id, allow_deprecated_legacy=needs_opt_in
             )
             self.assertEqual(alg.band, "legacy_interop")
-            self.assertEqual(alg.ceiling_tier, "ring3b_userspace")
+            self.assertEqual(alg.ceiling_tier, "ring3_userspace")
             self.assertEqual(alg.deprecated, needs_opt_in)
             self.assertFalse(alg.is_core)
             self.assertFalse(alg.is_pq)
@@ -124,7 +124,7 @@ class TestCryptoRegistryAndEnvelope(unittest.TestCase):
                 alg,
             )
 
-            # Valid ONLY for low-privilege Ring 3-B user-space interop
+            # Valid ONLY for low-privilege Ring 3 user-space interop
             resolved = crypto_registry.enforce_endorsement_policy(
                 alg_id, ["Alloc", "Mem"], allow_deprecated_legacy=needs_opt_in
             )
