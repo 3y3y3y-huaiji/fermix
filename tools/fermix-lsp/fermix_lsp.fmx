@@ -1964,18 +1964,18 @@ fn ls_push_completion_item(
 }
 
 fn ls_push_vec_completions(out: i64, inout first: bool) using (FFI) {
-    ls_push_completion_item(out, inout first, "inout.len", "inout fn vec_len[T](inout v: Vec[T]) -> i64",
-        "Mutating `.inout.` method: `v.inout.len()` desugars to `vec_len(inout v)`.", "inout.len()", "1a");
-    ls_push_completion_item(out, inout first, "inout.cap", "inout fn vec_cap[T](inout v: Vec[T]) -> i64",
-        "Mutating `.inout.` method: `v.inout.cap()` desugars to `vec_cap(inout v)`.", "inout.cap()", "1b");
-    ls_push_completion_item(out, inout first, "inout.is_empty", "inout fn vec_is_empty[T](inout v: Vec[T]) -> bool",
-        "Mutating `.inout.` method: `v.inout.is_empty()` desugars to `vec_is_empty(inout v)`.", "inout.is_empty()", "1c");
+    ls_push_completion_item(out, inout first, "len", "fn vec_len[T](v: Vec[T]) -> i64",
+        "Read-only borrow: `v.len()` desugars to `vec_len(v)`.", "len()", "0a");
+    ls_push_completion_item(out, inout first, "cap", "fn vec_cap[T](v: Vec[T]) -> i64",
+        "Read-only borrow: `v.cap()` desugars to `vec_cap(v)`.", "cap()", "0b");
+    ls_push_completion_item(out, inout first, "is_empty", "fn vec_is_empty[T](v: Vec[T]) -> bool",
+        "Read-only borrow: `v.is_empty()` desugars to `vec_is_empty(v)`.", "is_empty()", "0c");
     ls_push_completion_item(out, inout first, "inout.push", "inout fn vec_push[T](inout v: Vec[T], item: T) using (Mem)",
         "Mutating `.inout.` method: `v.inout.push(item)` desugars to `vec_push(inout v, item)`.", "inout.push(${1:item})", "1d");
     ls_push_completion_item(out, inout first, "inout.pop", "inout fn vec_pop[T](inout v: Vec[T]) -> T ! GenericStdErr",
         "Mutating `.inout.` method: `v.inout.pop()` desugars to `vec_pop(inout v)`.", "inout.pop()", "1e");
-    ls_push_completion_item(out, inout first, "inout.get", "inout fn vec_get[T](inout v: Vec[T], idx: i64) -> T ! GenericStdErr",
-        "Mutating `.inout.` method: `v.inout.get(idx)` desugars to `vec_get(inout v, idx)`.", "inout.get(${1:idx})", "1f");
+    ls_push_completion_item(out, inout first, "get", "fn vec_get[T](v: Vec[T], idx: i64) -> T ! GenericStdErr",
+        "Read-only borrow: `v.get(idx)` desugars to `vec_get(v, idx)`.", "get(${1:idx})", "0d");
     ls_push_completion_item(out, inout first, "inout.set", "inout fn vec_set[T](inout v: Vec[T], idx: i64, item: T) -> i64 ! GenericStdErr",
         "Mutating `.inout.` method: `v.inout.set(idx, item)` desugars to `vec_set(inout v, idx, item)`.", "inout.set(${1:idx}, ${2:item})", "1g");
     ls_push_completion_item(out, inout first, "inout.swap", "inout fn vec_swap[T](inout v: Vec[T], i: i64, j: i64) -> i64 ! GenericStdErr",
@@ -1987,19 +1987,19 @@ fn ls_push_vec_completions(out: i64, inout first: bool) using (FFI) {
 }
 
 fn ls_push_hashmap_completions(out: i64, inout first: bool) using (FFI) {
-    ls_push_completion_item(out, inout first, "inout.len", "inout fn hashmap_len[K, V](inout m: HashMap[K, V]) -> i64",
-        "Mutating `.inout.` method: `m.inout.len()` desugars to `hashmap_len(inout m)`.", "inout.len()", "1a");
-    ls_push_completion_item(out, inout first, "inout.cap", "inout fn hashmap_cap[K, V](inout m: HashMap[K, V]) -> i64",
-        "Mutating `.inout.` method: `m.inout.cap()` desugars to `hashmap_cap(inout m)`.", "inout.cap()", "1b");
-    ls_push_completion_item(out, inout first, "inout.is_empty", "inout fn hashmap_is_empty[K, V](inout m: HashMap[K, V]) -> bool",
-        "Mutating `.inout.` method: `m.inout.is_empty()` desugars to `hashmap_is_empty(inout m)`.", "inout.is_empty()", "1c");
-    ls_push_completion_item(out, inout first, "inout.put", "inout fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem)",
+    ls_push_completion_item(out, inout first, "len", "fn hashmap_len[K, V](m: HashMap[K, V]) -> i64",
+        "Read-only borrow: `m.len()` desugars to `hashmap_len(m)`.", "len()", "0a");
+    ls_push_completion_item(out, inout first, "cap", "fn hashmap_cap[K, V](m: HashMap[K, V]) -> i64",
+        "Read-only borrow: `m.cap()` desugars to `hashmap_cap(m)`.", "cap()", "0b");
+    ls_push_completion_item(out, inout first, "is_empty", "fn hashmap_is_empty[K, V](m: HashMap[K, V]) -> bool",
+        "Read-only borrow: `m.is_empty()` desugars to `hashmap_is_empty(m)`.", "is_empty()", "0c");
+    ls_push_completion_item(out, inout first, "inout.put", "inout fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) where K: Hash + Eq",
         "Mutating `.inout.` method: `m.inout.put(key, val)` desugars to `hashmap_put(inout m, key, val)`.", "inout.put(${1:key}, ${2:val})", "1d");
-    ls_push_completion_item(out, inout first, "inout.get", "inout fn hashmap_get[K, V](inout m: HashMap[K, V], key: K) -> V ! GenericStdErr",
-        "Mutating `.inout.` method: `m.inout.get(key)` desugars to `hashmap_get(inout m, key)`.", "inout.get(${1:key})", "1e");
-    ls_push_completion_item(out, inout first, "inout.contains", "inout fn hashmap_contains[K, V](inout m: HashMap[K, V], key: K) -> bool",
-        "Mutating `.inout.` method: `m.inout.contains(key)` desugars to `hashmap_contains(inout m, key)`.", "inout.contains(${1:key})", "1f");
-    ls_push_completion_item(out, inout first, "inout.remove", "inout fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool",
+    ls_push_completion_item(out, inout first, "get", "fn hashmap_get[K, V](m: HashMap[K, V], key: K) -> V ! GenericStdErr where K: Hash + Eq",
+        "Read-only borrow: `m.get(key)` desugars to `hashmap_get(m, key)`.", "get(${1:key})", "0d");
+    ls_push_completion_item(out, inout first, "contains", "fn hashmap_contains[K, V](m: HashMap[K, V], key: K) -> bool where K: Hash + Eq",
+        "Read-only borrow: `m.contains(key)` desugars to `hashmap_contains(m, key)`.", "contains(${1:key})", "0e");
+    ls_push_completion_item(out, inout first, "inout.remove", "inout fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool where K: Hash + Eq",
         "Mutating `.inout.` method: `m.inout.remove(key)` desugars to `hashmap_remove(inout m, key)`.", "inout.remove(${1:key})", "1g");
     ls_push_completion_item(out, inout first, "inout.clear", "inout fn hashmap_clear[K, V](inout m: HashMap[K, V])",
         "Mutating `.inout.` method: `m.inout.clear()` desugars to `hashmap_clear(inout m)`.", "inout.clear()", "1h");
@@ -2008,20 +2008,20 @@ fn ls_push_hashmap_completions(out: i64, inout first: bool) using (FFI) {
 }
 
 fn ls_push_ringbuf_completions(out: i64, inout first: bool) using (FFI) {
-    ls_push_completion_item(out, inout first, "inout.len", "inout fn ringbuf_len[T](inout rb: RingBuf[T]) -> i64",
-        "Mutating `.inout.` method: `rb.inout.len()` desugars to `ringbuf_len(inout rb)`.", "inout.len()", "1a");
-    ls_push_completion_item(out, inout first, "inout.cap", "inout fn ringbuf_cap[T](inout rb: RingBuf[T]) -> i64",
-        "Mutating `.inout.` method: `rb.inout.cap()` desugars to `ringbuf_cap(inout rb)`.", "inout.cap()", "1b");
-    ls_push_completion_item(out, inout first, "inout.is_empty", "inout fn ringbuf_is_empty[T](inout rb: RingBuf[T]) -> bool",
-        "Mutating `.inout.` method: `rb.inout.is_empty()` desugars to `ringbuf_is_empty(inout rb)`.", "inout.is_empty()", "1c");
-    ls_push_completion_item(out, inout first, "inout.is_full", "inout fn ringbuf_is_full[T](inout rb: RingBuf[T]) -> bool",
-        "Mutating `.inout.` method: `rb.inout.is_full()` desugars to `ringbuf_is_full(inout rb)`.", "inout.is_full()", "1d");
+    ls_push_completion_item(out, inout first, "len", "fn ringbuf_len[T](rb: RingBuf[T]) -> i64",
+        "Read-only borrow: `rb.len()` desugars to `ringbuf_len(rb)`.", "len()", "0a");
+    ls_push_completion_item(out, inout first, "cap", "fn ringbuf_cap[T](rb: RingBuf[T]) -> i64",
+        "Read-only borrow: `rb.cap()` desugars to `ringbuf_cap(rb)`.", "cap()", "0b");
+    ls_push_completion_item(out, inout first, "is_empty", "fn ringbuf_is_empty[T](rb: RingBuf[T]) -> bool",
+        "Read-only borrow: `rb.is_empty()` desugars to `ringbuf_is_empty(rb)`.", "is_empty()", "0c");
+    ls_push_completion_item(out, inout first, "is_full", "fn ringbuf_is_full[T](rb: RingBuf[T]) -> bool",
+        "Read-only borrow: `rb.is_full()` desugars to `ringbuf_is_full(rb)`.", "is_full()", "0d");
     ls_push_completion_item(out, inout first, "inout.push", "inout fn ringbuf_push[T](inout rb: RingBuf[T], item: T) -> i64 ! GenericStdErr",
         "Mutating `.inout.` method: `rb.inout.push(item)` desugars to `ringbuf_push(inout rb, item)`.", "inout.push(${1:item})", "1e");
     ls_push_completion_item(out, inout first, "inout.pop", "inout fn ringbuf_pop[T](inout rb: RingBuf[T]) -> T ! GenericStdErr",
         "Mutating `.inout.` method: `rb.inout.pop()` desugars to `ringbuf_pop(inout rb)`.", "inout.pop()", "1f");
-    ls_push_completion_item(out, inout first, "inout.peek", "inout fn ringbuf_peek[T](inout rb: RingBuf[T]) -> T ! GenericStdErr",
-        "Mutating `.inout.` method: `rb.inout.peek()` desugars to `ringbuf_peek(inout rb)`.", "inout.peek()", "1g");
+    ls_push_completion_item(out, inout first, "peek", "fn ringbuf_peek[T](rb: RingBuf[T]) -> T ! GenericStdErr",
+        "Read-only borrow: `rb.peek()` desugars to `ringbuf_peek(rb)`.", "peek()", "0e");
     ls_push_completion_item(out, inout first, "inout.clear", "inout fn ringbuf_clear[T](inout rb: RingBuf[T])",
         "Mutating `.inout.` method: `rb.inout.clear()` desugars to `ringbuf_clear(inout rb)`.", "inout.clear()", "1h");
     ls_push_completion_item(out, inout first, "sink.drop", "fn drop(sink self: RingBuf[T]) using (Mem)",
