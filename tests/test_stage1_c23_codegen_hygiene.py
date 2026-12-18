@@ -5,6 +5,10 @@
 3. Per-function 0-based `__fmx_try_<N>` numbering invariant to blank lines or
    comments inserted above a function, including multiple and nested `?`/`catch`
    expressions in the same function.
+4. `@print_kv` / `@print` lowering to `__fmx_print_kv_*` with helper prototypes
+   emitted (never leaking raw `print_kv(...)` calls) across `examples/hello.fmx`,
+   all supported scalar/string types, nested/expression/`defer`/`errdefer`/`async`
+   positions, and both executable and `--lib` builds.
 """
 
 from __future__ import annotations
@@ -247,6 +251,173 @@ fn main() -> i32 {
             check=True,
         )
         subprocess.run([str(try_bin)], cwd=ROOT, check=True)
+
+
+    def test_print_kv_lowering_and_helper_emission_end_to_end(self) -> None:
+        raw_print_kv_re = re.compile(r"(?<![A-Za-z0-9_])print_kv\(")
+        helper_names = (
+            "__fmx_print_kv_i64",
+            "__fmx_print_kv_u64",
+            "__fmx_print_kv_f64",
+            "__fmx_print_kv_bool",
+            "__fmx_print_kv_str",
+        )
+
+        # 1. End-to-end check + emit + build + run on examples/hello.fmx
+        hello_src = ROOT / "examples" / "hello.fmx"
+        hello_c = self.work / "hello_e2e.c"
+        hello_bin = self.work / "hello_e2e_bin"
+        subprocess.run([str(self.stage1), "check", str(hello_src)], cwd=ROOT, check=True)
+        subprocess.run([str(self.stage1), "emit", str(hello_src), str(hello_c)], cwd=ROOT, check=True)
+        hello_c_text = hello_c.read_text(encoding="utf-8")
+        self.assertIsNone(raw_print_kv_re.search(hello_c_text), "leaked raw print_kv() in hello.fmx C output")
+        for helper in helper_names:
+            self.assertIn(helper, hello_c_text)
+        subprocess.run(
+            [str(self.stage1), "build", str(hello_src), "-o", str(hello_bin)],
+            cwd=ROOT,
+            check=True,
+        )
+        hello_run = subprocess.run([str(hello_bin)], capture_output=True, text=True, check=True)
+        self.assertEqual(
+            hello_run.stdout.strip().splitlines(),
+            ["dot_scaled = 220", "sum_1_to_10 = 55"],
+        )
+
+        # 2. All supported scalar/string types + nested, defer/errdefer, match, expr, async positions
+        matrix_src = self.work / "print_kv_matrix.fmx"
+        matrix_src.write_text(
+            """\
+module print_kv_matrix;
+
+fn fallible_step(should_fail: bool) -> i64 ! i32 {
+    errdefer @print_kv("errdefer_kv", 99);
+    defer @print_kv("defer_kv", 11);
+    if should_fail {
+        fail 7;
+    }
+    return 42;
+}
+
+async fn async_step(v: i64) -> i64 {
+    @print_kv("async_kv", v);
+    return v + 1;
+}
+
+fn main() -> i32 {
+    let v_i8: i8 = -8;
+    let v_i16: i16 = -16;
+    let v_i32: i32 = -32;
+    let v_i64: i64 = -64;
+    let v_isize: isize = -128;
+    let v_u8: u8 = 8;
+    let v_u16: u16 = 16;
+    let v_u32: u32 = 32;
+    let v_u64: u64 = 18446744073709551615;
+    let v_usize: usize = 256;
+    let v_f32: f32 = 1.5;
+    let v_f64: f64 = 2.5;
+    let v_bool_t: bool = true;
+    let v_bool_f: bool = false;
+    let v_str: str = "hello_str";
+
+    @print_kv("i8", v_i8);
+    @print_kv("i16", v_i16);
+    @print_kv("i32", v_i32);
+    @print_kv("i64", v_i64);
+    @print_kv("isize", v_isize);
+    @print_kv("u8", v_u8);
+    @print_kv("u16", v_u16);
+    @print_kv("u32", v_u32);
+    @print_kv("u64", v_u64);
+    @print_kv("usize", v_usize);
+    @print_kv("f32", v_f32);
+    @print_kv("f64", v_f64);
+    @print_kv("bool_t", v_bool_t);
+    @print_kv("bool_f", v_bool_f);
+    @print_kv("str_var", v_str);
+    @print_kv("str_lit", "world_lit");
+
+    (@print_kv("paren_expr", 123));
+
+    let ok_v: i64 = fallible_step(false) catch -1;
+    let err_v: i64 = fallible_step(true) catch e => {
+        @print_kv("catch_err", e);
+        -1
+    };
+    match ok_v {
+        42 => @print_kv("match_arm_expr", ok_v),
+        _ => @print_kv("match_arm_other", 0),
+    }
+    if err_v < 0 {
+        @print_kv("nested_if", err_v);
+    }
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        matrix_c = self.work / "print_kv_matrix.c"
+        matrix_bin = self.work / "print_kv_matrix_bin"
+        subprocess.run([str(self.stage1), "check", str(matrix_src)], cwd=ROOT, check=True)
+        subprocess.run([str(self.stage1), "emit", str(matrix_src), str(matrix_c)], cwd=ROOT, check=True)
+        matrix_c_text = matrix_c.read_text(encoding="utf-8")
+        self.assertIsNone(raw_print_kv_re.search(matrix_c_text), "leaked raw print_kv() in matrix C output")
+        for helper in helper_names:
+            self.assertIn(helper, matrix_c_text)
+        subprocess.run(
+            [str(self.stage1), "build", str(matrix_src), "-o", str(matrix_bin)],
+            cwd=ROOT,
+            check=True,
+        )
+        matrix_run = subprocess.run([str(matrix_bin)], capture_output=True, text=True, check=True)
+        self.assertEqual(
+            matrix_run.stdout.strip().splitlines(),
+            [
+                "i8 = -8",
+                "i16 = -16",
+                "i32 = -32",
+                "i64 = -64",
+                "isize = -128",
+                "u8 = 8",
+                "u16 = 16",
+                "u32 = 32",
+                "u64 = 18446744073709551615",
+                "usize = 256",
+                "f32 = 1.5",
+                "f64 = 2.5",
+                "bool_t = true",
+                "bool_f = false",
+                "str_var = hello_str",
+                "str_lit = world_lit",
+                "paren_expr = 123",
+                "defer_kv = 11",
+                "defer_kv = 11",
+                "errdefer_kv = 99",
+                "catch_err = 7",
+                "match_arm_expr = 42",
+                "nested_if = -1",
+            ],
+        )
+
+        # 3. --lib mode: helper prototypes + <stdio.h> emitted and compiles cleanly under -Werror
+        lib_prefix = self.work / "print_kv_lib"
+        subprocess.run(
+            [str(self.stage1), "emit", "--lib", str(hello_src), str(lib_prefix)],
+            cwd=ROOT,
+            check=True,
+        )
+        lib_c = self.work / "print_kv_lib.c"
+        lib_c_text = lib_c.read_text(encoding="utf-8")
+        self.assertIn("#include <stdio.h>", lib_c_text)
+        self.assertIsNone(raw_print_kv_re.search(lib_c_text), "leaked raw print_kv() in --lib C output")
+        for helper in helper_names:
+            self.assertIn(helper, lib_c_text)
+        subprocess.run(
+            [CC, "-std=c23", "-Wall", "-Wextra", "-Werror", "-c", str(lib_c), "-o", str(self.work / "print_kv_lib.o")],
+            cwd=ROOT,
+            check=True,
+        )
 
 
 if __name__ == "__main__":
