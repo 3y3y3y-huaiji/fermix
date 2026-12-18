@@ -6012,10 +6012,10 @@ fn check_resilient_c_abi(toks: i64, src: i64, diag_out: i64) -> i64 using (FFI) 
                 var pp: i64 = lp + 1;
                 while pp < rp_end - 1 && tok_kind(toks, pp) != TOK_EOF {
                     var is_inout: bool = false;
-                    if tok_is_kw(toks, src, pp, "inout") {
+                    if tok_is_kw(toks, src, pp, "inout") || tok_is_kw(toks, src, pp, "in") {
                         is_inout = true;
                         pp += 1;
-                    } else if tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") || tok_is_kw(toks, src, pp, "in") {
+                    } else if tok_is_kw(toks, src, pp, "sink") || tok_is_kw(toks, src, pp, "let") || tok_is_kw(toks, src, pp, "var") {
                         pp += 1;
                     }
                     if pp < rp_end - 1 && tok_kind(toks, pp) == TOK_IDENT && tok_kind(toks, pp + 1) == TOK_COLON {
