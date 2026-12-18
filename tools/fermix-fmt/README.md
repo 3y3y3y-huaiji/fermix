@@ -36,4 +36,4 @@ python3 tools/fermix-fmt/verify.py
 
 `fermix-fmt` is emitted from `fermix_fmt.fmx` by the Stage-1 compiler and linked
 against the pure-C runtime `runtime/fermix_std.c`; it is intentionally kept out of the
-core `fermix` binary to preserve the 1 MiB core budget.
+core `fermix` binary to preserve the 8 MiB core budget.
