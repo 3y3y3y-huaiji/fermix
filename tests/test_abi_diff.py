@@ -498,5 +498,199 @@ diff --git a/bootstrap/seed/fermix1.c b/bootstrap/seed/fermix1.c
         self.assertIn("L3 · 测试与熵健康", md)
         self.assertLess(md.index("<details>"), md.index("## Fermix PR ABI & Structured Diff Summary"))
 
+
+
+class SemanticFmxiDiffTests(unittest.TestCase):
+    """Semantic `.fmxi` monotonic-prefix ABI compatibility tests (#264)."""
+
+    BASE_FMXI = """// fermix-module-interface v1.0
+abi_version = "FMX1";
+abi_magic = "FMX1";
+abi_major = 1;
+endian = "little";
+interface_hash = "0x1122334455667788";
+
+@frozen pub struct Money {
+    pub cents: i64,
+    pub currency_code: u32,
+}
+
+@resilient pub struct Account;
+
+@export("C") pub fn money_add(a: Money, b: Money) -> Money;
+
+vwt fmx_vwt_demo_Account {
+    type = Account;
+    magic = "FMX1";
+    symbol = "fmx_vwt_demo_Account";
+}
+
+pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {
+    slot[0]: read(buf: [u8]) -> i64;
+    slot[1]: close() -> i32;
+}
+"""
+
+    def test_identical_and_provenance_only_is_compatible(self) -> None:
+        with_prov = "// fermix-provenance commit=deadbeef\n" + self.BASE_FMXI
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, with_prov)
+        self.assertTrue(res.is_compatible)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_NONE)
+        self.assertEqual(res.breaking_reasons, ())
+
+    def test_pwt_trailing_slot_append_is_additive_and_compatible(self) -> None:
+        evolved = self.BASE_FMXI.replace(
+            'interface_hash = "0x1122334455667788";',
+            'interface_hash = "0x9988776655443322";',
+        ).replace(
+            "pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {\n"
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "    slot[1]: close() -> i32;\n"
+            "}",
+            "pwt fmx_pwt_demo_Reader abi_minor=1 slots=3 hash=0xcccc2222dddd3333 {\n"
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "    slot[1]: close() -> i32;\n"
+            "    slot[2]: flush() -> i32 default;\n"
+            "}",
+        )
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, evolved)
+        self.assertTrue(res.is_compatible, res.breaking_reasons)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_ADDITIVE)
+        self.assertTrue(any("slot[2]" in r for r in res.additive_reasons))
+
+    def test_pwt_existing_slot_signature_change_is_breaking(self) -> None:
+        broken = self.BASE_FMXI.replace(
+            "slot[1]: close() -> i32;",
+            "slot[1]: close() -> i64;",
+        )
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, broken)
+        self.assertFalse(res.is_compatible)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(any("signature changed" in r for r in res.breaking_reasons))
+
+    def test_pwt_slot_removal_is_breaking(self) -> None:
+        broken = self.BASE_FMXI.replace(
+            "pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {\n"
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "    slot[1]: close() -> i32;\n"
+            "}",
+            "pwt fmx_pwt_demo_Reader abi_minor=0 slots=1 hash=0xaaaa0000bbbb1111 {\n"
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "}",
+        )
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, broken)
+        self.assertFalse(res.is_compatible)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(any("removed" in r for r in res.breaking_reasons))
+
+    def test_pwt_slot_reordering_is_breaking(self) -> None:
+        broken = self.BASE_FMXI.replace(
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "    slot[1]: close() -> i32;",
+            "    slot[0]: close() -> i32;\n"
+            "    slot[1]: read(buf: [u8]) -> i64;",
+        )
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, broken)
+        self.assertFalse(res.is_compatible)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(any("reordered" in r for r in res.breaking_reasons))
+
+    def test_frozen_resilient_switches_and_frozen_field_mutation_are_breaking(self) -> None:
+        # frozen -> resilient
+        f2r = self.BASE_FMXI.replace("@frozen pub struct Money", "@resilient pub struct Money")
+        res1 = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, f2r)
+        self.assertFalse(res1.is_compatible)
+        self.assertTrue(any("@frozen -> @resilient" in r for r in res1.breaking_reasons))
+
+        # resilient -> frozen
+        r2f = self.BASE_FMXI.replace("@resilient pub struct Account;", "@frozen pub struct Account { pub id: u64, }")
+        res2 = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, r2f)
+        self.assertFalse(res2.is_compatible)
+        self.assertTrue(any("@resilient -> @frozen" in r for r in res2.breaking_reasons))
+
+        # frozen struct field change
+        fmod = self.BASE_FMXI.replace("pub currency_code: u32,", "pub currency_code: u64,")
+        res3 = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, fmod)
+        self.assertFalse(res3.is_compatible)
+        self.assertTrue(any("@frozen struct `Money` layout changed" in r for r in res3.breaking_reasons))
+
+    def test_abi_magic_major_and_interface_hash_regressions_are_breaking(self) -> None:
+        # abi_magic change
+        res_magic = abi_diff.compare_fmxi_semantic(
+            self.BASE_FMXI,
+            self.BASE_FMXI.replace('abi_magic = "FMX1";', 'abi_magic = "FMX2";'),
+        )
+        self.assertFalse(res_magic.is_compatible)
+        self.assertTrue(any("abi_magic" in r for r in res_magic.breaking_reasons))
+
+        # abi_major change
+        res_major = abi_diff.compare_fmxi_semantic(
+            self.BASE_FMXI,
+            self.BASE_FMXI.replace("abi_major = 1;", "abi_major = 2;"),
+        )
+        self.assertFalse(res_major.is_compatible)
+        self.assertTrue(any("abi_major" in r for r in res_major.breaking_reasons))
+
+        # PWT interface_hash regression without trailing slot append
+        res_pwt_hash = abi_diff.compare_fmxi_semantic(
+            self.BASE_FMXI,
+            self.BASE_FMXI.replace("hash=0xaaaa0000bbbb1111", "hash=0xdeadbeefcafebabe"),
+        )
+        self.assertFalse(res_pwt_hash.is_compatible)
+        self.assertTrue(any("interface_hash" in r for r in res_pwt_hash.breaking_reasons))
+
+        # Top-level interface_hash regression without additive changes
+        res_top_hash = abi_diff.compare_fmxi_semantic(
+            self.BASE_FMXI,
+            self.BASE_FMXI.replace(
+                'interface_hash = "0x1122334455667788";',
+                'interface_hash = "0x0000000000000000";',
+            ),
+        )
+        self.assertFalse(res_top_hash.is_compatible)
+        self.assertTrue(any("interface_hash" in r for r in res_top_hash.breaking_reasons))
+
+    def test_cli_semantic_fmxi_exit_codes_and_json_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_p = Path(td) / "old.fmxi"
+            ok_p = Path(td) / "ok.fmxi"
+            bad_p = Path(td) / "bad.fmxi"
+            json_p = Path(td) / "report.json"
+
+            old_p.write_text(self.BASE_FMXI, encoding="utf-8")
+            ok_p.write_text(
+                self.BASE_FMXI.replace(
+                    "    slot[1]: close() -> i32;\n}",
+                    "    slot[1]: close() -> i32;\n    slot[2]: sync() -> i32 default;\n}",
+                ).replace("slots=2", "slots=3").replace("abi_minor=0", "abi_minor=1"),
+                encoding="utf-8",
+            )
+            bad_p.write_text(
+                self.BASE_FMXI.replace("abi_major = 1;", "abi_major = 2;"),
+                encoding="utf-8",
+            )
+
+            proc_ok = subprocess.run(
+                [sys.executable, str(Path(abi_diff.__file__)), "--semantic", str(old_p), str(ok_p), "--json-out", str(json_p)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+            payload = json.loads(json_p.read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema"], "fermix-fmxi-semantic-diff-v1")
+            self.assertTrue(payload["is_compatible"])
+            self.assertEqual(payload["classification"], abi_diff.ABI_CLASS_ADDITIVE)
+
+            proc_bad = subprocess.run(
+                [sys.executable, str(Path(abi_diff.__file__)), "--semantic", str(old_p), str(bad_p)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_bad.returncode, 1, proc_bad.stdout + proc_bad.stderr)
+            self.assertIn("abi_major changed", proc_bad.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
