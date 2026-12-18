@@ -1,7 +1,7 @@
 module test_inout_inplace_and_e1008;
 
 // Regression & performance test for:
-// 1. Direct in-place `inout` pointer access (`__fmx_inout_q->field`, `(*__fmx_inout_q)`)
+// 1. Direct in-place `inout` pointer access (`q->field`, `(*q)`)
 //    with zero copy-in / copy-out.
 // 2. Internal large `struct` `let` parameters lowered to `const T * restrict`
 //    while preserving C-ABI by-value signatures on `export "C"` functions,

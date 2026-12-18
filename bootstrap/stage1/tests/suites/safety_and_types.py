@@ -45,11 +45,11 @@ def verify_inout_inplace_and_e1008(
 
     # 1. `inout` must use direct in-place pointer access with zero copy-in/copy-out
     for expected in (
-        "RingQueue * FMX_RESTRICT __fmx_inout_q",
-        "__fmx_inout_q->head = head;",
-        "__fmx_inout_q->buf[",
-        "(*__fmx_inout_q) = (*replacement);",
-        "(*__fmx_inout_x) = fmx_wrap_add_i64((*__fmx_inout_x), delta);",
+        "RingQueue * FMX_RESTRICT q",
+        "q->head = head;",
+        "q->buf[",
+        "(*q) = (*replacement);",
+        "(*x) = fmx_wrap_add_i64((*x), delta);",
         "const RingQueue * FMX_RESTRICT q",
         "q->head",
         "q->buf[",
@@ -61,9 +61,7 @@ def verify_inout_inplace_and_e1008(
             raise RuntimeError(f"Expected C23 pattern missing in emitted output: {expected!r}")
 
     for forbidden in (
-        "= *__fmx_inout_",
-        "*__fmx_inout_q = q;",
-        "*__fmx_inout_x = x;",
+        "__fmx_inout_",
         "int64_t ffi_ring_len(const RingQueue * FMX_RESTRICT",
     ):
         if forbidden in emitted:
