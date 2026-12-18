@@ -27,17 +27,31 @@ def find_fermix1(explicit: str | None) -> Path:
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(explicit))
-    env_bin = os.environ.get("FERMIX_BIN")
-    if env_bin:
-        candidates.append(Path(env_bin))
+    for env_key in ("FERMIX_BIN", "FERMIX1_BIN", "FERMIX_STAGE1_BIN"):
+        env_bin = os.environ.get(env_key)
+        if env_bin:
+            candidates.append(Path(env_bin))
     candidates.extend([
         REPO_ROOT / "build" / "fermix1",
         REPO_ROOT / "fermix1",
         Path("/tmp/fermix1_local"),
+        Path(tempfile.gettempdir()) / "fermix1_pkg_seed",
     ])
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand
+    seed_c = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
+    if seed_c.is_file() and RUNTIME_C.is_file():
+        cc = find_cc(None)
+        out_bin = Path(tempfile.gettempdir()) / "fermix1_pkg_seed"
+        run([
+            cc, "-std=c23", "-O2",
+            f"-I{REPO_ROOT / 'runtime'}",
+            str(seed_c), str(RUNTIME_C),
+            "-o", str(out_bin),
+        ])
+        if out_bin.is_file() and os.access(out_bin, os.X_OK):
+            return out_bin
     raise SystemExit(
         "error: could not locate Stage-1 compiler `fermix1` "
         "(pass --fermix1 or set FERMIX_BIN)"
