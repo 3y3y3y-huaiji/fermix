@@ -650,6 +650,64 @@ pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {
         self.assertFalse(res_top_hash.is_compatible)
         self.assertTrue(any("interface_hash" in r for r in res_top_hash.breaking_reasons))
 
+    def test_pwt_non_tail_slot_insertion_is_breaking(self) -> None:
+        broken = self.BASE_FMXI.replace(
+            "pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {\n"
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "    slot[1]: close() -> i32;\n"
+            "}",
+            "pwt fmx_pwt_demo_Reader abi_minor=1 slots=3 hash=0xaaaa0000bbbb1111 {\n"
+            "    slot[0]: read(buf: [u8]) -> i64;\n"
+            "    slot[1]: close() -> i32;\n"
+            "    slot[3]: flush() -> i32 default;\n"
+            "}",
+        )
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, broken)
+        self.assertFalse(res.is_compatible)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(
+            any("non-trailing slot[3] inserted" in r for r in res.breaking_reasons),
+            res.breaking_reasons,
+        )
+
+    def test_exported_function_signature_change_and_removal_are_breaking(self) -> None:
+        sig_changed = self.BASE_FMXI.replace(
+            "@export(\"C\") pub fn money_add(a: Money, b: Money) -> Money;",
+            "@export(\"C\") pub fn money_add(a: Money, b: Money) -> i64;",
+        )
+        res_sig = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, sig_changed)
+        self.assertFalse(res_sig.is_compatible)
+        self.assertEqual(res_sig.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(
+            any("exported function `money_add` signature changed" in r for r in res_sig.breaking_reasons),
+            res_sig.breaking_reasons,
+        )
+
+        removed = self.BASE_FMXI.replace(
+            '@export("C") pub fn money_add(a: Money, b: Money) -> Money;\n',
+            "",
+        )
+        res_rm = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, removed)
+        self.assertFalse(res_rm.is_compatible)
+        self.assertEqual(res_rm.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(
+            any("exported function `money_add` removed" in r for r in res_rm.breaking_reasons),
+            res_rm.breaking_reasons,
+        )
+
+    def test_frozen_struct_field_reorder_is_breaking(self) -> None:
+        reordered = self.BASE_FMXI.replace(
+            "    pub cents: i64,\n    pub currency_code: u32,",
+            "    pub currency_code: u32,\n    pub cents: i64,",
+        )
+        res = abi_diff.compare_fmxi_semantic(self.BASE_FMXI, reordered)
+        self.assertFalse(res.is_compatible)
+        self.assertEqual(res.classification, abi_diff.ABI_CLASS_BREAKING)
+        self.assertTrue(
+            any("@frozen struct `Money` layout changed" in r for r in res.breaking_reasons),
+            res.breaking_reasons,
+        )
+
     def test_cli_semantic_fmxi_exit_codes_and_json_output(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             old_p = Path(td) / "old.fmxi"
@@ -690,6 +748,60 @@ pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {
             )
             self.assertEqual(proc_bad.returncode, 1, proc_bad.stdout + proc_bad.stderr)
             self.assertIn("abi_major changed", proc_bad.stdout)
+
+            breaking_cases = {
+                "sig_changed.fmxi": (
+                    self.BASE_FMXI.replace(
+                        "slot[1]: close() -> i32;",
+                        "slot[1]: close() -> i64;",
+                    ),
+                    "signature changed",
+                ),
+                "non_tail_insert.fmxi": (
+                    self.BASE_FMXI.replace(
+                        "pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {\n"
+                        "    slot[0]: read(buf: [u8]) -> i64;\n"
+                        "    slot[1]: close() -> i32;\n"
+                        "}",
+                        "pwt fmx_pwt_demo_Reader abi_minor=1 slots=3 hash=0xaaaa0000bbbb1111 {\n"
+                        "    slot[0]: read(buf: [u8]) -> i64;\n"
+                        "    slot[1]: close() -> i32;\n"
+                        "    slot[3]: flush() -> i32 default;\n"
+                        "}",
+                    ),
+                    "non-trailing slot[3] inserted",
+                ),
+                "slot_removed.fmxi": (
+                    self.BASE_FMXI.replace(
+                        "pwt fmx_pwt_demo_Reader abi_minor=0 slots=2 hash=0xaaaa0000bbbb1111 {\n"
+                        "    slot[0]: read(buf: [u8]) -> i64;\n"
+                        "    slot[1]: close() -> i32;\n"
+                        "}",
+                        "pwt fmx_pwt_demo_Reader abi_minor=0 slots=1 hash=0xaaaa0000bbbb1111 {\n"
+                        "    slot[0]: read(buf: [u8]) -> i64;\n"
+                        "}",
+                    ),
+                    "removed",
+                ),
+                "fn_sig_changed.fmxi": (
+                    self.BASE_FMXI.replace(
+                        '@export("C") pub fn money_add(a: Money, b: Money) -> Money;',
+                        '@export("C") pub fn money_add(a: Money, b: Money) -> i64;',
+                    ),
+                    "exported function `money_add` signature changed",
+                ),
+            }
+            for name, (content, needle) in breaking_cases.items():
+                case_p = Path(td) / name
+                case_p.write_text(content, encoding="utf-8")
+                proc = subprocess.run(
+                    [sys.executable, str(Path(abi_diff.__file__)), "--semantic", str(old_p), str(case_p)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"{name} should fail:\n{proc.stdout}\n{proc.stderr}")
+                self.assertIn(needle, proc.stdout, f"{name} diagnostic missing `{needle}`")
 
 
 if __name__ == "__main__":
