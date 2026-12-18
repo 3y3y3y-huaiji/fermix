@@ -3,7 +3,7 @@
 # Fermix (`1.0.0-beta.1`)
 
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
-[![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0 WITH LLVM-exception OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20WITH%20LLVM--exception%20OR%20MulanPSL--2.0-blue.svg)](LICENSE)
 
 **Fermix** is a systems programming language for kernels, embedded firmware, and cross-language core libraries that want memory safety without garbage collection or `'a` lifetime annotations. Its self-hosted, single-file compiler (`fermix`) stays under 1 MB (`<= 1 MiB` stripped), emits readable ISO C23/C99/C89, and ships C headers, zero-unsafe Rust bindings, a native x86_64/ELF64 backend, a formatter, a language server, and a VS Code extension.
 
@@ -197,7 +197,9 @@ Looking to contribute or run the full governance gates? Start with [CONTRIBUTING
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE](LICENSE))
+- Apache License, Version 2.0 with LLVM Exceptions ([LICENSE](LICENSE))
 - Mulan Permissive Software License, Version 2 ([LICENSE-MULAN](LICENSE-MULAN))
 
 at your option.
+
+The SPDX `LLVM-exception` covers compiler-generated C/header outputs and embedded minimal runtime/prelude fragments, allowing redistribution in binary/object form without Apache-2.0 attribution requirements and enabling GPLv2-only compatibility.
