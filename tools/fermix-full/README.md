@@ -8,11 +8,11 @@ Dual-track packaging for the Fermix toolchain, built from the same source tree.
 
 | Binary | Role | Budget |
 | --- | --- | --- |
-| `fermix` | Minimal self-hosted core compiler (`check` / `emit` / `build` / ...) | stripped `<= 1 MiB` |
+| `fermix` | Minimal self-hosted core compiler (`check` / `emit` / `build` / ...) | stripped `<= 8 MiB` |
 | `fermix-fmt` | Standalone trivia-preserving formatter sibling | sibling binary |
 | `fermix-lsp` | Standalone JSON-RPC 2.0 language server sibling | sibling binary |
 | `fermix-native` | Standalone x86_64/ELF64 native backend sibling | sibling binary |
-| `fermix-full` | All-in-one bundle with unified CLI dispatch | stripped `<= 2 MiB` |
+| `fermix-full` | All-in-one bundle with unified CLI dispatch | stripped `<= 10 MiB` |
 
 `fermix-full` embeds the four stripped binaries and dispatches:
 

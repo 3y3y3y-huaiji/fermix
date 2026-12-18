@@ -5,7 +5,7 @@
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
 [![License: Apache-2.0 WITH LLVM-exception OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20WITH%20LLVM--exception%20OR%20MulanPSL--2.0-blue.svg)](LICENSE)
 
-**Fermix** is a systems programming language for kernels, embedded firmware, and cross-language core libraries that want memory safety without garbage collection or `'a` lifetime annotations. Its self-hosted, single-file compiler (`fermix`) stays under 1 MB (`<= 1 MiB` stripped), emits readable ISO C23/C99/C89, and ships C headers, zero-unsafe Rust bindings, a native x86_64/ELF64 backend, a formatter, a language server, and a VS Code extension.
+**Fermix** is a systems programming language for kernels, embedded firmware, and cross-language core libraries that want memory safety without garbage collection or `'a` lifetime annotations. Its self-hosted, single-file compiler (`fermix`) stays compact (`<= 8 MiB` stripped budget), emits readable ISO C23/C99/C89, and ships C headers, zero-unsafe Rust bindings, a native x86_64/ELF64 backend, a formatter, a language server, and a VS Code extension.
 
 ```fermix
 module packet;
@@ -39,7 +39,7 @@ fn main() -> i32 {
 - **Zero-unsafe Rust/C interop bindings**: one `AbiModule` source of truth emits C headers and `#![no_std]`-compatible Rust bindings; safe APIs stay safe by default and raw-pointer entry points are explicitly marked `unsafe`.
 - **Native x86_64/ELF64 backend**: `fermix-native` lowers F-Core to page-aligned W^X ELF64 binaries directly, without an external assembler or linker.
 - **Formatter, LSP & VS Code**: `fermix-fmt` preserves comments and trivia while canonicalizing layout; `fermix-lsp` serves JSON-RPC diagnostics, go-to-definition, hover, and `.inout.`/`.sink.` completion; `editors/vscode-fermix/` wires both into VS Code.
-- **Dual-track packaging**: the same sources build minimal core `fermix` (`<= 1 MiB`), standalone sibling tools (`fermix-fmt` / `fermix-lsp` / `fermix-native`), and the all-in-one `fermix-full` bundle (`<= 2 MiB`, unified `check` / `emit` / `fmt` / `lsp` / `native` dispatch).
+- **Dual-track packaging**: the same sources build minimal core `fermix` (`<= 8 MiB`), standalone sibling tools (`fermix-fmt` / `fermix-lsp` / `fermix-native`), and the all-in-one `fermix-full` bundle (`<= 10 MiB`, unified `check` / `emit` / `fmt` / `lsp` / `native` dispatch).
 
 - **User Docs**: [Quickstart](docs/getting-started/quickstart.md) · [C & Rust Interop Guide](docs/guides/c-rust-interop.md) · [Language Spec (`SPEC.md`)](SPEC.md) · [Fermix ABI 1.0.0-beta.2 (`docs/abi.md`)](docs/abi.md) · [FPGA & Freestanding HLS](docs/FPGA_HLS.md) ([简体中文](docs/FPGA_HLS.zh-CN.md))
 - **Tooling**: [Dual-track packaging (`fermix-full`)](tools/fermix-full/README.md) · [Formatter (`fermix-fmt`)](tools/fermix-fmt/README.md) · [Language Server (`fermix-lsp`)](tools/fermix-lsp/README.md) · [VS Code extension](editors/vscode-fermix/README.md) · [Binary Size Budget](docs/BINARY_SIZE_BUDGET.md)
@@ -124,7 +124,7 @@ fermix bindgen-rust calc.fmx -o /tmp/calc.rs
 
 ## Stage-1 CLI Reference
 
-`fermix` ships as a standalone self-hosted binary under the 1 MiB budget with content-addressed caching:
+`fermix` ships as a standalone self-hosted binary under the 8 MiB budget with content-addressed caching:
 
 ```bash
 # Build, run, test, and static-check
@@ -163,7 +163,7 @@ fermix-native [--O0|--O2] [<in.fcore>|-] -o <out_elf>
 # Build minimal core fermix, siblings, and the all-in-one fermix-full bundle
 python3 tools/fermix-full/build.py --out-dir /tmp/fermix-tools
 
-# Unified dispatch from the <= 2 MiB bundle
+# Unified dispatch from the <= 10 MiB bundle
 fermix-full check --format=json file.fmx
 fermix-full emit --lib file.fmx /tmp/out
 fermix-full fmt --write file.fmx
@@ -176,12 +176,12 @@ See [tools/fermix-full/README.md](tools/fermix-full/README.md) for the bundle ar
 ## Current Proven Boundary vs. Open Roadmap
 
 ### Proven in CI (`1.0.0-beta.2`)
-- **Self-hosted 3-stage compiler under 1 MiB**: `bootstrap/stage1/` (`fermix1.fmx`, `stdlib_core.fmx`, `stdlib_generic.fmx`, `src/`, `tests/`) compiles itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c` (stripped binary within the `1 MiB` budget; verify locally with `python3 scripts/verify-bootstrap.py`).
+- **Self-hosted 3-stage compiler (`<= 8 MiB` budget)**: `bootstrap/stage1/` (`fermix1.fmx`, `stdlib_core.fmx`, `stdlib_generic.fmx`, `src/`, `tests/`) compiles itself to a byte-for-byte SHA-256 fixed point in `bootstrap/seed/fermix1.c` (stripped binary within the `8 MiB` budget; verify locally with `python3 scripts/verify-bootstrap.py`).
 - **ABI v1.0.0-beta.2 (`1.0.0-beta.2`) golden gate**: C89/C99/C23 freestanding headers, Rust bindings, `.fmxi` interfaces, and `"FMX1"` VWT outputs are verified byte-for-byte across `LP64` and `ILP32` (`python3 scripts/verify-abi-v1-rc.py`), including `E4001` rejection of non-`frozen` structs on `export "C"`.
 - **Memory safety, BCE, and formal extraction**: Bounds checks on arrays and slices by default, bitmask / fixed-array / multi-slice `min(len)` / fixed-window offset BCE, `@flatten` assembly audit, and Lean 4.36 extraction (`fmx-lean-v2`) + translation validation (`fmx-tv-v3`).
 - **Fermix ABI 1.0.0-beta.2 (`docs/abi.md`, wire-compatible `"FMX1"` header)**: Consolidates monotonic-prefix PWT, `@export` resilient generics, `dyn Interface` (`#197`), `sink fn` escaping closures (`#203`), non-binding `async fn`/`.await` (`#206`), `--profile=library`/`--trap=hook` (`#208`), `--with-provenance`/`scripts/abi_diff.py` (`#205`), and the C/C++/Rust adversarial ABI gate (`scripts/verify-abi-adversarial.py`).
 - **Native x86_64/ELF64 backend (experimental subset)**: `fermix-native` emits 4096-byte page-aligned three-segment W^X ELF64 executables with RIP-relative addressing, covered by a three-layer C23/N1/N4 differential suite. The N4 pure-Fermix direct emitter `backends/native/elf64_direct.fmx` is currently a minimal experimental subset with a fixed `BUF_CAP = 4096` byte code buffer; broader native backend ABI coverage remains tracked under `#121`.
-- **Tooling**: standalone `fermix-fmt`, `fermix-lsp`, `fermix-native`, and the `<= 2 MiB` unified `fermix-full` bundle; the VS Code extension adds syntax highlighting, compiler diagnostics, LSP definition/hover/completion, and formatting.
+- **Tooling**: standalone `fermix-fmt`, `fermix-lsp`, `fermix-native`, and the `<= 10 MiB` unified `fermix-full` bundle; the VS Code extension adds syntax highlighting, compiler diagnostics, LSP definition/hover/completion, and formatting.
 
 ### Open Roadmap & Known Limitations (Not Yet Shipped in Stage-1)
 - **C header import & `.fmxlib` packaging (`#84`, `#209`, `#211`)**: Stage-1 supports `export-h`/`import-h`; `tools/fermix-pkg/` provides the reference `FMXPKG1` `.fmxlib` container and `#209` crypto-agile signing envelope/algorithm-registry CLI, while a full cryptographic sign/verify engine is not shipped yet. Compiler-integrated `.fmxlib` linking and the `#211` binding of declared `using(...)` capabilities plus the `"FMX1"` ABI hash into compiler-emitted signing transcripts are planned contracts, not yet produced by the Stage-1 compiler.
