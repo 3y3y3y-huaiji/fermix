@@ -1,149 +1,20 @@
-"""End-to-end Stage-1 orthogonality matrix regression tests.
-
-Covers all five Stage-1 feature-composition bug families across check,
-C23 emission, strict C23 compilation (`-std=c23 -O2 -Wall -Wextra -Werror`),
-and native execution:
-1. Type inference on stack closures and generic call returns
-2. Generic type arguments containing nested `Simd[T, N]` types
-3. `if @cpu_has(Avx2)` expression branches with SIMD capability dispatch
-4. `raw(FFI)` blocks used as rvalue expressions and `defer` with nested `match`
-5. `if`-expression branches containing `catch` and `var`/`inout` `Simd[T, N]` indexing
-"""
+"""End-to-end Stage-1 orthogonality matrix contract tests."""
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
-
-
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH (set CC or install gcc/clang)")
+try:
+    from tests._stage1_harness import Stage1TestCase
+except ModuleNotFoundError:
+    from _stage1_harness import Stage1TestCase
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _resolve_stage1_compiler(work: Path, cc: str) -> Path:
-    override = os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")
-    if override:
-        override_path = Path(override)
-        if not override_path.is_file():
-            raise RuntimeError(f"Configured Stage-1 compiler binary does not exist: {override_path}")
-        return override_path
-
-    exe = ".exe" if os.name == "nt" else ""
-    out = work / f"fermix1{exe}"
-    proc = _run(
-        [
-            cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(SEED_C),
-            str(RUNTIME_C),
-            f"-I{RUNTIME_DIR}",
-            "-o",
-            str(out),
-        ]
-    )
-    if proc.returncode != 0 or not out.is_file():
-        detail = (proc.stderr or proc.stdout).strip()
-        raise RuntimeError(f"Failed to compile Stage-1 seed with {cc}: {detail}")
-    return out
-
-
-class Stage1OrthogonalityMatrixTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-    stage1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fermix_ortho_matrix_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-        cls.stage1 = _resolve_stage1_compiler(cls.work, cls.cc)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class Stage1OrthogonalityMatrixTests(Stage1TestCase):
+    work_prefix = "fermix_ortho_matrix_"
 
     def _run_e2e(self, case_name: str, source: str) -> None:
-        src_path = self.work / f"{case_name}.fmx"
-        c_path = self.work / f"{case_name}.c"
-        exe = ".exe" if os.name == "nt" else ""
-        bin_path = self.work / f"{case_name}{exe}"
-        src_path.write_text(source, encoding="utf-8")
-
-        chk = _run([str(self.stage1), "check", str(src_path)])
-        self.assertEqual(
-            chk.returncode,
-            0,
-            f"[{case_name}] check failed (rc={chk.returncode}):\n"
-            f"stdout:\n{chk.stdout}\nstderr:\n{chk.stderr}",
-        )
-
-        emit = _run([str(self.stage1), "emit", str(src_path), str(c_path)])
-        self.assertEqual(
-            emit.returncode,
-            0,
-            f"[{case_name}] emit failed (rc={emit.returncode}):\n"
-            f"stdout:\n{emit.stdout}\nstderr:\n{emit.stderr}",
-        )
-
-        comp = _run(
-            [
-                self.cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                f"-I{RUNTIME_DIR}",
-                str(c_path),
-                str(RUNTIME_C),
-                "-o",
-                str(bin_path),
-            ]
-        )
-        self.assertEqual(
-            comp.returncode,
-            0,
-            f"[{case_name}] C23 compile failed (rc={comp.returncode}):\n"
-            f"stdout:\n{comp.stdout}\nstderr:\n{comp.stderr}",
-        )
-
-        run = _run([str(bin_path)])
-        self.assertEqual(
-            run.returncode,
-            0,
-            f"[{case_name}] binary exited non-zero (rc={run.returncode}):\n"
-            f"stdout:\n{run.stdout}\nstderr:\n{run.stderr}",
-        )
+        self.check_emit_compile_run(case_name, source)
 
     def test_e1_inferred_stack_closure(self) -> None:
         self._run_e2e(

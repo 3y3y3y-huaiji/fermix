@@ -1,6 +1,6 @@
 """Compiler-driven ABI v2 end-to-end tests (`#217`).
 
-Unlike the hand-written C23 lowering fixtures in `test_rfc_98_lowering_abi.py`,
+Unlike the hand-written C23 lowering fixtures in `test_abi_v2_c23_lowering_contracts.py`,
 these tests build and invoke the real `fermix1` compiler on `.fmx` sources and
 verify emitted artifacts/runtime behavior for:
 
@@ -15,146 +15,37 @@ verify emitted artifacts/runtime behavior for:
 from __future__ import annotations
 
 import hashlib
-import os
 import re
-import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_C = ROOT / "runtime" / "fermix_std.c"
-RUNTIME_DIR = ROOT / "runtime"
+try:
+    from tests._stage1_harness import REPO_ROOT as ROOT, Stage1TestCase, run_cmd as _run
+except ModuleNotFoundError:
+    from _stage1_harness import REPO_ROOT as ROOT, Stage1TestCase, run_cmd as _run
+
 GENERIC_LIB_FMX = ROOT / "examples" / "resilient_abi_upgrade" / "generic_vec_lib.fmx"
 
 
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH (set CC or install gcc/clang)")
-
-
-def _run(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _asan_env() -> dict[str, str]:
-    env = os.environ.copy()
-    existing = env.get("ASAN_OPTIONS", "")
-    if "detect_leaks" not in existing:
-        env["ASAN_OPTIONS"] = (existing + ":detect_leaks=1").lstrip(":")
-    return env
-
-
-class AbiV2CompilerE2ETests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-    fermix1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fmx_abi_v2_e2e_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-
-        override = os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")
-        if override:
-            override_path = Path(override)
-            if not override_path.is_file():
-                raise RuntimeError(f"Configured Stage-1 compiler binary does not exist: {override_path}")
-            cls.fermix1 = override_path
-        else:
-            exe = ".exe" if os.name == "nt" else ""
-            out = cls.work / f"fermix1{exe}"
-            proc = _run(
-                [
-                    cls.cc,
-                    "-std=c23",
-                    "-O2",
-                    "-fwrapv",
-                    f"-I{RUNTIME_DIR}",
-                    str(SEED_C),
-                    str(RUNTIME_C),
-                    "-o",
-                    str(out),
-                ]
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"Failed to compile bootstrap seed compiler:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-                )
-            cls.fermix1 = out
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class AbiV2CompilerE2ETests(Stage1TestCase):
+    work_prefix = "fmx_abi_v2_e2e_"
 
     def _write_fmx(self, name: str, source: str) -> Path:
-        path = self.work / f"{name}.fmx"
-        path.write_text(source, encoding="utf-8")
-        return path
+        return self.write_file(f"{name}.fmx", source)
 
     def _check(self, fmx: Path) -> None:
-        proc = _run([str(self.fermix1), "check", str(fmx)])
-        self.assertEqual(
-            proc.returncode,
-            0,
-            f"fermix1 check failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
-        )
+        proc = self.run_fmx("check", str(fmx))
+        self.assertEqual(proc.returncode, 0, f"fermix1 check failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
 
     def _emit(self, fmx: Path, name: str, extra_args: tuple[str, ...] = ()) -> Path:
         out_c = self.work / f"{name}.c"
-        proc = _run([str(self.fermix1), "emit", *extra_args, str(fmx), str(out_c)])
-        self.assertEqual(
-            proc.returncode,
-            0,
-            f"fermix1 emit failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
-        )
+        proc = self.run_fmx("emit", *extra_args, str(fmx), str(out_c))
+        self.assertEqual(proc.returncode, 0, f"fermix1 emit failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         return out_c
 
     def _compile_and_run_c(self, name: str, c_path: Path, *, runtime: bool = False) -> subprocess.CompletedProcess[str]:
-        exe = ".exe" if os.name == "nt" else ""
-        bin_path = self.work / f"{name}{exe}"
-        cmd = [
-            self.cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fsanitize=address,undefined",
-            str(c_path),
-        ]
-        if runtime:
-            cmd.append(str(RUNTIME_C))
-        cmd += ["-o", str(bin_path)]
-        cc_proc = _run(cmd)
-        self.assertEqual(
-            cc_proc.returncode,
-            0,
-            f"[{name}] C23 compile failed:\nstdout:\n{cc_proc.stdout}\nstderr:\n{cc_proc.stderr}",
-        )
-        run_proc = _run([str(bin_path)], env=_asan_env())
-        self.assertEqual(
-            run_proc.returncode,
-            0,
-            f"[{name}] execution failed ({run_proc.returncode}):\n"
-            f"stdout:\n{run_proc.stdout}\nstderr:\n{run_proc.stderr}",
-        )
-        return run_proc
+        return self.compile_and_run_c(name, c_path, link_runtime=runtime)
 
     def test_dyn_interface_compiler_driven_e2e(self) -> None:
         fmx = self._write_fmx(

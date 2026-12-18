@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Contract tests for Wave H2 Phase 2.2:
+"""Contract tests for F-Core v2 Table 3, Simd[T, N] lowering, and `@cpu_has(Avx2)` discharge.
+
+Covers:
 - F-Core v2 Table 3 (Explicit Expr / Load / Store)
 - Simd[T, N] pow2-chunk + scalar-tail C23 lowering with __SSE2__/__AVX__ guards (ASan+UBSan)
 - `if @cpu_has(Avx2)` capability-discharging branch (positive + negative)
@@ -8,100 +10,34 @@
 
 from __future__ import annotations
 
-import os
 import platform
-import shutil
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests._stage1_harness import REPO_ROOT as ROOT, Stage1TestCase, run_cmd as _run
+except ModuleNotFoundError:
+    from _stage1_harness import REPO_ROOT as ROOT, Stage1TestCase, run_cmd as _run
 
 
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang"):
-        if cand and shutil.which(cand):
-            return cand
-    raise RuntimeError("No C compiler (CC/gcc/clang) found on PATH")
-
-
-def _run(cmd: list[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        input=input_text,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-
-class FcoreV2Wave2LoweringTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    stage1: Path
-    cc: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fermix_h2_2_")
-        cls.work = Path(cls.work_dir.name)
-        exe = ".exe" if os.name == "nt" else ""
-        cls.stage1 = cls.work / f"stage1{exe}"
-        cls.cc = _find_cc()
-        subprocess.run(
-            [
-                cls.cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                str(ROOT / "bootstrap" / "seed" / "fermix1.c"),
-                str(ROOT / "runtime" / "fermix_std.c"),
-                f"-I{ROOT / 'runtime'}",
-                "-o",
-                str(cls.stage1),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class FcoreV2SimdAndCapabilityLoweringTests(Stage1TestCase):
+    work_prefix = "fermix_fcore_v2_lowering_"
 
     def _write(self, name: str, src: str) -> Path:
-        p = self.work / name
-        p.write_text(src, encoding="utf-8")
-        return p
+        return self.write_file(name, src)
 
     def _compile_and_run_c23(self, src_path: Path, name: str, extra_cflags: list[str] | None = None) -> tuple[str, int]:
         out_c = self.work / f"{name}.c"
-        emit = _run([str(self.stage1), "emit", str(src_path), str(out_c)])
+        emit = self.run_fmx("emit", str(src_path), str(out_c))
         self.assertEqual(emit.returncode, 0, f"emit failed:\n{emit.stdout}\n{emit.stderr}")
         c_text = out_c.read_text(encoding="utf-8")
-        out_bin = self.work / f"{name}_bin"
-        cflags = [
-            self.cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fsanitize=address,undefined",
-            *(extra_cflags or []),
-            str(out_c),
-            str(ROOT / "runtime" / "fermix_std.c"),
-            f"-I{ROOT / 'runtime'}",
-            "-o",
-            str(out_bin),
-        ]
-        comp = _run(cflags)
-        self.assertEqual(comp.returncode, 0, f"C23 compile failed:\n{comp.stderr}")
-        run = _run([str(out_bin)])
-        self.assertEqual(run.returncode, 0, f"Binary failed ({run.returncode}):\n{run.stdout}\n{run.stderr}")
+        run = self.compile_and_run_c(
+            f"{name}_bin",
+            out_c,
+            link_runtime=True,
+            sanitize="address,undefined",
+            extra_cflags=extra_cflags or (),
+        )
         return c_text, run.returncode
 
     def test_fcore_v2_table3_expr_load_store_emission(self) -> None:

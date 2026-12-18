@@ -4,7 +4,7 @@
 >
 > **Shipped Ground Truth:**
 > - **Wave 1 (`#98a`, `#138`, `#171`–`#173`, `#185`):** F-Core v2 four-table schema, portable `Simd[T, N]` (`E6002`), pure math operator overloading, `interface`/`impl` with 40-byte `"FMX1"` `FmxPwtHeader` monotonic-prefix witness tables, non-escaping stack closures (`FmxClosure`, `E1004`), `errdefer`, `using(Spawn)` (`E5002`), and auto-`Send` (`E5001`).
-> - **Wave 2 (`#98b`, shipped in `#197`, `#203`, `#206` & consolidated into `docs/abi.md`):** Explicit `dyn Interface` 2-word fat pointers (`E1011`) & contravariant capability subtyping (`#197`), `sink fn` escaping owned closures (`E1002`/`E5001`) with deterministic LIFO `drop` vtables (`#203`), and module-internal zero-hidden-alloc `async fn`/`.await` state machines with No-Self-Referential (`E5003`), `@max_future_bytes(N)` (`E5004`), and `NoAwait` (`E5005`) safety gates (`#206`, intentionally non-binding to `export "C"`). Mechanically verified by Stage-1 tests and `tests/test_rfc_98_lowering_abi.py`.
+> - **Wave 2 (`#98b`, shipped in `#197`, `#203`, `#206` & consolidated into `docs/abi.md`):** Explicit `dyn Interface` 2-word fat pointers (`E1011`) & contravariant capability subtyping (`#197`), `sink fn` escaping owned closures (`E1002`/`E5001`) with deterministic LIFO `drop` vtables (`#203`), and module-internal zero-hidden-alloc `async fn`/`.await` state machines with No-Self-Referential (`E5003`), `@max_future_bytes(N)` (`E5004`), and `NoAwait` (`E5005`) safety gates (`#206`, intentionally non-binding to `export "C"`). Mechanically verified by Stage-1 tests and `tests/test_abi_v2_c23_lowering_contracts.py`.
 
 ---
 
@@ -19,7 +19,7 @@
    - **静态帧大小上限 `@max_future_bytes(N)`**：编译期验证状态机 `sizeof <= N`，保护 `fermix-os` 8 KiB 内核栈。
    - **`NoAwait` 守卫**：静态禁止持有自旋锁守卫或活跃 DMA 描述符跨 `.await` 挂起。
 
-上述三项机制的目标 C23 ABI 已通过 `tests/test_rfc_98_lowering_abi.py` 在 GCC 15 `-std=c23 -Wall -Wextra -Werror -fsanitize=address,undefined` 下完成可执行一致性验证。
+上述三项机制的目标 C23 ABI 已通过 `tests/test_abi_v2_c23_lowering_contracts.py` 在 GCC 15 `-std=c23 -Wall -Wextra -Werror -fsanitize=address,undefined` 下完成可执行一致性验证。
 
 ---
 
@@ -31,7 +31,7 @@ This RFC specifies the formal surface grammar, static safety rules, F-Core v2 IR
 2. **Escaping / Owned Closures (`sink fn(...)`)**: Coexists with shipped zero-overhead stack closures (`FmxClosure`, `E1004`). Captured bindings move into the closure environment via explicit `sink` ownership transfer (forbidding `inout` / `[T]` capture — zero `'a` annotations), inherit auto-`Send` from their captured fields (`E5001`), and carry a deterministic LIFO `drop` hook in a 2-word fat-pointer ABI.
 3. **Structured `async`/`await` Zero-Hidden-Alloc State Machines**: Lowers `async fn` to an explicit `enum`-tagged state struct plus a `poll` function with deterministic `errdefer`/`defer` LIFO cleanup on error or mid-flight cancellation, guarded by three hard safety invariants: **No-Self-Referential Future Rule** (eliminating `Pin`), **`@max_future_bytes(N)`** (protecting 8 KiB kernel stacks), and **`NoAwait`** (forbidding `.await` while holding spinlocks or in-flight DMA handles).
 
-All three C23 lowering ABIs are mechanically validated under GCC 15 `-std=c23 -Wall -Wextra -Werror -fsanitize=address,undefined` in `tests/test_rfc_98_lowering_abi.py`.
+All three C23 lowering ABIs are mechanically validated under GCC 15 `-std=c23 -Wall -Wextra -Werror -fsanitize=address,undefined` in `tests/test_abi_v2_c23_lowering_contracts.py`.
 
 ---
 
@@ -295,7 +295,7 @@ Dedicated F-Core v2 opcode/type emission for these constructs remains reserved f
 
 ### 5.4 Mechanical C23 ABI Conformance Verification
 
-`tests/test_rfc_98_lowering_abi.py` compiles and executes reference C23 lowerings of all three pillars under **GCC 15 `-std=c23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined`**, validating:
+`tests/test_abi_v2_c23_lowering_contracts.py` compiles and executes reference C23 lowerings of all three pillars under **GCC 15 `-std=c23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined`**, validating:
 1. 40-byte `"FMX1"` `FmxPwtHeader` field offsets, 2-word `dyn Interface` fat pointer, monotonic-prefix caller fallback dispatch, and `sink dyn` drop hook.
 2. 2-word `sink`-captured escaping closure outliving its factory frame, strict LIFO drop of owned captures, idempotent double-drop protection, and freestanding arena-backed zero-`malloc` mode.
 3. Multi-`.await` zero-hidden-alloc `async` state machine with normal `Ready` (`errdefer` skipped), error `fail` (`errdefer` + `defer` LIFO), mid-flight cancellation unwind, idempotent double-cancel, `@max_future_bytes` `_Static_assert`, and mid-flight `memcpy` relocation proving the No-Self-Referential Future Rule without `Pin`.

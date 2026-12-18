@@ -1,160 +1,32 @@
-"""End-to-end Stage-1 tests for `sink fn` escaping owned closures (`#98b`, Wave 2b).
-
-Validates across `fermix1 check`, C23 `emit`, GCC 15 (`-std=c23 -Wall -Wextra -Werror
--fsanitize=address,undefined`), and native execution:
-1. Escaping `sink [a, b] fn(...)` closure returned from a factory function, outliving
-   its factory stack frame, invoked multiple times cleanly.
-2. Emitted C23 contains the 2-word `FmxOwnedClosure` fat pointer, `FmxClosureVTable`,
-   static size assertion, concrete env struct, and deterministic LIFO `drop` hook.
-3. Strict LIFO drop order of multiple owned `Drop` captures (second before first) and
-   idempotent double-drop guard under ASan + UBSan with leak detection enabled.
-4. Zero-capture escaping `sink fn(...)` closure works with zero heap allocation.
-5. Negative diagnostics:
-   - `E1002`: use of a variable after it was moved into an escaping `sink fn` closure.
-   - `E1004`: escaping a non-escaping stack closure via `return`.
-"""
+"""End-to-end Stage-1 tests for `sink fn` escaping owned closures and LIFO drop."""
 
 from __future__ import annotations
 
-import os
-import shutil
 import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
-
-
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH (set CC or install gcc/clang)")
+try:
+    from tests._stage1_harness import Stage1TestCase, asan_env as _asan_env, run_cmd as _run
+except ModuleNotFoundError:
+    from _stage1_harness import Stage1TestCase, asan_env as _asan_env, run_cmd as _run
 
 
-def _run(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _asan_env() -> dict[str, str]:
-    env = os.environ.copy()
-    existing = env.get("ASAN_OPTIONS", "")
-    if "detect_leaks" not in existing:
-        env["ASAN_OPTIONS"] = (existing + ":detect_leaks=1").lstrip(":")
-    return env
-
-
-def _resolve_stage1_compiler(work: Path, cc: str) -> Path:
-    override = os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")
-    if override:
-        override_path = Path(override)
-        if not override_path.is_file():
-            raise RuntimeError(f"Configured Stage-1 compiler binary does not exist: {override_path}")
-        return override_path
-
-    exe = ".exe" if os.name == "nt" else ""
-    out = work / f"fermix1{exe}"
-    proc = _run(
-        [
-            cc,
-            "-std=c23",
-            "-O2",
-            "-I",
-            str(RUNTIME_DIR),
-            str(SEED_C),
-            str(RUNTIME_C),
-            "-o",
-            str(out),
-        ]
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to compile bootstrap seed compiler:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-        )
-    return out
-
-
-class Stage1EscapingClosuresTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-    fermix1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fmx_stage1_owned_cl_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-        cls.fermix1 = _resolve_stage1_compiler(cls.work, cls.cc)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class Stage1EscapingClosuresTests(Stage1TestCase):
+    work_prefix = "fmx_stage1_owned_cl_"
 
     def _check(self, name: str, source: str) -> subprocess.CompletedProcess[str]:
-        fmx = self.work / f"{name}.fmx"
-        fmx.write_text(source, encoding="utf-8")
-        return _run([str(self.fermix1), "check", str(fmx)])
+        return self.check_fmx(name, source)
 
     def _compile_emit_run(
         self, name: str, source: str, extra_c_harness: str | None = None
     ) -> tuple[str, subprocess.CompletedProcess[str]]:
-        fmx = self.work / f"{name}.fmx"
-        c_file = self.work / f"{name}.c"
-        exe = ".exe" if os.name == "nt" else ""
-        bin_file = self.work / f"{name}{exe}"
-        fmx.write_text(source, encoding="utf-8")
-
-        chk = _run([str(self.fermix1), "check", str(fmx)])
-        self.assertEqual(chk.returncode, 0, f"check failed:\n{chk.stdout}\n{chk.stderr}")
-
-        em = _run([str(self.fermix1), "emit", str(fmx), str(c_file)])
-        self.assertEqual(em.returncode, 0, f"emit failed:\n{em.stdout}\n{em.stderr}")
-        c_text = c_file.read_text(encoding="utf-8")
-        if extra_c_harness:
-            c_text = c_text + "\n" + extra_c_harness
-            c_file.write_text(c_text, encoding="utf-8")
-
-        cc_res = _run(
-            [
-                self.cc,
-                "-std=c23",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-fsanitize=address,undefined",
-                str(c_file),
-                "-o",
-                str(bin_file),
-            ]
+        return self.check_emit_compile_run(
+            name,
+            source,
+            link_runtime=False,
+            sanitize="address,undefined",
+            extra_c_harness=extra_c_harness,
         )
-        self.assertEqual(
-            cc_res.returncode,
-            0,
-            f"C23 compile failed:\nstdout:\n{cc_res.stdout}\nstderr:\n{cc_res.stderr}\n--- C ---\n{c_text}",
-        )
-
-        run_res = _run([str(bin_file)], env=_asan_env())
-        self.assertEqual(
-            run_res.returncode,
-            0,
-            f"executable failed ({run_res.returncode}):\nstdout:\n{run_res.stdout}\nstderr:\n{run_res.stderr}",
-        )
-        return c_text, run_res
 
     def test_escaping_owned_closure_factory_and_lifo_drop(self) -> None:
         src = """module test_owned_cl;
