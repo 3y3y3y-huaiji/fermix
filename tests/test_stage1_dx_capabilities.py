@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from tests._stage1_harness import MANIFEST_PATH, Stage1TestCase, run_cmd
+    from tests._stage1_harness import MANIFEST_PATH, Stage1TestCase, expected_stage1_versions, run_cmd
 except ModuleNotFoundError:
-    from _stage1_harness import MANIFEST_PATH, Stage1TestCase, run_cmd
+    from _stage1_harness import MANIFEST_PATH, Stage1TestCase, expected_stage1_versions, run_cmd
 
 RESILIENT_FIXTURE = "examples/resilient_export.fmx"
 
@@ -38,8 +38,9 @@ class Stage1DxCapabilitiesTests(Stage1TestCase):
         caps = _json_obj(proc.stdout, "capabilities")
         self.assertEqual(caps.get("schema"), "fmx-capabilities-v1")
         self.assertEqual(caps.get("compiler"), "fermix")
-        self.assertEqual(caps.get("version"), manifest["compiler_version"])
-        self.assertEqual(caps.get("abi"), manifest["abi_version"])
+        exp_ver, exp_abi = expected_stage1_versions(manifest)
+        self.assertEqual(caps.get("version"), exp_ver)
+        self.assertEqual(caps.get("abi"), exp_abi)
         self.assertEqual(caps.get("abi_protocol"), manifest["abi_protocol"])
 
         commands = caps.get("commands")
@@ -91,7 +92,7 @@ class Stage1DxCapabilitiesTests(Stage1TestCase):
         self.assertEqual(ver.returncode, 0, ver.stderr)
         ver_obj = _json_obj(ver.stdout, "version --format=json")
         self.assertEqual(ver_obj.get("compiler"), "fermix")
-        self.assertEqual(ver_obj.get("abi"), manifest["abi_version"])
+        self.assertEqual(ver_obj.get("abi"), exp_abi)
 
     def test_explain_abi_and_export_h_explain_abi_parity(self) -> None:
         standalone = _run(self.stage1, ["explain-abi", RESILIENT_FIXTURE])

@@ -901,6 +901,23 @@ def check_pr_metadata() -> list[str]:
     return errors
 
 
+def check_new_syntax_gate_sync(root: Path = ROOT) -> list[str]:
+    """Enforce the New Syntax Gate non-increasing high-water marks via scripts/verify-new-syntax-gate.py."""
+    gate_script = root / "scripts" / "verify-new-syntax-gate.py"
+    if not gate_script.is_file():
+        return ["Missing scripts/verify-new-syntax-gate.py for New Syntax Gate check."]
+    proc = subprocess.run(
+        [sys.executable, str(gate_script), "--root", str(root)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return [f"New Syntax Gate failed: {detail}"]
+    return []
+
+
 def main() -> int:
     if "--pr-only" in sys.argv[1:]:
         pr_errors = check_pr_metadata()
@@ -925,6 +942,7 @@ def main() -> int:
     all_errors.extend(check_stage1_runtime_abi_contract())
     all_errors.extend(check_ssot_manifest_sync())
     all_errors.extend(check_spec_consistency())
+    all_errors.extend(check_new_syntax_gate_sync())
     if "--check-pr" in sys.argv[1:]:
         all_errors.extend(check_pr_metadata())
 

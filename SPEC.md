@@ -1,6 +1,6 @@
-# Fermix Language Specification (`1.0.0-beta.1`)
+# Fermix Language Specification (`1.0.0-beta.2`)
 
-**Status:** Active Specification (`1.0.0-beta.1` — Supersedes v0.1/v0.2 Drafts; see [docs/DECISIONS.md](docs/DECISIONS.md))  
+**Status:** Active Specification (`1.0.0-beta.2` — Supersedes v0.1/v0.2 Drafts; see [docs/DECISIONS.md](docs/DECISIONS.md))  
 **Scope:** Lexical structure, context-free grammar (CFG), Mutable Value Semantics, deterministic `Drop` + `@must_use`, non-escaping `subscript`/`yield` projections, definition-site generic checking, explicit capabilities, register error returns, dual-track `where` contracts, compile-time metaprogramming, ABI layout boundaries, memory & zero-data-race concurrency safety (ADR-12), three-state explicit arithmetic, embedded bitfield/MMIO/bounded-loop primitives, compilation profiles (`--profile`, `--c-std`), and canonical diagnostic codes.
 
 ---
@@ -248,10 +248,10 @@ Fermix enforces spatial, temporal, and concurrency safety across three lines of 
   - `--profile=verify` (and `emit-lean`) projects `AbiModule` data models, `where` contracts, arithmetic/bitfield invariants, and bounded-loop termination theorems into standalone zero-dependency Lean 4 files conforming to `fermix-formal` schema `fmx-lean-v2`.
   - `--c-std=c23 | c99 | c89` selects orthogonal C emission compatibility (`FMX_RESTRICT`, `FMX_INLINE`, `FMX_MAYBE_UNUSED`, `FMX_ALIGNOF`, C89 declaration hoisting, and `<stdbool.h>` C89 guard).
 
-### 3.12 ABI v1.0.0-beta.1 (`1.0.0-beta.1`) Contract Specification
-> **Status: Beta (`ABI v1.0.0-beta.1` / `1.0.0-beta.1`)** — All C/Rust ABI contracts below (including opaque `"FMX1"` resilient VWT headers, fallible `! E` result lowering, and versioned symbol mangling) are stabilized for external review and cross-toolchain (`LP64` & `ILP32`) verification prior to the final ABI v1.0 GA freeze.
+### 3.12 ABI v1.0.0-beta.2 (`1.0.0-beta.2`) Contract Specification
+> **Status: Beta (`ABI v1.0.0-beta.2` / `1.0.0-beta.2`)** — All C/Rust ABI contracts below (including opaque `"FMX1"` resilient VWT headers, fallible `! E` result lowering, and versioned symbol mangling) are stabilized for external review and cross-toolchain (`LP64` & `ILP32`) verification prior to the final ABI v1.0 GA freeze.
 
-All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0.0-beta.1` rules:
+All external interface projections (`export-h`, `emit --lib`, and `bindgen-rust`) derive from the single `AbiModule` SSOT across both Stage-0 and Stage-1 and adhere to the following `ABI v1.0.0-beta.2` rules:
 
 1. **`export "C"` Scalar Type Mappings (`ILP32` & `LP64`):**
 

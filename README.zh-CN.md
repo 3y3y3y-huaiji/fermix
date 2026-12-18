@@ -1,6 +1,6 @@
 <h3><a href="README.md">English</a> | 简体中文</h3>
 
-# Fermix 编程语言（`1.0.0-beta.1`）
+# Fermix 编程语言（`1.0.0-beta.2`）
 
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
 [![License: Apache-2.0 WITH LLVM-exception OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20WITH%20LLVM--exception%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
@@ -84,7 +84,7 @@ fermix run hello.fmx
 
 Fermix 采用**局部可变值语义（MVS）**：值保持单一所有权，函数仅通过不可逃逸的 `inout` 参数进行独占可变借用（编译期静态检查非别名），资源通过 `Drop` 与 `defer` 确定性释放，全程不引入 `'a` 生命周期标注。
 
-| 维度 | Fermix（`1.0.0-beta.1`） | C23 | Rust | Zig |
+| 维度 | Fermix（`1.0.0-beta.2`） | C23 | Rust | Zig |
 | --- | --- | --- | --- | --- |
 | **内存安全** | 默认越界检查 + 局部 MVS（`inout` 非别名、`sink` 移动），无 `'a` | 手动管理 | 借用检查器 + `'a` 生命周期 | 手动管理 + Debug/ReleaseSafe 运行时检查 |
 | **错误处理** | 值返回 `T ! E`（`fail` / `?` / `catch`），无栈展开 | 返回码 / `errno` | `Result<T, E>` | 错误联合体（`!T`） |
@@ -175,9 +175,9 @@ fermix-full native /tmp/out.fcore2 -o /tmp/out.elf
 
 ## 当前已证明边界 vs 规划路线图
 
-### 已在 CI 中验证落地（`1.0.0-beta.1`）
+### 已在 CI 中验证落地（`1.0.0-beta.2`）
 - **低于 1 MiB 的自举三阶段编译器**：`bootstrap/stage1/`（`fermix1.fmx`、`stdlib_core.fmx`、`stdlib_generic.fmx`、`src/`、`tests/`）自我编译并在 `bootstrap/seed/fermix1.c` 达成 SHA-256 逐字节固定点（strip 后体积在 `1 MiB` 预算内；本地可用 `python3 scripts/verify-bootstrap.py` 复现）。
-- **ABI v1.0.0-beta.1（`1.0.0-beta.1`）黄金快照门禁**：C89/C99/C23 裸机头文件、Rust 绑定、`.fmxi` 接口文件与 `"FMX1"` VWT 产物在 `LP64` 与 `ILP32` 下逐字节锁定（`python3 scripts/verify-abi-v1-rc.py`），并在 `export "C"` 边界以 `E4001` 拦截非 `frozen` 结构体。
+- **ABI v1.0.0-beta.2（`1.0.0-beta.2`）黄金快照门禁**：C89/C99/C23 裸机头文件、Rust 绑定、`.fmxi` 接口文件与 `"FMX1"` VWT 产物在 `LP64` 与 `ILP32` 下逐字节锁定（`python3 scripts/verify-abi-v1-rc.py`），并在 `export "C"` 边界以 `E4001` 拦截非 `frozen` 结构体。
 - **内存安全、越界检查消除（BCE）与形式化验证**：数组与切片默认越界检查，支持位掩码、定长数组、多切片 `min(len)` 与固定窗口偏移 BCE、`@flatten` 汇编审计，以及 Lean 4.36 形式化导出（`fmx-lean-v2`）与翻译验证（`fmx-tv-v3`）。
 - **Fermix ABI 1.0.0-beta.2（`docs/abi.md`，线级兼容 `"FMX1"` 文件头）**：整合单调前缀 PWT、`@export` 弹性泛型、`dyn Interface`（`#197`）、`sink fn` 逃逸闭包（`#203`）、非绑定 `async fn`/`.await`（`#206`）、`--profile=library`/`--trap=hook`（`#208`）、`--with-provenance`/`scripts/abi_diff.py`（`#205`），以及 C/C++/Rust 对抗 ABI 门禁（`scripts/verify-abi-adversarial.py`）。
 - **原生 x86_64/ELF64 后端（实验性子集）**：`fermix-native` 直出 4096 字节页对齐三段 W^X ELF64 可执行文件与 RIP 相对寻址，并纳入 C23/N1/N4 三层差分测试。N4 纯 Fermix 直出实现 `backends/native/elf64_direct.fmx` 目前仍是固定 `BUF_CAP = 4096` 字节代码缓冲的最小实验子集，更完整的原生后端 ABI 覆盖面仍归 `#121` 跟踪。

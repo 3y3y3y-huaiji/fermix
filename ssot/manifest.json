@@ -1,6 +1,6 @@
 {
-  "compiler_version": "1.0.0-beta.1",
-  "abi_version": "1.0.0-beta.1",
+  "compiler_version": "1.0.0-beta.2",
+  "abi_version": "1.0.0-beta.2",
   "abi_spec_version": "1.0.0-beta.2",
   "abi_protocol": "FMX1",
   "lean_schema": "fmx-lean-v2",

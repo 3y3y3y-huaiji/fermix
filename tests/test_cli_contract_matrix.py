@@ -17,6 +17,11 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+try:
+    from tests._stage1_harness import expected_stage1_versions
+except ModuleNotFoundError:
+    from _stage1_harness import expected_stage1_versions
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SEED_C = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
 RUNTIME_DIR = REPO_ROOT / "runtime"
@@ -147,13 +152,14 @@ class CliContractMatrixTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = _json_obj(proc.stdout, "version --format=json")
         self.assertEqual(payload.get("compiler"), "fermix")
-        self.assertEqual(payload.get("version"), manifest["compiler_version"])
-        self.assertEqual(payload.get("abi"), manifest["abi_version"])
+        exp_ver, exp_abi = expected_stage1_versions(manifest, uses_env_override=False)
+        self.assertEqual(payload.get("version"), exp_ver)
+        self.assertEqual(payload.get("abi"), exp_abi)
 
         text = _run(self.stage1, ["version"])
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertIn(
-            f"fermix {manifest['compiler_version']} (ABI {manifest['abi_version']})",
+            f"fermix {exp_ver} (ABI {exp_abi})",
             text.stdout,
         )
         self.assertEqual(manifest["abi_protocol"], "FMX1")

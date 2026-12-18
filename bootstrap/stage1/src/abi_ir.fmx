@@ -3616,7 +3616,7 @@ fn abi_emit_explain_using_clause(toks: i64, src: i64, fname_pos: i64, out: i64) 
 }
 
 fn abi_emit_explain_report(amod: AbiModule, toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
-    fmx_str_push_cstr(out, "Fermix ABI Boundary Report (ABI 1.0.0-beta.1, protocol FMX1)\nModule: ");
+    fmx_str_push_cstr(out, "Fermix ABI Boundary Report (ABI 1.0.0-beta.2, protocol FMX1)\nModule: ");
     abi_emit_module_ident(toks, src, ctx, out);
     if module_decl_is_resilient(toks, src) {
         fmx_str_push_cstr(out, " (resilient)");
