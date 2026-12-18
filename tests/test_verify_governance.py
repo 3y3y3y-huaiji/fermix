@@ -215,6 +215,31 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("fmx_ghost_runtime_fn", errors[0])
 
+    def test_stage1_runtime_abi_contract_catches_missing_symbol_in_emit_expr(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_dir = root / "bootstrap" / "stage1" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "runtime").mkdir(parents=True)
+            (src_dir / "emit_c23.fmx").write_text(
+                'emit("fmx_str_new();")\n',
+                encoding="utf-8",
+            )
+            (src_dir / "emit_expr.fmx").write_text(
+                'emit("FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_inline_a(uint64_t x) { return x; }\\n'
+                'FMX_MAYBE_UNUSED static FMX_INLINE uint64_t fmx_inline_b(uint64_t x) { return fmx_inline_a(x); }\\n")\n'
+                'emit("fmx_inline_b(1); fmx_missing_expr_helper(2);")\n',
+                encoding="utf-8",
+            )
+            (root / "runtime" / "fermix_std.h").write_text(
+                "void fmx_str_new(void);\n",
+                encoding="utf-8",
+            )
+            errors = gov.check_stage1_runtime_abi_contract(root)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("emit_expr.fmx", errors[0])
+            self.assertIn("fmx_missing_expr_helper", errors[0])
+
 
     def test_binary_size_budget_doc_passes_on_repo_and_catches_drift(self) -> None:
         self.assertEqual(gov.check_binary_size_budget_doc(ROOT), [])
@@ -559,6 +584,71 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             agents_errors = [e for e in gov.check_ssot_manifest_sync(root) if "AGENTS.md" in e]
             self.assertEqual(len(agents_errors), 1, agents_errors)
             self.assertIn("missing ssot/manifest.json abi_version", agents_errors[0])
+
+    def test_ssot_manifest_sync_dynamically_checks_new_org_workflows_and_mirror_cn(self) -> None:
+        org_sha = "b" * 40
+        wrong_sha = "d" * 40
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ssot").mkdir(parents=True)
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            manifest = {
+                "compiler_version": "1.0.0-beta.2",
+                "abi_version": "1.0.0-beta.2",
+                "abi_protocol": "FMX1",
+                "lean_schema": "fmx-lean-v2",
+                "tv_schema": "fmx-tv-v3",
+                "pins": {
+                    "fermix_formal_sha": "a" * 40,
+                    "org_github_workflow_sha": org_sha,
+                },
+                "ecosystem": {"fermix_wheels_count": 59},
+            }
+            (root / "ssot" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            (wf_dir / "mirror-cn.yml").write_text(
+                f"uses: fermix-lang/.github/.github/workflows/_reusable-mirror-cn.yml@{wrong_sha}\n"
+                f"  control_plane_ref: {wrong_sha}\n",
+                encoding="utf-8",
+            )
+            (wf_dir / "new-unpinned.yml").write_text(
+                "uses: fermix-lang/.github/.github/workflows/new-reusable.yml@main\n"
+                "  control_plane_ref: main\n",
+                encoding="utf-8",
+            )
+            (wf_dir / "new-drifted.yml").write_text(
+                f"uses: fermix-lang/.github/.github/workflows/new-reusable.yml@{wrong_sha}\n",
+                encoding="utf-8",
+            )
+            (wf_dir / "new-valid.yml").write_text(
+                f"uses: fermix-lang/.github/.github/workflows/new-reusable.yml@{org_sha}\n"
+                f"  control_plane_ref: {org_sha}\n",
+                encoding="utf-8",
+            )
+
+            errors = gov.check_ssot_manifest_sync(root)
+            self.assertTrue(
+                any("mirror-cn.yml" in e and "reusable workflow pin" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("mirror-cn.yml" in e and "control_plane_ref" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("new-unpinned.yml" in e and "must be pinned" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("new-unpinned.yml" in e and "control_plane_ref" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("new-drifted.yml" in e and "reusable workflow pin" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("new-valid.yml" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

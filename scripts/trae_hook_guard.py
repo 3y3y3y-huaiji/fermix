@@ -9,9 +9,7 @@
      direct push to `origin main|master`, `git reset --hard`, and `gh pr merge`).
    - Blocks unattended writes to root `TODO.md`, `.trae/hooks.json`,
      `scripts/trae_hook_guard.py`, `.github/workflows/**`, `scripts/verify-*.py`,
-     `scripts/check_stage0_freeze.py`, and frozen Rust Stage-0 paths
-     (`Cargo.toml`, `Cargo.lock`, `crates/**` excluding `crates/fermix-std/runtime/`
-     and `crates/fermix-std/std/`).
+     and retired Rust Stage-0 manifest paths (`Cargo.toml`, `Cargo.lock`).
    - Emits Trae's official `hookSpecificOutput.permissionDecision` JSON protocol.
 
 2. Stop (UTC+8 Beijing schedule supervisor):
@@ -36,7 +34,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable
 
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -45,13 +42,11 @@ SESSION_START_CONTEXT = "\n".join(
     [
         "[Fermix Agent Rules / 协作铁律]",
         "1. Claim lock / 认领锁: Add `lane:agent-N,status:in-progress` before coding; never push directly to `main`; 1 issue = 1 branch = 1 PR.",
-        "2. Scope / 范围红线: `track:no-seed` tasks must NEVER touch `bootstrap/stage1/` or `bootstrap/seed/fermix1.c`; Stage-1 tasks must regenerate `bootstrap/seed/fermix1.c` and pass `python3 scripts/verify-bootstrap.py`.",
+        "2. Scope / 范围红线: `track:no-seed` tasks must NEVER touch `bootstrap/seed/fermix1.c` (refreshed post-merge unless `seed-break-glass` is applied); Stage-1 tasks must pass `python3 scripts/verify-bootstrap.py --decoupled`.",
         "3. PR format / PR 门禁: Conventional Commits English title; `<details><summary>简体中文</summary>...</details>` BEFORE `## Summary`; `Closes #<N>` (or `Refs: #<N>` / `Tracking: none`); `## Verification` with `- [x]` checkboxes.",
         "4. Stop discipline / 释放槽位: Once PR is OPEN, CI is green, and working tree is clean & pushed, stop immediately to release the lane slot.",
     ]
 )
-
-STAGE0_EXEMPT_PREFIXES = ("crates/fermix-std/runtime/", "crates/fermix-std/std/")
 
 DANGEROUS_SHELL_RULES: list[tuple[re.Pattern[str], str]] = [
     (
@@ -100,18 +95,14 @@ def normalize_repo_path(raw: Any) -> str:
 
 def is_frozen_stage0_path(path: str) -> bool:
     norm = normalize_repo_path(path)
-    if norm in ("Cargo.toml", "Cargo.lock"):
-        return True
-    if norm.startswith("crates/"):
-        return not any(norm.startswith(prefix) for prefix in STAGE0_EXEMPT_PREFIXES)
-    return False
+    return norm in ("Cargo.toml", "Cargo.lock")
 
 
 def is_protected_gate_path(path: str) -> bool:
     norm = normalize_repo_path(path)
     if not norm:
         return False
-    if norm in (".trae/hooks.json", "scripts/trae_hook_guard.py", "scripts/check_stage0_freeze.py"):
+    if norm in (".trae/hooks.json", "scripts/trae_hook_guard.py"):
         return True
     if norm.startswith(".github/workflows/"):
         return True
@@ -442,7 +433,7 @@ def run_local_gate(cwd: str) -> dict[str, Any]:
         ("verify-governance", [sys.executable, "scripts/verify-governance.py"]),
         ("verify-abi-v1-rc", [sys.executable, "scripts/verify-abi-v1-rc.py"]),
         ("unittest", [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]),
-        ("verify-bootstrap", [sys.executable, "scripts/verify-bootstrap.py"]),
+        ("verify-bootstrap", [sys.executable, "scripts/verify-bootstrap.py", "--decoupled"]),
     ]
     for label, cmd in commands:
         try:
