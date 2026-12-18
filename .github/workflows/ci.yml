@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  merge_group:
   pull_request:
 
 concurrency:
@@ -41,8 +40,8 @@ jobs:
         with:
           manifest: .github/ci-routes.json
           event: ${{ github.event_name }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          head-sha: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          base-sha: ${{ github.event.pull_request.base.sha }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
 
   governance-and-lint:
     name: Governance, Format & Clippy
@@ -199,7 +198,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
             python3 scripts/verify-bootstrap.py --decoupled --out-stage1 /tmp/fermix1_ci
           else
             python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci

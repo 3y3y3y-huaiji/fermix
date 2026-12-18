@@ -185,3 +185,13 @@ python3 tools/fermix-pkg/fermix_pkg.py lock           ...   # generate or verify
   - **Hosted default**: prints to `stderr` and calls `abort()`.
   - **Host override (recommended for JNI/Android)**: define `FMX_TRAP(code)` before including/compiling generated C (e.g. via `-DFMX_TRAP(code)=my_host_trap(code)` or a force-included header) so traps route to logging, `longjmp`, or a controlled JNI exception instead of killing the host process.
   - **Freestanding profile (`--freestanding`)**: emits `FMX_NORETURN extern void fermix_trap_code(uint32_t trap_code);` for the embedder to implement (`FMX_TRAP_OOB=1`, `CONTRACT=2`, `UNREACHABLE=3`, `AUDIT=4`, `ARITH=5`).
+
+---
+
+## 6. Minimal Stdlib Ergonomics (`std/slice.fmx` & `std/io.fmx`)
+
+- **Freestanding slice views (`std/slice.fmx`, zero `raw`/heap)**: `SliceSpan` (`span_subspan`, `span_try_subspan`, `span_head`, `span_tail`), `WindowIter` (`windows_new`, `windows_with_step`, `windows_next`), `ChunkIter` (`chunks_new`, `chunks_next`, `chunks_next_exact`, `chunks_remainder`), byte ops (`slice_u8_eq`, `slice_u8_starts_with`, `slice_u8_ends_with`, `slice_u8_contains`, `slice_u8_copy_range`, `slice_u8_fill_range`, `slice_u8_chunk_xor`), endian word loads/stores (`slice_u8_read_u32_le/be`, `slice_u8_read_u64_le/be`, `slice_u8_write_u32_le/be`, `slice_u8_write_u64_le/be`), and numeric reductions (`slice_i64_window_sums`, `slice_i64_chunk_sums`, `slice_f64_dot`, `slice_f64_window_means`).
+- **Formatted output & RAII file writes (`std/io.fmx`, `using (IO, FFI)`, typed `IoErr`)**:
+  - `FmtBuf` (`impl Drop`, non-`Send`): `fmt_new`, `fmt_str`, `fmt_bytes`, `fmt_i64`, `fmt_u64`, `fmt_f64`, `fmt_f64_fixed`, `fmt_bool`, `fmt_kv_str/i64/f64`, `fmt_flush_stdout`, `fmt_flush_stderr`, `fmt_write_file`, `fmt_append_file`.
+  - `FileWriter` (`impl Drop` auto-flushes & closes, non-`Send`): `file_writer_create`, `file_writer_append`, `file_write_str/line/bytes/i64/u64/f64/f64_fixed/fmt`, `file_flush`, `file_close`, plus `write_file_checked`, `write_bytes_file`, `print_str`, `println_cstr`.
+- See [`docs/guides/stdlib-slice-and-io.md`](guides/stdlib-slice-and-io.md) and [`examples/slice_and_io_ergonomics.fmx`](../examples/slice_and_io_ergonomics.fmx).
