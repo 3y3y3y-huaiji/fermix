@@ -33,9 +33,13 @@ impl Hash for PairKey {
 }
 
 impl Eq for PairKey {
-    fn equals(self: PairKey, other: usize) -> bool {
+    fn equals(self: PairKey, other: usize) -> bool using (Mem) {
         let o: *PairKey = other as *PairKey;
-        return self.hi == o[0].hi && self.lo == o[0].lo;
+        var eq: bool = false;
+        raw(Mem) {
+            eq = self.hi == o[0].hi && self.lo == o[0].lo;
+        }
+        return eq;
     }
 }
 
@@ -52,26 +56,26 @@ struct Tracked {
 }
 
 impl Drop for Tracked {
-    fn drop(sink self: Tracked) using (FFI) {
-        raw(FFI) {
+    fn drop(sink self: Tracked) using (Mem, FFI) {
+        raw(Mem, FFI) {
             *self.drops = *self.drops + 1;
             free(self.slot);
         }
     }
 }
 
-fn make_tracked(val: i64, drops: *var i64) -> Tracked using (FFI) {
+fn make_tracked(val: i64, drops: *var i64) -> Tracked using (Mem, FFI) {
     let p: *var i64 = raw(FFI) {
         malloc(8)
     };
-    raw(FFI) {
+    raw(Mem) {
         *p = val;
     }
     return Tracked.{ slot: p, drops: drops };
 }
 
-fn read_tracked(t: Tracked) -> i64 using (FFI) {
-    let v: i64 = raw(FFI) {
+fn read_tracked(t: Tracked) -> i64 using (Mem) {
+    let v: i64 = raw(Mem) {
         *t.slot
     };
     return v;
@@ -321,21 +325,25 @@ fn test_drop_lifecycle_and_composite(cond: bool) -> i64 using (Mem) {
 
 fn test_non_copy_drop_elements() -> i64 using (Mem, FFI) {
     var drops: i64 = 0;
+    var drops_ptr: *var i64 = @null_ptr.[i64]();
+    raw(Mem) {
+        drops_ptr = @ptr_mut(drops);
+    }
 
     // Vec[Tracked]: push -> pop -> overwrite drop -> swap -> clear -> scope drop
     var v: Vec[Tracked] = vec_new.[Tracked]();
-    vec_push.[Tracked](inout v, sink make_tracked(1, @ptr_mut(drops)));
-    vec_push.[Tracked](inout v, sink make_tracked(2, @ptr_mut(drops)));
-    vec_push.[Tracked](inout v, sink make_tracked(3, @ptr_mut(drops)));
+    vec_push.[Tracked](inout v, sink make_tracked(1, drops_ptr));
+    vec_push.[Tracked](inout v, sink make_tracked(2, drops_ptr));
+    vec_push.[Tracked](inout v, sink make_tracked(3, drops_ptr));
     if v.len() != 3 || drops != 0 {
         return 71;
     }
-    let pv: Tracked = v.inout.pop() catch _e => make_tracked(-1, @ptr_mut(drops));
+    let pv: Tracked = v.inout.pop() catch _e => make_tracked(-1, drops_ptr);
     let p_val: i64 = read_tracked(pv);
     if p_val != 3 || drops != 0 {
         return 72;
     }
-    let set_ok: i64 = v.inout.set(0, sink make_tracked(10, @ptr_mut(drops))) catch _e => -1;
+    let set_ok: i64 = v.inout.set(0, sink make_tracked(10, drops_ptr)) catch _e => -1;
     if set_ok != 0 || drops != 1 {
         return 73;
     }
@@ -343,7 +351,7 @@ fn test_non_copy_drop_elements() -> i64 using (Mem, FFI) {
     if sw_ok != 0 || drops != 1 {
         return 74;
     }
-    let first: Tracked = v.inout.pop() catch _e => make_tracked(-2, @ptr_mut(drops));
+    let first: Tracked = v.inout.pop() catch _e => make_tracked(-2, drops_ptr);
     let first_val: i64 = read_tracked(first);
     if first_val != 10 || drops != 1 {
         return 75;
@@ -354,7 +362,7 @@ fn test_non_copy_drop_elements() -> i64 using (Mem, FFI) {
     }
     {
         var vb: Vec[Tracked] = vec_new.[Tracked]();
-        vec_push.[Tracked](inout vb, sink make_tracked(7, @ptr_mut(drops)));
+        vec_push.[Tracked](inout vb, sink make_tracked(7, drops_ptr));
         if !vb.is_empty() && vb.len() != 1 {
             return 77;
         }
@@ -365,12 +373,12 @@ fn test_non_copy_drop_elements() -> i64 using (Mem, FFI) {
 
     // RingBuf[Tracked]: pop transfers ownership, clear drops the rest
     var rb: RingBuf[Tracked] = ringbuf_new.[Tracked](2);
-    let rp1: i64 = ringbuf_push.[Tracked](inout rb, sink make_tracked(11, @ptr_mut(drops))) catch _e => -1;
-    let rp2: i64 = ringbuf_push.[Tracked](inout rb, sink make_tracked(12, @ptr_mut(drops))) catch _e => -1;
+    let rp1: i64 = ringbuf_push.[Tracked](inout rb, sink make_tracked(11, drops_ptr)) catch _e => -1;
+    let rp2: i64 = ringbuf_push.[Tracked](inout rb, sink make_tracked(12, drops_ptr)) catch _e => -1;
     if rp1 != 0 || rp2 != 0 || drops != 3 {
         return 79;
     }
-    let rv: Tracked = rb.inout.pop() catch _e => make_tracked(-3, @ptr_mut(drops));
+    let rv: Tracked = rb.inout.pop() catch _e => make_tracked(-3, drops_ptr);
     let r_val: i64 = read_tracked(rv);
     if r_val != 11 || rb.len() != 1 {
         return 80;
@@ -382,9 +390,9 @@ fn test_non_copy_drop_elements() -> i64 using (Mem, FFI) {
 
     // HashMap[i64, Tracked]: overwrite drops old value, remove drops value, clear drops all
     var hm: HashMap[i64, Tracked] = hashmap_new.[i64, Tracked]();
-    hashmap_put.[i64, Tracked](inout hm, 1, sink make_tracked(21, @ptr_mut(drops)));
-    hashmap_put.[i64, Tracked](inout hm, 2, sink make_tracked(22, @ptr_mut(drops)));
-    hashmap_put.[i64, Tracked](inout hm, 1, sink make_tracked(31, @ptr_mut(drops)));
+    hashmap_put.[i64, Tracked](inout hm, 1, sink make_tracked(21, drops_ptr));
+    hashmap_put.[i64, Tracked](inout hm, 2, sink make_tracked(22, drops_ptr));
+    hashmap_put.[i64, Tracked](inout hm, 1, sink make_tracked(31, drops_ptr));
     if hm.len() != 2 || drops != 5 {
         return 82;
     }

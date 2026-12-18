@@ -31,26 +31,28 @@ frozen struct TrackedBox {
 }
 
 impl Drop for TrackedBox {
-    fn drop(sink self: TrackedBox) using (FFI) {
-        raw(FFI) {
+    fn drop(sink self: TrackedBox) using (FFI, Mem) {
+        raw(Mem) {
             *self.drops = *self.drops + 1;
+        }
+        raw(FFI) {
             free(self.ptr);
         }
     }
 }
 
-fn make_box(val: i64, drops_counter: *var i64) -> TrackedBox using (FFI) {
+fn make_box(val: i64, drops_counter: *var i64) -> TrackedBox using (FFI, Mem) {
     let p: *var i64 = raw(FFI) {
         malloc(8)
     };
-    raw(FFI) {
+    raw(Mem) {
         *p = val;
     }
     return TrackedBox.{ ptr: p, drops: drops_counter };
 }
 
-fn consume_box(sink b: TrackedBox) -> i64 using (FFI) {
-    let v: i64 = raw(FFI) {
+fn consume_box(sink b: TrackedBox) -> i64 using (FFI, Mem) {
+    let v: i64 = raw(Mem) {
         *b.ptr
     };
     return v;
@@ -71,20 +73,20 @@ fn test_g1_disjoint_mvs() -> i64 {
     return 0;
 }
 
-fn run_conditional_sink(flag: bool, drops_counter: *var i64) -> i64 using (FFI) {
+fn run_conditional_sink(flag: bool, drops_counter: *var i64) -> i64 using (FFI, Mem) {
     let b: TrackedBox = make_box(77, drops_counter);
     var out: i64 = 0;
     if flag {
         out = consume_box(sink b);
     } else {
-        raw(FFI) {
+        raw(Mem) {
             out = *b.ptr;
         }
     }
     return out;
 }
 
-fn run_conditional_sink_and_reinit(flag: bool, drops_counter: *var i64) -> i64 using (FFI) {
+fn run_conditional_sink_and_reinit(flag: bool, drops_counter: *var i64) -> i64 using (FFI, Mem) {
     var b: TrackedBox = make_box(11, drops_counter);
     var acc: i64 = 0;
     if flag {
@@ -92,14 +94,14 @@ fn run_conditional_sink_and_reinit(flag: bool, drops_counter: *var i64) -> i64 u
     }
     // Re-assignment must drop old `b` iff still alive, and re-arm `_fmx_drop_b = true`
     b = make_box(22, drops_counter);
-    let tail_v: i64 = raw(FFI) {
+    let tail_v: i64 = raw(Mem) {
         *b.ptr
     };
     acc += tail_v;
     return acc;
 }
 
-fn run_loop_sink_reinit(drops_counter: *var i64) -> i64 using (FFI) {
+fn run_loop_sink_reinit(drops_counter: *var i64) -> i64 using (FFI, Mem) {
     var b: TrackedBox = make_box(1, drops_counter);
     var sum: i64 = 0;
     var i: i64 = 0;
@@ -108,16 +110,16 @@ fn run_loop_sink_reinit(drops_counter: *var i64) -> i64 using (FFI) {
         b = make_box(i + 2, drops_counter);
         i += 1;
     }
-    let last_v: i64 = raw(FFI) {
+    let last_v: i64 = raw(Mem) {
         *b.ptr
     };
     sum += last_v;
     return sum;
 }
 
-fn run_inferred_drop_local(drops_counter: *var i64) -> i64 using (FFI) {
+fn run_inferred_drop_local(drops_counter: *var i64) -> i64 using (FFI, Mem) {
     let b = make_box(99, drops_counter);
-    let v: i64 = raw(FFI) {
+    let v: i64 = raw(Mem) {
         *b.ptr
     };
     return v;
@@ -196,7 +198,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     let drops_counter: *var i64 = raw(FFI) {
         malloc(8)
     };
-    raw(FFI) {
+    raw(Mem) {
         *drops_counter = 0;
     }
 
@@ -204,7 +206,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     if run_conditional_sink(true, drops_counter) != 77 {
         return 2;
     }
-    let d1: i64 = raw(FFI) { *drops_counter };
+    let d1: i64 = raw(Mem) { *drops_counter };
     if d1 != 1 {
         return 3;
     }
@@ -213,7 +215,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     if run_conditional_sink(false, drops_counter) != 77 {
         return 4;
     }
-    let d2: i64 = raw(FFI) { *drops_counter };
+    let d2: i64 = raw(Mem) { *drops_counter };
     if d2 != 2 {
         return 5;
     }
@@ -222,7 +224,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     if run_conditional_sink_and_reinit(true, drops_counter) != 33 {
         return 6;
     }
-    let d3: i64 = raw(FFI) { *drops_counter };
+    let d3: i64 = raw(Mem) { *drops_counter };
     if d3 != 4 {
         return 7;
     }
@@ -231,7 +233,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     if run_conditional_sink_and_reinit(false, drops_counter) != 22 {
         return 8;
     }
-    let d4: i64 = raw(FFI) { *drops_counter };
+    let d4: i64 = raw(Mem) { *drops_counter };
     if d4 != 6 {
         return 9;
     }
@@ -240,7 +242,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     if run_loop_sink_reinit(drops_counter) != 10 {
         return 10;
     }
-    let d5: i64 = raw(FFI) { *drops_counter };
+    let d5: i64 = raw(Mem) { *drops_counter };
     if d5 != 10 {
         return 11;
     }
@@ -249,7 +251,7 @@ fn main() -> i32 using (FFI, Mem, Asm, Spawn) {
     if run_inferred_drop_local(drops_counter) != 99 {
         return 12;
     }
-    let d6: i64 = raw(FFI) { *drops_counter };
+    let d6: i64 = raw(Mem) { *drops_counter };
     if d6 != 11 {
         return 13;
     }
