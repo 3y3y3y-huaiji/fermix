@@ -1795,7 +1795,7 @@ fn run(inout st: State, m: Metric) -> i64 using (Mem) {
     vec_push(inout st.metrics, m);
     st.metrics.inout.push(make_metric(7));
     let got = st.metrics.inout.pop() catch _e => Metric.{ value: -1 };
-    let n = st.metrics.len;
+    let n = st.metrics.len();
     let p = Metric.{ value: 3 };
     let k = 42u64;
     let q = make_metric(2);
@@ -1811,7 +1811,7 @@ fn run_chain(inout a: BoxA, m: Metric) -> i64 using (Mem) {
     a.items[1].inout.push(m);
     a.items[1].inout.push(Metric.{ value: 9 });
     let got = a.items[1].inout.pop() catch _e => Metric.{ value: -1 };
-    return got.value + a.items[1].len;
+    return got.value + a.items[1].len();
 }
 
 fn main() -> i32 using (Mem) {

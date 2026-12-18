@@ -241,9 +241,12 @@ class FermixLspContractTests(unittest.TestCase):
         self.assertIsInstance(items, list)
         labels = {item["label"] for item in items}
         for expected in (
+            "len",
+            "cap",
+            "is_empty",
+            "get",
             "inout.push",
             "inout.pop",
-            "inout.get",
             "inout.set",
             "inout.swap",
             "inout.clear",
@@ -282,9 +285,9 @@ class FermixLspContractTests(unittest.TestCase):
         self.client.wait_notification("textDocument/publishDiagnostics")
         lines = doc.splitlines()
         expectations = {
-            10: {"inout.push", "inout.pop", "sink.drop"},
-            11: {"inout.put", "inout.get", "inout.contains", "inout.remove", "sink.drop"},
-            12: {"inout.push", "inout.pop", "inout.peek", "inout.is_full", "sink.drop"},
+            10: {"len", "cap", "is_empty", "get", "inout.push", "inout.pop", "sink.drop"},
+            11: {"len", "cap", "is_empty", "get", "contains", "inout.put", "inout.remove", "sink.drop"},
+            12: {"len", "cap", "is_empty", "is_full", "peek", "inout.push", "inout.pop", "sink.drop"},
         }
         for line, expected_labels in expectations.items():
             col = lines[line].index(".") + 1

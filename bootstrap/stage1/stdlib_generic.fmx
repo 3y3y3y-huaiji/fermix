@@ -2,13 +2,23 @@ module stdlib_generic;
 
 // Pure-Fermix Stage-1 native generic containers (#30):
 //   - `Vec[T]`: dynamically growing heap-backed vector with deterministic `Drop`
-//   - `HashMap[K, V]`: open-addressing linear-probing hash table (FNV-1a 64-bit)
-//     with tombstone reuse, automatic 2x rehashing at 70% load, and `Drop`
+//   - `HashMap[K, V]`: open-addressing linear-probing hash table keyed through
+//     `Hash` / `Eq` constraints with tombstone reuse, automatic 2x rehashing at
+//     70% load, and `Drop`
 //   - `RingBuf[T]`: fixed-capacity heap-backed circular ring buffer with `Drop`
 //
 // Zero `raw(FFI)` and zero `extern "C"`: all dynamic memory management flows
 // exclusively through scoped `raw(Mem)` blocks (`@heap_alloc`, `@heap_realloc`,
 // `@heap_free`) gated by explicit `using (Mem)` capabilities.
+//
+// Element lifecycle hardening (#259):
+//   - Container storage fields are private; callers use the surfacing APIs.
+//   - Element writes/reads/destruction go through `@ptr_write` / `@ptr_read` /
+//     `@drop_in_place` so non-Copy `Drop` elements transfer ownership exactly
+//     once (no shallow-copy double-free and no leaked element destructors).
+//   - `HashMap[K, V]` keys are hashed/compared through the `Hash` / `Eq`
+//     interfaces instead of raw byte hashing (safe for padding and handles).
+//   - The 14 read-only APIs use canonical E3 bare immutable borrows (`v: Vec[T]`).
 
 pub enum GenericStdErr {
     OutOfBounds,
@@ -18,18 +28,159 @@ pub enum GenericStdErr {
 }
 
 // =========================================================================
+// 0. Hash / Eq key constraints and element lifecycle helpers
+// =========================================================================
+
+interface Hash {
+    fn hash(self: Self) -> u64;
+}
+
+interface Eq {
+    fn equals(self: Self, other: usize) -> bool;
+}
+
+// Primitive key support: free `<type>_hash` / `<type>_equals` conform to the
+// Hash / Eq method names used by generic hash-map instantiations.
+pub fn i64_hash(self: i64) -> u64 {
+    return self as u64;
+}
+
+pub fn i64_equals(self: i64, other: usize) -> bool {
+    let p: *i64 = other as *i64;
+    return self == p[0];
+}
+
+pub fn u64_hash(self: u64) -> u64 {
+    return self;
+}
+
+pub fn u64_equals(self: u64, other: usize) -> bool {
+    let p: *u64 = other as *u64;
+    return self == p[0];
+}
+
+pub fn i32_hash(self: i32) -> u64 {
+    return self as u64;
+}
+
+pub fn i32_equals(self: i32, other: usize) -> bool {
+    let p: *i32 = other as *i32;
+    return self == p[0];
+}
+
+pub fn u32_hash(self: u32) -> u64 {
+    return self as u64;
+}
+
+pub fn u32_equals(self: u32, other: usize) -> bool {
+    let p: *u32 = other as *u32;
+    return self == p[0];
+}
+
+pub fn u8_hash(self: u8) -> u64 {
+    return self as u64;
+}
+
+pub fn u8_equals(self: u8, other: usize) -> bool {
+    let p: *u8 = other as *u8;
+    return self == p[0];
+}
+
+pub fn usize_hash(self: usize) -> u64 {
+    return self as u64;
+}
+
+pub fn usize_equals(self: usize, other: usize) -> bool {
+    let p: *usize = other as *usize;
+    return self == p[0];
+}
+
+// Raw byte-level lifecycle primitives invoked through `@ptr_write`,
+// `@ptr_read`, and `@drop_in_place`.
+fn ptr_write(dst: *var u8, src: *u8, n: i64) {
+    var d: *var u8 = dst;
+    var s: *u8 = src;
+    var i: i64 = 0;
+    while i < n {
+        *d = *s;
+        d = d + 1;
+        s = s + 1;
+        i += 1;
+    }
+}
+
+fn ptr_read(dst: *var u8, src: *u8, n: i64) {
+    var d: *var u8 = dst;
+    var s: *u8 = src;
+    var i: i64 = 0;
+    while i < n {
+        *d = *s;
+        d = d + 1;
+        s = s + 1;
+        i += 1;
+    }
+}
+
+fn drop_in_place(dst: *var u8, n: i64) {
+    var d: *var u8 = dst;
+    var i: i64 = 0;
+    while i < n {
+        *d = 0;
+        d = d + 1;
+        i += 1;
+    }
+}
+
+// Move-copy `item` into the (uninitialized/dead) storage at `p`. Ownership is
+// transferred from the caller (callers pass `sink` for non-Copy Drop values).
+fn write_value[T](p: *var T, item: T) {
+    @ptr_write(p as *var u8, @ptr_of(item) as *u8, @size_of.[T]());
+}
+
+// Bitwise copy read for Copy element types without consuming the source slot.
+fn copy_value[T](p: *var T) -> T {
+    var tmp: T = @zeroed();
+    @ptr_read(@ptr_of(tmp) as *var u8, p as *u8, @size_of.[T]());
+    return sink tmp;
+}
+
+// Move-read from storage: copies the bits out and clears the dead slot.
+fn take_value[T](p: *var T) -> T {
+    var tmp: T = @zeroed();
+    @ptr_read(@ptr_of(tmp) as *var u8, p as *u8, @size_of.[T]());
+    @drop_in_place(p as *var u8, @size_of.[T]());
+    return sink tmp;
+}
+
+// Drop the owned value at `p` (auto-drop of the typed snapshot fires for Drop
+// element types; no-op for Copy types) and clear the dead slot.
+fn release_value[T](p: *var T) {
+    let owned: T = *p;
+    let addr: usize = @ptr_to_int(@ptr_of(owned));
+    if addr == 0 {
+        @panic("unreachable");
+    }
+    @drop_in_place(p as *var u8, @size_of.[T]());
+}
+
+// =========================================================================
 // 1. Vec[T] — Dynamic Generic Vector
 // =========================================================================
 
 pub struct Vec[T] {
-    pub data: *var T,
-    pub len: i64,
-    pub cap: i64,
+    data: *var T,
+    len: i64,
+    cap: i64,
 }
 
 impl[T] Drop for Vec[T] {
     fn drop(sink self: Vec[T]) using (Mem) {
         if self.cap > 0 {
+            var i: i64 = 0;
+            while i < self.len {
+                release_value.[T](@ptr_of(self.data[i]));
+                i += 1;
+            }
             raw(Mem) {
                 @heap_free(self.data);
             }
@@ -64,15 +215,15 @@ pub fn vec_with_cap[T](cap: i64) -> Vec[T] using (Mem) {
     };
 }
 
-pub fn vec_len[T](inout v: Vec[T]) -> i64 {
+pub fn vec_len[T](v: Vec[T]) -> i64 {
     return v.len;
 }
 
-pub fn vec_cap[T](inout v: Vec[T]) -> i64 {
+pub fn vec_cap[T](v: Vec[T]) -> i64 {
     return v.cap;
 }
 
-pub fn vec_is_empty[T](inout v: Vec[T]) -> bool {
+pub fn vec_is_empty[T](v: Vec[T]) -> bool {
     return v.len == 0;
 }
 
@@ -95,7 +246,7 @@ pub fn vec_push[T](inout v: Vec[T], item: T) using (Mem) {
         v.data = new_data;
         v.cap = new_cap;
     }
-    v.data[v.len] = item;
+    write_value.[T](@ptr_of(v.data[v.len]), item);
     v.len += 1;
 }
 
@@ -104,21 +255,22 @@ pub fn vec_pop[T](inout v: Vec[T]) -> T ! GenericStdErr {
         fail GenericStdErr.Empty;
     }
     v.len -= 1;
-    return v.data[v.len];
+    return take_value.[T](@ptr_of(v.data[v.len]));
 }
 
-pub fn vec_get[T](inout v: Vec[T], idx: i64) -> T ! GenericStdErr {
+pub fn vec_get[T](v: Vec[T], idx: i64) -> T ! GenericStdErr {
     if idx < 0 || idx >= v.len {
         fail GenericStdErr.OutOfBounds;
     }
-    return v.data[idx];
+    return copy_value.[T](@ptr_of(v.data[idx]));
 }
 
 pub fn vec_set[T](inout v: Vec[T], idx: i64, item: T) -> i64 ! GenericStdErr {
     if idx < 0 || idx >= v.len {
         fail GenericStdErr.OutOfBounds;
     }
-    v.data[idx] = item;
+    release_value.[T](@ptr_of(v.data[idx]));
+    write_value.[T](@ptr_of(v.data[idx]), item);
     return 0;
 }
 
@@ -126,13 +278,29 @@ pub fn vec_swap[T](inout v: Vec[T], i: i64, j: i64) -> i64 ! GenericStdErr {
     if i < 0 || i >= v.len || j < 0 || j >= v.len {
         fail GenericStdErr.OutOfBounds;
     }
-    let tmp: T = v.data[i];
-    v.data[i] = v.data[j];
-    v.data[j] = tmp;
+    if i != j {
+        var a: *var u8 = @ptr_of(v.data[i]) as *var u8;
+        var b: *var u8 = @ptr_of(v.data[j]) as *var u8;
+        let n: i64 = @size_of.[T]();
+        var k: i64 = 0;
+        while k < n {
+            let tmp: u8 = *a;
+            *a = *b;
+            *b = tmp;
+            a = a + 1;
+            b = b + 1;
+            k += 1;
+        }
+    }
     return 0;
 }
 
 pub fn vec_clear[T](inout v: Vec[T]) {
+    var i: i64 = 0;
+    while i < v.len {
+        release_value.[T](@ptr_of(v.data[i]));
+        i += 1;
+    }
     v.len = 0;
 }
 
@@ -141,17 +309,25 @@ pub fn vec_clear[T](inout v: Vec[T]) {
 // =========================================================================
 
 pub struct HashMap[K, V] {
-    pub keys: *var K,
-    pub values: *var V,
-    pub states: *var u8,
-    pub len: i64,
-    pub used: i64,
-    pub cap: i64,
+    keys: *var K,
+    values: *var V,
+    states: *var u8,
+    len: i64,
+    used: i64,
+    cap: i64,
 }
 
 impl[K, V] Drop for HashMap[K, V] {
     fn drop(sink self: HashMap[K, V]) using (Mem) {
         if self.cap > 0 {
+            var i: i64 = 0;
+            while i < self.cap {
+                if self.states[i] == 1 {
+                    release_value.[K](@ptr_of(self.keys[i]));
+                    release_value.[V](@ptr_of(self.values[i]));
+                }
+                i += 1;
+            }
             raw(Mem) {
                 @heap_free(self.keys);
                 @heap_free(self.values);
@@ -172,19 +348,19 @@ pub fn hashmap_new[K, V]() -> HashMap[K, V] {
     };
 }
 
-pub fn hashmap_len[K, V](inout m: HashMap[K, V]) -> i64 {
+pub fn hashmap_len[K, V](m: HashMap[K, V]) -> i64 {
     return m.len;
 }
 
-pub fn hashmap_cap[K, V](inout m: HashMap[K, V]) -> i64 {
+pub fn hashmap_cap[K, V](m: HashMap[K, V]) -> i64 {
     return m.cap;
 }
 
-pub fn hashmap_is_empty[K, V](inout m: HashMap[K, V]) -> bool {
+pub fn hashmap_is_empty[K, V](m: HashMap[K, V]) -> bool {
     return m.len == 0;
 }
 
-pub fn hashmap_rehash[K, V](inout m: HashMap[K, V], new_cap: i64) using (Mem) {
+pub fn hashmap_rehash[K, V](inout m: HashMap[K, V], new_cap: i64) using (Mem) where K: Hash + Eq {
     var cap: i64 = 16;
     while cap < new_cap {
         cap = cap * 2;
@@ -202,15 +378,14 @@ pub fn hashmap_rehash[K, V](inout m: HashMap[K, V], new_cap: i64) using (Mem) {
     var old_i: i64 = 0;
     while old_i < m.cap {
         if m.states[old_i] == 1 {
-            let k: K = m.keys[old_i];
-            let v: V = m.values[old_i];
-            let h: u64 = @bytes_hash(k);
+            let old_k: K = m.keys[old_i];
+            let h: u64 = old_k.hash();
             var slot: i64 = (h & mask) as i64;
             while new_states[slot] == 1 {
                 slot = (slot + 1) & (cap - 1);
             }
-            new_keys[slot] = k;
-            new_vals[slot] = v;
+            write_value.[K](@ptr_of(new_keys[slot]), old_k);
+            write_value.[V](@ptr_of(new_vals[slot]), m.values[old_i]);
             new_states[slot] = 1;
         }
         old_i += 1;
@@ -230,7 +405,7 @@ pub fn hashmap_rehash[K, V](inout m: HashMap[K, V], new_cap: i64) using (Mem) {
     m.used = m.len;
 }
 
-pub fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) {
+pub fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) where K: Hash + Eq {
     if m.cap == 0 {
         hashmap_rehash.[K, V](inout m, 16);
     } else if (m.used + 1) * 10 >= m.cap * 7 {
@@ -242,7 +417,7 @@ pub fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) {
     }
 
     let mask: u64 = (m.cap - 1) as u64;
-    let h: u64 = @bytes_hash(key);
+    let h: u64 = key.hash();
     var slot: i64 = (h & mask) as i64;
     var first_tomb: i64 = -1;
     var probes: i64 = 0;
@@ -256,15 +431,16 @@ pub fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) {
             } else {
                 m.used += 1;
             }
-            m.keys[dst] = key;
-            m.values[dst] = val;
+            write_value.[K](@ptr_of(m.keys[dst]), key);
+            write_value.[V](@ptr_of(m.values[dst]), val);
             m.states[dst] = 1;
             m.len += 1;
             return;
         }
         if st == 1 {
-            if @bytes_eq(m.keys[slot], key) {
-                m.values[slot] = val;
+            if key.equals(@ptr_to_int(@ptr_of(m.keys[slot]))) {
+                release_value.[V](@ptr_of(m.values[slot]));
+                write_value.[V](@ptr_of(m.values[slot]), val);
                 return;
             }
         } else if first_tomb < 0 {
@@ -275,12 +451,12 @@ pub fn hashmap_put[K, V](inout m: HashMap[K, V], key: K, val: V) using (Mem) {
     }
 }
 
-pub fn hashmap_get[K, V](inout m: HashMap[K, V], key: K) -> V ! GenericStdErr {
+pub fn hashmap_get[K, V](m: HashMap[K, V], key: K) -> V ! GenericStdErr where K: Hash + Eq {
     if m.cap == 0 || m.len == 0 {
         fail GenericStdErr.NotFound;
     }
     let mask: u64 = (m.cap - 1) as u64;
-    let h: u64 = @bytes_hash(key);
+    let h: u64 = key.hash();
     var slot: i64 = (h & mask) as i64;
     var probes: i64 = 0;
     while probes < m.cap {
@@ -288,8 +464,8 @@ pub fn hashmap_get[K, V](inout m: HashMap[K, V], key: K) -> V ! GenericStdErr {
         if st == 0 {
             fail GenericStdErr.NotFound;
         }
-        if st == 1 && @bytes_eq(m.keys[slot], key) {
-            return m.values[slot];
+        if st == 1 && key.equals(@ptr_to_int(@ptr_of(m.keys[slot]))) {
+            return copy_value.[V](@ptr_of(m.values[slot]));
         }
         slot = (slot + 1) & (m.cap - 1);
         probes += 1;
@@ -297,12 +473,12 @@ pub fn hashmap_get[K, V](inout m: HashMap[K, V], key: K) -> V ! GenericStdErr {
     fail GenericStdErr.NotFound;
 }
 
-pub fn hashmap_contains[K, V](inout m: HashMap[K, V], key: K) -> bool {
+pub fn hashmap_contains[K, V](m: HashMap[K, V], key: K) -> bool where K: Hash + Eq {
     if m.cap == 0 || m.len == 0 {
         return false;
     }
     let mask: u64 = (m.cap - 1) as u64;
-    let h: u64 = @bytes_hash(key);
+    let h: u64 = key.hash();
     var slot: i64 = (h & mask) as i64;
     var probes: i64 = 0;
     while probes < m.cap {
@@ -310,7 +486,7 @@ pub fn hashmap_contains[K, V](inout m: HashMap[K, V], key: K) -> bool {
         if st == 0 {
             return false;
         }
-        if st == 1 && @bytes_eq(m.keys[slot], key) {
+        if st == 1 && key.equals(@ptr_to_int(@ptr_of(m.keys[slot]))) {
             return true;
         }
         slot = (slot + 1) & (m.cap - 1);
@@ -319,12 +495,12 @@ pub fn hashmap_contains[K, V](inout m: HashMap[K, V], key: K) -> bool {
     return false;
 }
 
-pub fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool {
+pub fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool where K: Hash + Eq {
     if m.cap == 0 || m.len == 0 {
         return false;
     }
     let mask: u64 = (m.cap - 1) as u64;
-    let h: u64 = @bytes_hash(key);
+    let h: u64 = key.hash();
     var slot: i64 = (h & mask) as i64;
     var probes: i64 = 0;
     while probes < m.cap {
@@ -332,7 +508,9 @@ pub fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool {
         if st == 0 {
             return false;
         }
-        if st == 1 && @bytes_eq(m.keys[slot], key) {
+        if st == 1 && key.equals(@ptr_to_int(@ptr_of(m.keys[slot]))) {
+            release_value.[K](@ptr_of(m.keys[slot]));
+            release_value.[V](@ptr_of(m.values[slot]));
             m.states[slot] = 2;
             m.len -= 1;
             return true;
@@ -346,6 +524,10 @@ pub fn hashmap_remove[K, V](inout m: HashMap[K, V], key: K) -> bool {
 pub fn hashmap_clear[K, V](inout m: HashMap[K, V]) {
     var i: i64 = 0;
     while i < m.cap {
+        if m.states[i] == 1 {
+            release_value.[K](@ptr_of(m.keys[i]));
+            release_value.[V](@ptr_of(m.values[i]));
+        }
         m.states[i] = 0;
         i += 1;
     }
@@ -358,15 +540,21 @@ pub fn hashmap_clear[K, V](inout m: HashMap[K, V]) {
 // =========================================================================
 
 pub struct RingBuf[T] {
-    pub data: *var T,
-    pub head: i64,
-    pub len: i64,
-    pub cap: i64,
+    data: *var T,
+    head: i64,
+    len: i64,
+    cap: i64,
 }
 
 impl[T] Drop for RingBuf[T] {
     fn drop(sink self: RingBuf[T]) using (Mem) {
         if self.cap > 0 {
+            var i: i64 = 0;
+            while i < self.len {
+                let slot: i64 = (self.head + i) % self.cap;
+                release_value.[T](@ptr_of(self.data[slot]));
+                i += 1;
+            }
             raw(Mem) {
                 @heap_free(self.data);
             }
@@ -395,19 +583,19 @@ pub fn ringbuf_new[T](cap: i64) -> RingBuf[T] using (Mem) {
     };
 }
 
-pub fn ringbuf_len[T](inout rb: RingBuf[T]) -> i64 {
+pub fn ringbuf_len[T](rb: RingBuf[T]) -> i64 {
     return rb.len;
 }
 
-pub fn ringbuf_cap[T](inout rb: RingBuf[T]) -> i64 {
+pub fn ringbuf_cap[T](rb: RingBuf[T]) -> i64 {
     return rb.cap;
 }
 
-pub fn ringbuf_is_empty[T](inout rb: RingBuf[T]) -> bool {
+pub fn ringbuf_is_empty[T](rb: RingBuf[T]) -> bool {
     return rb.len == 0;
 }
 
-pub fn ringbuf_is_full[T](inout rb: RingBuf[T]) -> bool {
+pub fn ringbuf_is_full[T](rb: RingBuf[T]) -> bool {
     return rb.len == rb.cap;
 }
 
@@ -416,7 +604,7 @@ pub fn ringbuf_push[T](inout rb: RingBuf[T], item: T) -> i64 ! GenericStdErr {
         fail GenericStdErr.Full;
     }
     let tail: i64 = (rb.head + rb.len) % rb.cap;
-    rb.data[tail] = item;
+    write_value.[T](@ptr_of(rb.data[tail]), item);
     rb.len += 1;
     return 0;
 }
@@ -425,20 +613,26 @@ pub fn ringbuf_pop[T](inout rb: RingBuf[T]) -> T ! GenericStdErr {
     if rb.len <= 0 {
         fail GenericStdErr.Empty;
     }
-    let item: T = rb.data[rb.head];
+    let item: T = take_value.[T](@ptr_of(rb.data[rb.head]));
     rb.head = (rb.head + 1) % rb.cap;
     rb.len -= 1;
-    return item;
+    return sink item;
 }
 
-pub fn ringbuf_peek[T](inout rb: RingBuf[T]) -> T ! GenericStdErr {
+pub fn ringbuf_peek[T](rb: RingBuf[T]) -> T ! GenericStdErr {
     if rb.len <= 0 {
         fail GenericStdErr.Empty;
     }
-    return rb.data[rb.head];
+    return copy_value.[T](@ptr_of(rb.data[rb.head]));
 }
 
 pub fn ringbuf_clear[T](inout rb: RingBuf[T]) {
+    var i: i64 = 0;
+    while i < rb.len {
+        let slot: i64 = (rb.head + i) % rb.cap;
+        release_value.[T](@ptr_of(rb.data[slot]));
+        i += 1;
+    }
     rb.head = 0;
     rb.len = 0;
 }
