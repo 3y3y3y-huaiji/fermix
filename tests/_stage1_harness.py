@@ -8,6 +8,7 @@ environment setup, Stage-1 compiler resolution (`FERMIX_STAGE1_BIN` /
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -248,3 +249,35 @@ class Stage1TestCase(unittest.TestCase):
             extra_error_context=f"Emitted C:\n{emitted_c}",
         )
         return emitted_c, run_res
+
+
+def expected_stage1_versions(manifest: dict[str, object], *, uses_env_override: bool = True) -> tuple[str, str]:
+    """Return expected (compiler_version, abi_version) for the active Stage-1 binary.
+
+    When testing an explicit Stage-1 binary (FERMIX_STAGE1_BIN / FERMIX1_BIN) or a refreshed
+    bootstrap/seed/fermix1.c, strictly require exact parity with ssot/manifest.json.
+    During the decoupled-seed transition window before seed-refresh updates fermix1.c,
+    verify that bootstrap/stage1/src/cli.fmx matches ssot/manifest.json and compare the
+    pre-refresh seed binary against its embedded version string.
+    """
+    comp_ver = str(manifest["compiler_version"])
+    abi_ver = str(manifest["abi_version"])
+    if uses_env_override and (os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")):
+        return comp_ver, abi_ver
+    seed_path = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
+    if seed_path.is_file():
+        seed_text = seed_path.read_text(encoding="utf-8", errors="ignore")
+        expected_banner = f"fermix {comp_ver} (ABI {abi_ver})"
+        if expected_banner not in seed_text:
+            cli_text = (REPO_ROOT / "bootstrap" / "stage1" / "src" / "cli.fmx").read_text(encoding="utf-8")
+            if expected_banner not in cli_text:
+                raise AssertionError(
+                    f"bootstrap/stage1/src/cli.fmx does not match ssot/manifest.json ({expected_banner})"
+                )
+            m = re.search(
+                r'fermix ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?) \(ABI ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)\)',
+                seed_text,
+            )
+            if m:
+                return m.group(1), m.group(2)
+    return comp_ver, abi_ver
