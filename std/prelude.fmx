@@ -59,7 +59,14 @@ pub extern "C" fn fermix_str_new() -> FermixStr;
 pub extern "C" fn fermix_str_from_cstr(s: *i8) -> FermixStr;
 pub extern "C" fn fermix_str_len(s: *FermixStr) -> usize;
 pub extern "C" fn fermix_str_push_cstr(inout s: FermixStr, suffix: *i8) -> unit;
+pub extern "C" fn fermix_str_push_bytes(inout s: FermixStr, data: *u8, len: usize) -> unit;
+pub extern "C" fn fermix_str_push_char(inout s: FermixStr, ch: u8) -> unit;
 pub extern "C" fn fermix_str_push_i64(inout s: FermixStr, val: i64) -> unit;
+pub extern "C" fn fermix_str_push_u64(inout s: FermixStr, val: u64) -> unit;
+pub extern "C" fn fermix_str_push_f64(inout s: FermixStr, val: f64) -> unit;
+pub extern "C" fn fermix_str_push_f64_fixed(inout s: FermixStr, val: f64, precision: u32) -> unit;
+pub extern "C" fn fermix_str_push_bool(inout s: FermixStr, val: bool) -> unit;
+pub extern "C" fn fermix_str_clear(inout s: FermixStr) -> unit;
 pub extern "C" fn fermix_str_eq(a: *FermixStr, b: *FermixStr) -> bool;
 pub extern "C" fn fermix_str_contains(haystack: *FermixStr, needle: *i8) -> bool;
 pub extern "C" fn fermix_str_as_cstr(s: *FermixStr) -> *i8;
@@ -166,6 +173,20 @@ pub extern "C" fn fermix_io_read_file(path: *i8, inout out_ok: bool) -> FermixSt
 pub extern "C" fn fermix_io_println_str(s: *FermixStr) -> unit using (IO);
 pub extern "C" fn fermix_io_println_i64(value: i64) -> unit using (IO);
 pub extern "C" fn fermix_io_println_f64(value: f64) -> unit using (IO);
+pub extern "C" fn fermix_io_write_stdout(data: *i8, len: usize) -> bool using (IO);
+pub extern "C" fn fermix_io_flush_stdout() -> bool using (IO);
+pub extern "C" fn fermix_io_write_stderr(data: *i8, len: usize) -> bool using (IO);
+pub extern "C" fn fermix_io_flush_stderr() -> bool using (IO);
+pub extern "C" fn fermix_io_append_file(path: *i8, data: *i8, len: usize) -> i32 using (IO);
+
+pub frozen struct FermixFile {
+    pub handle: *var u8,
+}
+
+pub extern "C" fn fermix_io_file_open_write(path: *i8, append: bool, inout out_err: i32) -> FermixFile using (IO);
+pub extern "C" fn fermix_io_file_write(inout f: FermixFile, data: *i8, len: usize) -> i32 using (IO);
+pub extern "C" fn fermix_io_file_flush(inout f: FermixFile) -> i32 using (IO);
+pub extern "C" fn fermix_io_file_close(inout f: FermixFile) -> i32 using (IO);
 pub extern "C" fn fermix_os_time_ns() -> u64 using (IO);
 pub extern "C" fn fermix_os_env_get(name: *i8, inout out_found: bool) -> FermixStr using (IO);
 

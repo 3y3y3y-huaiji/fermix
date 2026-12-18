@@ -116,7 +116,14 @@ FermixStr fermix_str_new(void);
 FermixStr fermix_str_from_cstr(const char *s);
 size_t fermix_str_len(const FermixStr *s);
 void fermix_str_push_cstr(FermixStr *s, const char *suffix);
+void fermix_str_push_bytes(FermixStr *s, const uint8_t *data, size_t len);
+void fermix_str_push_char(FermixStr *s, uint8_t ch);
 void fermix_str_push_i64(FermixStr *s, int64_t val);
+void fermix_str_push_u64(FermixStr *s, uint64_t val);
+void fermix_str_push_f64(FermixStr *s, double val);
+void fermix_str_push_f64_fixed(FermixStr *s, double val, uint32_t precision);
+void fermix_str_push_bool(FermixStr *s, bool val);
+void fermix_str_clear(FermixStr *s);
 bool fermix_str_eq(const FermixStr *a, const FermixStr *b);
 bool fermix_str_contains(const FermixStr *haystack, const char *needle);
 const char *fermix_str_as_cstr(const FermixStr *s);
@@ -223,6 +230,21 @@ FermixStr fermix_io_read_file(const char *path, bool *out_ok);
 void fermix_io_println_str(const FermixStr *s);
 void fermix_io_println_i64(int64_t value);
 void fermix_io_println_f64(double value);
+bool fermix_io_write_stdout(const char *data, size_t len);
+bool fermix_io_flush_stdout(void);
+bool fermix_io_write_stderr(const char *data, size_t len);
+bool fermix_io_flush_stderr(void);
+int32_t fermix_io_append_file(const char *path, const char *data, size_t len);
+
+typedef struct FermixFile {
+    void *handle;
+} FermixFile;
+
+FermixFile fermix_io_file_open_write(const char *path, bool append, int32_t *out_err);
+int32_t fermix_io_file_write(FermixFile *f, const char *data, size_t len);
+int32_t fermix_io_file_flush(FermixFile *f);
+int32_t fermix_io_file_close(FermixFile *f);
+
 uint64_t fermix_os_time_ns(void);
 FermixStr fermix_os_env_get(const char *name, bool *out_found);
 

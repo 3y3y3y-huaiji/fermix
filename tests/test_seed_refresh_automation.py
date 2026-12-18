@@ -316,12 +316,11 @@ class SeedRefreshWorkflowTests(unittest.TestCase):
         self.assertIn("git diff --name-only", text)
         self.assertIn("python3 scripts/verify-governance.py --pr-only", text)
 
-    def test_ci_workflow_wires_merge_group_and_decoupled_pr_bootstrap(self) -> None:
+    def test_ci_workflow_wires_decoupled_pr_bootstrap_without_merge_group(self) -> None:
         wf_path = ROOT / ".github" / "workflows" / "ci.yml"
         text = wf_path.read_text(encoding="utf-8")
-        self.assertIn("merge_group:", text)
+        self.assertNotIn("merge_group", text)
         self.assertIn('"$EVENT_NAME" = "pull_request"', text)
-        self.assertIn('"$EVENT_NAME" = "merge_group"', text)
         self.assertIn("python3 scripts/verify-bootstrap.py --decoupled --out-stage1 /tmp/fermix1_ci", text)
         self.assertIn("python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci", text)
 

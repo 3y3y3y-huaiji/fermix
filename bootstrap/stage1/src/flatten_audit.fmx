@@ -1318,6 +1318,139 @@ fn flatten_subslice_proven(
     return false;
 }
 
+
+fn flatten_collect_param_type_intervals(toks: i64, src: i64, fn_kw_pos: i64, iv: i64) -> i64 using (FFI) {
+    var n_iv: i64 = 0;
+    var lp: i64 = fn_kw_pos + 2;
+    if tok_kind(toks, lp) == TOK_LBRACKET {
+        lp = skip_balanced(toks, lp, TOK_LBRACKET, TOK_RBRACKET);
+    }
+    if tok_kind(toks, lp) != TOK_LPAREN {
+        return 0;
+    }
+    var p: i64 = lp + 1;
+    while tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
+        if tok_is_kw(toks, src, p, "inout") || tok_is_kw(toks, src, p, "own") || tok_is_kw(toks, src, p, "move") || tok_is_kw(toks, src, p, "var") {
+            p += 1;
+        }
+        if tok_kind(toks, p) == TOK_IDENT && tok_kind(toks, p + 1) == TOK_COLON {
+            let pname: i64 = p;
+            let tp: i64 = p + 2;
+            if tok_is_kw(toks, src, tp, "u8") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, 0, true, 255, 0);
+            } else if tok_is_kw(toks, src, tp, "u16") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, 0, true, 65535, 0);
+            } else if tok_is_kw(toks, src, tp, "u32") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, 0, true, 4294967295, 0);
+            } else if tok_is_kw(toks, src, tp, "u64") || tok_is_kw(toks, src, tp, "usize") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, 0, false, 0, 0);
+            } else if tok_is_kw(toks, src, tp, "i8") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, -128, true, 127, 0);
+            } else if tok_is_kw(toks, src, tp, "i16") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, -32768, true, 32767, 0);
+            } else if tok_is_kw(toks, src, tp, "i32") {
+                n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, pname, true, -2147483648, true, 2147483647, 0);
+            }
+            p = tp;
+            while tok_kind(toks, p) != TOK_COMMA && tok_kind(toks, p) != TOK_RPAREN && tok_kind(toks, p) != TOK_EOF {
+                if tok_kind(toks, p) == TOK_LPAREN { p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN); }
+                else if tok_kind(toks, p) == TOK_LBRACKET { p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET); }
+                else { p += 1; }
+            }
+            if tok_kind(toks, p) == TOK_COMMA { p += 1; }
+        } else {
+            p += 1;
+        }
+    }
+    return n_iv;
+}
+
+fn flatten_eval_const_cmp_atom(toks: i64, src: i64, raw_s: i64, raw_e: i64) -> bool using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if s >= e {
+        return false;
+    }
+    if e - s == 1 && tok_is_kw(toks, src, s, "true") {
+        return true;
+    }
+    var op_pos: i64 = -1;
+    var op_tk: i64 = -1;
+    var p: i64 = s;
+    while p < e {
+        let tk: i64 = tok_kind(toks, p);
+        if tk == TOK_LPAREN { p = skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN); }
+        else if tk == TOK_LBRACKET { p = skip_balanced(toks, p, TOK_LBRACKET, TOK_RBRACKET); }
+        else if tk == TOK_ANDAND || tk == TOK_OROR { return false; }
+        else if tk == TOK_EQEQ || tk == TOK_NE || tk == TOK_LT || tk == TOK_LE || tk == TOK_GT || tk == TOK_GE {
+            if op_pos >= 0 { return false; }
+            op_pos = p; op_tk = tk; p += 1;
+        } else {
+            p += 1;
+        }
+    }
+    if op_pos <= s || op_pos + 1 >= e {
+        return false;
+    }
+    let sc: i64 = fmx_ast_new();
+    let lr: i64 = core_eval_module_const_int(toks, src, s, op_pos, -1, sc);
+    let rr: i64 = core_eval_module_const_int(toks, src, op_pos + 1, e, -1, sc);
+    var ok: bool = false;
+    if lr >= 0 && fmx_ast_tag(sc, lr) == 1 && rr >= 0 && fmx_ast_tag(sc, rr) == 1 {
+        let lv: i64 = fmx_ast_a(sc, lr);
+        let rv: i64 = fmx_ast_a(sc, rr);
+        if op_tk == TOK_EQEQ { ok = lv == rv; }
+        else if op_tk == TOK_NE { ok = lv != rv; }
+        else if op_tk == TOK_LT { ok = lv < rv; }
+        else if op_tk == TOK_LE { ok = lv <= rv; }
+        else if op_tk == TOK_GT { ok = lv > rv; }
+        else if op_tk == TOK_GE { ok = lv >= rv; }
+    }
+    fmx_ast_free(sc);
+    return ok;
+}
+
+fn flatten_pred_is_statically_proven(toks: i64, src: i64, raw_s: i64, raw_e: i64, iv: i64, n_iv: i64) -> bool using (FFI) {
+    var s: i64 = raw_s;
+    var e: i64 = raw_e;
+    while s < e && tok_kind(toks, s) == TOK_LPAREN && skip_balanced(toks, s, TOK_LPAREN, TOK_RPAREN) == e {
+        s += 1;
+        e -= 1;
+    }
+    if s >= e {
+        return false;
+    }
+    var seg_s: i64 = s;
+    while seg_s < e {
+        var seg_e: i64 = seg_s;
+        while seg_e < e {
+            let tk: i64 = tok_kind(toks, seg_e);
+            if tk == TOK_LPAREN { seg_e = skip_balanced(toks, seg_e, TOK_LPAREN, TOK_RPAREN); }
+            else if tk == TOK_LBRACKET { seg_e = skip_balanced(toks, seg_e, TOK_LBRACKET, TOK_RBRACKET); }
+            else if tk == TOK_ANDAND { break; }
+            else { seg_e += 1; }
+        }
+        var wv: i64 = -1;
+        var wval: i64 = 0;
+        var wop: i64 = 0;
+        var wrhs: i64 = 0;
+        let st: i64 = core_eval_pred_with_intervals(toks, src, seg_s, seg_e, iv, n_iv, inout wv, inout wval, inout wop, inout wrhs);
+        if st != CORE_PROOF_PROVEN && !flatten_eval_const_cmp_atom(toks, src, seg_s, seg_e) {
+            return false;
+        }
+        if seg_e < e && tok_kind(toks, seg_e) == TOK_ANDAND {
+            seg_s = seg_e + 1;
+        } else {
+            break;
+        }
+    }
+    return true;
+}
+
 fn flatten_analyze_fn(
     g: HirCfg,
     fn_kw_pos: i64,
@@ -1331,7 +1464,8 @@ fn flatten_analyze_fn(
 ) using (FFI) {
     let toks: i64 = g.toks;
     let src: i64 = g.src;
-    let _unused_fn_kw: i64 = fn_kw_pos;
+    let fn_iv: i64 = fmx_ast_new();
+    let fn_n_iv: i64 = flatten_collect_param_type_intervals(toks, src, fn_kw_pos, fn_iv);
 
     let decl_mask: i64 = flatten_parse_extra_using_mask(toks, src, using_pos);
     if decl_mask != 0 {
@@ -1344,9 +1478,23 @@ fn flatten_analyze_fn(
         var wp: i64 = where_pos;
         while wp < body_lb {
             if tok_is_kw(toks, src, wp, "requires") && (wp == where_pos || !tok_is_kw(toks, src, wp - 1, "static")) {
-                fa.residual_assert_count += 1;
-                if fa.assert_tok < 0 {
-                    fa.assert_tok = wp;
+                var cs: i64 = wp + 1;
+                var ce: i64 = cs;
+                if tok_kind(toks, cs) == TOK_LPAREN {
+                    let after_p: i64 = skip_balanced(toks, cs, TOK_LPAREN, TOK_RPAREN);
+                    cs = cs + 1;
+                    ce = after_p - 1;
+                } else {
+                    while ce < body_lb && tok_kind(toks, ce) != TOK_COMMA {
+                        if tok_kind(toks, ce) == TOK_LPAREN { ce = skip_balanced(toks, ce, TOK_LPAREN, TOK_RPAREN); }
+                        else { ce += 1; }
+                    }
+                }
+                if !flatten_pred_is_statically_proven(toks, src, cs, ce, fn_iv, fn_n_iv) {
+                    fa.residual_assert_count += 1;
+                    if fa.assert_tok < 0 {
+                        fa.assert_tok = wp;
+                    }
                 }
             }
             wp += 1;
@@ -1421,7 +1569,26 @@ fn flatten_analyze_fn(
         }
 
         if tok_kind(toks, q) == TOK_AT && tok_kind(toks, q + 1) == TOK_IDENT {
-            if tok_is_kw(toks, src, q + 1, "assert") || tok_is_kw(toks, src, q + 1, "panic") {
+            if tok_is_kw(toks, src, q + 1, "assert") {
+                var is_proven: bool = false;
+                if tok_kind(toks, q + 2) == TOK_LPAREN {
+                    let after_ap: i64 = skip_balanced(toks, q + 2, TOK_LPAREN, TOK_RPAREN);
+                    var cs: i64 = q + 3;
+                    var ce: i64 = cs;
+                    while ce < after_ap - 1 && tok_kind(toks, ce) != TOK_COMMA {
+                        if tok_kind(toks, ce) == TOK_LPAREN { ce = skip_balanced(toks, ce, TOK_LPAREN, TOK_RPAREN); }
+                        else { ce += 1; }
+                    }
+                    is_proven = flatten_pred_is_statically_proven(toks, src, cs, ce, fn_iv, fn_n_iv);
+                }
+                if !is_proven {
+                    fa.residual_assert_count += 1;
+                    if fa.assert_tok < 0 { fa.assert_tok = q; }
+                }
+                q += 2;
+                continue;
+            }
+            if tok_is_kw(toks, src, q + 1, "panic") {
                 fa.residual_assert_count += 1;
                 if fa.assert_tok < 0 { fa.assert_tok = q; }
                 q += 2;
@@ -1891,6 +2058,7 @@ fn flatten_analyze_fn(
         q += 1;
     }
 
+    fmx_ast_free(fn_iv);
     fmx_ast_free(guards);
     fmx_ast_free(loops);
     fmx_ast_free(cwins);

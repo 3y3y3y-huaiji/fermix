@@ -363,6 +363,122 @@ void fermix_str_push_i64(FermixStr *s, int64_t val) {
     s->data[s->len] = '\0';
 }
 
+void fermix_str_push_bytes(FermixStr *s, const uint8_t *data, size_t len) {
+    if (s == FERMIX_NULLPTR) {
+        fermix_trap("null FermixStr pointer");
+    }
+    if (len == 0) {
+        if (s->data == FERMIX_NULLPTR) {
+            fermix_str_reserve(s, 0);
+            s->data[0] = '\0';
+        }
+        return;
+    }
+    if (data == FERMIX_NULLPTR) {
+        fermix_trap("null byte slice pointer");
+    }
+    fermix_str_reserve(s, len);
+    memcpy(s->data + s->len, data, len);
+    s->len += len;
+    s->data[s->len] = '\0';
+}
+
+void fermix_str_push_char(FermixStr *s, uint8_t ch) {
+    if (s == FERMIX_NULLPTR) {
+        fermix_trap("null FermixStr pointer");
+    }
+    fermix_str_reserve(s, 1);
+    s->data[s->len] = (char)ch;
+    s->len += 1;
+    s->data[s->len] = '\0';
+}
+
+void fermix_str_push_u64(FermixStr *s, uint64_t val) {
+    if (s == FERMIX_NULLPTR) {
+        fermix_trap("null FermixStr pointer");
+    }
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRIu64, val);
+    if (n <= 0) {
+        return;
+    }
+    size_t count = (size_t)n;
+    if (count >= sizeof(buf)) {
+        count = sizeof(buf) - 1;
+    }
+    fermix_str_reserve(s, count);
+    memcpy(s->data + s->len, buf, count);
+    s->len += count;
+    s->data[s->len] = '\0';
+}
+
+void fermix_str_push_f64(FermixStr *s, double val) {
+    if (s == FERMIX_NULLPTR) {
+        fermix_trap("null FermixStr pointer");
+    }
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.17g", val);
+    if (n <= 0) {
+        return;
+    }
+    size_t count = (size_t)n;
+    if (count >= sizeof(buf)) {
+        count = sizeof(buf) - 1;
+    }
+    fermix_str_reserve(s, count);
+    memcpy(s->data + s->len, buf, count);
+    s->len += count;
+    s->data[s->len] = '\0';
+}
+
+void fermix_str_push_f64_fixed(FermixStr *s, double val, uint32_t precision) {
+    if (s == FERMIX_NULLPTR) {
+        fermix_trap("null FermixStr pointer");
+    }
+    int prec = (precision > 18U) ? 18 : (int)precision;
+    char buf[96];
+    int n = snprintf(buf, sizeof(buf), "%.*f", prec, val);
+    if (n <= 0) {
+        return;
+    }
+    size_t count = (size_t)n;
+    if (count < sizeof(buf)) {
+        fermix_str_reserve(s, count);
+        memcpy(s->data + s->len, buf, count);
+        s->len += count;
+        s->data[s->len] = '\0';
+        return;
+    }
+    /* Very large magnitude floats may exceed stack buffer; allocate exact size. */
+    char *heap_buf = (char *)fermix_xmalloc(count + 1);
+    int n2 = snprintf(heap_buf, count + 1, "%.*f", prec, val);
+    if (n2 > 0) {
+        size_t actual = (size_t)n2;
+        if (actual > count) {
+            actual = count;
+        }
+        fermix_str_reserve(s, actual);
+        memcpy(s->data + s->len, heap_buf, actual);
+        s->len += actual;
+        s->data[s->len] = '\0';
+    }
+    free(heap_buf);
+}
+
+void fermix_str_push_bool(FermixStr *s, bool val) {
+    fermix_str_push_cstr(s, val ? "true" : "false");
+}
+
+void fermix_str_clear(FermixStr *s) {
+    if (s == FERMIX_NULLPTR) {
+        return;
+    }
+    s->len = 0;
+    if (s->data != FERMIX_NULLPTR) {
+        s->data[0] = '\0';
+    }
+}
+
 bool fermix_str_eq(const FermixStr *a, const FermixStr *b) {
     size_t len_a = (a != FERMIX_NULLPTR) ? a->len : 0;
     size_t len_b = (b != FERMIX_NULLPTR) ? b->len : 0;
@@ -902,6 +1018,118 @@ void fermix_io_println_i64(int64_t value) {
 
 void fermix_io_println_f64(double value) {
     (void)printf("%.17g\n", value);
+}
+
+bool fermix_io_write_stdout(const char *data, size_t len) {
+    if (len == 0) {
+        return true;
+    }
+    if (data == FERMIX_NULLPTR) {
+        return false;
+    }
+    size_t written = fwrite(data, 1, len, stdout);
+    return written == len && ferror(stdout) == 0;
+}
+
+bool fermix_io_flush_stdout(void) {
+    return fflush(stdout) == 0;
+}
+
+bool fermix_io_write_stderr(const char *data, size_t len) {
+    if (len == 0) {
+        return true;
+    }
+    if (data == FERMIX_NULLPTR) {
+        return false;
+    }
+    size_t written = fwrite(data, 1, len, stderr);
+    return written == len && ferror(stderr) == 0;
+}
+
+bool fermix_io_flush_stderr(void) {
+    return fflush(stderr) == 0;
+}
+
+int32_t fermix_io_append_file(const char *path, const char *data, size_t len) {
+    if (path == FERMIX_NULLPTR || path[0] == '\0') {
+        return 1; /* InvalidPath */
+    }
+    if (data == FERMIX_NULLPTR && len > 0) {
+        return 3; /* WriteFailed */
+    }
+    FILE *fp = fopen(path, "ab");
+    if (fp == FERMIX_NULLPTR) {
+        return 2; /* OpenFailed */
+    }
+    size_t written = (len > 0) ? fwrite(data, 1, len, fp) : 0;
+    int32_t err = (written == len && ferror(fp) == 0) ? 0 : 3;
+    if (fclose(fp) != 0 && err == 0) {
+        err = 5; /* CloseFailed */
+    }
+    return err;
+}
+
+FermixFile fermix_io_file_open_write(const char *path, bool append, int32_t *out_err) {
+    FermixFile out = { .handle = FERMIX_NULLPTR };
+    if (out_err != FERMIX_NULLPTR) {
+        *out_err = 0;
+    }
+    if (path == FERMIX_NULLPTR || path[0] == '\0') {
+        if (out_err != FERMIX_NULLPTR) {
+            *out_err = 1; /* InvalidPath */
+        }
+        return out;
+    }
+    FILE *fp = fopen(path, append ? "ab" : "wb");
+    if (fp == FERMIX_NULLPTR) {
+        if (out_err != FERMIX_NULLPTR) {
+            *out_err = 2; /* OpenFailed */
+        }
+        return out;
+    }
+    out.handle = (void *)fp;
+    return out;
+}
+
+int32_t fermix_io_file_write(FermixFile *f, const char *data, size_t len) {
+    if (f == FERMIX_NULLPTR || f->handle == FERMIX_NULLPTR) {
+        return 6; /* AlreadyClosed */
+    }
+    if (len == 0) {
+        return 0;
+    }
+    if (data == FERMIX_NULLPTR) {
+        return 3; /* WriteFailed */
+    }
+    FILE *fp = (FILE *)f->handle;
+    size_t written = fwrite(data, 1, len, fp);
+    if (written != len || ferror(fp) != 0) {
+        return 3; /* WriteFailed */
+    }
+    return 0;
+}
+
+int32_t fermix_io_file_flush(FermixFile *f) {
+    if (f == FERMIX_NULLPTR || f->handle == FERMIX_NULLPTR) {
+        return 6; /* AlreadyClosed */
+    }
+    FILE *fp = (FILE *)f->handle;
+    if (fflush(fp) != 0) {
+        return 4; /* FlushFailed */
+    }
+    return 0;
+}
+
+int32_t fermix_io_file_close(FermixFile *f) {
+    if (f == FERMIX_NULLPTR || f->handle == FERMIX_NULLPTR) {
+        return 0; /* Idempotent close for Drop safety */
+    }
+    FILE *fp = (FILE *)f->handle;
+    f->handle = FERMIX_NULLPTR;
+    if (fclose(fp) != 0) {
+        return 5; /* CloseFailed */
+    }
+    return 0;
 }
 
 uint64_t fermix_os_time_ns(void) {

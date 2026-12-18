@@ -1,0 +1,565 @@
+module std.slice;
+
+// Fermix Freestanding-Safe Slice View & Combinator Standard Library (`std/slice.fmx`)
+//
+// Pure Fermix, zero-allocation, zero-`raw(...)`, freestanding-safe helpers for
+// non-escaping slice views (`[T]` / `inout [T]`), contract-preserving index spans
+// (`SliceSpan`), sliding window cursors (`WindowIter`), fixed-size chunk cursors
+// (`ChunkIter`), endian word reads/writes, and common byte/numeric reductions.
+//
+// Pairs directly with Stage-1 native sub-slice syntax `buf[sp.start..sp.start + sp.len]`
+// and dominated interval-guard BCE (`where requires(...)`).
+
+pub enum SliceErr {
+    Empty,
+    OutOfBounds,
+    InvalidSize,
+    LengthMismatch,
+    DestinationTooSmall,
+}
+
+// =========================================================================
+// SliceSpan: Static-Contract Bounds-Preserving Sub-Slice Span
+// =========================================================================
+
+pub frozen struct SliceSpan {
+    pub start: usize,
+    pub len: usize,
+}
+
+pub fn span_new(start: usize, len: usize) -> SliceSpan {
+    return SliceSpan.{ start: start, len: len };
+}
+
+pub fn span_end(s: SliceSpan) -> usize {
+    return s.start + s.len;
+}
+
+pub fn span_is_empty(s: SliceSpan) -> bool {
+    return s.len == 0;
+}
+
+pub fn span_contains(s: SliceSpan, idx: usize) -> bool {
+    return idx >= s.start && idx < s.start + s.len;
+}
+
+pub fn span_subspan(s: SliceSpan, rel_start: usize, rel_len: usize) -> SliceSpan
+    where requires(rel_start <= s.len && rel_len <= s.len - rel_start)
+{
+    return SliceSpan.{
+        start: s.start + rel_start,
+        len: rel_len,
+    };
+}
+
+pub fn span_try_subspan(s: SliceSpan, rel_start: usize, rel_len: usize) -> SliceSpan ! SliceErr {
+    if rel_start > s.len || rel_len > s.len - rel_start {
+        fail SliceErr.OutOfBounds;
+    }
+    return SliceSpan.{
+        start: s.start + rel_start,
+        len: rel_len,
+    };
+}
+
+pub fn span_head(s: SliceSpan, count: usize) -> SliceSpan
+    where requires(count <= s.len)
+{
+    return SliceSpan.{
+        start: s.start,
+        len: count,
+    };
+}
+
+pub fn span_tail(s: SliceSpan, offset: usize) -> SliceSpan
+    where requires(offset <= s.len)
+{
+    return SliceSpan.{
+        start: s.start + offset,
+        len: s.len - offset,
+    };
+}
+
+// =========================================================================
+// WindowIter: Bounds-Preserving Sliding Window View Cursor
+// =========================================================================
+
+pub frozen struct WindowIter {
+    pub total_len: usize,
+    pub win_size: usize,
+    pub step: usize,
+    pub pos: usize,
+}
+
+pub fn windows_new(total_len: usize, win_size: usize) -> WindowIter
+    where requires(win_size > 0)
+{
+    return WindowIter.{
+        total_len: total_len,
+        win_size: win_size,
+        step: 1,
+        pos: 0,
+    };
+}
+
+pub fn windows_with_step(total_len: usize, win_size: usize, step: usize) -> WindowIter
+    where requires(win_size > 0 && step > 0)
+{
+    return WindowIter.{
+        total_len: total_len,
+        win_size: win_size,
+        step: step,
+        pos: 0,
+    };
+}
+
+pub fn windows_count(total_len: usize, win_size: usize) -> usize
+    where requires(win_size > 0)
+{
+    if total_len < win_size {
+        return 0;
+    }
+    return (total_len - win_size) + 1;
+}
+
+pub fn windows_has_next(w: WindowIter) -> bool {
+    if w.win_size == 0 || w.pos > w.total_len {
+        return false;
+    }
+    return w.win_size <= w.total_len - w.pos;
+}
+
+pub fn windows_next(inout w: WindowIter) -> SliceSpan ! SliceErr {
+    if w.win_size == 0 || w.step == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    if w.pos > w.total_len || w.win_size > w.total_len - w.pos {
+        fail SliceErr.OutOfBounds;
+    }
+    let start: usize = w.pos;
+    if w.step <= w.total_len - w.pos {
+        w.pos = w.pos + w.step;
+    } else {
+        w.pos = w.total_len + 1;
+    }
+    return SliceSpan.{ start: start, len: w.win_size };
+}
+
+// =========================================================================
+// ChunkIter: Bounds-Preserving Fixed & Exact Chunk View Cursor
+// =========================================================================
+
+pub frozen struct ChunkIter {
+    pub total_len: usize,
+    pub chunk_size: usize,
+    pub pos: usize,
+}
+
+pub fn chunks_new(total_len: usize, chunk_size: usize) -> ChunkIter
+    where requires(chunk_size > 0)
+{
+    return ChunkIter.{
+        total_len: total_len,
+        chunk_size: chunk_size,
+        pos: 0,
+    };
+}
+
+pub fn chunks_count(total_len: usize, chunk_size: usize) -> usize
+    where requires(chunk_size > 0)
+{
+    if total_len == 0 {
+        return 0;
+    }
+    return ((total_len - 1) / chunk_size) + 1;
+}
+
+pub fn chunks_exact_count(total_len: usize, chunk_size: usize) -> usize
+    where requires(chunk_size > 0)
+{
+    return total_len / chunk_size;
+}
+
+pub fn chunks_has_next(c: ChunkIter) -> bool {
+    return c.chunk_size > 0 && c.pos < c.total_len;
+}
+
+pub fn chunks_has_exact_next(c: ChunkIter) -> bool {
+    if c.chunk_size == 0 || c.pos > c.total_len {
+        return false;
+    }
+    return c.chunk_size <= c.total_len - c.pos;
+}
+
+pub fn chunks_next(inout c: ChunkIter) -> SliceSpan ! SliceErr {
+    if c.chunk_size == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    if c.pos >= c.total_len {
+        fail SliceErr.OutOfBounds;
+    }
+    let rem: usize = c.total_len - c.pos;
+    let take: usize = if rem < c.chunk_size { rem } else { c.chunk_size };
+    let start: usize = c.pos;
+    c.pos = c.pos + take;
+    return SliceSpan.{ start: start, len: take };
+}
+
+pub fn chunks_next_exact(inout c: ChunkIter) -> SliceSpan ! SliceErr {
+    if c.chunk_size == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    if c.pos > c.total_len || c.chunk_size > c.total_len - c.pos {
+        fail SliceErr.OutOfBounds;
+    }
+    let start: usize = c.pos;
+    c.pos = c.pos + c.chunk_size;
+    return SliceSpan.{ start: start, len: c.chunk_size };
+}
+
+pub fn chunks_remainder(c: ChunkIter) -> SliceSpan {
+    if c.chunk_size == 0 {
+        return SliceSpan.{ start: 0, len: 0 };
+    }
+    let exact_bytes: usize = (c.total_len / c.chunk_size) * c.chunk_size;
+    return SliceSpan.{
+        start: exact_bytes,
+        len: c.total_len - exact_bytes,
+    };
+}
+
+// =========================================================================
+// Byte Slice (`[u8]`) Comparison, Search & Bulk Range Helpers
+// =========================================================================
+
+pub fn slice_u8_eq(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len {
+        return false;
+    }
+    var i: usize = 0;
+    while i < a.len {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+pub fn slice_u8_starts_with(buf: [u8], prefix: [u8]) -> bool {
+    if prefix.len > buf.len {
+        return false;
+    }
+    return slice_u8_eq(buf[0..prefix.len], prefix);
+}
+
+pub fn slice_u8_ends_with(buf: [u8], suffix: [u8]) -> bool {
+    if suffix.len > buf.len {
+        return false;
+    }
+    let off: usize = buf.len - suffix.len;
+    return slice_u8_eq(buf[off..buf.len], suffix);
+}
+
+pub fn slice_u8_find_byte(buf: [u8], needle: u8) -> i64 {
+    var i: usize = 0;
+    while i < buf.len {
+        if buf[i] == needle {
+            return i as i64;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+pub fn slice_u8_count_byte(buf: [u8], needle: u8) -> usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while i < buf.len {
+        if buf[i] == needle {
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+
+pub fn slice_u8_contains(buf: [u8], needle: [u8]) -> bool {
+    if needle.len == 0 {
+        return true;
+    }
+    if needle.len > buf.len {
+        return false;
+    }
+    let limit: usize = buf.len - needle.len;
+    var pos: usize = 0;
+    while pos <= limit {
+        if slice_u8_eq(buf[pos..pos + needle.len], needle) {
+            return true;
+        }
+        pos += 1;
+    }
+    return false;
+}
+
+pub fn slice_u8_copy_range(
+    inout dst: [u8],
+    dst_off: usize,
+    src: [u8],
+    src_off: usize,
+    len: usize
+) -> usize ! SliceErr {
+    if dst_off > dst.len || len > dst.len - dst_off {
+        fail SliceErr.OutOfBounds;
+    }
+    if src_off > src.len || len > src.len - src_off {
+        fail SliceErr.OutOfBounds;
+    }
+    if len == 0 {
+        return 0;
+    }
+    @copy_slice(inout dst, dst_off, src, src_off, len);
+    return len;
+}
+
+pub fn slice_u8_fill_range(
+    inout dst: [u8],
+    off: usize,
+    len: usize,
+    val: u8
+) -> usize ! SliceErr {
+    if off > dst.len || len > dst.len - off {
+        fail SliceErr.OutOfBounds;
+    }
+    if len == 0 {
+        return 0;
+    }
+    @fill_slice(inout dst, off, len, val);
+    return len;
+}
+
+// =========================================================================
+// Endian Word Loads & Stores (Zero-UB, Static-Contract Bounds Preserved)
+// =========================================================================
+
+pub fn slice_u8_read_u32_le(buf: [u8], off: usize) -> u32
+    where requires(off <= buf.len && buf.len - off >= 4)
+{
+    let b0: u32 = buf[off] as u32;
+    let b1: u32 = buf[off + 1] as u32;
+    let b2: u32 = buf[off + 2] as u32;
+    let b3: u32 = buf[off + 3] as u32;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+pub fn slice_u8_read_u32_be(buf: [u8], off: usize) -> u32
+    where requires(off <= buf.len && buf.len - off >= 4)
+{
+    let b0: u32 = buf[off] as u32;
+    let b1: u32 = buf[off + 1] as u32;
+    let b2: u32 = buf[off + 2] as u32;
+    let b3: u32 = buf[off + 3] as u32;
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+pub fn slice_u8_read_u64_le(buf: [u8], off: usize) -> u64
+    where requires(off <= buf.len && buf.len - off >= 8)
+{
+    let lo: u64 = slice_u8_read_u32_le(buf, off) as u64;
+    let hi: u64 = slice_u8_read_u32_le(buf, off + 4) as u64;
+    return lo | (hi << 32);
+}
+
+pub fn slice_u8_read_u64_be(buf: [u8], off: usize) -> u64
+    where requires(off <= buf.len && buf.len - off >= 8)
+{
+    let hi: u64 = slice_u8_read_u32_be(buf, off) as u64;
+    let lo: u64 = slice_u8_read_u32_be(buf, off + 4) as u64;
+    return (hi << 32) | lo;
+}
+
+pub fn slice_u8_write_u32_le(inout buf: [u8], off: usize, val: u32)
+    where requires(off <= buf.len && buf.len - off >= 4)
+{
+    buf[off] = (val & 0xFF) as u8;
+    buf[off + 1] = ((val >> 8) & 0xFF) as u8;
+    buf[off + 2] = ((val >> 16) & 0xFF) as u8;
+    buf[off + 3] = ((val >> 24) & 0xFF) as u8;
+}
+
+pub fn slice_u8_write_u32_be(inout buf: [u8], off: usize, val: u32)
+    where requires(off <= buf.len && buf.len - off >= 4)
+{
+    buf[off] = ((val >> 24) & 0xFF) as u8;
+    buf[off + 1] = ((val >> 16) & 0xFF) as u8;
+    buf[off + 2] = ((val >> 8) & 0xFF) as u8;
+    buf[off + 3] = (val & 0xFF) as u8;
+}
+
+pub fn slice_u8_write_u64_le(inout buf: [u8], off: usize, val: u64)
+    where requires(off <= buf.len && buf.len - off >= 8)
+{
+    slice_u8_write_u32_le(inout buf, off, (val & 0xFFFFFFFF) as u32);
+    slice_u8_write_u32_le(inout buf, off + 4, ((val >> 32) & 0xFFFFFFFF) as u32);
+}
+
+pub fn slice_u8_write_u64_be(inout buf: [u8], off: usize, val: u64)
+    where requires(off <= buf.len && buf.len - off >= 8)
+{
+    slice_u8_write_u32_be(inout buf, off, ((val >> 32) & 0xFFFFFFFF) as u32);
+    slice_u8_write_u32_be(inout buf, off + 4, (val & 0xFFFFFFFF) as u32);
+}
+
+// =========================================================================
+// Windowed & Chunked Reductions (Eliminating Manual Loop Boilerplate)
+// =========================================================================
+
+pub fn slice_u8_xor(buf: [u8]) -> u8 {
+    var acc: u8 = 0;
+    var i: usize = 0;
+    while i < buf.len {
+        acc = acc ^ buf[i];
+        i += 1;
+    }
+    return acc;
+}
+
+pub fn slice_u8_chunk_xor(buf: [u8], chunk_size: usize, inout out: [u8]) -> usize ! SliceErr {
+    if chunk_size == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    let total_chunks: usize = chunks_count(buf.len, chunk_size);
+    if out.len < total_chunks {
+        fail SliceErr.DestinationTooSmall;
+    }
+    var it: ChunkIter = chunks_new(buf.len, chunk_size);
+    var idx: usize = 0;
+    while chunks_has_next(it) {
+        let sp: SliceSpan = chunks_next(inout it)?;
+        out[idx] = slice_u8_xor(buf[sp.start..sp.start + sp.len]);
+        idx += 1;
+    }
+    return idx;
+}
+
+pub fn slice_i64_sum(vals: [i64]) -> i64 {
+    var acc: i64 = 0;
+    var i: usize = 0;
+    while i < vals.len {
+        acc += vals[i];
+        i += 1;
+    }
+    return acc;
+}
+
+pub fn slice_i64_min(vals: [i64]) -> i64 ! SliceErr {
+    if vals.len == 0 {
+        fail SliceErr.Empty;
+    }
+    var best: i64 = vals[0];
+    var i: usize = 1;
+    while i < vals.len {
+        if vals[i] < best {
+            best = vals[i];
+        }
+        i += 1;
+    }
+    return best;
+}
+
+pub fn slice_i64_max(vals: [i64]) -> i64 ! SliceErr {
+    if vals.len == 0 {
+        fail SliceErr.Empty;
+    }
+    var best: i64 = vals[0];
+    var i: usize = 1;
+    while i < vals.len {
+        if vals[i] > best {
+            best = vals[i];
+        }
+        i += 1;
+    }
+    return best;
+}
+
+pub fn slice_i64_window_sums(vals: [i64], win_size: usize, inout out: [i64]) -> usize ! SliceErr {
+    if win_size == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    let n_wins: usize = windows_count(vals.len, win_size);
+    if out.len < n_wins {
+        fail SliceErr.DestinationTooSmall;
+    }
+    if n_wins == 0 {
+        return 0;
+    }
+    var running: i64 = slice_i64_sum(vals[0..win_size]);
+    out[0] = running;
+    var i: usize = 1;
+    while i < n_wins {
+        running = running - vals[i - 1] + vals[i + win_size - 1];
+        out[i] = running;
+        i += 1;
+    }
+    return n_wins;
+}
+
+pub fn slice_i64_chunk_sums(vals: [i64], chunk_size: usize, inout out: [i64]) -> usize ! SliceErr {
+    if chunk_size == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    let n_chunks: usize = chunks_count(vals.len, chunk_size);
+    if out.len < n_chunks {
+        fail SliceErr.DestinationTooSmall;
+    }
+    var it: ChunkIter = chunks_new(vals.len, chunk_size);
+    var idx: usize = 0;
+    while chunks_has_next(it) {
+        let sp: SliceSpan = chunks_next(inout it)?;
+        out[idx] = slice_i64_sum(vals[sp.start..sp.start + sp.len]);
+        idx += 1;
+    }
+    return idx;
+}
+
+pub fn slice_f64_sum(vals: [f64]) -> f64 {
+    var acc: f64 = 0.0;
+    var i: usize = 0;
+    while i < vals.len {
+        acc = acc + vals[i];
+        i += 1;
+    }
+    return acc;
+}
+
+pub fn slice_f64_dot(a: [f64], b: [f64]) -> f64 ! SliceErr {
+    if a.len != b.len {
+        fail SliceErr.LengthMismatch;
+    }
+    var acc: f64 = 0.0;
+    var i: usize = 0;
+    while i < a.len {
+        acc = acc + (a[i] * b[i]);
+        i += 1;
+    }
+    return acc;
+}
+
+pub fn slice_f64_window_means(vals: [f64], win_size: usize, inout out: [f64]) -> usize ! SliceErr {
+    if win_size == 0 {
+        fail SliceErr.InvalidSize;
+    }
+    let n_wins: usize = windows_count(vals.len, win_size);
+    if out.len < n_wins {
+        fail SliceErr.DestinationTooSmall;
+    }
+    let denom: f64 = win_size as f64;
+    var it: WindowIter = windows_new(vals.len, win_size);
+    var idx: usize = 0;
+    while windows_has_next(it) {
+        let sp: SliceSpan = windows_next(inout it)?;
+        out[idx] = slice_f64_sum(vals[sp.start..sp.start + sp.len]) / denom;
+        idx += 1;
+    }
+    return idx;
+}
