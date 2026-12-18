@@ -1,40 +1,31 @@
 #!/usr/bin/env python3
-"""End-to-end tests for Stage-1 opt-in `--with-provenance` headers (issue #201)."""
+"""End-to-end tests for Stage-1 opt-in `--with-provenance` headers."""
 
 from __future__ import annotations
 
 import hashlib
-import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_C = ROOT / "runtime" / "fermix_std.c"
-RUNTIME_INC = ROOT / "runtime"
+try:
+    from tests._stage1_harness import REPO_ROOT as ROOT, Stage1TestCase, find_cc, run_cmd
+except ModuleNotFoundError:
+    from _stage1_harness import REPO_ROOT as ROOT, Stage1TestCase, find_cc, run_cmd
+
 ABI_DIFF = ROOT / "scripts" / "abi_diff.py"
-CC = os.environ.get("CC", "gcc")
+CC = find_cc()
 
 
-def _build_fermix1(work: Path) -> Path:
-    out = work / "fermix1"
-    subprocess.run(
-        [CC, "-std=c23", "-O2", "-fwrapv", f"-I{RUNTIME_INC}", str(SEED_C), str(RUNTIME_C), "-o", str(out)],
-        check=True,
-    )
-    return out
+class TestStage1Provenance(Stage1TestCase):
+    work_prefix = "fmx_provenance_"
+    sample_fmx: Path
+    sample_sha256: str
 
-
-class TestStage1Provenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmpdir = tempfile.TemporaryDirectory(prefix="fmx_provenance_")
-        cls.work = Path(cls._tmpdir.name)
-        cls.fermix1 = _build_fermix1(cls.work)
-
+        super().setUpClass()
         cls.sample_fmx = cls.work / "prov_sample.fmx"
         cls.sample_fmx.write_text(
             """\
@@ -61,25 +52,11 @@ fn main() -> i32 {
         )
         cls.sample_sha256 = hashlib.sha256(cls.sample_fmx.read_bytes()).hexdigest()
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._tmpdir.cleanup()
-
     def _run_fmx(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [str(self.fermix1), *args],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        return self.run_fmx(*args, check=True)
 
     def _run_abi_diff(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(ABI_DIFF), *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return run_cmd([sys.executable, str(ABI_DIFF), *args])
 
     def test_default_outputs_omit_provenance(self) -> None:
         out_c = self.work / "default.c"

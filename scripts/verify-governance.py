@@ -83,7 +83,7 @@ CLI_JSON_VERSION_RE = re.compile(
 )
 TV_FORMAL_SHA_RE = re.compile(r'(?m)^FERMIX_FORMAL_SHA\s*=\s*"([0-9a-f]{40})"')
 ORG_WORKFLOW_USES_RE = re.compile(
-    r"fermix-lang/\.github/\.github/workflows/[^\s@]+@([0-9a-f]{40}|[0-9a-f]{64})"
+    r"fermix-lang/\.github/\.github/(?:workflows|actions)/[^\s@]+@([0-9a-f]{40}|[0-9a-f]{64})"
 )
 CONTROL_PLANE_REF_RE = re.compile(
     r"(?m)^\s*control_plane_ref:\s*([0-9a-f]{40}|[0-9a-f]{64})\s*$"
@@ -93,8 +93,11 @@ SSOT_WHEELS_COUNT_RE = re.compile(
 )
 SPEC_PARAM_MODE_RE = re.compile(r"(?m)^ParamMode\s*=\s*([^;]+);")
 ORG_PINNED_WORKFLOWS: tuple[str, ...] = (
+    ".github/workflows/ci.yml",
     ".github/workflows/ci-refresh-open-prs.yml",
+    ".github/workflows/pr-auto-merge.yml",
     ".github/workflows/pr-governance.yml",
+    ".github/workflows/sync-agent-labels.yml",
     ".github/workflows/sync-issue-checklist.yml",
 )
 SPEC_REQUIRED_PARAM_MODES: tuple[str, ...] = ("let", "in", "inout", "sink", "comptime")
@@ -146,14 +149,9 @@ ACTIVE_HARDCODED_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-LEGACY_TEST_FILENAME_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "tests/test_rfc_98_lowering_abi.py",
-        "tests/test_stage1_issue_190_regressions.py",
-    }
-)
+LEGACY_TEST_FILENAME_ALLOWLIST: frozenset[str] = frozenset()
 FORBIDDEN_TEST_NAME_RE = re.compile(
-    r"(?:^(?:test_)?(?:issue|wave)\d+|_\d{2,4}\.(?:py|fmx)$|(?:issue|rfc|adr)_\d+|regression|edge_case)",
+    r"(?:(?:^|_)(?:test_)?(?:issue|wave|phase)\d+|_\d{2,4}\.(?:py|fmx)$|(?:issue|rfc|adr|wave|phase)_\d+|regression|edge_case)",
     re.IGNORECASE,
 )
 RETIRED_WORKFLOW_CRATES_RE = re.compile(
@@ -740,7 +738,7 @@ def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
         uses_pins = ORG_WORKFLOW_USES_RE.findall(wf_text)
         ref_pins = CONTROL_PLANE_REF_RE.findall(wf_text)
         if not uses_pins:
-            errors.append(f"{rel}: missing `fermix-lang/.github/.github/workflows/...@<sha>` pin")
+            errors.append(f"{rel}: missing `fermix-lang/.github/.github/(workflows|actions)/...@<sha>` pin")
         for pin in uses_pins:
             if pin != org_wf_sha:
                 errors.append(

@@ -1,76 +1,23 @@
-"""End-to-end Stage-1 DX tests for #202 part 2:
-- `fermix capabilities` (`fmx-capabilities-v1` manifest) and `version --format=json`
-- `fermix explain-abi` and `fermix export-h --explain-abi` from shared `AbiModule`
-- Stable `fix_id` enrichment in `fermix check --format=json`
-"""
+"""End-to-end Stage-1 DX tests: capabilities manifest, explain-abi, and JSON diagnostic fix_id."""
 
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SEED_C = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = REPO_ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
-MANIFEST_PATH = REPO_ROOT / "ssot" / "manifest.json"
+try:
+    from tests._stage1_harness import MANIFEST_PATH, Stage1TestCase, run_cmd
+except ModuleNotFoundError:
+    from _stage1_harness import MANIFEST_PATH, Stage1TestCase, run_cmd
+
 RESILIENT_FIXTURE = "examples/resilient_export.fmx"
 
 
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found (set CC or install gcc/clang)")
-
-
-def _build_stage1(work: Path) -> Path:
-    cc = _find_cc()
-    exe = ".exe" if os.name == "nt" else ""
-    out = work / f"fermix1{exe}"
-    common = [
-        "-O2",
-        "-fwrapv",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        str(SEED_C),
-        str(RUNTIME_C),
-        f"-I{RUNTIME_DIR}",
-        "-o",
-        str(out),
-    ]
-    last_err = ""
-    for std in ("c23", "c2x"):
-        proc = subprocess.run(
-            [cc, f"-std={std}", *common],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0 and out.is_file():
-            return out
-        last_err = (proc.stderr or proc.stdout).strip()
-    raise RuntimeError(f"Failed to build Stage-1 seed with {cc}: {last_err[:500]}")
-
-
 def _run(stage1: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(stage1), *args],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    return run_cmd([str(stage1), *args])
 
 
 def _json_obj(raw: str, label: str) -> dict[str, Any]:
@@ -80,22 +27,8 @@ def _json_obj(raw: str, label: str) -> dict[str, Any]:
     return parsed
 
 
-class Stage1DxCapabilitiesTests(unittest.TestCase):
-    _tmp: tempfile.TemporaryDirectory[str]
-    work: Path
-    stage1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        if not SEED_C.is_file():
-            raise RuntimeError(f"Missing Stage-1 seed source: {SEED_C}")
-        cls._tmp = tempfile.TemporaryDirectory(prefix="fermix_dx_caps_")
-        cls.work = Path(cls._tmp.name)
-        cls.stage1 = _build_stage1(cls.work)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._tmp.cleanup()
+class Stage1DxCapabilitiesTests(Stage1TestCase):
+    work_prefix = "fermix_dx_caps_"
 
     def test_capabilities_manifest_and_version_json(self) -> None:
         manifest = _json_obj(MANIFEST_PATH.read_text(encoding="utf-8"), "manifest")

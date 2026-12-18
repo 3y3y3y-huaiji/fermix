@@ -1,36 +1,26 @@
-"""End-to-end tests for Stage-1 --profile=library / --trap=hook (issue #200)."""
+"""End-to-end tests for Stage-1 `--profile=library` and `--trap=hook`."""
 
 from __future__ import annotations
 
-import os
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_C = ROOT / "runtime" / "fermix_std.c"
-RUNTIME_INC = ROOT / "runtime"
-CC = os.environ.get("CC", "gcc")
+try:
+    from tests._stage1_harness import Stage1TestCase, find_cc
+except ModuleNotFoundError:
+    from _stage1_harness import Stage1TestCase, find_cc
+
+CC = find_cc()
 
 
-def _build_fermix1(work: Path) -> Path:
-    out = work / "fermix1"
-    subprocess.run(
-        [CC, "-std=c23", "-O2", f"-I{RUNTIME_INC}", str(SEED_C), str(RUNTIME_C), "-o", str(out)],
-        check=True,
-    )
-    return out
+class TestStage1LibraryTrapHook(Stage1TestCase):
+    work_prefix = "fmx_trap_hook_"
+    sample_fmx: Path
 
-
-class TestStage1LibraryTrapHook(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmpdir = tempfile.TemporaryDirectory(prefix="fmx_trap_hook_")
-        cls.work = Path(cls._tmpdir.name)
-        cls.fermix1 = _build_fermix1(cls.work)
-
+        super().setUpClass()
         cls.sample_fmx = cls.work / "lib_sample.fmx"
         cls.sample_fmx.write_text(
             """\
@@ -46,16 +36,9 @@ pub fn check_pos(x: i64) -> i64 {
             encoding="utf-8",
         )
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._tmpdir.cleanup()
-
     def _emit(self, flags: list[str], out_name: str) -> Path:
         out_c = self.work / out_name
-        subprocess.run(
-            [str(self.fermix1), "emit", *flags, str(self.sample_fmx), str(out_c)],
-            check=True,
-        )
+        self.run_fmx("emit", *flags, str(self.sample_fmx), str(out_c), check=True)
         return out_c
 
     def test_emitted_c_is_zero_stdio_and_flags_match(self) -> None:
@@ -207,7 +190,7 @@ int main(void) {
         for banned in ("<stdio.h>", "<stdlib.h>", "<string.h>", "int main("):
             self.assertNotIn(banned, c_text)
 
-        cc = os.environ.get("CC", "gcc")
+        cc = self.cc
         include_dir = subprocess.run(
             [cc, "-print-file-name=include"], capture_output=True, text=True, check=True
         ).stdout.strip()
