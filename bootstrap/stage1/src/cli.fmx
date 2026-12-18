@@ -198,7 +198,7 @@ fn parse_backend_flag_val(val: str) -> i64 using (FFI) {
 // ============================================================================
 
 fn print_global_help() using (FFI) {
-    puts("Fermix Self-Hosting Compiler (fermix 1.0.0-beta.1, ABI 1.0.0-beta.1)\n\nUsage:\n  fermix <command> [options] [args]\n  fermix <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1/v2/v3 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header (supports --explain-abi)\n  explain-abi    Print human/agent-readable ABI boundary report from AbiModule\n  import-h       Import C header into Fermix declarations via clang AST\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  emit-fmxi      Emit stable plain-text .fmxi module interface (ABI v1.0 B26)\n  capabilities   Emit machine-readable compiler capabilities JSON manifest\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix <command> --help' for more information on a command.");
+    puts("Fermix Self-Hosting Compiler (fermix 1.0.0-beta.2, ABI 1.0.0-beta.2)\n\nUsage:\n  fermix <command> [options] [args]\n  fermix <in.fmx> <out.c>                 (legacy emit passthrough)\n\nCommands:\n  check          Run static semantic & safety checks (supports --format=json)\n  emit           Emit C23/C99/C89 source, library (.h + .c), or Lean 4 proofs\n  emit-lean      Export standalone Lean 4 fmx-lean-v1 proof obligations\n  emit-tv        Emit fmx-tv-v1/v2/v3 JSON translation validation witness\n  build          Compile to a native binary or C source (ADR-08 cached)\n  run            Build and execute a Fermix program\n  test           Discover and run test_*() functions\n  export-h       Emit C23/C99/C89 public ABI header (supports --explain-abi)\n  explain-abi    Print human/agent-readable ABI boundary report from AbiModule\n  import-h       Import C header into Fermix declarations via clang AST\n  bindgen-rust   Emit zero-unsafe Rust FFI bindings\n  emit-fmxi      Emit stable plain-text .fmxi module interface (ABI v1.0 B26)\n  capabilities   Emit machine-readable compiler capabilities JSON manifest\n  cache          Manage ADR-08 build cache (status|gc|clean)\n  version        Print compiler version and ABI identifier\n  help           Show this help message or help for a subcommand\n\nGlobal Options:\n  -h, --help                 Show help information\n  -V, --version              Show version and ABI information\n  --comptime-fuel=<N>        Set comptime evaluation fuel limit (default: 1000000)\n\nRun 'fermix <command> --help' for more information on a command.");
 }
 
 fn print_subcmd_help(sub: str) -> bool using (FFI) {
@@ -313,9 +313,9 @@ fn run_version_cmd(argc: i64) -> i32 using (FFI) {
         return 2;
     }
     if json_mode {
-        puts("{\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.1\",\"abi\":\"1.0.0-beta.1\"}");
+        puts("{\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.2\",\"abi\":\"1.0.0-beta.2\"}");
     } else {
-        puts("fermix 1.0.0-beta.1 (ABI 1.0.0-beta.1)");
+        puts("fermix 1.0.0-beta.2 (ABI 1.0.0-beta.2)");
     }
     return 0;
     }
@@ -355,7 +355,7 @@ fn run_capabilities_cmd(argc: i64) -> i32 using (FFI) {
         eprint_cli_err("unexpected argument '", arg, "' for 'capabilities'", "capabilities");
         return 2;
     }
-    puts("{\"schema\":\"fmx-capabilities-v1\",\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.1\",\"abi\":\"1.0.0-beta.1\",\"abi_protocol\":\"FMX1\",\"commands\":[\"check\",\"emit\",\"emit-lean\",\"emit-tv\",\"build\",\"run\",\"test\",\"export-h\",\"explain-abi\",\"import-h\",\"bindgen-rust\",\"emit-fmxi\",\"emit-core\",\"emit-fcore-v2\",\"capabilities\",\"cache\",\"version\",\"help\"],\"profiles\":[\"hosted\",\"freestanding\",\"audit\",\"verify\",\"library\",\"kernel\"],\"c_standards\":[\"c23\",\"c99\",\"c89\"],\"features\":[\"dyn_interface\",\"escaping_closures\",\"async_await\",\"library_trap_hook\",\"json_diagnostics\",\"diagnostic_fix_ids\",\"explain_abi\",\"resilient_abi_vwt\",\"bindgen_rust\",\"emit_fmxi\"]}");
+    puts("{\"schema\":\"fmx-capabilities-v1\",\"compiler\":\"fermix\",\"version\":\"1.0.0-beta.2\",\"abi\":\"1.0.0-beta.2\",\"abi_protocol\":\"FMX1\",\"commands\":[\"check\",\"emit\",\"emit-lean\",\"emit-tv\",\"build\",\"run\",\"test\",\"export-h\",\"explain-abi\",\"import-h\",\"bindgen-rust\",\"emit-fmxi\",\"emit-core\",\"emit-fcore-v2\",\"capabilities\",\"cache\",\"version\",\"help\"],\"profiles\":[\"hosted\",\"freestanding\",\"audit\",\"verify\",\"library\",\"kernel\"],\"c_standards\":[\"c23\",\"c99\",\"c89\"],\"features\":[\"dyn_interface\",\"escaping_closures\",\"async_await\",\"library_trap_hook\",\"json_diagnostics\",\"diagnostic_fix_ids\",\"explain_abi\",\"resilient_abi_vwt\",\"bindgen_rust\",\"emit_fmxi\"]}");
     return 0;
     }
     return 0;
