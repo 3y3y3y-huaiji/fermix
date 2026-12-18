@@ -1,0 +1,42 @@
+module slice_and_io_ergonomics;
+
+import "../std/slice.fmx";
+import "../std/io.fmx";
+
+// Demonstrates boilerplate reduction using freestanding `std/slice.fmx` views
+// paired with RAII `FmtBuf` and `FileWriter` from `std/io.fmx`.
+
+fn run_demo() -> i64 ! IoErr using (IO, FFI) {
+    // 1. Endian decoding & chunk XOR without manual index/shift boilerplate
+    let packet: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x10, 0x20, 0x30, 0x40];
+    let hdr_be: u32 = slice_u8_read_u32_be(packet, 0);
+    let payload_le: u32 = slice_u8_read_u32_le(packet, 4);
+
+    var chunk_xors: [u8; 2] = [0; 2];
+    let _nc: usize = slice_u8_chunk_xor(packet, 4, inout chunk_xors) catch _e => 0;
+
+    // 2. Sliding-window sums & means without manual cursor math
+    let samples: [i64; 5] = [10, 20, 30, 40, 50];
+    var win_sums: [i64; 3] = [0; 3];
+    let _nw: usize = slice_i64_window_sums(samples, 3, inout win_sums) catch _e => 0;
+
+    let temps: [f64; 4] = [20.0, 22.0, 24.0, 26.0];
+    var win_means: [f64; 3] = [0.0; 3];
+    let _nm: usize = slice_f64_window_means(temps, 2, inout win_means) catch _e => 0;
+
+    // 3. Buffered formatted output via RAII `FmtBuf` (deterministic Drop)
+    var fmt: FmtBuf = fmt_new();
+    fmt_kv_i64(inout fmt, "hdr_be", hdr_be as i64);
+    fmt_kv_i64(inout fmt, "payload_le", payload_le as i64);
+    fmt_kv_i64(inout fmt, "win0_sum", win_sums[0]);
+    fmt_kv_i64(inout fmt, "win2_sum", win_sums[2]);
+    fmt_kv_f64(inout fmt, "mean_last", win_means[2], 2);
+
+    let _stdout_n: usize = fmt_flush_stdout(inout fmt)?;
+    return 0;
+}
+
+fn main() -> i32 using (IO, FFI) {
+    let rc: i64 = run_demo() catch _e => 1;
+    return rc as i32;
+}
