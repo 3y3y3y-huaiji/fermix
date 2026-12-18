@@ -2149,6 +2149,13 @@ fn fc_core_n_matches(fc: i64) -> i64 using (FFI) {
     return fmx_ast_c(fc, 2);
 }
 
+fn fc_next_try_id(fc: i64) -> i64 using (FFI) {
+    if fc < 0 {
+        return 0;
+    }
+    return fmx_ast_push(fc, 0, 0, 0, 0) - 3;
+}
+
 fn resolve_type_pos(toks: i64, src: i64, fc: i64, type_pos: i64) -> i64 using (FFI) {
     if type_pos >= INFER_TY_BASE {
         return type_pos;
