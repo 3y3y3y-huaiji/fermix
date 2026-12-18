@@ -4907,7 +4907,7 @@ fn optimize_nir(inout c: Compiler) {
     opt_compact_nir(inout c);
 }
 
-fn compile_function(inout c: Compiler, fi: i64) {
+fn compile_function(inout c: Compiler, fi: i64) using (FFI) {
     let name_id: i64 = c.fn_name[fi];
     c.cur_fn_name = name_id;
     c.cur_fn_idx = fi;

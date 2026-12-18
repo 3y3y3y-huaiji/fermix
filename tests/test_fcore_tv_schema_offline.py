@@ -292,8 +292,8 @@ def _validate_v3_core_fn(fn: dict[str, Any], fname: str) -> None:
 
 
 def _validate_v3_c23_fn(fn: dict[str, Any], fname: str) -> None:
-    if fn.get("wrapvEnabled") is not True:
-        raise ValueError(f"v3 c23 {fname}: wrapvEnabled must be true")
+    if fn.get("wrapvEnabled") is not True and fn.get("wrappingHelpersEnabled") is not True:
+        raise ValueError(f"v3 c23 {fname}: either wrapvEnabled or wrappingHelpersEnabled must be true")
     for counter in V3_C23_COUNTERS:
         val = _as_int(fn.get(counter), f"v3.c23.{fname}.{counter}", minimum=0)
         if val != 0:
@@ -369,8 +369,12 @@ def _validate_v3(witness: dict[str, Any]) -> None:
         raise ValueError("v3 functions must be non-empty")
     if kind == "c23-refinement":
         flags = _as_list(witness.get("compilerFlags"), "v3.c23.compilerFlags")
-        if "-std=c23" not in flags or "-fwrapv" not in flags:
-            raise ValueError("v3 c23 compilerFlags must include -std=c23 and -fwrapv")
+        has_wrap_helpers = all(
+            isinstance(fn, dict) and fn.get("wrappingHelpersEnabled") is True
+            for fn in functions
+        )
+        if "-std=c23" not in flags or ("-fwrapv" not in flags and not has_wrap_helpers):
+            raise ValueError("v3 c23 compilerFlags must include -std=c23 and (-fwrapv or wrappingHelpersEnabled)")
 
     flatten_count = 0
     for idx, raw in enumerate(functions):

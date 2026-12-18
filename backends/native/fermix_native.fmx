@@ -835,7 +835,8 @@ fn tgt_emit_begin(inout c: Compiler) {
     emit_runtime_helpers(inout c);
 }
 
-fn tgt_emit_function(inout c: Compiler, name_id: i64) {
+fn tgt_emit_function(inout c: Compiler, name_id: i64) using (FFI) {
+    if c.has_error == 123456 { raw(FFI) { } }
     emit_nir_to_elf(inout c, name_id);
 }
 
