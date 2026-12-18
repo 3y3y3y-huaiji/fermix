@@ -898,9 +898,25 @@ FMX_SA(
         "fmx_gbuf_push_take",
         "fmx_gbuf_drop_all",
         "const fermix_vwt_t *T_vwt",
+        "#if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4) || defined(__ILP32__) || defined(_ILP32) || (defined(_WIN32) && !defined(_WIN64))",
+        "typedef struct FmxGenericBufHandle { void *ptr; uint32_t _pad; /* ILP32 pad: initialize to 0U */ uint64_t len; uint64_t cap; } FmxGenericBufHandle;",
+        "typedef struct FmxGenericBufHandle { void *ptr; uint64_t len; uint64_t cap; } FmxGenericBufHandle;",
+        '_Static_assert(sizeof(FmxGenericBufHandle) == 24, "size");',
+        '_Static_assert(offsetof(FmxGenericBufHandle, ptr) == 0, "ptr");',
+        '_Static_assert(offsetof(FmxGenericBufHandle, len) == 8, "len");',
+        '_Static_assert(offsetof(FmxGenericBufHandle, cap) == 16, "cap");',
+        '_Static_assert(offsetof(FmxGenericBufHandle, _pad) == 4, "_pad");',
     ):
         if req not in gh_txt:
             raise AssertionError(f"Resilient generic header missing {req!r}")
+
+    gen_rs_txt = gen_rs.read_text(encoding="utf-8")
+    if (
+        '#[cfg(target_pointer_width = "32")] pub _pad: u32' not in gen_rs_txt
+        or "pub struct FmxGenericBufHandle { pub ptr: *mut c_void, "
+        not in gen_rs_txt
+    ):
+        raise AssertionError(f"Resilient generic Rust bindings missing ILP32 _pad cfg:\n{gen_rs_txt}")
 
     gfmxi_txt = gen_fmxi.read_text(encoding="utf-8")
     if "vwt_dict(T: const fermix_vwt_t *)" not in gfmxi_txt or "vec_elem_stride__u64" in gfmxi_txt:
@@ -909,6 +925,15 @@ FMX_SA(
     gen_chk_c = gen_dir / "gen_layout_check.c"
     gen_chk_c.write_text(
         '#include "generic_vec_lib.h"\n'
+        '#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n'
+        '_Static_assert(sizeof(FmxGenericBufHandle) == 24, "FmxGenericBufHandle size == 24");\n'
+        '_Static_assert(offsetof(FmxGenericBufHandle, ptr) == 0, "ptr offset == 0");\n'
+        '_Static_assert(offsetof(FmxGenericBufHandle, len) == 8, "len offset == 8");\n'
+        '_Static_assert(offsetof(FmxGenericBufHandle, cap) == 16, "cap offset == 16");\n'
+        '#if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4) || defined(__ILP32__) || defined(_ILP32) || (defined(_WIN32) && !defined(_WIN64))\n'
+        '_Static_assert(offsetof(FmxGenericBufHandle, _pad) == 4, "_pad offset == 4");\n'
+        '#endif\n'
+        '#endif\n'
         'int gen_ok(void) { return (int)sizeof(FmxGenericBufHandle); }\n',
         encoding="utf-8",
     )

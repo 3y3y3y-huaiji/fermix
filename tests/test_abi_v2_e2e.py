@@ -234,6 +234,12 @@ int main(void) {
             "FERMIX_GENERIC_BUF_HANDLE_DEFINED",
             "typedef struct FmxGenericBufHandle",
             "sizeof(FmxGenericBufHandle) == 24",
+            "offsetof(FmxGenericBufHandle, ptr) == 0",
+            "offsetof(FmxGenericBufHandle, len) == 8",
+            "offsetof(FmxGenericBufHandle, cap) == 16",
+            "offsetof(FmxGenericBufHandle, _pad) == 4",
+            "uint32_t _pad; /* ILP32 pad: initialize to 0U */",
+            "typedef struct FmxGenericBufHandle { void *ptr; uint64_t len; uint64_t cap; } FmxGenericBufHandle;",
             "typedef FmxGenericBufHandle fermix_generic_buf_t;",
             "const fermix_vwt_t *T_vwt",
             "fmx_gbuf_elem_offset",
@@ -241,6 +247,7 @@ int main(void) {
             self.assertIn(token, h_text)
         rs_text = rust_bindings.read_text(encoding="utf-8")
         self.assertIn("pub struct FmxGenericBufHandle", rs_text)
+        self.assertIn('#[cfg(target_pointer_width = "32")] pub _pad: u32', rs_text)
         self.assertIn("pub len: u64", rs_text)
         self.assertIn("T_vwt", rs_text)
 
