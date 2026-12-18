@@ -5533,12 +5533,12 @@ fn emit_simd_typedefs_v2(v2: FcoreV2Module, out: i64) using (FFI) {
 
 fn emit_c_preamble_helpers(out: i64, ctx: i64, v2: FcoreV2Module, emit_os_args: bool) using (FFI) {
     emit_idx_check_helper(out, ctx);
-    emit_arith_helpers(out);
+    emit_arith_helpers(out, ctx);
     if (v2.scan_flags & FC2_SCAN_BITFIELD) != 0 {
         emit_bitfield_helpers(out);
     }
     if (v2.scan_flags & FC2_SCAN_BYTES) != 0 {
-        emit_bytes_helpers(out);
+        emit_bytes_helpers(out, ctx);
     }
     if (v2.scan_flags & FC2_SCAN_SLICE_BULK) != 0 {
         emit_slice_bulk_helpers(out, ctx);
@@ -5547,14 +5547,41 @@ fn emit_c_preamble_helpers(out: i64, ctx: i64, v2: FcoreV2Module, emit_os_args: 
         fmx_str_push_cstr(out, "extern void fermix_os_init_args(int argc, char **argv);\n\n");
     }
     if !ctx_is_freestanding(ctx) && (v2.scan_flags & FC2_SCAN_PRINT) != 0 {
-        emit_print_helpers(out);
+        emit_print_helpers(out, ctx);
     }
+}
+
+fn infer_async_print_val_kind(
+    toks: i64,
+    src: i64,
+    ctx: i64,
+    start: i64,
+    end: i64,
+    fields: i64,
+    n_fields: i64
+) -> i64 using (FFI) {
+    if end == start + 1 && tok_kind(toks, start) == TOK_IDENT {
+        var fi: i64 = 0;
+        while fi < n_fields {
+            if tok_eq_tok(toks, src, fmx_ast_a(fields, fi), start) {
+                let ftp: i64 = fmx_ast_b(fields, fi);
+                if ftp >= 0 {
+                    return classify_print_val_type(toks, src, ftp);
+                }
+                break;
+            }
+            fi += 1;
+        }
+    }
+    let vtp: i64 = infer_expr_type_range(toks, src, start, end, ctx, -1, -1);
+    return classify_print_val_type(toks, src, vtp);
 }
 
 fn emit_async_expr_range(
     toks: i64,
     src: i64,
     out: i64,
+    ctx: i64,
     start: i64,
     end: i64,
     fields: i64,
@@ -5570,16 +5597,18 @@ fn emit_async_expr_range(
             let a0_s: i64 = i + 3;
             let a0_e: i64 = find_expr_arg_end(toks, a0_s, lim);
             let arg1_buf: i64 = fmx_str_new();
-            emit_async_expr_range(toks, src, arg1_buf, a0_s, a0_e, fields, n_fields);
+            emit_async_expr_range(toks, src, arg1_buf, ctx, a0_s, a0_e, fields, n_fields);
             if is_kv && a0_e < lim && tok_kind(toks, a0_e) == TOK_COMMA {
                 let a1_s: i64 = a0_e + 1;
                 let a1_e: i64 = find_expr_arg_end(toks, a1_s, lim);
                 let arg2_buf: i64 = fmx_str_new();
-                emit_async_expr_range(toks, src, arg2_buf, a1_s, a1_e, fields, n_fields);
-                emit_print_dispatch(out, arg1_buf, arg2_buf, true);
+                emit_async_expr_range(toks, src, arg2_buf, ctx, a1_s, a1_e, fields, n_fields);
+                let vkind: i64 = infer_async_print_val_kind(toks, src, ctx, a1_s, a1_e, fields, n_fields);
+                emit_print_dispatch(out, ctx, arg1_buf, arg2_buf, true, vkind);
                 fmx_str_free(arg2_buf);
             } else {
-                emit_print_dispatch(out, arg1_buf, -1, false);
+                let vkind: i64 = infer_async_print_val_kind(toks, src, ctx, a0_s, a0_e, fields, n_fields);
+                emit_print_dispatch(out, ctx, arg1_buf, -1, false, vkind);
             }
             fmx_str_free(arg1_buf);
             i = rp_end;
@@ -5858,11 +5887,11 @@ fn emit_async_future_c23(
         fmx_str_push_cstr(out, ")) != 0U) {\n");
         if ckind == 1 {
             fmx_str_push_cstr(out, "        if (is_error_or_cancel) {\n            ");
-            emit_async_expr_range(toks, src, out, cs, ce, fields, n_fields);
+            emit_async_expr_range(toks, src, out, ctx, cs, ce, fields, n_fields);
             fmx_str_push_cstr(out, "\n        }\n");
         } else {
             fmx_str_push_cstr(out, "        ");
-            emit_async_expr_range(toks, src, out, cs, ce, fields, n_fields);
+            emit_async_expr_range(toks, src, out, ctx, cs, ce, fields, n_fields);
             fmx_str_push_cstr(out, "\n");
         }
         fmx_str_push_cstr(out, "        self->cleanup_mask &= ~(1U << ");
@@ -5903,11 +5932,11 @@ fn emit_async_future_c23(
             fmx_str_push_cstr(out, "        self->");
             emit_tok_text(toks, src, out, sc);
             fmx_str_push_cstr(out, " = ");
-            emit_async_expr_range(toks, src, out, sa, sb, fields, n_fields);
+            emit_async_expr_range(toks, src, out, ctx, sa, sb, fields, n_fields);
             fmx_str_push_cstr(out, ";\n");
         } else if sk == 5 {
             fmx_str_push_cstr(out, "        ");
-            emit_async_expr_range(toks, src, out, sa, sb, fields, n_fields);
+            emit_async_expr_range(toks, src, out, ctx, sa, sb, fields, n_fields);
             fmx_str_push_cstr(out, ";\n");
         } else if sk == 2 {
             state_idx += 1;
@@ -5928,18 +5957,18 @@ fn emit_async_future_c23(
                 fmx_str_push_cstr(out, "        self->");
                 emit_tok_text(toks, src, out, sc);
                 fmx_str_push_cstr(out, " = ");
-                emit_async_expr_range(toks, src, out, sa, sb, fields, n_fields);
+                emit_async_expr_range(toks, src, out, ctx, sa, sb, fields, n_fields);
                 fmx_str_push_cstr(out, ";\n");
             } else {
                 fmx_str_push_cstr(out, "        (void)(");
-                emit_async_expr_range(toks, src, out, sa, sb, fields, n_fields);
+                emit_async_expr_range(toks, src, out, ctx, sa, sb, fields, n_fields);
                 fmx_str_push_cstr(out, ");\n");
             }
         } else if sk == 4 {
             has_ret = true;
             fmx_str_push_cstr(out, "        {\n            int64_t _ret = (int64_t)(");
             if sb > sa {
-                emit_async_expr_range(toks, src, out, sa, sb, fields, n_fields);
+                emit_async_expr_range(toks, src, out, ctx, sa, sb, fields, n_fields);
             } else {
                 fmx_str_push_cstr(out, "0");
             }

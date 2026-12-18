@@ -420,5 +420,151 @@ fn main() -> i32 {
         )
 
 
+    def test_c89_c99_print_typed_dispatch_and_pedantic_compile(self) -> None:
+        prog_src = self.work / "c89_c99_sort_print.fmx"
+        prog_src.write_text(
+            """\
+module c89_c99_sort_print;
+
+fn main() -> i32 {
+    var scores: [i64; 6] = [42, 7, 19, 3, 99, 12];
+    var i: i64 = 0;
+    while i < 6 {
+        var j: i64 = i + 1;
+        while j < 6 {
+            if scores[j] < scores[i] {
+                let tmp: i64 = scores[i];
+                scores[i] = scores[j];
+                scores[j] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    var k: i64 = 0;
+    while k < 6 {
+        @print(scores[k]);
+        k += 1;
+    }
+    let neg: i64 = -42;
+    let zero: i64 = 0;
+    let big_u: u64 = 18446744073709551615;
+    let sz: usize = 128;
+    let f_val: f64 = 3.5;
+    let f32_val: f32 = 1.25;
+    let flag_t: bool = true;
+    let flag_f: bool = false;
+    let label: str = "sorted";
+
+    @print(neg);
+    @print(zero);
+    @print(big_u);
+    @print(sz);
+    @print(f_val);
+    @print(f32_val);
+    @print(flag_t);
+    @print(flag_f);
+    @print(scores[0] < scores[5]);
+    @print(label);
+    @print("done");
+    @print_kv("sum", scores[0] + scores[5]);
+    @print_kv("big_u", big_u);
+    @print_kv("f_val", f_val);
+    @print_kv("flag", flag_t);
+    @print_kv("label", label);
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+
+        expected_lines = [
+            "3",
+            "7",
+            "12",
+            "19",
+            "42",
+            "99",
+            "-42",
+            "0",
+            "18446744073709551615",
+            "128",
+            "3.5",
+            "1.25",
+            "true",
+            "false",
+            "true",
+            "sorted",
+            "done",
+            "sum = 102",
+            "big_u = 18446744073709551615",
+            "f_val = 3.5",
+            "flag = true",
+            "label = sorted",
+        ]
+
+        for c_std in ("c89", "c99"):
+            out_c = self.work / f"sort_print_{c_std}.c"
+            out_bin = self.work / f"sort_print_{c_std}_bin"
+            subprocess.run(
+                [str(self.stage1), "emit", f"--c-std={c_std}", str(prog_src), str(out_c)],
+                cwd=ROOT,
+                check=True,
+            )
+            emitted = out_c.read_text(encoding="utf-8")
+            self.assertNotIn("_Generic", emitted, f"C11 _Generic leaked in --c-std={c_std}")
+            for call_tok in (
+                "__fmx_print_v_i64(",
+                "__fmx_print_v_u64(",
+                "__fmx_print_v_f64(",
+                "__fmx_print_v_bool(",
+                "__fmx_print_v_str(",
+                "__fmx_print_kv_i64(",
+                "__fmx_print_kv_u64(",
+                "__fmx_print_kv_f64(",
+                "__fmx_print_kv_bool(",
+                "__fmx_print_kv_str(",
+            ):
+                self.assertIn(call_tok, emitted, f"Missing typed print dispatch {call_tok} in --c-std={c_std}")
+
+            if c_std == "c89":
+                self.assertNotIn("long long", emitted, "C99 'long long' leaked in --c-std=c89")
+                self.assertNotIn("%lld", emitted, "C99 '%lld' leaked in --c-std=c89")
+                self.assertNotIn("%llu", emitted, "C99 '%llu' leaked in --c-std=c89")
+                self.assertIn("__fmx_print_v_bool(int v)", emitted)
+                self.assertIn("__fmx_print_kv_bool(const char *k, int v)", emitted)
+
+            subprocess.run(
+                [CC, f"-std={c_std}", "-pedantic", "-Wall", "-Wextra", "-Werror", str(out_c), "-o", str(out_bin)],
+                cwd=ROOT,
+                check=True,
+            )
+            run_res = subprocess.run([str(out_bin)], capture_output=True, text=True, check=True)
+            self.assertEqual(run_res.stdout.strip().splitlines(), expected_lines)
+
+            if c_std == "c89":
+                # Also verify the non-LP64 strict ISO C89 64-bit formatting fallback
+                nolp64_bin = self.work / "sort_print_c89_nolp64_bin"
+                subprocess.run(
+                    [
+                        CC,
+                        "-std=c89",
+                        "-pedantic",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        "-U__LP64__",
+                        "-U_LP64",
+                        str(out_c),
+                        "-o",
+                        str(nolp64_bin),
+                    ],
+                    cwd=ROOT,
+                    check=True,
+                )
+                nolp64_res = subprocess.run([str(nolp64_bin)], capture_output=True, text=True, check=True)
+                self.assertEqual(nolp64_res.stdout.strip().splitlines(), expected_lines)
+
+
 if __name__ == "__main__":
     unittest.main()
