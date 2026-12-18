@@ -499,5 +499,67 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertFalse(any("test_contract_clean.py" in e for e in errors), errors)
 
 
+    def test_ssot_manifest_sync_enforces_agents_abi_version_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ssot").mkdir(parents=True)
+            manifest = {
+                "compiler_version": "1.0.0-beta.2",
+                "abi_version": "1.0.0-beta.2",
+                "abi_protocol": "FMX1",
+                "lean_schema": "fmx-lean-v2",
+                "tv_schema": "fmx-tv-v3",
+                "pins": {
+                    "fermix_formal_sha": "a" * 40,
+                    "org_github_workflow_sha": "b" * 40,
+                },
+                "ecosystem": {"fermix_wheels_count": 59},
+            }
+            (root / "ssot" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            # Positive: AGENTS.md matches current abi_version and ignores 2-part versions like Apache-2.0 / ## 1.5
+            (root / "AGENTS.md").write_text(
+                "## 1.5 Governance\n"
+                "ABI v1.0.0-beta.2 (`1.0.0-beta.2` / `\"FMX1\"`)\n"
+                "Apache-2.0 and MulanPSL-2.0\n",
+                encoding="utf-8",
+            )
+            agents_errors = [e for e in gov.check_ssot_manifest_sync(root) if "AGENTS.md" in e]
+            self.assertEqual(agents_errors, [], agents_errors)
+
+            # Negative: partial update leaving a stale semver reference
+            (root / "AGENTS.md").write_text(
+                "ABI v1.0.0-beta.2 (`1.0.0-beta.2`)\n"
+                "Legacy ABI v1.0.0-beta.1 (`1.0.0-beta.1`)\n",
+                encoding="utf-8",
+            )
+            agents_errors = [e for e in gov.check_ssot_manifest_sync(root) if "AGENTS.md" in e]
+            self.assertTrue(
+                any("AGENTS.md:2" in e and "stale semver `1.0.0-beta.1`" in e for e in agents_errors),
+                agents_errors,
+            )
+
+            # Negative: only stale semver present (missing current abi_version)
+            (root / "AGENTS.md").write_text(
+                "ABI v1.0.0-beta.1 (`1.0.0-beta.1`)\n",
+                encoding="utf-8",
+            )
+            agents_errors = [e for e in gov.check_ssot_manifest_sync(root) if "AGENTS.md" in e]
+            self.assertTrue(
+                any("missing ssot/manifest.json abi_version `ABI v1.0.0-beta.2`" in e for e in agents_errors),
+                agents_errors,
+            )
+            self.assertTrue(
+                any("stale semver `1.0.0-beta.1`" in e for e in agents_errors),
+                agents_errors,
+            )
+
+            # Negative: missing abi_version completely
+            (root / "AGENTS.md").write_text("# AGENTS.md\nNo version listed.\n", encoding="utf-8")
+            agents_errors = [e for e in gov.check_ssot_manifest_sync(root) if "AGENTS.md" in e]
+            self.assertEqual(len(agents_errors), 1, agents_errors)
+            self.assertIn("missing ssot/manifest.json abi_version", agents_errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
