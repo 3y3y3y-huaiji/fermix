@@ -10,7 +10,7 @@ Specification: [`docs/specs/FMXLIB_AND_MANIFEST_RFC.md`](../../docs/specs/FMXLIB
   - Pure-Fermix **SHA-256**, **SHA-512 + RFC 8032 Ed25519**, and **IEEE CRC-32**.
   - `FMXPKG1` structural validator and `O(log N)` TOC binary search.
   - 16-byte inline signature envelope (`<HHBBH8s` + `sig_bytes`) and canonical `FMXSIG1\0` signing transcript binding payload digest, `"FMX1"` ABI hash, `has_untrusted_asm` bit, and canonically sorted `declared_caps`.
-  - Fail-Closed `#209` crypto policy table: `0x8001` (Ring 3-B local pure-Fermix Ed25519, rejecting `RING0_EXEC` / `BRIDGE_CTL`) is supported end-to-end; Core PQ/Hybrid (`0x0002–0x0009`), disabled legacy `0x0101`, and unknown IDs **fail-closed** (never fake-pass or silently downgrade).
+  - Fail-Closed `#209` crypto policy table: `0x8001` (Ring 3 local pure-Fermix Ed25519, rejecting `RING0_EXEC` / `BRIDGE_CTL`) is supported end-to-end; Core PQ/Hybrid (`0x0002–0x0009`), disabled legacy `0x0101`, and unknown IDs **fail-closed** (never fake-pass or silently downgrade).
 - **`fermix_pkg.fmx`** (thin hosted CLI linked against `fermix_pkg_core.fmx` + `runtime/fermix_std.c`, keeping core `fermix1` untouched and `< 1 MiB`):
   - Subcommands: `pack`, `inspect`, `verify`, `extract-obj`, `keygen`, `sign`, `verify-sig`.
 - **`fmxlib.py` / `crypto_registry.py` / `fermix_pkg.py`**: Python 3 stdlib reference modules for `fermix.toml` / `fermix.lock` manifest checks and wire-format cross-verification.

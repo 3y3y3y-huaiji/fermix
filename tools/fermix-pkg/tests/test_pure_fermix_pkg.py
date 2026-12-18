@@ -334,7 +334,7 @@ class TestPureFermixPkg(unittest.TestCase):
             )
             self.assertNotEqual(res_cap.returncode, 0, "declared_caps tamper MUST fail-closed")
 
-            # Ring 3-B capability ceiling enforcement on 0x8001 (RING0_EXEC / BRIDGE_CTL)
+            # Ring 3 capability ceiling enforcement on 0x8001 (RING0_EXEC / BRIDGE_CTL)
             priv_unsigned, _, _, _ = self._pack_sample(wd, "priv.fmxlib", caps=("RING0_EXEC",))
             res_priv = self._run_pkg(
                 "sign", str(priv_unsigned),
