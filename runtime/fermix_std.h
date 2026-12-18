@@ -251,6 +251,7 @@ void fmx_str_push_handle(int64_t dst_h, int64_t src_h);
 int64_t fmx_str_eq_cstr(int64_t h, const char *s);
 int64_t fmx_str_eq(int64_t a, int64_t b);
 int64_t fmx_str_slice(int64_t h, int64_t start, int64_t end);
+int64_t fmx_str_slice_eq_cstr(int64_t h, int64_t off, int64_t len, const char *kw);
 const char *fmx_str_as_cstr(int64_t h);
 void fmx_str_free(int64_t h);
 

@@ -382,9 +382,9 @@ fn tok_is_kw(toks: i64, src: i64, pos: i64, kw: str) -> bool using (FFI) {
     if tok_kind(toks, pos) != TOK_IDENT {
         return false;
     }
-    let s: i64 = fmx_str_slice(src, fmx_ast_a(toks, pos), fmx_ast_b(toks, pos));
-    let eq: i64 = fmx_str_eq_cstr(s, kw);
-    fmx_str_free(s);
+    let start: i64 = fmx_ast_a(toks, pos);
+    let end: i64 = fmx_ast_b(toks, pos);
+    let eq: i64 = fmx_str_slice_eq_cstr(src, start, end - start, kw);
     return eq != 0;
 }
 

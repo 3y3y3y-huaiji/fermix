@@ -381,6 +381,7 @@ fn emit_struct_fields_body(toks: i64, src: i64, out: i64, start_p: i64, fc: i64)
         }
         fmx_str_push_cstr(out, "    ");
         if tok_kind(toks, p) == TOK_LBRACKET {
+            let lbrack: i64 = p;
             p += 1;
             p = emit_c_type_subst(toks, src, out, p, fc);
             fmx_str_push_cstr(out, " ");
@@ -389,7 +390,16 @@ fn emit_struct_fields_body(toks: i64, src: i64, out: i64, start_p: i64, fc: i64)
             if tok_kind(toks, p) == TOK_SEMI {
                 p += 1;
             }
-            p = emit_expr(toks, src, out, p);
+            let rb: i64 = skip_balanced(toks, lbrack, TOK_LBRACKET, TOK_RBRACKET);
+            let scratch: i64 = fmx_ast_new();
+            let ev: i64 = core_eval_module_const_int(toks, src, p, rb - 1, -1, scratch);
+            if fmx_ast_tag(scratch, ev) != 0 && fmx_ast_b(scratch, ev) == rb - 1 {
+                fmx_str_push_i64(out, fmx_ast_a(scratch, ev));
+                p = rb;
+            } else {
+                p = emit_expr(toks, src, out, p);
+            }
+            fmx_ast_free(scratch);
             fmx_str_push_cstr(out, "];\n");
             if tok_kind(toks, p) == TOK_RBRACKET {
                 p += 1;

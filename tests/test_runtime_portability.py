@@ -32,6 +32,20 @@ int main(void) {
     int64_t s = fmx_str_from_cstr("fermix");
     assert(s > 0);
     assert(fmx_str_len(s) == 6);
+    assert(fmx_str_slice_eq_cstr(s, 0, 6, "fermix") == 1);
+    assert(fmx_str_slice_eq_cstr(s, 1, 3, "erm") == 1);
+    assert(fmx_str_slice_eq_cstr(s, 0, 5, "fermix") == 0);
+    assert(fmx_str_slice_eq_cstr(s, 0, 6, "fermi") == 0);
+    assert(fmx_str_slice_eq_cstr(s, -1, 1, "f") == 0);
+    assert(fmx_str_slice_eq_cstr(s, 0, -1, "f") == 0);
+    assert(fmx_str_slice_eq_cstr(s, 6, 1, "x") == 0);
+    assert(fmx_str_slice_eq_cstr(s, INT64_MAX, 1, "x") == 0);
+    assert(fmx_str_slice_eq_cstr(s, 0, INT64_MAX, "x") == 0);
+    assert(fmx_str_slice_eq_cstr(s, 0, 0, "") == 1);
+    assert(fmx_str_slice_eq_cstr(s, 6, 0, "") == 1);
+    assert(fmx_str_slice_eq_cstr(s, 7, 0, "") == 0);
+    assert(fmx_str_slice_eq_cstr(s, 0, 6, NULL) == 0);
+    assert(fmx_str_slice_eq_cstr(0, 0, 0, "") == 0);
     fmx_str_free(s);
     fmx_str_free(s);
 

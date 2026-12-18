@@ -207,6 +207,96 @@ fn main() -> i32 using (Spawn, FFI, IO) {
         )
         self.assertNotIn("WARNING: ThreadSanitizer", tsan_run.stderr)
 
+    def test_runtime_pool_locking_modes_are_thread_safe(self) -> None:
+        harness = """\
+#include "fermix_std.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+
+static void pool_worker(int64_t seed) {
+    int64_t i = 0;
+    while (i < 1200) {
+        int64_t s = fmx_str_new();
+        assert(s > 0);
+        fmx_str_push_i64(s, seed + i);
+        assert(fmx_str_len(s) >= 0);
+        fmx_str_free(s);
+        int64_t a = fmx_ast_new();
+        assert(a > 0);
+        int64_t n = fmx_ast_push(a, 3, i, seed, 0);
+        assert(n >= 0);
+        assert(fmx_ast_tag(a, n) == 3);
+        fmx_ast_free(a);
+        i += 1;
+    }
+}
+
+#ifndef USE_FMX_SPAWN
+static void *pthread_worker(void *raw) {
+    pool_worker((int64_t)(intptr_t)raw);
+    return NULL;
+}
+#endif
+
+int main(void) {
+#ifdef USE_FMX_SPAWN
+    int64_t t0 = fmx_thread_spawn_i64(pool_worker, 1);
+    int64_t t1 = fmx_thread_spawn_i64(pool_worker, 2);
+    assert(t0 != 0 && t1 != 0);
+    assert(fmx_thread_join(t0) == 0);
+    assert(fmx_thread_join(t1) == 0);
+#else
+    pthread_t th0;
+    pthread_t th1;
+    assert(pthread_create(&th0, NULL, pthread_worker, (void *)(intptr_t)1) == 0);
+    assert(pthread_create(&th1, NULL, pthread_worker, (void *)(intptr_t)2) == 0);
+    assert(pthread_join(th0, NULL) == 0);
+    assert(pthread_join(th1, NULL) == 0);
+#endif
+    pool_worker(0);
+    puts("ok");
+    return 0;
+}
+"""
+        harness_c = self.work / "pool_lock_modes.c"
+        harness_c.write_text(harness, encoding="utf-8")
+        modes = (
+            ("default_library_safe", []),
+            ("fmx_single_threaded", ["-DFMX_SINGLE_THREADED", "-DUSE_FMX_SPAWN"]),
+        )
+        for mode, extra in modes:
+            bin_path = self.work / f"pool_lock_modes_{mode}"
+            cc = _run(
+                [
+                    self.cc,
+                    self.c_std,
+                    "-O1",
+                    "-g",
+                    "-fwrapv",
+                    "-fsanitize=thread",
+                    "-fno-omit-frame-pointer",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    *extra,
+                    str(harness_c),
+                    str(RUNTIME_C),
+                    f"-I{RUNTIME_DIR}",
+                    "-pthread",
+                    "-o",
+                    str(bin_path),
+                ]
+            )
+            if cc.returncode != 0 and "unrecognized argument" in (cc.stderr or ""):
+                self.skipTest("ThreadSanitizer runtime unavailable on host")
+            self.assertEqual(cc.returncode, 0, f"{mode} compile failed:\n{cc.stdout}\n{cc.stderr}")
+            run = _run([str(bin_path)], env=asan_env(halt_on_error=True))
+            self.assertEqual(run.returncode, 0, f"{mode} run failed:\n{run.stdout}\n{run.stderr}")
+            self.assertEqual(run.stdout.strip(), "ok")
+            self.assertNotIn("WARNING: ThreadSanitizer", run.stderr)
+
     def test_negative_escape_and_capability_diagnostics(self) -> None:
         cases = (
             (

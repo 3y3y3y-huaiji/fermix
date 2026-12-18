@@ -170,7 +170,7 @@ def compile_fmx_tool(
     run_cc(
         cc,
         std,
-        [str(out_c), str(RUNTIME_C), f"-I{RUNTIME_DIR}", "-o", str(out_bin)],
+        ["-DFMX_SINGLE_THREADED", str(out_c), str(RUNTIME_C), f"-I{RUNTIME_DIR}", "-o", str(out_bin)],
     )
     strip_binary(out_bin)
     return out_bin
@@ -181,7 +181,7 @@ def build_core(out_bin: Path, cc: str, std: str) -> Path:
     run_cc(
         cc,
         std,
-        [str(SEED_C), str(RUNTIME_C), f"-I{RUNTIME_DIR}", "-o", str(out_bin)],
+        ["-DFMX_SINGLE_THREADED", str(SEED_C), str(RUNTIME_C), f"-I{RUNTIME_DIR}", "-o", str(out_bin)],
         size_flags=True,
     )
     strip_binary(out_bin)

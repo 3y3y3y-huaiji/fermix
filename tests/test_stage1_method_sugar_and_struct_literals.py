@@ -88,6 +88,36 @@ fn main() -> i32 {
         self.assertNotEqual(chk.returncode, 0)
         self.assertIn("E1005", chk.stdout + chk.stderr)
 
+    def test_struct_fixed_array_field_const_length_build_and_run(self) -> None:
+        source = """\
+module struct_const_array_len;
+
+const CAP: usize = 16;
+const NESTED: usize = CAP - 4;
+
+struct Ring {
+    buf: [i32; CAP],
+    tail: [i32; NESTED]
+}
+
+fn main() -> i32 {
+    var r: Ring = Ring.{ buf: [0; CAP], tail: [0; NESTED] };
+    r.buf[3] = 7;
+    r.tail[2] = 5;
+    if r.buf[3] != 7 { return 1; }
+    if r.tail[2] != 5 { return 2; }
+    return 0;
+}
+"""
+        fmx = self.write_file("struct_const_array_len.fmx", source)
+        chk = self.run_fmx("check", str(fmx))
+        self.assertEqual(chk.returncode, 0, f"check failed:\n{chk.stdout}\n{chk.stderr}")
+        bin_path = self.work / "struct_const_array_len_bin"
+        build = self.run_fmx("build", "--std", str(fmx), "-o", str(bin_path))
+        self.assertEqual(build.returncode, 0, f"build failed:\n{build.stdout}\n{build.stderr}")
+        run = _run([str(bin_path)])
+        self.assertEqual(run.returncode, 0, f"run failed:\n{run.stdout}\n{run.stderr}")
+
     def test_inout_method_sugar_fixed_array_to_inout_slice(self) -> None:
         """Issue #190 bug 2: exact repro — `.inout.` method sugar passing fixed array to `inout [T]`."""
         source = """\
