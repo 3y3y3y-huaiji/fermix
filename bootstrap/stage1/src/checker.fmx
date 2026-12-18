@@ -3184,7 +3184,7 @@ fn check_arith_block(toks: i64, src: i64, diag_out: i64, ctx: i64, block_start: 
             q = sub_end;
             continue;
         }
-        if (tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var")) && tok_kind(toks, q + 1) == TOK_IDENT {
+        if (tok_is_kw(toks, src, q, "let") || (tok_is_kw(toks, src, q, "var") && tok_kind(toks, q - 1) != TOK_STAR)) && tok_kind(toks, q + 1) == TOK_IDENT && (tok_kind(toks, q + 2) == TOK_COLON || tok_kind(toks, q + 2) == TOK_EQ) {
             var is_mut: i64 = 0;
             if tok_is_kw(toks, src, q, "var") {
                 is_mut = 1;
@@ -4157,7 +4157,7 @@ fn check_p32_p33_block(
             continue;
         }
         // Track local `let r = @mmio.[T](addr, RO|WO|RW);`
-        if (tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var")) && tok_kind(toks, q + 1) == TOK_IDENT {
+        if (tok_is_kw(toks, src, q, "let") || (tok_is_kw(toks, src, q, "var") && tok_kind(toks, q - 1) != TOK_STAR)) && tok_kind(toks, q + 1) == TOK_IDENT && (tok_kind(toks, q + 2) == TOK_COLON || tok_kind(toks, q + 2) == TOK_EQ) {
             let vpos: i64 = q + 1;
             var is_ptr_decl: bool = false;
             if tok_kind(toks, q + 2) == TOK_COLON {
@@ -7137,7 +7137,7 @@ fn check_inout_and_projection_safety(toks: i64, src: i64, diag_out: i64) -> i64 
                             q += 1;
                             continue;
                         }
-                        if (tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var")) && tok_kind(toks, q + 1) == TOK_IDENT {
+                        if (tok_is_kw(toks, src, q, "let") || (tok_is_kw(toks, src, q, "var") && tok_kind(toks, q - 1) != TOK_STAR)) && tok_kind(toks, q + 1) == TOK_IDENT && (tok_kind(toks, q + 2) == TOK_COLON || tok_kind(toks, q + 2) == TOK_EQ) {
                             var scan_p: i64 = q + 2;
                             if tok_kind(toks, scan_p) == TOK_COLON {
                                 let ty_s: i64 = scan_p + 1;
@@ -7647,7 +7647,7 @@ fn check_method_call_modes(toks: i64, src: i64, diag_out: i64, ctx: i64) -> i64 
                     var env_n: i64 = prescan_collect_params(toks, src, lp, env, 0, -1, -1, -1, -1);
                     var q: i64 = flb + 1;
                     while q < frb - 1 && tok_kind(toks, q) != TOK_EOF {
-                        if (tok_is_kw(toks, src, q, "let") || tok_is_kw(toks, src, q, "var")) && tok_kind(toks, q + 1) == TOK_IDENT {
+                        if (tok_is_kw(toks, src, q, "let") || (tok_is_kw(toks, src, q, "var") && tok_kind(toks, q - 1) != TOK_STAR)) && tok_kind(toks, q + 1) == TOK_IDENT && (tok_kind(toks, q + 2) == TOK_COLON || tok_kind(toks, q + 2) == TOK_EQ) {
                             let vname: i64 = q + 1;
                             var vtp: i64 = -1;
                             if tok_kind(toks, q + 2) == TOK_COLON {
