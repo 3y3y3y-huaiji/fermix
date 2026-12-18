@@ -125,4 +125,5 @@ For machine-readable diagnostics, `fermix check --format=json quickstart.fmx` pr
 - **C/Rust interop and ABI contract**: [docs/abi.md](../abi.md) and [C & Rust Interop Guide](../guides/c-rust-interop.md)
 - **Error handling (`T ! E`, `fail`, `?`, `catch`)**: [examples/error_handling.fmx](../../examples/error_handling.fmx)
 - **Deterministic `Drop` and `defer`**: [examples/drop_raii.fmx](../../examples/drop_raii.fmx)
+- **Ergonomic slice views & formatted I/O**: [docs/guides/stdlib-slice-and-io.md](../guides/stdlib-slice-and-io.md) and [examples/slice_and_io_ergonomics.fmx](../../examples/slice_and_io_ergonomics.fmx)
 - **Resilient ABI hot-upgrade showcase**: [examples/resilient_abi_upgrade/README.md](../../examples/resilient_abi_upgrade/README.md)

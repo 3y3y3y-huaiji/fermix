@@ -1,4 +1,4 @@
-"""End-to-end contract tests for Fermix std RAII wrappers (`std/collections.fmx`, `std/io.fmx`, `std/os.fmx`)."""
+"""End-to-end contract tests for Fermix std modules (`std/slice.fmx`, `std/collections.fmx`, `std/io.fmx`, `std/os.fmx`, `std/sync.fmx`)."""
 
 from __future__ import annotations
 
@@ -143,7 +143,7 @@ class StdLibraryTests(unittest.TestCase):
 
     def test_all_std_modules_check_and_have_no_legacy_let_params(self) -> None:
         legacy_let_param = re.compile(r"(\(|,\s*)let\s+")
-        for fname in ("collections.fmx", "io.fmx", "os.fmx", "sync.fmx", "prelude.fmx"):
+        for fname in ("slice.fmx", "collections.fmx", "io.fmx", "os.fmx", "sync.fmx", "prelude.fmx"):
             path = STD_DIR / fname
             self.assertTrue(path.is_file(), f"Missing std module: {path}")
             src = path.read_text(encoding="utf-8")
@@ -166,6 +166,33 @@ class StdLibraryTests(unittest.TestCase):
             self.assertTrue(pub_fns, f"Expected pub fn declarations in std/{fname}")
             for line in pub_fns:
                 self.assertIn("IO", line, f"Missing explicit IO capability in std/{fname}: {line}")
+
+        # std/slice.fmx must be pure freestanding Fermix (zero raw/extern "C").
+        slice_src = (STD_DIR / "slice.fmx").read_text(encoding="utf-8")
+        slice_code = "\n".join(line.split("//", 1)[0] for line in slice_src.splitlines())
+        self.assertNotIn('extern "C"', slice_code)
+        self.assertNotIn("raw(", slice_code)
+        slice_c = self.work / "slice_freestanding.c"
+        slice_o = self.work / "slice_freestanding.o"
+        emit_fs = _run([str(self.fermix1), "emit", "--freestanding", str(STD_DIR / "slice.fmx"), str(slice_c)])
+        self.assertEqual(emit_fs.returncode, 0, f"freestanding emit failed for std/slice.fmx:\n{emit_fs.stdout}\n{emit_fs.stderr}")
+        cc_fs = _run(
+            [
+                self.cc,
+                self.c_std,
+                "-O2",
+                "-fwrapv",
+                "-ffreestanding",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-c",
+                str(slice_c),
+                "-o",
+                str(slice_o),
+            ]
+        )
+        self.assertEqual(cc_fs.returncode, 0, f"freestanding C23 compile failed for std/slice.fmx:\n{cc_fs.stdout}\n{cc_fs.stderr}")
 
     def test_collections_raii_wrappers_asan_ubsan_zero_leaks(self) -> None:
         src = """module test_collections_e2e;
@@ -535,6 +562,370 @@ fn main() -> i32 using (IO, FFI) {
         self.assertIn("3.5", run.stdout)
         self.assertEqual(tmp_file.read_text(encoding="utf-8"), "hello fermix std 248")
 
+    def test_slice_views_and_combinators_asan_ubsan(self) -> None:
+        src = """module test_slice_e2e;
+import "__SLICE_PATH__";
+
+fn test_spans_and_cursors() -> i64 {
+    let base: SliceSpan = span_new(2, 10);
+    if span_end(base) != 12 || span_is_empty(base) || !span_contains(base, 2) || span_contains(base, 12) {
+        return 1;
+    }
+    let sub: SliceSpan = span_subspan(base, 3, 4);
+    if sub.start != 5 || sub.len != 4 {
+        return 2;
+    }
+    let hd: SliceSpan = span_head(sub, 2);
+    let tl: SliceSpan = span_tail(sub, 2);
+    if hd.start != 5 || hd.len != 2 || tl.start != 7 || tl.len != 2 {
+        return 3;
+    }
+    var oob_caught: bool = false;
+    let _bad: SliceSpan = span_try_subspan(base, 8, 5) catch _e => {
+        oob_caught = true;
+        SliceSpan.{ start: 0, len: 0 }
+    };
+    if !oob_caught {
+        return 4;
+    }
+
+    let data: [u8; 7] = [1, 2, 3, 4, 5, 6, 7];
+    let view: [u8] = data[..];
+    if windows_count(view.len, 3) != 5 {
+        return 5;
+    }
+    var wit: WindowIter = windows_new(view.len, 3);
+    var win_sum: u32 = 0;
+    var win_n: usize = 0;
+    while windows_has_next(wit) {
+        let sp: SliceSpan = windows_next(inout wit) catch _e => SliceSpan.{ start: 0, len: 0 };
+        let w: [u8] = view[sp.start..sp.start + sp.len];
+        win_sum += (w[0] as u32) + (w[1] as u32) + (w[2] as u32);
+        win_n += 1;
+    }
+    // Windows: [1,2,3]=6, [2,3,4]=9, [3,4,5]=12, [4,5,6]=15, [5,6,7]=18 => sum = 60
+    if win_n != 5 || win_sum != 60 {
+        return 6;
+    }
+
+    if chunks_count(view.len, 3) != 3 || chunks_exact_count(view.len, 3) != 2 {
+        return 7;
+    }
+    var cit: ChunkIter = chunks_new(view.len, 3);
+    var exact_total: u32 = 0;
+    while chunks_has_exact_next(cit) {
+        let sp: SliceSpan = chunks_next_exact(inout cit) catch _e => SliceSpan.{ start: 0, len: 0 };
+        let c: [u8] = view[sp.start..sp.start + sp.len];
+        exact_total += (c[0] as u32) + (c[1] as u32) + (c[2] as u32);
+    }
+    let rem: SliceSpan = chunks_remainder(cit);
+    if exact_total != 21 || rem.start != 6 || rem.len != 1 || view[rem.start] != 7 {
+        return 8;
+    }
+    return 0;
+}
+
+fn test_byte_slices_and_endian() -> i64 {
+    let msg: [u8; 8] = [102, 101, 114, 109, 105, 120, 45, 49]; // "fermix-1"
+    let pfx: [u8; 3] = [102, 101, 114];
+    let sfx: [u8; 2] = [45, 49];
+    let mid: [u8; 3] = [109, 105, 120];
+    let bad: [u8; 2] = [120, 121];
+
+    if !slice_u8_starts_with(msg, pfx) || !slice_u8_ends_with(msg, sfx) {
+        return 10;
+    }
+    if !slice_u8_contains(msg, mid) || slice_u8_contains(msg, bad) {
+        return 11;
+    }
+    if slice_u8_find_byte(msg, 45) != 6 || slice_u8_find_byte(msg, 99) != -1 {
+        return 12;
+    }
+    if slice_u8_count_byte(msg, 101) != 1 {
+        return 13;
+    }
+
+    var buf: [u8; 16] = [0; 16];
+    let filled: usize = slice_u8_fill_range(inout buf, 0, 16, 0xAA) catch _e => 0;
+    if filled != 16 || buf[0] != 0xAA || buf[15] != 0xAA {
+        return 14;
+    }
+    let copied: usize = slice_u8_copy_range(inout buf, 4, msg, 0, 8) catch _e => 0;
+    if copied != 8 || !slice_u8_eq(buf[4..12], msg) {
+        return 15;
+    }
+
+    slice_u8_write_u32_le(inout buf, 0, 0x11223344);
+    slice_u8_write_u32_be(inout buf, 4, 0x55667788);
+    slice_u8_write_u64_le(inout buf, 8, 0x0102030405060708);
+    if slice_u8_read_u32_le(buf, 0) != 0x11223344 || slice_u8_read_u32_be(buf, 4) != 0x55667788 {
+        return 16;
+    }
+    if slice_u8_read_u64_le(buf, 8) != 0x0102030405060708 {
+        return 17;
+    }
+    slice_u8_write_u64_be(inout buf, 8, 0x0807060504030201);
+    if slice_u8_read_u64_be(buf, 8) != 0x0807060504030201 {
+        return 18;
+    }
+
+    let raw_bytes: [u8; 5] = [0x10, 0x01, 0x20, 0x02, 0x33];
+    var xors: [u8; 3] = [0; 3];
+    let n_chunks: usize = slice_u8_chunk_xor(raw_bytes, 2, inout xors) catch _e => 0;
+    if n_chunks != 3 || xors[0] != 0x11 || xors[1] != 0x22 || xors[2] != 0x33 {
+        return 19;
+    }
+    return 0;
+}
+
+fn test_numeric_reductions() -> i64 {
+    let vals: [i64; 6] = [10, 20, 30, 40, 50, 60];
+    if slice_i64_sum(vals) != 210 {
+        return 20;
+    }
+    let mn: i64 = slice_i64_min(vals) catch _e => -1;
+    let mx: i64 = slice_i64_max(vals) catch _e => -1;
+    if mn != 10 || mx != 60 {
+        return 21;
+    }
+
+    var wsums: [i64; 4] = [0; 4];
+    let nw: usize = slice_i64_window_sums(vals, 3, inout wsums) catch _e => 0;
+    if nw != 4 || wsums[0] != 60 || wsums[1] != 90 || wsums[2] != 120 || wsums[3] != 150 {
+        return 22;
+    }
+
+    var csums: [i64; 3] = [0; 3];
+    let nc: usize = slice_i64_chunk_sums(vals, 2, inout csums) catch _e => 0;
+    if nc != 3 || csums[0] != 30 || csums[1] != 70 || csums[2] != 110 {
+        return 23;
+    }
+
+    let fa: [f64; 4] = [2.0, 4.0, 6.0, 8.0];
+    let fb: [f64; 4] = [1.0, 0.5, 0.5, 0.25];
+    let dp: f64 = slice_f64_dot(fa, fb) catch _e => -1.0;
+    if slice_f64_sum(fa) != 20.0 || dp != 9.0 {
+        return 24;
+    }
+    var means: [f64; 3] = [0.0; 3];
+    let nm: usize = slice_f64_window_means(fa, 2, inout means) catch _e => 0;
+    if nm != 3 || means[0] != 3.0 || means[1] != 5.0 || means[2] != 7.0 {
+        return 25;
+    }
+
+    // Typed error check: LengthMismatch on mismatched slices
+    let short_b: [f64; 2] = [1.0, 2.0];
+    var mismatch_caught: bool = false;
+    let _bad_dot: f64 = slice_f64_dot(fa, short_b) catch _e => {
+        mismatch_caught = true;
+        0.0
+    };
+    if !mismatch_caught {
+        return 26;
+    }
+    return 0;
+}
+
+fn main() -> i32 using (IO) {
+    let r1: i64 = test_spans_and_cursors();
+    let r2: i64 = test_byte_slices_and_endian();
+    let r3: i64 = test_numeric_reductions();
+    if r1 != 0 || r2 != 0 || r3 != 0 {
+        @print("SLICE_FAIL");
+        @print(r1);
+        @print(r2);
+        @print(r3);
+        return 1;
+    }
+    @print("SLICE_VIEWS_OK");
+    return 0;
+}
+""".replace("__SLICE_PATH__", str(STD_DIR / "slice.fmx"))
+
+        self.assertNotIn("raw(FFI)", src)
+        self.assertNotIn('extern "C"', src)
+        self.assertNotIn("_free(", src)
+
+        run = self._compile_and_run_sanitized("test_slice_e2e", src)
+        self.assertEqual(
+            run.returncode,
+            0,
+            f"ASan+UBSan slice views run failed:\n{run.stdout}\n{run.stderr}",
+        )
+        self.assertIn("SLICE_VIEWS_OK", run.stdout)
+
+    def test_formatted_output_and_file_writer_asan_ubsan_zero_leaks(self) -> None:
+        report_file = self.work / "fmt_report.txt"
+        stream_file = self.work / "stream_writer.txt"
+        drop_file = self.work / "drop_flush.txt"
+        bytes_file = self.work / "raw_bytes.bin"
+        bad_dir_file = self.work / "nonexistent_dir_286" / "out.txt"
+
+        src = """module test_fmt_io_e2e;
+import "__COLLECTIONS_PATH__";
+import "__IO_PATH__";
+
+fn write_and_drop_scope(path: str) -> usize ! IoErr using (IO, FFI) {
+    var w: FileWriter = file_writer_create(path)?;
+    let n1: usize = file_write_line(inout w, "auto-flushed-on-drop")?;
+    let n2: usize = file_write_i64(inout w, -42)?;
+    let n3: usize = file_write_str(inout w, ",")?;
+    let n4: usize = file_write_f64_fixed(inout w, 3.14159, 2)?;
+    // Leave scope without calling file_close: RAII Drop must flush and close cleanly.
+    return n1 + n2 + n3 + n4;
+}
+
+fn run_suite() -> i64 ! IoErr using (IO, Mem, FFI) {
+    // 1. FmtBuf formatting: str, i64, u64, f64, f64_fixed, bool, bytes, kv
+    var buf: FmtBuf = fmt_new();
+    fmt_kv_str(inout buf, "lang", "fermix");
+    fmt_kv_i64(inout buf, "count", -12345);
+    fmt_str(inout buf, "u64=");
+    fmt_u64(inout buf, 9000000000);
+    fmt_str(inout buf, " ok=");
+    fmt_bool(inout buf, true);
+    fmt_str(inout buf, " pi=");
+    fmt_f64_fixed(inout buf, 3.1415926, 3);
+    fmt_str(inout buf, " tag=");
+    let tag_bytes: [u8; 3] = [65, 66, 67];
+    fmt_bytes(inout buf, tag_bytes);
+    fmt_nl(inout buf);
+
+    let written_report: usize = fmt_write_file(inout buf, "__REPORT_FILE__")?;
+    if written_report == 0 || fmt_len(inout buf) != written_report {
+        return 1;
+    }
+
+    // Flush formatted buffer to stdout (clears buffer after flush)
+    let flushed_stdout: usize = fmt_flush_stdout(inout buf)?;
+    if flushed_stdout != written_report || fmt_len(inout buf) != 0 {
+        return 2;
+    }
+
+    // Append a second line via fmt_append_file
+    fmt_kv_f64(inout buf, "ratio", 0.5, 2);
+    let _appended: usize = fmt_append_file(inout buf, "__REPORT_FILE__")?;
+
+    // 2. FileWriter streaming + auto-flush (> 4096 bytes) + explicit close + AlreadyClosed error
+    var fw: FileWriter = file_writer_create("__STREAM_FILE__")?;
+    let _h: usize = file_write_line(inout fw, "header:v1")?;
+    var i: i64 = 0;
+    while i < 200 {
+        let _s1: usize = file_write_str(inout fw, "row=")?;
+        let _s2: usize = file_write_i64(inout fw, i)?;
+        let _s3: usize = file_write_str(inout fw, " val=")?;
+        let _s4: usize = file_write_f64_fixed(inout fw, 1.25, 2)?;
+        let _s5: usize = file_write_line(inout fw, "")?;
+        i += 1;
+    }
+    let _fl: usize = file_flush(inout fw)?;
+    let closed_ok: bool = file_close(inout fw)?;
+    if !closed_ok {
+        return 3;
+    }
+
+    // Writing after explicit close must return typed IoErr.AlreadyClosed
+    var closed_err_seen: bool = false;
+    let _after_close: usize = file_write_str(inout fw, "nope") catch e => {
+        match e {
+            IoErr.AlreadyClosed => { closed_err_seen = true; }
+            _ => {}
+        }
+        0
+    };
+    if !closed_err_seen {
+        return 4;
+    }
+
+    // 3. RAII Drop auto-flush & close
+    let drop_n: usize = write_and_drop_scope("__DROP_FILE__")?;
+    if drop_n == 0 {
+        return 5;
+    }
+
+    // 4. Raw bytes file helper
+    let raw_payload: [u8; 4] = [70, 77, 88, 33]; // "FMX!"
+    let raw_n: usize = write_bytes_file("__BYTES_FILE__", raw_payload)?;
+    if raw_n != 4 {
+        return 6;
+    }
+
+    // 5. Typed error checks: InvalidPath and OpenFailed
+    var invalid_path_seen: bool = false;
+    let _bad1: usize = write_bytes_file("", raw_payload) catch e => {
+        match e {
+            IoErr.InvalidPath => { invalid_path_seen = true; }
+            _ => {}
+        }
+        0
+    };
+    if !invalid_path_seen {
+        return 7;
+    }
+
+    var open_failed_seen: bool = false;
+    let _bad2: usize = write_bytes_file("__BAD_DIR_FILE__", raw_payload) catch e => {
+        match e {
+            IoErr.OpenFailed => { open_failed_seen = true; }
+            _ => {}
+        }
+        0
+    };
+    if !open_failed_seen {
+        return 8;
+    }
+
+    let _p: usize = println_cstr("FMT_IO_E2E_OK")?;
+    return 0;
+}
+
+fn main() -> i32 using (IO, Mem, FFI) {
+    let rc: i64 = run_suite() catch _e => 99;
+    if rc != 0 {
+        @print("FMT_IO_FAIL");
+        @print(rc);
+        return 1;
+    }
+    return 0;
+}
+"""
+        src = (
+            src.replace("__COLLECTIONS_PATH__", str(STD_DIR / "collections.fmx"))
+            .replace("__IO_PATH__", str(STD_DIR / "io.fmx"))
+            .replace("__REPORT_FILE__", str(report_file))
+            .replace("__STREAM_FILE__", str(stream_file))
+            .replace("__DROP_FILE__", str(drop_file))
+            .replace("__BYTES_FILE__", str(bytes_file))
+            .replace("__BAD_DIR_FILE__", str(bad_dir_file))
+        )
+
+        self.assertNotIn("raw(FFI)", src)
+        self.assertNotIn('extern "C"', src)
+        self.assertNotIn("_free(", src)
+
+        run = self._compile_and_run_sanitized("test_fmt_io_e2e", src)
+        self.assertEqual(
+            run.returncode,
+            0,
+            f"ASan+UBSan formatted io/FileWriter run failed:\n{run.stdout}\n{run.stderr}",
+        )
+        self.assertIn("lang=fermix", run.stdout)
+        self.assertIn("count=-12345", run.stdout)
+        self.assertIn("u64=9000000000 ok=true pi=3.142 tag=ABC", run.stdout)
+        self.assertIn("FMT_IO_E2E_OK", run.stdout)
+
+        report_text = report_file.read_text(encoding="utf-8")
+        self.assertEqual(
+            report_text,
+            "lang=fermix\ncount=-12345\nu64=9000000000 ok=true pi=3.142 tag=ABC\nratio=0.50\n",
+        )
+        stream_lines = stream_file.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(stream_lines), 201)
+        self.assertEqual(stream_lines[0], "header:v1")
+        self.assertEqual(stream_lines[-1], "row=199 val=1.25")
+        self.assertEqual(drop_file.read_text(encoding="utf-8"), "auto-flushed-on-drop\n-42,3.14")
+        self.assertEqual(bytes_file.read_bytes(), b"FMX!")
+
     def test_stage1_build_command_with_std_wrappers(self) -> None:
         src = """module test_std_build;
 import "__COLLECTIONS_PATH__";
@@ -609,6 +1000,20 @@ fn main() -> i32 using (FFI) {
     var ch: ChannelI64 = chan_new(4);
     let s: SafeString = string_from_cstr("no-send");
     let _ok: bool = chan_send(inout ch, s);
+    return 0;
+}
+""",
+            ),
+            (
+                "non_send_fmt_buf_chan_send",
+                "E5001",
+                """module non_send_fmt_buf_chan_send;
+import "__IO_PATH__";
+import "__SYNC_PATH__";
+fn main() -> i32 using (IO, FFI) {
+    var ch: ChannelI64 = chan_new(4);
+    let b: FmtBuf = fmt_new();
+    let _ok: bool = chan_send(inout ch, b);
     return 0;
 }
 """,
