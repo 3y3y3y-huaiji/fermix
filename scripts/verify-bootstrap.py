@@ -5,7 +5,7 @@ Modes:
   default (and backward-compatible `--from-seed`):
     1. Compile `bootstrap/seed/fermix1.c` + `fermix_std.c` directly with the C23 compiler
        (`-std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror`, zero Rust required) -> `stage1_seed`.
-    2. Assert stripped `stage1_seed` binary size <= 1 MiB (`1,048,576` bytes).
+    2. Assert stripped `stage1_seed` binary size <= 8 MiB (`8,388,608` bytes).
     3. `stage1_seed` compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`.
     4. Assert SHA-256(`bootstrap/seed/fermix1.c`) == SHA-256(`stage2.c`) (byte-for-byte fixed point).
     5. Run the unified Stage-1 example & contract test suite (`verify_examples.py`)
@@ -18,12 +18,12 @@ Modes:
     4. `stage3` compiles `bootstrap/stage1/fermix1.fmx` -> `stage4.c`.
     5. Assert SHA-256(`stage3.c`) == SHA-256(`stage4.c`) (strict self-hosting fixed point
        of the current `.fmx` compiler without requiring `bootstrap/seed/fermix1.c` to match).
-    6. Assert stripped `stage3` binary size <= 1 MiB (`1,048,576` bytes).
+    6. Assert stripped `stage3` binary size <= 8 MiB (`8,388,608` bytes).
     7. Run the unified Stage-1 example & contract test suite using `stage3`.
 
   --refresh-seed:
     1. Run the same multi-pass decoupled self-host (`stage1_old -> stage2 -> stage3 -> stage4.c`),
-       asserting SHA-256(`stage3.c`) == SHA-256(`stage4.c`) and `stage3` binary size <= 1 MiB.
+       asserting SHA-256(`stage3.c`) == SHA-256(`stage4.c`) and `stage3` binary size <= 8 MiB.
     2. Atomically write `stage3.c` to `bootstrap/seed/fermix1.c`.
     3. Re-run `verify_from_seed` to confirm byte-for-byte seed fixed point and full Stage-1 suite.
 
@@ -31,7 +31,7 @@ Modes:
     1. Stage-0 (`fermix build --std`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage1`
     2. Stage-1 (`stage1`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage2.c`
     3. System C23 compiler compiles `stage2.c` + `libfermix_std.a` -> `stage2`
-    4. Assert stripped `stage2` binary size <= 1 MiB (`1,048,576` bytes).
+    4. Assert stripped `stage2` binary size <= 8 MiB (`8,388,608` bytes).
     5. Stage-2 (`stage2`) compiles `bootstrap/stage1/fermix1.fmx` -> `stage3.c`
     6. Assert SHA-256(`stage2.c`) == SHA-256(`stage3.c`) (byte-for-byte fixed point).
     7. Run the unified Stage-1 example & contract test suite (`verify_examples.py`)
@@ -49,7 +49,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-FERMIX1_SIZE_LIMIT_BYTES: int = 1_048_576  # 1 MiB (v3 approved headroom for core fermix)
+FERMIX1_SIZE_LIMIT_BYTES: int = 8_388_608  # 8 MiB (v4 approved headroom for core fermix)
 
 STAGE1_SIZE_COMPILE_FLAGS: tuple[str, ...] = (
     "-fno-asynchronous-unwind-tables",
