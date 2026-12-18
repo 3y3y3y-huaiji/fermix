@@ -3154,15 +3154,41 @@ fn emit_stmt(
         }
         return p;
     }
-    emit_indent(out, depth);
-    fmx_str_push_handle(out, lhs_tmp_buf);
-    fmx_str_free(lhs_tmp_buf);
-    p = lhs_end_pos;
-    if is_assign_op {
-        emit_assign_op_str(out, assign_op);
-        p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+    var wrapped_compound: bool = false;
+    if (assign_op == TOK_PLUS_EQ || assign_op == TOK_MINUS_EQ)
+        && fc >= 0
+        && lhs_end_pos == lhs_start_pos + 1
+        && tok_kind(toks, lhs_start_pos) == TOK_IDENT {
+        let lhs_tp: i64 = infer_expr_type_range(toks, src, lhs_start_pos, lhs_end_pos, ctx, fc, locals_head);
+        let sk: i64 = signed_int_wrap_kind(toks, src, lhs_tp);
+        if sk > 0 {
+            wrapped_compound = true;
+            emit_indent(out, depth);
+            fmx_str_push_handle(out, lhs_tmp_buf);
+            if assign_op == TOK_PLUS_EQ {
+                fmx_str_push_cstr(out, " = fmx_wrap_add_");
+            } else {
+                fmx_str_push_cstr(out, " = fmx_wrap_sub_");
+            }
+            emit_signed_wrap_suffix(out, sk);
+            fmx_str_push_cstr(out, "(");
+            fmx_str_push_handle(out, lhs_tmp_buf);
+            fmx_str_push_cstr(out, ", ");
+            p = emit_expr_ctx(toks, src, out, lhs_end_pos + 1, ctx, fc, locals_head, cur_top);
+            fmx_str_push_cstr(out, ");\n");
+        }
     }
-    fmx_str_push_cstr(out, ";\n");
+    if !wrapped_compound {
+        emit_indent(out, depth);
+        fmx_str_push_handle(out, lhs_tmp_buf);
+        p = lhs_end_pos;
+        if is_assign_op {
+            emit_assign_op_str(out, assign_op);
+            p = emit_expr_ctx(toks, src, out, p + 1, ctx, fc, locals_head, cur_top);
+        }
+        fmx_str_push_cstr(out, ";\n");
+    }
+    fmx_str_free(lhs_tmp_buf);
     if tok_kind(toks, p) == TOK_SEMI {
         p += 1;
     }
@@ -6074,9 +6100,7 @@ fn emit_simd_typedefs_v2(v2: FcoreV2Module, out: i64) using (FFI) {
 
 fn emit_c_preamble_helpers(out: i64, ctx: i64, v2: FcoreV2Module, emit_os_args: bool) using (FFI) {
     emit_idx_check_helper(out, ctx);
-    if (v2.scan_flags & FC2_SCAN_ARITH) != 0 {
-        emit_arith_helpers(out);
-    }
+    emit_arith_helpers(out);
     if (v2.scan_flags & FC2_SCAN_BITFIELD) != 0 {
         emit_bitfield_helpers(out);
     }

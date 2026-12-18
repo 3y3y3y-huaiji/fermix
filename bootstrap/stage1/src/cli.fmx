@@ -554,7 +554,13 @@ fn compile_file_to_lib_with_provenance(in_path: str, out_prefix: str, profile: i
         fmx_str_push_cstr(c_out, ".h\"\n");
         fmx_str_free(base_h);
         if !ctx_is_freestanding(ctx) {
-            fmx_str_push_cstr(c_out, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
+            if (v2.scan_flags & FC2_SCAN_PRINT) != 0 {
+                fmx_str_push_cstr(c_out, "#include <stdio.h>\n");
+            }
+            fmx_str_push_cstr(c_out, "#include <stdlib.h>\n#include <string.h>\n");
+            if (v2.scan_flags & FC2_SCAN_PRINT) == 0 {
+                fmx_str_push_cstr(c_out, "#ifndef FMX_TRAP\n#define FMX_TRAP(code) do { (void)(code); abort(); } while (0)\n#endif\n");
+            }
         } else if toks_has_owned_closure(toks, src) {
             fmx_str_push_cstr(c_out, "extern void *malloc(size_t);\nextern void free(void *);\n");
         }

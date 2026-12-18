@@ -797,14 +797,14 @@ fn main() -> i32 {
         if w.get("schema") != "fmx-tv-v3" or w.get("kind") != "c23-refinement":
             raise RuntimeError(f"emit-tv --mode=c23-refinement header mismatch: {w.get('schema')!r}/{w.get('kind')!r}")
         flags = w.get("compilerFlags", [])
-        if "-std=c23" not in flags or "-fwrapv" not in flags:
+        if "-std=c23" not in flags:
             raise RuntimeError(f"emit-tv --mode=c23-refinement missing required compilerFlags: {flags!r}")
         fns = w.get("functions", [])
         if not fns:
             raise RuntimeError("emit-tv --mode=c23-refinement missing functions")
         for fn in fns:
-            if fn.get("wrapvEnabled") is not True:
-                raise RuntimeError(f"emit-tv --mode=c23-refinement wrapvEnabled != true in {fn.get('name')}")
+            if not (fn.get("wrapvEnabled") is True or fn.get("wrappingHelpersEnabled") is True):
+                raise RuntimeError(f"emit-tv --mode=c23-refinement neither wrapvEnabled nor wrappingHelpersEnabled in {fn.get('name')}")
             for k in ("rawUnalignedDerefCount", "signedOverflowUbCount", "uninitReadCount", "danglingEscapeCount"):
                 if fn.get(k) != 0:
                     raise RuntimeError(f"emit-tv --mode=c23-refinement {k} != 0 in {fn.get('name')}")
@@ -843,7 +843,7 @@ fn main() -> i32 {
     # Negative mutations on c23-refinement witness must be rejected
     import copy as _copy
     neg_c23_1 = _copy.deepcopy(c23_w)
-    neg_c23_1["compilerFlags"].remove("-fwrapv")
+    neg_c23_1["functions"][0]["wrappingHelpersEnabled"] = False
     neg_c23_2 = _copy.deepcopy(c23_w)
     neg_c23_2["functions"][0]["rawUnalignedDerefCount"] = 1
     neg_c23_3 = _copy.deepcopy(c23_w)

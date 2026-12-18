@@ -49,7 +49,7 @@ def verify_inout_inplace_and_e1008(
         "__fmx_inout_q->head = head;",
         "__fmx_inout_q->buf[",
         "(*__fmx_inout_q) = (*replacement);",
-        "(*__fmx_inout_x) += delta;",
+        "(*__fmx_inout_x) = fmx_wrap_add_i64((*__fmx_inout_x), delta);",
         "const RingQueue * FMX_RESTRICT q",
         "q->head",
         "q->buf[",

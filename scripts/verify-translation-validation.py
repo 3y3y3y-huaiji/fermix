@@ -1349,7 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
         for cname, csrc in v3_c23_targets:
             cjson = work / f"{cname}.c23_refinement.json"
             subprocess.run(
-                [str(stage1_bin), "emit-tv", "--mode=c23-refinement", str(csrc), str(cjson)],
+                [str(stage1_bin), "emit-tv", "--mode=c23-refinement", "--wrapv", str(csrc), str(cjson)],
                 cwd=REPO_ROOT,
                 check=True,
             )
