@@ -85,9 +85,11 @@ TV_FORMAL_SHA_RE = re.compile(r'(?m)^FERMIX_FORMAL_SHA\s*=\s*"([0-9a-f]{40})"')
 ORG_WORKFLOW_USES_RE = re.compile(
     r"fermix-lang/\.github/\.github/(?:workflows|actions)/[^\s@]+@([0-9a-f]{40}|[0-9a-f]{64})"
 )
+ORG_WORKFLOW_ANY_REF_RE = re.compile(r"fermix-lang/\.github/[^\s#]+")
 CONTROL_PLANE_REF_RE = re.compile(
     r"(?m)^\s*control_plane_ref:\s*([0-9a-f]{40}|[0-9a-f]{64})\s*$"
 )
+CONTROL_PLANE_REF_ANY_RE = re.compile(r"(?m)^\s*control_plane_ref:\s*([^\s#]+)\s*$")
 SSOT_WHEELS_COUNT_RE = re.compile(
     r"<!--\s*SSOT:fermix_wheels_count\s*-->(\d+)<!--\s*/SSOT\s*-->"
 )
@@ -98,11 +100,13 @@ SPEC_PARAM_MODE_RE = re.compile(r"(?m)^ParamMode\s*=\s*([^;]+);")
 ORG_PINNED_WORKFLOWS: tuple[str, ...] = (
     ".github/workflows/ci.yml",
     ".github/workflows/ci-refresh-open-prs.yml",
+    ".github/workflows/mirror-cn.yml",
     ".github/workflows/pr-auto-merge.yml",
     ".github/workflows/pr-governance.yml",
     ".github/workflows/sync-agent-labels.yml",
     ".github/workflows/sync-issue-checklist.yml",
 )
+STAGE1_C23_EMIT_SOURCES: tuple[str, ...] = ("emit_c23.fmx", "emit_expr.fmx")
 SPEC_REQUIRED_PARAM_MODES: tuple[str, ...] = ("let", "in", "inout", "sink", "comptime")
 SPEC_REQUIRED_KEYWORDS: tuple[str, ...] = ("errdefer", "ghost", "observe", "in")
 
@@ -412,35 +416,43 @@ def check_actions_sha_pinning(
 
 
 def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
-    """Verify every `fmx_*(` runtime call emitted by Stage-1 C23 codegen exists in `fermix_std.h`."""
+    """Verify every `fmx_*(` runtime call emitted by Stage-1 C23 codegen exists in `fermix_std.h` or inline preamble."""
     errors: list[str] = []
-    emit_path = root / "bootstrap" / "stage1" / "src" / "emit_c23.fmx"
+    src_dir = root / "bootstrap" / "stage1" / "src"
     runtime_hdr = root / "runtime" / "fermix_std.h"
-    if not emit_path.is_file() or not runtime_hdr.is_file():
-        return ["Missing emit_c23.fmx or fermix_std.h for Stage-1 runtime ABI contract check."]
+    emit_paths = [src_dir / name for name in STAGE1_C23_EMIT_SOURCES if (src_dir / name).is_file()]
+    if not emit_paths or not runtime_hdr.is_file():
+        return ["Missing emit_c23.fmx/emit_expr.fmx or fermix_std.h for Stage-1 runtime ABI contract check."]
 
-    emitted = sorted(
-        {
-            sym
-            for lit in C_STRING_LITERAL_RE.findall(emit_path.read_text(encoding="utf-8"))
-            for sym in DEFINED_FMX_SYM_RE.findall(lit)
-        }
-    )
-    if not emitted:
-        return ["Stage-1 emit_c23.fmx emitted zero `fmx_*` runtime calls (unexpected parser drift)."]
+    emitted_by_file: list[tuple[str, list[str]]] = []
+    total_emitted = 0
+    for emit_path in emit_paths:
+        syms = sorted(
+            {
+                sym
+                for lit in C_STRING_LITERAL_RE.findall(emit_path.read_text(encoding="utf-8"))
+                for sym in DEFINED_FMX_SYM_RE.findall(lit)
+            }
+        )
+        emitted_by_file.append((emit_path.name, syms))
+        total_emitted += len(syms)
+    if total_emitted == 0:
+        return ["Stage-1 C23 emitters emitted zero `fmx_*` runtime calls (unexpected parser drift)."]
 
     defined = set(DEFINED_FMX_SYM_RE.findall(runtime_hdr.read_text(encoding="utf-8")))
     # Also recognize self-contained `static FMX_INLINE` helpers emitted inline by Stage-1 preamble.
-    inline_def_re = re.compile(r'FMX_MAYBE_UNUSED\s+static\s+(?:FMX_INLINE|inline)[^\n"]*\b(fmx_[a-z0-9_]+)\s*\(')
-    for src_name in ("emit_expr.fmx", "emit_c23.fmx"):
-        src_path = root / "bootstrap" / "stage1" / "src" / src_name
-        if src_path.is_file():
-            defined.update(inline_def_re.findall(src_path.read_text(encoding="utf-8")))
-    for sym in emitted:
-        if sym not in defined:
-            errors.append(
-                f"Stage-1 emit_c23.fmx emits runtime call `{sym}(...)` which is missing from runtime/fermix_std.h"
-            )
+    inline_def_re = re.compile(
+        r'FMX_MAYBE_UNUSED\s+static\s+(?:FMX_INLINE|inline)\s+[^({;"\n]+?\b(fmx_[a-z0-9_]+)\s*\('
+    )
+    for emit_path in emit_paths:
+        defined.update(inline_def_re.findall(emit_path.read_text(encoding="utf-8")))
+
+    for src_name, syms in emitted_by_file:
+        for sym in syms:
+            if sym not in defined:
+                errors.append(
+                    f"Stage-1 {src_name} emits runtime call `{sym}(...)` which is missing from runtime/fermix_std.h"
+                )
     return errors
 
 
@@ -732,26 +744,45 @@ def check_ssot_manifest_sync(root: Path = ROOT) -> list[str]:
                 f"ssot/manifest.json `{fermix_formal_sha}`"
             )
 
-    # 4. Org reusable workflow pins
-    for rel in ORG_PINNED_WORKFLOWS:
+    # 4. Org reusable workflow pins (baseline ORG_PINNED_WORKFLOWS + dynamic scan of all workflows referencing fermix-lang/.github/)
+    org_workflows: list[str] = list(ORG_PINNED_WORKFLOWS)
+    wf_dir = root / ".github" / "workflows"
+    if wf_dir.is_dir():
+        known_org_wfs = set(org_workflows)
+        for yml in sorted(wf_dir.glob("*.yml")):
+            rel = yml.relative_to(root).as_posix()
+            if rel in known_org_wfs:
+                continue
+            stripped_yml = _strip_yaml_comments(yml.read_text(encoding="utf-8"))
+            if ORG_WORKFLOW_ANY_REF_RE.search(stripped_yml) or CONTROL_PLANE_REF_ANY_RE.search(stripped_yml):
+                org_workflows.append(rel)
+                known_org_wfs.add(rel)
+
+    for rel in org_workflows:
         wf_path = root / rel
         if not wf_path.is_file():
             errors.append(f"Missing workflow file for SSOT org pin check: {rel}")
             continue
-        wf_text = wf_path.read_text(encoding="utf-8")
-        uses_pins = ORG_WORKFLOW_USES_RE.findall(wf_text)
-        ref_pins = CONTROL_PLANE_REF_RE.findall(wf_text)
-        if not uses_pins:
+        stripped_wf = _strip_yaml_comments(wf_path.read_text(encoding="utf-8"))
+        raw_refs = ORG_WORKFLOW_ANY_REF_RE.findall(stripped_wf)
+        if not raw_refs:
             errors.append(f"{rel}: missing `fermix-lang/.github/.github/(workflows|actions)/...@<sha>` pin")
-        for pin in uses_pins:
-            if pin != org_wf_sha:
+        for raw_ref in raw_refs:
+            m_pin = ORG_WORKFLOW_USES_RE.fullmatch(raw_ref)
+            if not m_pin:
                 errors.append(
-                    f"{rel}: reusable workflow pin `{pin}` != ssot/manifest.json `{org_wf_sha}`"
+                    f"{rel}: org control-plane reference `{raw_ref}` must be pinned to "
+                    f"ssot/manifest.json SHA `{org_wf_sha}`"
                 )
-        for pin in ref_pins:
-            if pin != org_wf_sha:
+            elif m_pin.group(1) != org_wf_sha:
                 errors.append(
-                    f"{rel}: `control_plane_ref` `{pin}` != ssot/manifest.json `{org_wf_sha}`"
+                    f"{rel}: reusable workflow pin `{m_pin.group(1)}` != ssot/manifest.json `{org_wf_sha}`"
+                )
+        for raw_cp_ref in CONTROL_PLANE_REF_ANY_RE.findall(stripped_wf):
+            cp_ref = raw_cp_ref.strip("'\"")
+            if cp_ref != org_wf_sha:
+                errors.append(
+                    f"{rel}: `control_plane_ref` `{cp_ref}` != ssot/manifest.json `{org_wf_sha}`"
                 )
 
     # 5. README.md / README.zh-CN.md ecosystem counts (`fermix_wheels_count`)

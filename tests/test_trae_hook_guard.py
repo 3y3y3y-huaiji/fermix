@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = ROOT / "scripts" / "trae_hook_guard.py"
@@ -35,10 +36,8 @@ class TraeHookGuardTest(unittest.TestCase):
             "scripts/trae_hook_guard.py",
             ".github/workflows/ci.yml",
             "scripts/verify-governance.py",
-            "scripts/check_stage0_freeze.py",
             "Cargo.toml",
             "Cargo.lock",
-            "crates/fermix-cli/src/main.rs",
             "TODO.md",
             "./todo.md",
         ]
@@ -47,10 +46,10 @@ class TraeHookGuardTest(unittest.TestCase):
             self.assertEqual(verdict["decision"], "block", f"Expected block for: {path}")
 
         allowed_inputs = [
-            {"command": "python3 scripts/verify-bootstrap.py", "file_path": "bootstrap/stage1/src/cli.fmx"},
+            {"command": "python3 scripts/verify-bootstrap.py --decoupled", "file_path": "bootstrap/stage1/src/cli.fmx"},
             {"command": "gh pr view 163"},
-            {"file_path": "crates/fermix-std/runtime/arena.c"},
-            {"file_path": "crates/fermix-std/std/core.fmx"},
+            {"file_path": "runtime/fermix_std.c"},
+            {"file_path": "runtime/fermix_std.h"},
         ]
         for tool_input in allowed_inputs:
             verdict = guard.evaluate_pre_tool_use({"tool_input": tool_input})
@@ -73,6 +72,7 @@ class TraeHookGuardTest(unittest.TestCase):
         self.assertLessEqual(len(lines), 12)
         self.assertIn("lane:agent-N,status:in-progress", ctx)
         self.assertIn("track:no-seed", ctx)
+        self.assertIn("verify-bootstrap.py --decoupled", ctx)
         self.assertIn("<details><summary>简体中文</summary>", ctx)
         self.assertIn("## Verification", ctx)
 
@@ -359,6 +359,19 @@ class TraeHookGuardTest(unittest.TestCase):
         )
         self.assertEqual(failed_only, ["Orphan"])
         self.assertEqual(pending_only, [])
+
+    def test_run_local_gate_uses_decoupled_bootstrap_verification(self) -> None:
+        recorded: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(guard.subprocess, "run", side_effect=fake_run):
+            result = guard.run_local_gate(str(ROOT))
+
+        self.assertEqual(result, {"ok": True})
+        self.assertIn([sys.executable, "scripts/verify-bootstrap.py", "--decoupled"], recorded)
 
 
 if __name__ == "__main__":
