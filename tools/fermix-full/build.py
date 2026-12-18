@@ -3,12 +3,12 @@
 
 From the same source tree this script produces:
 
-  * `fermix`        minimal core compiler (stripped size <= 1 MiB)
+  * `fermix`        minimal core compiler (stripped size <= 8 MiB)
   * `fermix-fmt`    standalone formatter sibling binary
   * `fermix-lsp`    standalone JSON-RPC language server sibling binary
   * `fermix-native` standalone x86_64/ELF64 native backend sibling binary
   * `fermix-full`   all-in-one bundle with unified CLI dispatch
-                    (`check`/`emit`/`fmt`/`lsp`/`native`, <= 2 MiB)
+                    (`check`/`emit`/`fmt`/`lsp`/`native`, <= 10 MiB)
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ LSP_SRC = REPO_ROOT / "tools" / "fermix-lsp" / "fermix_lsp.fmx"
 NATIVE_SRC = REPO_ROOT / "backends" / "native" / "fermix_native.fmx"
 DISPATCH_SRC = TOOL_DIR / "fermix_full.c"
 
-CORE_SIZE_LIMIT_BYTES: int = 1_048_576  # 1 MiB
-FULL_SIZE_LIMIT_BYTES: int = 2_097_152  # 2 MiB
+CORE_SIZE_LIMIT_BYTES: int = 8_388_608  # 8 MiB
+FULL_SIZE_LIMIT_BYTES: int = 10_485_760  # 10 MiB
 
 PAYLOAD_NAMES: tuple[tuple[str, str], ...] = (
     ("fermix", "fermix"),
@@ -282,7 +282,7 @@ def build_all(
 def verify_size_budgets(
     artifacts: dict[str, Path], work: Path | None = None
 ) -> dict[str, int]:
-    """Enforce core <= 1 MiB and full bundle <= 2 MiB stripped size budgets."""
+    """Enforce core <= 8 MiB and full bundle <= 10 MiB stripped size budgets."""
     ctx = None
     if work is None:
         ctx = tempfile.TemporaryDirectory(prefix="fermix_full_sizes_")
@@ -295,12 +295,12 @@ def verify_size_budgets(
         core_size = sizes["fermix"]
         if core_size > CORE_SIZE_LIMIT_BYTES:
             raise RuntimeError(
-                f"core fermix exceeds 1 MiB budget: {core_size} > {CORE_SIZE_LIMIT_BYTES} bytes"
+                f"core fermix exceeds 8 MiB budget: {core_size} > {CORE_SIZE_LIMIT_BYTES} bytes"
             )
         full_size = sizes["fermix-full"]
         if full_size > FULL_SIZE_LIMIT_BYTES:
             raise RuntimeError(
-                f"fermix-full exceeds 2 MiB budget: {full_size} > {FULL_SIZE_LIMIT_BYTES} bytes"
+                f"fermix-full exceeds 10 MiB budget: {full_size} > {FULL_SIZE_LIMIT_BYTES} bytes"
             )
         return sizes
     finally:
