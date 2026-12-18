@@ -62,7 +62,15 @@ def stage1_build_flags(platform: str | None = None, os_name: str | None = None) 
     """Return size-efficient, zero-speed-loss C23 build flags for Stage-1 `fermix1`."""
     plat = sys.platform if platform is None else platform
     os_nm = os.name if os_name is None else os_name
-    flags: list[str] = ["-std=c23", "-O2", *STAGE1_SIZE_COMPILE_FLAGS, "-Wall", "-Wextra", "-Werror"]
+    flags: list[str] = [
+        "-std=c23",
+        "-O2",
+        "-DFMX_SINGLE_THREADED",
+        *STAGE1_SIZE_COMPILE_FLAGS,
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ]
     if plat == "darwin":
         flags.append("-Wl,-dead_strip")
     elif os_nm != "nt":

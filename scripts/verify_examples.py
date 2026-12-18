@@ -39,6 +39,7 @@ def _stage1_build_flags() -> list[str]:
     flags = [
         "-std=c23",
         "-O2",
+        "-DFMX_SINGLE_THREADED",
         "-fno-asynchronous-unwind-tables",
         "-ffunction-sections",
         "-fdata-sections",

@@ -121,7 +121,7 @@ fn submit_read(
 - **Capability Set Aliases (E4):** Reusable capability bundles are declared without new keywords via `type KernelCaps = using(Mem, Asm, FFI);` (and may compose other capability aliases such as `type BareMetal = using(Mem, Asm); type Kernel = using(BareMetal, FFI);`). Expanding aliases inside `using(...)` preserves full `E2007`/`E5002` capability checking and call-graph propagation.
 - **Unused Capability Strict Enforcement (`E2008`):** Every function/subscript that declares `using(...)` must consume each declared capability in its body or transitive call subtree (including expanded capability aliases). Any declared capability that is never used is always rejected at compile time with `E2008` plus a `hint:` naming the redundant capability/capabilities to remove; Fermix provides no global relaxed-mode opt-out.
 - **Escaping `sink fn` Capture Boxing & Contravariant Capabilities (`E2001`):** Escaping `sink fn` closures with captures are heap-boxed only when the enclosing function declares `using(Alloc)` (including `IO`, `FsCap`, and `NetCap` capability tracking); missing `Alloc` is rejected in hosted and freestanding profiles rather than silently dropping captures. Capabilities required by `sink` parameters/local `Drop` values, closure-level `using(...)` clauses, and generic `impl` methods dispatched through `dyn Interface` must be declared by the enclosing function or covered contravariantly by the interface method or `dyn Interface using(...)` clause.
-- **Non-Escaping Stack Closures (E2):** Anonymous stack closures (`fn(x: i64) -> i64 => x + offset` or block-bodied `fn(x: i64) -> i64 { ... }`, including arbitrarily nested closures lowered in post-order through F-Core) capture outer locals and enclosing closure parameters by MVS value snapshot into a stack-allocated environment fat pointer (`FmxClosure`) with zero heap allocation and zero `'a` lifetime annotations. Closure types `fn(T...) -> R` are strictly non-escaping (returning a closure, storing `fn(...)` in a `struct` field, or capturing `inout`/slice/fixed-array bindings by value is rejected with `E1004`); malformed closure expressions and unsupported pipe closures (`|x| ...`) are rejected at `check` time with `E1007`. Struct literals support both `Type.{ field: expr }` and single-line `Type { field: expr }` forms.
+- **Non-Escaping Stack Closures (E2):** Anonymous stack closures (`fn(x: i64) -> i64 => x + offset` or block-bodied `fn(x: i64) -> i64 { ... }`, including arbitrarily nested closures lowered in post-order through F-Core) capture outer locals and enclosing closure parameters by MVS value snapshot into a stack-allocated environment fat pointer (`FmxClosure`) with zero heap allocation and zero `'a` lifetime annotations. Closure types `fn(T...) -> R` are strictly non-escaping (returning a closure, storing `fn(...)` in a `struct` field, or capturing `inout`/slice/fixed-array bindings by value is rejected with `E1004`); malformed closure expressions and unsupported pipe closures (`|x| ...`) are rejected at `check` time with `E1007`.
 
 ### 3.5.1 Postfix Method-Call Sugar (`.inout.` / `.sink.`, E2 Option A)
 Fermix supports strictly left-associative postfix method-call sugar on receiver expressions, desugared in the frontend directly to existing free-function calls (zero C23 backend or ABI overhead):
@@ -395,7 +395,7 @@ FnDecl         = [ "comptime" ] "fn" Ident [ GenericParams ]
 
 SubscriptDecl  = "subscript" Ident [ GenericParams ]
                  "(" [ ParamList ] ")"
-                 "->" [ "let" | "inout" ] TypeExpr
+                 "->" [ "inout" ] TypeExpr
                  [ UsingClause ]
                  [ WhereClause ]
                  ( Block | ";" ) ;
@@ -405,7 +405,7 @@ GenericParam   = [ "comptime" ] Ident [ ":" TypeExpr ] ;
 
 ParamList      = Param { "," Param } [ "," ] ;
 Param          = [ ParamMode ] Ident ":" TypeExpr ;
-ParamMode      = "in" | "inout" | "sink" | "comptime" | "let" ; (* canonical read-only omits `let`; `fermix-fmt` strips redundant `let` *)
+ParamMode      = "in" | "inout" | "sink" | "comptime" | "let" ; (* `let` is deprecated as a read-only compatibility alias; canonical read-only omits `let` and `fermix-fmt` strips it *)
 
 UsingClause    = "using" "(" [ CapParam { "," CapParam } [ "," ] ] ")" ;
 CapParam       = [ "inout" ] ( Ident ":" TypeExpr | TypeExpr ) ;

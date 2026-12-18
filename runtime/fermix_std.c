@@ -41,19 +41,58 @@ static size_t fermix_checked_mul(size_t a, size_t b, const char *msg) {
 
 /* Global handle-pool lock shared by `g_fmx_str_pool` and `g_fmx_ast_pool`.
  * All pool slot lookups and mutations must happen while holding this lock so
- * concurrent `fermix_xrealloc` growth cannot invalidate live slot pointers. */
+ * concurrent `fermix_xrealloc` growth cannot invalidate live slot pointers.
+ *
+ * `g_fmx_multithreaded` is strictly monotonic: it is flipped to `true` with
+ * release semantics immediately before the first thread is spawned and is
+ * never cleared.  Standalone executables compiled with `FMX_SINGLE_THREADED`
+ * can therefore skip locking until a thread is actually spawned.  Library
+ * profile builds (`--profile=library`) MUST NOT define `FMX_SINGLE_THREADED`:
+ * a C/Rust host may create threads directly without going through Fermix spawn
+ * primitives, so library builds always take the lock. */
+static _Atomic bool g_fmx_multithreaded = false;
+
+static void fmx_mark_multithreaded(void) {
+    atomic_store_explicit(&g_fmx_multithreaded, true, memory_order_release);
+}
+
+static int fmx_pool_locking_enabled(void) {
+#if defined(FMX_SINGLE_THREADED)
+    return atomic_load_explicit(&g_fmx_multithreaded, memory_order_acquire) ? 1 : 0;
+#else
+    return 1;
+#endif
+}
+
 #if defined(_WIN32)
 static SRWLOCK g_fmx_pool_lock = SRWLOCK_INIT;
-static void fmx_pool_lock(void) { AcquireSRWLockExclusive(&g_fmx_pool_lock); }
-static void fmx_pool_unlock(void) { ReleaseSRWLockExclusive(&g_fmx_pool_lock); }
+static int fmx_pool_lock(void) {
+    if (!fmx_pool_locking_enabled()) {
+        return 0;
+    }
+    AcquireSRWLockExclusive(&g_fmx_pool_lock);
+    return 1;
+}
+static void fmx_pool_unlock(int locked) {
+    if (locked) {
+        ReleaseSRWLockExclusive(&g_fmx_pool_lock);
+    }
+}
 #else
 static pthread_mutex_t g_fmx_pool_lock = PTHREAD_MUTEX_INITIALIZER;
-static void fmx_pool_lock(void) {
+static int fmx_pool_lock(void) {
+    if (!fmx_pool_locking_enabled()) {
+        return 0;
+    }
     if (pthread_mutex_lock(&g_fmx_pool_lock) != 0) {
         fermix_trap("FmxPool pthread_mutex_lock failed");
     }
+    return 1;
 }
-static void fmx_pool_unlock(void) {
+static void fmx_pool_unlock(int locked) {
+    if (!locked) {
+        return;
+    }
     if (pthread_mutex_unlock(&g_fmx_pool_lock) != 0) {
         fermix_trap("FmxPool pthread_mutex_unlock failed");
     }
@@ -1248,60 +1287,60 @@ static FermixStr *fmx_str_pool_get_locked(int64_t h) {
 }
 
 int64_t fmx_str_new(void) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     int64_t h = fmx_str_pool_alloc_locked(fermix_str_new());
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return h;
 }
 
 int64_t fmx_str_from_cstr(const char *s) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     int64_t h = fmx_str_pool_alloc_locked(fermix_str_from_cstr(s));
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return h;
 }
 
 int64_t fmx_str_len(int64_t h) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *s = fmx_str_pool_get_locked(h);
     int64_t len = (s != FERMIX_NULLPTR) ? (int64_t)s->len : 0;
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return len;
 }
 
 int64_t fmx_str_byte_at(int64_t h, int64_t idx) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *s = fmx_str_pool_get_locked(h);
     int64_t result = -1;
     if (s != FERMIX_NULLPTR && idx >= 0 && (size_t)idx < s->len) {
         result = (int64_t)(unsigned char)s->data[(size_t)idx];
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 void fmx_str_push_byte(int64_t h, int64_t byte_val) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     FermixStr *s = fmx_str_pool_get_locked(h);
     if (s != FERMIX_NULLPTR) {
         fermix_str_reserve(s, 1);
         s->data[s->len++] = (char)(unsigned char)(byte_val & 0xFF);
         s->data[s->len] = '\0';
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
 }
 
 void fmx_str_push_cstr(int64_t h, const char *s) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     FermixStr *dst = fmx_str_pool_get_locked(h);
     if (dst != FERMIX_NULLPTR && s != FERMIX_NULLPTR) {
         fermix_str_push_cstr(dst, s);
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
 }
 
 void fmx_str_push_i64(int64_t h, int64_t val) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     FermixStr *dst = fmx_str_pool_get_locked(h);
     if (dst != FERMIX_NULLPTR) {
         char buf[32];
@@ -1317,11 +1356,11 @@ void fmx_str_push_i64(int64_t h, int64_t val) {
             dst->data[dst->len] = '\0';
         }
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
 }
 
 void fmx_str_push_handle(int64_t dst_h, int64_t src_h) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     FermixStr *dst = fmx_str_pool_get_locked(dst_h);
     const FermixStr *src = fmx_str_pool_get_locked(src_h);
     if (dst != FERMIX_NULLPTR && src != FERMIX_NULLPTR && src->len != 0) {
@@ -1338,11 +1377,11 @@ void fmx_str_push_handle(int64_t dst_h, int64_t src_h) {
             dst->data[dst->len] = '\0';
         }
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
 }
 
 int64_t fmx_str_eq_cstr(int64_t h, const char *s) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *a = fmx_str_pool_get_locked(h);
     int64_t result = 0;
     if (a != FERMIX_NULLPTR && s != FERMIX_NULLPTR) {
@@ -1351,21 +1390,21 @@ int64_t fmx_str_eq_cstr(int64_t h, const char *s) {
             result = (slen == 0 || memcmp(a->data, s, slen) == 0) ? 1 : 0;
         }
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 int64_t fmx_str_eq(int64_t a, int64_t b) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *sa = fmx_str_pool_get_locked(a);
     const FermixStr *sb = fmx_str_pool_get_locked(b);
     int64_t result = (sa != FERMIX_NULLPTR && sb != FERMIX_NULLPTR && fermix_str_eq(sa, sb)) ? 1 : 0;
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 int64_t fmx_str_slice(int64_t h, int64_t start, int64_t end) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *src = fmx_str_pool_get_locked(h);
     FermixStr out = fermix_str_new();
     if (src != FERMIX_NULLPTR) {
@@ -1385,15 +1424,39 @@ int64_t fmx_str_slice(int64_t h, int64_t start, int64_t end) {
         }
     }
     int64_t out_h = fmx_str_pool_alloc_locked(out);
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return out_h;
 }
 
+int64_t fmx_str_slice_eq_cstr(int64_t h, int64_t off, int64_t len, const char *kw) {
+    if (kw == FERMIX_NULLPTR || off < 0 || len < 0) {
+        return 0;
+    }
+    size_t kw_len = strlen(kw);
+    if ((uint64_t)len != (uint64_t)kw_len) {
+        return 0;
+    }
+    int locked = fmx_pool_lock();
+    const FermixStr *src = fmx_str_pool_get_locked(h);
+    int64_t result = 0;
+    if (src != FERMIX_NULLPTR) {
+        uint64_t uoff = (uint64_t)off;
+        uint64_t ulen = (uint64_t)len;
+        if (uoff <= (uint64_t)src->len && ulen <= (uint64_t)src->len - uoff) {
+            if (ulen == 0 || (src->data != FERMIX_NULLPTR && memcmp(src->data + (size_t)uoff, kw, (size_t)ulen) == 0)) {
+                result = 1;
+            }
+        }
+    }
+    fmx_pool_unlock(locked);
+    return result;
+}
+
 const char *fmx_str_as_cstr(int64_t h) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *s = fmx_str_pool_get_locked(h);
     const char *result = fermix_str_as_cstr(s);
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
@@ -1401,7 +1464,7 @@ void fmx_str_free(int64_t h) {
     if (h == 0) {
         return;
     }
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     size_t idx = (size_t)(h - 1);
     if (idx < g_fmx_str_pool.len && g_fmx_str_pool.slots[idx].alive) {
         fermix_str_free(&g_fmx_str_pool.slots[idx].str);
@@ -1409,7 +1472,7 @@ void fmx_str_free(int64_t h) {
         g_fmx_str_pool.slots[idx].next_free = g_fmx_str_pool.free_head;
         g_fmx_str_pool.free_head = (int64_t)idx;
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
 }
 
 int64_t fmx_file_read(const char *path) {
@@ -1419,21 +1482,21 @@ int64_t fmx_file_read(const char *path) {
         fermix_str_free(&content);
         return -1;
     }
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     int64_t h = fmx_str_pool_alloc_locked(content);
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return h;
 }
 
 int64_t fmx_file_write(const char *path, int64_t str_h) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FermixStr *s = fmx_str_pool_get_locked(str_h);
     int64_t result = -1;
     if (path != FERMIX_NULLPTR && s != FERMIX_NULLPTR) {
         const char *data = (s->data != FERMIX_NULLPTR) ? s->data : "";
         result = fermix_io_write_file(path, data, s->len) ? 0 : -1;
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
@@ -1490,7 +1553,7 @@ static const FmxAstNode *fmx_ast_get_node_locked(int64_t arena_h, int64_t node_i
 }
 
 int64_t fmx_ast_new(void) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     int64_t result = -1;
     if (g_fmx_ast_pool.free_head >= 0) {
         size_t idx = (size_t)g_fmx_ast_pool.free_head;
@@ -1522,15 +1585,15 @@ int64_t fmx_ast_new(void) {
         };
         result = (int64_t)(idx + 1);
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 int64_t fmx_ast_push(int64_t arena_h, int64_t tag, int64_t a, int64_t b, int64_t c) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     FmxAstArena *arena = fmx_ast_pool_get_locked(arena_h);
     if (arena == FERMIX_NULLPTR) {
-        fmx_pool_unlock();
+        fmx_pool_unlock(locked);
         return -1;
     }
     if (arena->len == arena->cap) {
@@ -1548,39 +1611,39 @@ int64_t fmx_ast_push(int64_t arena_h, int64_t tag, int64_t a, int64_t b, int64_t
         .b = b,
         .c = c,
     };
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return (int64_t)node_idx;
 }
 
 int64_t fmx_ast_tag(int64_t arena_h, int64_t node_id) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FmxAstNode *node = fmx_ast_get_node_locked(arena_h, node_id);
     int64_t result = (node != FERMIX_NULLPTR) ? node->tag : -1;
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 int64_t fmx_ast_a(int64_t arena_h, int64_t node_id) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FmxAstNode *node = fmx_ast_get_node_locked(arena_h, node_id);
     int64_t result = (node != FERMIX_NULLPTR) ? node->a : -1;
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 int64_t fmx_ast_b(int64_t arena_h, int64_t node_id) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FmxAstNode *node = fmx_ast_get_node_locked(arena_h, node_id);
     int64_t result = (node != FERMIX_NULLPTR) ? node->b : -1;
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
 int64_t fmx_ast_c(int64_t arena_h, int64_t node_id) {
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     const FmxAstNode *node = fmx_ast_get_node_locked(arena_h, node_id);
     int64_t result = (node != FERMIX_NULLPTR) ? node->c : -1;
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
     return result;
 }
 
@@ -1588,7 +1651,7 @@ void fmx_ast_free(int64_t arena_h) {
     if (arena_h == 0) {
         return;
     }
-    fmx_pool_lock();
+    int locked = fmx_pool_lock();
     size_t idx = (size_t)(arena_h - 1);
     if (idx < g_fmx_ast_pool.len && g_fmx_ast_pool.arenas[idx].alive) {
         free(g_fmx_ast_pool.arenas[idx].nodes);
@@ -1599,7 +1662,7 @@ void fmx_ast_free(int64_t arena_h) {
         g_fmx_ast_pool.arenas[idx].next_free = g_fmx_ast_pool.free_head;
         g_fmx_ast_pool.free_head = (int64_t)idx;
     }
-    fmx_pool_unlock();
+    fmx_pool_unlock(locked);
 }
 
 /* =========================================================================
@@ -1999,6 +2062,7 @@ int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
     task->arg = arg;
 
     FmxThreadHandle *th = (FmxThreadHandle *)fermix_xmalloc(sizeof(FmxThreadHandle));
+    fmx_mark_multithreaded();
 #if defined(_WIN32)
     th->handle = CreateThread(FERMIX_NULLPTR, 0, fmx_thread_trampoline, task, 0, FERMIX_NULLPTR);
     if (th->handle == FERMIX_NULLPTR) {
@@ -2077,6 +2141,7 @@ int64_t fmx_thread_spawn_owned(FmxOwnedClosure closure, int64_t arg) {
     task->arg = arg;
 
     FmxThreadHandle *th = (FmxThreadHandle *)fermix_xmalloc(sizeof(FmxThreadHandle));
+    fmx_mark_multithreaded();
 #if defined(_WIN32)
     th->handle = CreateThread(FERMIX_NULLPTR, 0, fmx_thread_owned_trampoline, task, 0, FERMIX_NULLPTR);
     if (th->handle == FERMIX_NULLPTR) {

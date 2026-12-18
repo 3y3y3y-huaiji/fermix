@@ -122,6 +122,7 @@ def build_fermix_pkg(
         run([
             cc, *common_flags,
             f"-I{REPO_ROOT / 'runtime'}",
+            "-DFMX_SINGLE_THREADED",
             str(core_o), str(cli_c), str(RUNTIME_C),
             "-o", str(output),
         ])
