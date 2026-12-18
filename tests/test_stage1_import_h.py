@@ -1,94 +1,29 @@
-"""End-to-end tests for `fermix1 import-h` (fermix-lang/fermix#84).
-
-Verifies C header translation via host `clang -Xclang -ast-dump=json`:
-  - Realistic C header with `#include <stdint.h>`, `#define` integer macros,
-    `typedef struct`, anonymous `typedef struct`, `enum`, primitive `typedef`,
-    and `extern` functions with `const`/`mut`/`void` pointers -> passes `fermix1 check`
-  - Bidirectional round-trip: `fermix1 export-h` -> `fermix1 import-h` -> `fermix1 check`
-  - Stdout vs `[out.fmx]` / `-o <out.fmx>` output modes
-  - Negative cases: missing header file, invalid C header, missing CLI arguments
-"""
+"""End-to-end tests for `fermix1 import-h` C header translation via host clang AST."""
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SEED_C = REPO_ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = REPO_ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
+try:
+    from tests._stage1_harness import REPO_ROOT, Stage1TestCase
+except ModuleNotFoundError:
+    from _stage1_harness import REPO_ROOT, Stage1TestCase
+
 RESILIENT_EXPORT_FMX = REPO_ROOT / "examples" / "resilient_export.fmx"
 
 
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found (set CC or install gcc/clang)")
-
-
-def _build_stage1(work: Path) -> Path:
-    cc = _find_cc()
-    exe = ".exe" if os.name == "nt" else ""
-    out = work / f"fermix1{exe}"
-    common = [
-        "-O2",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        str(SEED_C),
-        str(RUNTIME_C),
-        f"-I{RUNTIME_DIR}",
-        "-o",
-        str(out),
-    ]
-    last_err = ""
-    for std in ("c23", "c2x"):
-        proc = subprocess.run(
-            [cc, f"-std={std}", *common],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return out
-        last_err = proc.stderr
-    raise RuntimeError(f"Failed to compile fermix1 seed:\n{last_err}")
-
-
 @unittest.skipUnless(shutil.which("clang"), "host clang is required for import-h tests")
-class TestStage1ImportH(unittest.TestCase):
-    _tmp_dir: tempfile.TemporaryDirectory[str]
-    _fermix1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._tmp_dir = tempfile.TemporaryDirectory(prefix="fermix_test_importh_")
-        cls._fermix1 = _build_stage1(Path(cls._tmp_dir.name))
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._tmp_dir.cleanup()
+class TestStage1ImportH(Stage1TestCase):
+    work_prefix = "fermix_test_importh_"
 
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [str(self._fermix1), *args],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return self.run_fmx(*args)
 
     def test_import_realistic_c_header_passes_check(self) -> None:
-        work = Path(self._tmp_dir.name) / "realistic"
+        work = self.work / "realistic"
         work.mkdir(exist_ok=True)
         hdr = work / "demo_api.h"
         hdr.write_text(
@@ -194,7 +129,7 @@ bool check_handle(handle_id id, int64_t ts, unsigned long long flags, OpaqueSess
         self.assertEqual(imp_stdout.stdout, text)
 
     def test_roundtrip_export_h_to_import_h_passes_check(self) -> None:
-        work = Path(self._tmp_dir.name) / "roundtrip"
+        work = self.work / "roundtrip"
         work.mkdir(exist_ok=True)
         exported_h = work / "resilient_export.h"
         imported_fmx = work / "resilient_imported.fmx"
@@ -236,7 +171,7 @@ bool check_handle(handle_id id, int64_t ts, unsigned long long flags, OpaqueSess
         self.assertEqual(no_args.returncode, 2)
         self.assertIn("missing required header file", no_args.stderr)
 
-        work = Path(self._tmp_dir.name) / "bad_c"
+        work = self.work / "bad_c"
         work.mkdir(exist_ok=True)
         bad_h = work / "broken.h"
         bad_h.write_text("struct Broken { int x ;;;; @@@ };\n", encoding="utf-8")

@@ -293,9 +293,15 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
                 f'FERMIX_FORMAL_SHA = "{"c" * 40}"\n',
                 encoding="utf-8",
             )
+            (root / ".github" / "workflows" / "ci.yml").write_text(
+                f"uses: fermix-lang/.github/.github/actions/ci-route@{'d' * 40}\n",
+                encoding="utf-8",
+            )
             for wf in (
                 "ci-refresh-open-prs.yml",
+                "pr-auto-merge.yml",
                 "pr-governance.yml",
+                "sync-agent-labels.yml",
                 "sync-issue-checklist.yml",
             ):
                 (root / ".github" / "workflows" / wf).write_text(
@@ -317,6 +323,8 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("cli.fmx" in e and "abi_version" in e for e in errors), errors)
             self.assertTrue(any("SPEC.md" in e and "§3.12" in e for e in errors), errors)
             self.assertTrue(any("FERMIX_FORMAL_SHA" in e for e in errors), errors)
+            self.assertTrue(any("ci.yml" in e and "reusable workflow pin" in e for e in errors), errors)
+            self.assertTrue(any("sync-agent-labels.yml" in e and "reusable workflow pin" in e for e in errors), errors)
             self.assertTrue(any("pr-governance.yml" in e and "reusable workflow pin" in e for e in errors), errors)
             self.assertTrue(any("pr-governance.yml" in e and "control_plane_ref" in e for e in errors), errors)
             self.assertTrue(any("README.md" in e and "fermix_wheels_count" in e for e in errors), errors)
@@ -463,35 +471,31 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             self.assertTrue(any("broken.yml:4" in e and "crates/" in e for e in errors), errors)
             self.assertTrue(any("broken.yml:5" in e and "crates/" in e for e in errors), errors)
 
-    def test_test_naming_hygiene_rejects_new_violations_and_allows_legacy_allowlist(self) -> None:
+    def test_test_naming_hygiene_rejects_violations_with_empty_allowlist(self) -> None:
+        self.assertEqual(gov.LEGACY_TEST_FILENAME_ALLOWLIST, frozenset())
         self.assertEqual(gov.check_test_naming_hygiene(ROOT), [])
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "tests").mkdir(parents=True)
-            (root / "tests" / "test_rfc_98_lowering_abi.py").write_text("# legacy\n", encoding="utf-8")
-            (root / "tests" / "test_stage1_issue_190_regressions.py").write_text("# legacy\n", encoding="utf-8")
             (root / "tests" / "test_contract_clean.py").write_text("# clean\n", encoding="utf-8")
-            for bad_name in (
+            bad_names = (
+                "test_rfc_98_lowering_abi.py",
+                "test_stage1_issue_190_regressions.py",
+                "test_fcore_v2_wave2_lowering.py",
+                "test_stage1_phase3_abi.py",
                 "test_issue_205_fix.py",
                 "test_rfc_101_abi.py",
                 "test_adr_12_check.py",
                 "test_parser_regression.py",
                 "test_lexer_edge_case.py",
-            ):
+            )
+            for bad_name in bad_names:
                 (root / "tests" / bad_name).write_text("# bad\n", encoding="utf-8")
 
             errors = gov.check_test_naming_hygiene(root)
-            self.assertEqual(len(errors), 5, errors)
-            for bad_name in (
-                "test_issue_205_fix.py",
-                "test_rfc_101_abi.py",
-                "test_adr_12_check.py",
-                "test_parser_regression.py",
-                "test_lexer_edge_case.py",
-            ):
+            self.assertEqual(len(errors), len(bad_names), errors)
+            for bad_name in bad_names:
                 self.assertTrue(any(bad_name in e for e in errors), f"expected {bad_name} in {errors}")
-            self.assertFalse(any("test_rfc_98_lowering_abi.py" in e for e in errors), errors)
-            self.assertFalse(any("test_stage1_issue_190_regressions.py" in e for e in errors), errors)
             self.assertFalse(any("test_contract_clean.py" in e for e in errors), errors)
 
 

@@ -1,116 +1,30 @@
-"""RFC #98b C23 ABI & Lowering Conformance Tests (`fermix-lang/fermix#98`).
+"""ABI v2 C23 Lowering Contract Tests (`dyn Interface`, `sink fn` closures, `async`/`await`).
 
 Mechanically validates the exact target C23 ABI and lowering patterns specified in
 `docs/specs/INTERFACE_ESCAPING_CLOSURES_ASYNC_RFC.md` under GCC 15 with:
     -std=c23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined
-
-Covered mechanisms:
-1. `dyn Interface` 2-word fat-pointer ABI (`{ void *data; const VTable *vtable; }`)
-   backed by the 40-byte `"FMX1"` `FmxPwtHeader` monotonic-prefix witness table,
-   caller-side fallback dispatch across minor revisions, and `sink dyn` drop.
-2. `sink`-captured escaping closures with 2-word fat-pointer ABI, outliving the
-   creating stack frame, strict LIFO drop of captured owned resources, idempotent
-   double-drop safety, and freestanding zero-`malloc` arena storage.
-3. Structured zero-hidden-alloc `async`/`await` state machine lowering with
-   explicit `enum` state struct, `poll` resumption, deterministic LIFO `errdefer`
-   and `defer` unwinding on error and mid-flight cancellation, `@max_future_bytes`
-   static ceiling check, and mid-flight `memcpy` relocation proving the
-   No-Self-Referential Future Rule (zero `Pin` required).
 """
 
 from __future__ import annotations
 
-import os
-import shutil
 import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests._stage1_harness import REPO_ROOT as ROOT, Stage1TestCase
+except ModuleNotFoundError:
+    from _stage1_harness import REPO_ROOT as ROOT, Stage1TestCase
+
 RFC_DOC = ROOT / "docs" / "specs" / "INTERFACE_ESCAPING_CLOSURES_ASYNC_RFC.md"
 
 
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH (set CC or install gcc/clang)")
-
-
-def _build_env() -> dict[str, str]:
-    env = os.environ.copy()
-    # Ensure ASan leak detection is enabled on Linux where supported and fails loudly.
-    existing = env.get("ASAN_OPTIONS", "")
-    if "detect_leaks" not in existing:
-        env["ASAN_OPTIONS"] = (existing + ":detect_leaks=1").lstrip(":")
-    return env
-
-
-class Rfc98LoweringAbiTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fmx_rfc98_abi_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class AbiV2C23LoweringContractTests(Stage1TestCase):
+    work_prefix = "fmx_abi_v2_c23_"
+    need_stage1 = False
 
     def _compile_and_run_c23(self, name: str, c_source: str) -> subprocess.CompletedProcess[str]:
-        c_path = self.work / f"{name}.c"
-        exe = ".exe" if os.name == "nt" else ""
-        bin_path = self.work / f"{name}{exe}"
-        c_path.write_text(c_source, encoding="utf-8")
-
-        compile_cmd = [
-            self.cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fsanitize=address,undefined",
-            str(c_path),
-            "-o",
-            str(bin_path),
-        ]
-        cc_res = subprocess.run(
-            compile_cmd,
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(
-            cc_res.returncode,
-            0,
-            f"[{name}] C23 compile failed ({' '.join(compile_cmd)}):\n"
-            f"stdout:\n{cc_res.stdout}\nstderr:\n{cc_res.stderr}",
-        )
-
-        run_res = subprocess.run(
-            [str(bin_path)],
-            cwd=ROOT,
-            env=_build_env(),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(
-            run_res.returncode,
-            0,
-            f"[{name}] C23 executable returned {run_res.returncode}:\n"
-            f"stdout:\n{run_res.stdout}\nstderr:\n{run_res.stderr}",
-        )
-        return run_res
+        c_path = self.write_file(f"{name}.c", c_source)
+        return self.compile_and_run_c(name, c_path)
 
     def test_dyn_interface_fat_pointer_abi_and_fallback(self) -> None:
         c_src = r"""

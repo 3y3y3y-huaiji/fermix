@@ -1,175 +1,32 @@
-"""End-to-end Stage-1 tests for `async fn` / `.await` state machines (`#98b`, Wave 2c).
-
-Validates across `fermix1 check`, C23 `emit`, GCC 15 (`-std=c23 -Wall -Wextra -Werror
--fsanitize=address,undefined`), and native execution:
-1. Multi-`.await` `async fn` lowered to explicit `FmxFuture_<fn>` struct + `init` /
-   `unwind` / `cancel` / `poll` with zero `malloc`/`calloc`/`realloc`.
-2. Mid-flight `memcpy` relocation (old slot poisoned with `0xA5`) proving the
-   No-Self-Referential Future Rule without `Pin`.
-3. Deterministic LIFO `errdefer` and `defer` unwinding:
-   - normal completion runs `defer` and skips `errdefer`
-   - error exit runs `errdefer` and `defer` in strict LIFO order
-   - mid-flight cancellation runs registered `errdefer` and `defer` in LIFO order
-   - idempotent double-cancel and post-`DONE` cancel are no-ops
-4. `@max_future_bytes(N)` emits `_Static_assert(sizeof(FmxFuture_<fn>) <= N, ...)`.
-5. Negative diagnostics:
-   - `E5003`: `inout` borrow and `[u8]` slice view held live across `.await`
-   - `E5004`: synthesized future frame size exceeds `@max_future_bytes(N)` ceiling
-   - `E5005`: `@no_await` guard type held live across `.await`
-"""
+"""End-to-end Stage-1 tests for `async fn` / `.await` state machines."""
 
 from __future__ import annotations
 
-import os
-import shutil
 import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
-
-
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH (set CC or install gcc/clang)")
+try:
+    from tests._stage1_harness import Stage1TestCase, run_cmd as _run
+except ModuleNotFoundError:
+    from _stage1_harness import Stage1TestCase, run_cmd as _run
 
 
-def _run(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _asan_env() -> dict[str, str]:
-    env = os.environ.copy()
-    existing = env.get("ASAN_OPTIONS", "")
-    if "detect_leaks" not in existing:
-        env["ASAN_OPTIONS"] = (existing + ":detect_leaks=1").lstrip(":")
-    return env
-
-
-def _resolve_stage1_compiler(work: Path, cc: str) -> Path:
-    override = os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")
-    if override:
-        override_path = Path(override)
-        if not override_path.is_file():
-            raise RuntimeError(f"Configured Stage-1 compiler binary does not exist: {override_path}")
-        return override_path
-
-    exe = ".exe" if os.name == "nt" else ""
-    out = work / f"fermix1{exe}"
-    proc = _run(
-        [
-            cc,
-            "-std=c23",
-            "-O2",
-            "-I",
-            str(RUNTIME_DIR),
-            str(SEED_C),
-            str(RUNTIME_C),
-            "-o",
-            str(out),
-        ]
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to compile bootstrap seed compiler:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-        )
-    return out
-
-
-class Stage1AsyncAwaitTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-    fermix1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fmx_stage1_async_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-        cls.fermix1 = _resolve_stage1_compiler(cls.work, cls.cc)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class Stage1AsyncAwaitTests(Stage1TestCase):
+    work_prefix = "fmx_stage1_async_"
 
     def _check(self, name: str, source: str) -> subprocess.CompletedProcess[str]:
-        fmx = self.work / f"{name}.fmx"
-        fmx.write_text(source, encoding="utf-8")
-        return _run([str(self.fermix1), "check", str(fmx)])
+        return self.check_fmx(name, source)
 
     def _compile_emit_run(
         self, name: str, source: str, harness_c: str
     ) -> tuple[str, subprocess.CompletedProcess[str]]:
-        fmx = self.work / f"{name}.fmx"
-        c_file = self.work / f"{name}.c"
-        host_c = self.work / f"{name}_host.c"
-        exe = ".exe" if os.name == "nt" else ""
-        bin_file = self.work / f"{name}{exe}"
-        fmx.write_text(source, encoding="utf-8")
-
-        chk = _run([str(self.fermix1), "check", str(fmx)])
-        self.assertEqual(
-            chk.returncode,
-            0,
-            f"[{name}] fermix1 check failed:\nstdout:\n{chk.stdout}\nstderr:\n{chk.stderr}",
+        return self.check_emit_compile_run(
+            name,
+            source,
+            link_runtime=True,
+            sanitize="address,undefined",
+            extra_c_harness=harness_c,
         )
-
-        em = _run([str(self.fermix1), "emit", str(fmx), str(c_file)])
-        self.assertEqual(
-            em.returncode,
-            0,
-            f"[{name}] fermix1 emit failed:\nstdout:\n{em.stdout}\nstderr:\n{em.stderr}",
-        )
-        emitted_c = c_file.read_text(encoding="utf-8")
-        host_c.write_text(emitted_c + "\n" + harness_c, encoding="utf-8")
-
-        cc_cmd = [
-            self.cc,
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fsanitize=address,undefined",
-            "-I",
-            str(RUNTIME_DIR),
-            str(host_c),
-            str(RUNTIME_C),
-            "-o",
-            str(bin_file),
-        ]
-        cc_res = _run(cc_cmd)
-        self.assertEqual(
-            cc_res.returncode,
-            0,
-            f"[{name}] C23 compile failed:\nstdout:\n{cc_res.stdout}\nstderr:\n{cc_res.stderr}\n"
-            f"Emitted C:\n{emitted_c}",
-        )
-
-        run_res = _run([str(bin_file)], env=_asan_env())
-        self.assertEqual(
-            run_res.returncode,
-            0,
-            f"[{name}] executable failed ({run_res.returncode}):\n"
-            f"stdout:\n{run_res.stdout}\nstderr:\n{run_res.stderr}",
-        )
-        return emitted_c, run_res
 
     def test_multi_await_relocation_cancel_and_zero_malloc(self) -> None:
         src = r"""

@@ -2,100 +2,36 @@
 
 from __future__ import annotations
 
-import os
-import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_C = ROOT / "bootstrap" / "seed" / "fermix1.c"
-RUNTIME_DIR = ROOT / "runtime"
-RUNTIME_C = RUNTIME_DIR / "fermix_std.c"
-
-
-def _find_cc() -> str:
-    for cand in (os.environ.get("CC"), "gcc", "clang", "cc"):
-        if cand:
-            resolved = shutil.which(cand)
-            if resolved:
-                return resolved
-    raise RuntimeError("No C compiler found on PATH")
-
-
-def _run(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+try:
+    from tests._stage1_harness import (
+        REPO_ROOT as ROOT,
+        RUNTIME_C,
+        RUNTIME_DIR,
+        Stage1TestCase,
+        asan_env,
+        run_cmd as _run,
+    )
+except ModuleNotFoundError:
+    from _stage1_harness import (
+        REPO_ROOT as ROOT,
+        RUNTIME_C,
+        RUNTIME_DIR,
+        Stage1TestCase,
+        asan_env,
+        run_cmd as _run,
     )
 
 
-def _c_std_flag(cc: str, work: Path) -> str:
-    probe = work / "std_probe.c"
-    probe.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-    for flag in ("-std=c23", "-std=c2x"):
-        if _run([cc, flag, str(probe), "-o", str(work / "std_probe")]).returncode == 0:
-            return flag
-    raise RuntimeError(f"Compiler {cc} supports neither -std=c23 nor -std=c2x")
-
-
-def _sanitizer_env() -> dict[str, str]:
-    env = os.environ.copy()
-    env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1"
-    env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
-    env["TSAN_OPTIONS"] = "halt_on_error=1:second_deadlock_stack=1"
-    return env
-
-
-class Stage1SyncAndRuntimePoolTests(unittest.TestCase):
-    work_dir: tempfile.TemporaryDirectory[str]
-    work: Path
-    cc: str
-    c_std: str
-    fermix1: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.work_dir = tempfile.TemporaryDirectory(prefix="fmx_sync_pools_")
-        cls.work = Path(cls.work_dir.name)
-        cls.cc = _find_cc()
-        cls.c_std = _c_std_flag(cls.cc, cls.work)
-        override = os.environ.get("FERMIX_STAGE1_BIN") or os.environ.get("FERMIX1_BIN")
-        if override:
-            cls.fermix1 = Path(override)
-            if not cls.fermix1.is_file():
-                raise RuntimeError(f"Configured Stage-1 compiler not found: {cls.fermix1}")
-        else:
-            out = cls.work / "fermix1"
-            proc = _run(
-                [
-                    cls.cc,
-                    cls.c_std,
-                    "-O2",
-                    f"-I{RUNTIME_DIR}",
-                    str(SEED_C),
-                    str(RUNTIME_C),
-                    "-o",
-                    str(out),
-                ]
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(f"Failed to compile seed compiler:\n{proc.stdout}\n{proc.stderr}")
-            cls.fermix1 = out
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.work_dir.cleanup()
+class Stage1SyncAndRuntimePoolTests(Stage1TestCase):
+    work_prefix = "fmx_sync_pools_"
+    detect_c_std = True
 
     def _check(self, name: str, source: str) -> subprocess.CompletedProcess[str]:
-        fmx = self.work / f"{name}.fmx"
-        fmx.write_text(source, encoding="utf-8")
-        return _run([str(self.fermix1), "check", str(fmx)])
+        return self.check_fmx(name, source)
 
     def _compile_run(
         self,
@@ -105,7 +41,7 @@ class Stage1SyncAndRuntimePoolTests(unittest.TestCase):
     ) -> tuple[subprocess.CompletedProcess[str], str]:
         c_path = self.work / f"{name}_{sanitizer}.c"
         bin_path = self.work / f"{name}_{sanitizer}"
-        emit = _run([str(self.fermix1), "emit", str(fmx_path), str(c_path)])
+        emit = self.run_fmx("emit", str(fmx_path), str(c_path))
         self.assertEqual(emit.returncode, 0, f"emit failed:\n{emit.stdout}\n{emit.stderr}")
         c_text = c_path.read_text(encoding="utf-8")
         cc = _run(
@@ -130,7 +66,7 @@ class Stage1SyncAndRuntimePoolTests(unittest.TestCase):
         )
         if cc.returncode != 0:
             return cc, c_text
-        run = _run([str(bin_path)], env=_sanitizer_env())
+        run = _run([str(bin_path)], env=asan_env(halt_on_error=True))
         return run, c_text
 
     def test_sync_surface_is_scoped_and_has_no_dangling_spawn_or_guard(self) -> None:
