@@ -2,18 +2,74 @@ module std.io;
 
 import "./collections.fmx";
 
-// Fermix Safe RAII I/O Standard Library (`std/io.fmx`)
+// Fermix Safe RAII I/O & Minimal Formatting Standard Library (`std/io.fmx`)
 //
-// All `extern "C"` declarations and `raw(FFI)` blocks are strictly encapsulated
-// inside this trusted `std.*` module. All public I/O operations require
-// explicit `using (IO)` capability and return RAII `SafeString` values with
-// deterministic `impl Drop` deallocation.
+// All `extern "C"` declarations and `raw(FFI)` / `raw(Mem)` blocks are strictly
+// encapsulated inside this trusted `std.*` module. All public I/O operations
+// require explicit `using (IO, ...)` capability and manage owned buffers and
+// OS file handles via deterministic `impl Drop` RAII wrappers (`FmtBuf`,
+// `FileWriter`, `SafeString`) with typed `IoErr` failures.
+
+pub enum IoErr {
+    InvalidPath,
+    OpenFailed,
+    WriteFailed,
+    FlushFailed,
+    CloseFailed,
+    AlreadyClosed,
+}
+
+frozen struct FermixFile {
+    handle: *var u8,
+}
 
 extern "C" fn fermix_io_write_file(path: str, data: str, len: usize) -> bool using (IO);
 extern "C" fn fermix_io_read_file(path: str, inout out_ok: bool) -> FermixStr using (IO);
 extern "C" fn fermix_io_println_str(inout s: FermixStr) using (IO);
 extern "C" fn fermix_io_println_i64(value: i64) using (IO);
 extern "C" fn fermix_io_println_f64(value: f64) using (IO);
+
+extern "C" fn fermix_io_write_stdout(data: str, len: usize) -> bool using (IO);
+extern "C" fn fermix_io_flush_stdout() -> bool using (IO);
+extern "C" fn fermix_io_write_stderr(data: str, len: usize) -> bool using (IO);
+extern "C" fn fermix_io_flush_stderr() -> bool using (IO);
+extern "C" fn fermix_io_append_file(path: str, data: str, len: usize) -> i32 using (IO);
+extern "C" fn fermix_io_file_open_write(path: str, append: bool, inout out_err: i32) -> FermixFile using (IO);
+extern "C" fn fermix_io_file_write(inout f: FermixFile, data: str, len: usize) -> i32 using (IO);
+extern "C" fn fermix_io_file_flush(inout f: FermixFile) -> i32 using (IO);
+extern "C" fn fermix_io_file_close(inout f: FermixFile) -> i32 using (IO);
+
+extern "C" fn fermix_str_len(inout s: FermixStr) -> usize using (IO);
+extern "C" fn fermix_str_push_bytes(inout s: FermixStr, data: *u8, len: usize) using (IO);
+extern "C" fn fermix_str_push_char(inout s: FermixStr, ch: u8) using (IO);
+extern "C" fn fermix_str_push_u64(inout s: FermixStr, val: u64) using (IO);
+extern "C" fn fermix_str_push_f64(inout s: FermixStr, val: f64) using (IO);
+extern "C" fn fermix_str_push_f64_fixed(inout s: FermixStr, val: f64, precision: u32) using (IO);
+extern "C" fn fermix_str_push_bool(inout s: FermixStr, val: bool) using (IO);
+extern "C" fn fermix_str_clear(inout s: FermixStr) using (IO);
+
+fn io_err_from_code(code: i32) -> IoErr {
+    if code == 1 {
+        return IoErr.InvalidPath;
+    }
+    if code == 2 {
+        return IoErr.OpenFailed;
+    }
+    if code == 3 {
+        return IoErr.WriteFailed;
+    }
+    if code == 4 {
+        return IoErr.FlushFailed;
+    }
+    if code == 5 {
+        return IoErr.CloseFailed;
+    }
+    return IoErr.AlreadyClosed;
+}
+
+// =========================================================================
+// Existing Minimal File & Console Helpers (Backwards Compatible)
+// =========================================================================
 
 pub fn write_file(path: str, inout content: SafeString) -> bool using (IO, FFI) {
     let data: str = string_as_cstr(inout content);
@@ -49,4 +105,602 @@ pub fn println_f64(value: f64) using (IO, FFI) {
     raw(FFI) {
         fermix_io_println_f64(value);
     }
+}
+
+// =========================================================================
+// FmtBuf: RAII Buffered Formatter (Non-Send, Move-Only, Deterministic Drop)
+// =========================================================================
+
+pub struct FmtBuf {
+    data: *var i8,
+    len: usize,
+    cap: usize,
+}
+
+impl Drop for FmtBuf {
+    fn drop(sink self: FmtBuf) using (FFI) {
+        var tmp: FermixStr = FermixStr.{
+            data: self.data,
+            len: self.len,
+            cap: self.cap,
+        };
+        raw(FFI) {
+            fermix_str_free(inout tmp);
+        }
+    }
+}
+
+pub fn fmt_new() -> FmtBuf using (IO, FFI) {
+    var raw_s: FermixStr = raw(FFI) { fermix_str_new() };
+    raw(FFI) {
+        fermix_str_clear(inout raw_s);
+    }
+    return FmtBuf.{
+        data: raw_s.data,
+        len: raw_s.len,
+        cap: raw_s.cap,
+    };
+}
+
+pub fn fmt_len(inout b: FmtBuf) -> usize using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    let n: usize = raw(FFI) { fermix_str_len(inout tmp) };
+    return n;
+}
+
+pub fn fmt_clear(inout b: FmtBuf) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_clear(inout tmp);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_str(inout b: FmtBuf, s: str) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_cstr(inout tmp, s);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+    let _n: usize = fmt_len(inout b);
+}
+
+pub fn fmt_safe_str(inout b: FmtBuf, inout s: SafeString) using (IO, FFI) {
+    let cstr: str = string_as_cstr(inout s);
+    fmt_str(inout b, cstr);
+}
+
+pub fn fmt_bytes(inout b: FmtBuf, data: [u8]) using (IO, Mem, FFI) {
+    if data.len == 0 {
+        let _n: usize = fmt_len(inout b);
+        return;
+    }
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    var p: *u8 = @null_ptr.[u8]();
+    raw(Mem) {
+        p = @ptr_of(data[0]);
+    }
+    raw(FFI) {
+        fermix_str_push_bytes(inout tmp, p, data.len);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_char(inout b: FmtBuf, ch: u8) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_char(inout tmp, ch);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_i64(inout b: FmtBuf, val: i64) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_i64(inout tmp, val);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+    let _n: usize = fmt_len(inout b);
+}
+
+pub fn fmt_u64(inout b: FmtBuf, val: u64) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_u64(inout tmp, val);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_f64(inout b: FmtBuf, val: f64) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_f64(inout tmp, val);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_f64_fixed(inout b: FmtBuf, val: f64, decimals: u32) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_f64_fixed(inout tmp, val, decimals);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_bool(inout b: FmtBuf, val: bool) using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    raw(FFI) {
+        fermix_str_push_bool(inout tmp, val);
+    }
+    b.data = tmp.data;
+    b.len = tmp.len;
+    b.cap = tmp.cap;
+}
+
+pub fn fmt_nl(inout b: FmtBuf) using (IO, FFI) {
+    fmt_char(inout b, 10);
+}
+
+pub fn fmt_kv_str(inout b: FmtBuf, key: str, val: str) using (IO, FFI) {
+    fmt_str(inout b, key);
+    fmt_str(inout b, "=");
+    fmt_str(inout b, val);
+    fmt_nl(inout b);
+}
+
+pub fn fmt_kv_i64(inout b: FmtBuf, key: str, val: i64) using (IO, FFI) {
+    fmt_str(inout b, key);
+    fmt_str(inout b, "=");
+    fmt_i64(inout b, val);
+    fmt_nl(inout b);
+}
+
+pub fn fmt_kv_f64(inout b: FmtBuf, key: str, val: f64, decimals: u32) using (IO, FFI) {
+    fmt_str(inout b, key);
+    fmt_str(inout b, "=");
+    fmt_f64_fixed(inout b, val, decimals);
+    fmt_nl(inout b);
+}
+
+pub fn fmt_as_cstr(inout b: FmtBuf) -> str using (IO, FFI) {
+    var tmp: FermixStr = FermixStr.{
+        data: b.data,
+        len: b.len,
+        cap: b.cap,
+    };
+    let _n: usize = raw(FFI) { fermix_str_len(inout tmp) };
+    let cstr: str = raw(FFI) { fermix_str_as_cstr(inout tmp) };
+    return cstr;
+}
+
+pub fn fmt_to_string(inout b: FmtBuf) -> SafeString using (IO, FFI) {
+    let cstr: str = fmt_as_cstr(inout b);
+    return string_from_cstr(cstr);
+}
+
+pub fn fmt_flush_stdout(inout b: FmtBuf) -> usize ! IoErr using (IO, FFI) {
+    let n: usize = b.len;
+    if n > 0 {
+        let cstr: str = fmt_as_cstr(inout b);
+        let ok: bool = raw(FFI) { fermix_io_write_stdout(cstr, n) };
+        if !ok {
+            fail IoErr.WriteFailed;
+        }
+    }
+    let flushed: bool = raw(FFI) { fermix_io_flush_stdout() };
+    if !flushed {
+        fail IoErr.FlushFailed;
+    }
+    fmt_clear(inout b);
+    return n;
+}
+
+pub fn fmt_flush_stderr(inout b: FmtBuf) -> usize ! IoErr using (IO, FFI) {
+    let n: usize = b.len;
+    if n > 0 {
+        let cstr: str = fmt_as_cstr(inout b);
+        let ok: bool = raw(FFI) { fermix_io_write_stderr(cstr, n) };
+        if !ok {
+            fail IoErr.WriteFailed;
+        }
+    }
+    let flushed: bool = raw(FFI) { fermix_io_flush_stderr() };
+    if !flushed {
+        fail IoErr.FlushFailed;
+    }
+    fmt_clear(inout b);
+    return n;
+}
+
+pub fn fmt_write_file(inout b: FmtBuf, path: str) -> usize ! IoErr using (IO, FFI) {
+    var w: FileWriter = file_writer_create(path)?;
+    let written: usize = file_write_fmt(inout w, inout b)?;
+    let _closed: bool = file_close(inout w)?;
+    return written;
+}
+
+pub fn fmt_append_file(inout b: FmtBuf, path: str) -> usize ! IoErr using (IO, FFI) {
+    let n: usize = b.len;
+    let cstr: str = fmt_as_cstr(inout b);
+    let err: i32 = raw(FFI) { fermix_io_append_file(path, cstr, n) };
+    if err != 0 {
+        fail io_err_from_code(err);
+    }
+    return n;
+}
+
+// =========================================================================
+// FileWriter: RAII Buffered File Writer with Typed Errors & Deterministic Drop
+// =========================================================================
+
+pub struct FileWriter {
+    handle: *var u8,
+    buf_data: *var i8,
+    buf_len: usize,
+    buf_cap: usize,
+    closed: bool,
+}
+
+impl Drop for FileWriter {
+    fn drop(sink self: FileWriter) using (IO, FFI) {
+        var f: FermixFile = FermixFile.{ handle: self.handle };
+        var buf: FermixStr = FermixStr.{
+            data: self.buf_data,
+            len: self.buf_len,
+            cap: self.buf_cap,
+        };
+        if !self.closed {
+            if buf.len > 0 {
+                let cstr: str = raw(FFI) { fermix_str_as_cstr(inout buf) };
+                let _w: i32 = raw(FFI) { fermix_io_file_write(inout f, cstr, buf.len) };
+            }
+            let _fl: i32 = raw(FFI) { fermix_io_file_flush(inout f) };
+            let _cl: i32 = raw(FFI) { fermix_io_file_close(inout f) };
+        }
+        raw(FFI) {
+            fermix_str_free(inout buf);
+        }
+    }
+}
+
+pub fn file_writer_create(path: str) -> FileWriter ! IoErr using (IO, FFI) {
+    var err: i32 = 0;
+    let f: FermixFile = raw(FFI) { fermix_io_file_open_write(path, false, inout err) };
+    if err != 0 {
+        fail io_err_from_code(err);
+    }
+    let buf: FermixStr = raw(FFI) { fermix_str_new() };
+    return FileWriter.{
+        handle: f.handle,
+        buf_data: buf.data,
+        buf_len: buf.len,
+        buf_cap: buf.cap,
+        closed: false,
+    };
+}
+
+pub fn file_writer_append(path: str) -> FileWriter ! IoErr using (IO, FFI) {
+    var err: i32 = 0;
+    let f: FermixFile = raw(FFI) { fermix_io_file_open_write(path, true, inout err) };
+    if err != 0 {
+        fail io_err_from_code(err);
+    }
+    let buf: FermixStr = raw(FFI) { fermix_str_new() };
+    return FileWriter.{
+        handle: f.handle,
+        buf_data: buf.data,
+        buf_len: buf.len,
+        buf_cap: buf.cap,
+        closed: false,
+    };
+}
+
+fn file_writer_flush_if_large(inout w: FileWriter) -> usize ! IoErr using (IO, FFI) {
+    if w.buf_len >= 4096 {
+        let flushed: usize = file_flush(inout w)?;
+        return flushed;
+    }
+    return 0;
+}
+
+pub fn file_flush(inout w: FileWriter) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    var f: FermixFile = FermixFile.{ handle: w.handle };
+    let pending: usize = w.buf_len;
+    if pending > 0 {
+        var buf: FermixStr = FermixStr.{
+            data: w.buf_data,
+            len: w.buf_len,
+            cap: w.buf_cap,
+        };
+        let cstr: str = raw(FFI) { fermix_str_as_cstr(inout buf) };
+        let werr: i32 = raw(FFI) { fermix_io_file_write(inout f, cstr, pending) };
+        if werr != 0 {
+            fail io_err_from_code(werr);
+        }
+        raw(FFI) {
+            fermix_str_clear(inout buf);
+        }
+        w.buf_data = buf.data;
+        w.buf_len = buf.len;
+        w.buf_cap = buf.cap;
+    }
+    let ferr: i32 = raw(FFI) { fermix_io_file_flush(inout f) };
+    if ferr != 0 {
+        fail io_err_from_code(ferr);
+    }
+    return pending;
+}
+
+pub fn file_close(inout w: FileWriter) -> bool ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    let _flushed: usize = file_flush(inout w)?;
+    var f: FermixFile = FermixFile.{ handle: w.handle };
+    let cerr: i32 = raw(FFI) { fermix_io_file_close(inout f) };
+    w.handle = f.handle;
+    w.closed = true;
+    if cerr != 0 {
+        fail io_err_from_code(cerr);
+    }
+    return true;
+}
+
+pub fn file_write_str(inout w: FileWriter, s: str) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    let before: usize = buf.len;
+    raw(FFI) {
+        fermix_str_push_cstr(inout buf, s);
+    }
+    let added: usize = buf.len - before;
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return added;
+}
+
+pub fn file_write_line(inout w: FileWriter, s: str) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    let n1: usize = file_write_str(inout w, s)?;
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    raw(FFI) {
+        fermix_str_push_char(inout buf, 10);
+    }
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return n1 + 1;
+}
+
+pub fn file_write_bytes(inout w: FileWriter, data: [u8]) -> usize ! IoErr using (IO, Mem, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    if data.len == 0 {
+        let _f: usize = file_writer_flush_if_large(inout w)?;
+        return 0;
+    }
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    var p: *u8 = @null_ptr.[u8]();
+    raw(Mem) {
+        p = @ptr_of(data[0]);
+    }
+    raw(FFI) {
+        fermix_str_push_bytes(inout buf, p, data.len);
+    }
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return data.len;
+}
+
+pub fn file_write_i64(inout w: FileWriter, val: i64) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    let before: usize = buf.len;
+    raw(FFI) {
+        fermix_str_push_i64(inout buf, val);
+    }
+    let added: usize = buf.len - before;
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return added;
+}
+
+pub fn file_write_u64(inout w: FileWriter, val: u64) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    let before: usize = buf.len;
+    raw(FFI) {
+        fermix_str_push_u64(inout buf, val);
+    }
+    let added: usize = buf.len - before;
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return added;
+}
+
+pub fn file_write_f64(inout w: FileWriter, val: f64) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    let before: usize = buf.len;
+    raw(FFI) {
+        fermix_str_push_f64(inout buf, val);
+    }
+    let added: usize = buf.len - before;
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return added;
+}
+
+pub fn file_write_f64_fixed(inout w: FileWriter, val: f64, decimals: u32) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    var buf: FermixStr = FermixStr.{
+        data: w.buf_data,
+        len: w.buf_len,
+        cap: w.buf_cap,
+    };
+    let before: usize = buf.len;
+    raw(FFI) {
+        fermix_str_push_f64_fixed(inout buf, val, decimals);
+    }
+    let added: usize = buf.len - before;
+    w.buf_data = buf.data;
+    w.buf_len = buf.len;
+    w.buf_cap = buf.cap;
+    let _f: usize = file_writer_flush_if_large(inout w)?;
+    return added;
+}
+
+pub fn file_write_fmt(inout w: FileWriter, inout b: FmtBuf) -> usize ! IoErr using (IO, FFI) {
+    if w.closed {
+        fail IoErr.AlreadyClosed;
+    }
+    let n: usize = b.len;
+    if n == 0 {
+        let _f: usize = file_writer_flush_if_large(inout w)?;
+        return 0;
+    }
+    let cstr: str = fmt_as_cstr(inout b);
+    let _w: usize = file_write_str(inout w, cstr)?;
+    return n;
+}
+
+// =========================================================================
+// Checked One-Shot File & Console Write Helpers
+// =========================================================================
+
+pub fn write_file_checked(path: str, inout content: SafeString) -> usize ! IoErr using (IO, FFI) {
+    var w: FileWriter = file_writer_create(path)?;
+    let cstr: str = string_as_cstr(inout content);
+    let n: usize = file_write_str(inout w, cstr)?;
+    let _closed: bool = file_close(inout w)?;
+    return n;
+}
+
+pub fn write_bytes_file(path: str, data: [u8]) -> usize ! IoErr using (IO, Mem, FFI) {
+    var w: FileWriter = file_writer_create(path)?;
+    let n: usize = file_write_bytes(inout w, data)?;
+    let _closed: bool = file_close(inout w)?;
+    return n;
+}
+
+pub fn print_str(s: str) -> usize ! IoErr using (IO, FFI) {
+    var b: FmtBuf = fmt_new();
+    fmt_str(inout b, s);
+    let n: usize = fmt_flush_stdout(inout b)?;
+    return n;
+}
+
+pub fn println_cstr(s: str) -> usize ! IoErr using (IO, FFI) {
+    var b: FmtBuf = fmt_new();
+    fmt_str(inout b, s);
+    fmt_nl(inout b);
+    let n: usize = fmt_flush_stdout(inout b)?;
+    return n;
 }
