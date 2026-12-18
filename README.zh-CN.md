@@ -28,8 +28,8 @@ fn main() -> i32 {
     let frame: [u8; 4] = [10, 20, 30, 40];
     var sum: u64 = 0;
     let n: usize = sum_payload(frame, inout sum) catch e => 0;
-    @print("bytes", n);
-    @print("checksum", sum);
+    @print_kv("bytes", n);
+    @print_kv("checksum", sum);
     return 0;
 }
 ```
@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/fermix-lang/fermix/main/install.sh 
 module hello;
 
 fn main() -> i32 {
-    @print("hello_fermix", 42);
+    @print_kv("hello_fermix", 42);
     return 0;
 }
 ```
@@ -179,12 +179,12 @@ fermix-full native /tmp/out.fcore2 -o /tmp/out.elf
 - **低于 1 MiB 的自举三阶段编译器**：`bootstrap/stage1/`（`fermix1.fmx`、`stdlib_core.fmx`、`stdlib_generic.fmx`、`src/`、`tests/`）自我编译并在 `bootstrap/seed/fermix1.c` 达成 SHA-256 逐字节固定点（strip 后体积在 `1 MiB` 预算内；本地可用 `python3 scripts/verify-bootstrap.py` 复现）。
 - **ABI v1.0.0-beta.1（`1.0.0-beta.1`）黄金快照门禁**：C89/C99/C23 裸机头文件、Rust 绑定、`.fmxi` 接口文件与 `"FMX1"` VWT 产物在 `LP64` 与 `ILP32` 下逐字节锁定（`python3 scripts/verify-abi-v1-rc.py`），并在 `export "C"` 边界以 `E4001` 拦截非 `frozen` 结构体。
 - **内存安全、越界检查消除（BCE）与形式化验证**：数组与切片默认越界检查，支持位掩码、定长数组、多切片 `min(len)` 与固定窗口偏移 BCE、`@flatten` 汇编审计，以及 Lean 4.36 形式化导出（`fmx-lean-v2`）与翻译验证（`fmx-tv-v3`）。
-- **Fermix ABI 1.0.0-beta.2（`docs/abi.md`，线级兼容 `"FMX1"` 文件头）**：整合单调前缀 PWT、`@export` 弹性泛型、`dyn Interface`（`#197`）、`sink fn` 逃逸闭包（`#203`）、非绑定 `async fn`/`.await`（`#206`）、`--profile=library`/`--trap=hook`（`#208`）、`--with-provenance`/`scripts/abi_diff.py`（`#205`）、`FMXPKG1` `.fmxlib` 与密码敏捷内联签名（`#211`），以及 C/C++/Rust 对抗 ABI 门禁（`scripts/verify-abi-adversarial.py`）。
-- **原生 x86_64/ELF64 后端**：`fermix-native` 直出 4096 字节页对齐三段 W^X ELF64 可执行文件与 RIP 相对寻址，并纳入 C23/N1/N4 三层差分测试。
+- **Fermix ABI 1.0.0-beta.2（`docs/abi.md`，线级兼容 `"FMX1"` 文件头）**：整合单调前缀 PWT、`@export` 弹性泛型、`dyn Interface`（`#197`）、`sink fn` 逃逸闭包（`#203`）、非绑定 `async fn`/`.await`（`#206`）、`--profile=library`/`--trap=hook`（`#208`）、`--with-provenance`/`scripts/abi_diff.py`（`#205`），以及 C/C++/Rust 对抗 ABI 门禁（`scripts/verify-abi-adversarial.py`）。
+- **原生 x86_64/ELF64 后端（实验性子集）**：`fermix-native` 直出 4096 字节页对齐三段 W^X ELF64 可执行文件与 RIP 相对寻址，并纳入 C23/N1/N4 三层差分测试。N4 纯 Fermix 直出实现 `backends/native/elf64_direct.fmx` 目前仍是固定 `BUF_CAP = 4096` 字节代码缓冲的最小实验子集，更完整的原生后端 ABI 覆盖面仍归 `#121` 跟踪。
 - **工具链生态**：独立 `fermix-fmt`、`fermix-lsp`、`fermix-native` 以及 `<= 2 MiB` 的统一合体包 `fermix-full`；VS Code 扩展提供语法高亮、编译器诊断、LSP 跳转/悬停/补全与格式化。
 
 ### 仍在演进的路线图与已知限制（Stage-1 尚未支持）
-- **C 头文件导入与 `.fmxlib` 封装（`#84`）**：Stage-1 已支持 `export-h`/`import-h`，`tools/fermix-pkg/` 已提供 `FMXPKG1` `.fmxlib` 与密码敏捷内联签名参考 CLI；编译器原生 `.fmxlib` 链接仍在推进中。
+- **C 头文件导入与 `.fmxlib` 封装（`#84`、`#209`、`#211`）**：Stage-1 已支持 `export-h`/`import-h`；`tools/fermix-pkg/` 提供 `FMXPKG1` `.fmxlib` 容器与 `#209` 密码敏捷内联签名信封/算法注册表参考 CLI，但完整的加密签名/验签引擎尚未交付。编译器原生 `.fmxlib` 链接，以及 `#211` 将模块声明的 `using(...)` 能力集与 `"FMX1"` ABI 哈希绑定进编译器生成的签名摘要（transcript），均仍属规划中的契约，尚未由 Stage-1 编译器产出。
 - **ABI GA（`1.0.0`，`#144`）**：`"FMX1"` VWT/PWT 仍处 GA 前加固期；单调前缀 PWT 与显式 `@export` 弹性泛型已落地并纳入黄金快照与对抗门禁。
 - **语法易用性（`#139`）**：局部类型/泛型实参推导与 UFCS 计划在后续 beta 波次落地。
 - **中长期后端与语言特性（`#121`、`#97`）**：原生后端 ABI 覆盖面扩展与 FPGA `emit-verilog` RTL 直出。

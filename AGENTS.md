@@ -4,7 +4,7 @@
 
 ## 1. 八条绝对红线
 
-1. **零外部 Rust 依赖与 Stage-0 机械冻结**：`crates/*` 保持 Rust 标准库 + workspace 内部 crate 零外部依赖基线（新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准）。同时，Rust Stage-0（`Cargo.toml`、`Cargo.lock` 及 `crates/` 下除 `crates/fermix-std/runtime/` 外的全部路径）现已由 `.github/workflows/pr-governance.yml` 在 **CI 中机械冻结**；所有后续编译器特性、优化与修复工作均严格在纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）中推进，紧急修改 Stage-0 须附加 `stage0-break-glass` 标签并通过强制全量 `python3 scripts/verify-bootstrap.py --with-stage0` 自举校验。
+1. **零外部 Rust 依赖与纯 Stage-1 主仓**：历史 Rust Stage-0 参考实现已归档至 [fermix-lang/fermix-stage0-archive](https://github.com/fermix-lang/fermix-stage0-archive) 并从本仓移除；当前主仓由纯 Fermix 自举 Stage-1（`bootstrap/stage1/`）、纯 C23 运行时（`runtime/fermix_std.{c,h}`）与标准库（`std/`）组成，且由 `scripts/verify-governance.py` 机械禁止重新引入 Rust 工作区目录或外部 Rust 依赖。新增外部依赖前必须先在 `docs/DECISIONS.md` 留下 ADR 并获维护者批准；所有编译器特性、优化与修复工作均在 `bootstrap/stage1/` 中推进。
 2. **规范、ABI 快照与实现单一事实来源**：凡新增或修改语言语法、诊断码、ABI 规则或 CLI 契约，必须**同批**更新 [SPEC.md](SPEC.md) 与对应单测，禁止“代码漂移、文档滞后”或残留 Rust 术语（如 `let mut`）；**ABI v1.0.0-beta.1（`1.0.0-beta.1` / `"FMX1"`）** 已由 CI 黄金快照门禁（`scripts/verify-abi-v1-rc.py` / `tests/abi_v1_rc_golden/`）逐字节锁定，禁止无授权破坏性漂移。
 3. **跨平台工具链中性**：严禁在源码、测试或脚本中硬编码宿主机绝对路径（如 `/tmp/tools/gcc15`、`/usr/bin/as`）；C23 后端必须通过环境变量与 `PATH` 跨平台探测 `CC` / `gcc` / `clang` / `zig cc`。
 4. **编译管线语义顺序**：必须坚持**定义点泛型检查在单态化之前**（ADR-02）；禁止退回“先单态化再做类型检查”的 C++ 模板式延迟报错路径。
@@ -26,23 +26,21 @@
 
 | 单一事实来源 | 联动消费者 |
 | --- | --- |
-| [SPEC.md](SPEC.md) | `bootstrap/stage1/`、`crates/fermix-syntax`、`crates/fermix-check`、`crates/fermix-abi`、`crates/fermix-cli`、`examples/` |
+| [SPEC.md](SPEC.md) | `bootstrap/stage1/`、`bootstrap/seed/fermix1.c`、`runtime/`、`std/`、`examples/`、`tools/` |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | [docs/DECISIONS.en.md](docs/DECISIONS.en.md)、全仓编译器架构与后端策略 |
 | [ssot/manifest.json](ssot/manifest.json) | `bootstrap/stage1/src/cli.fmx`、`SPEC.md`、`scripts/verify-translation-validation.py`、`.github/workflows/`、`README*.md`（编译器/ABI 版本、协议/schema、外部 SHA pin 与生态计数单一事实来源） |
 | `tests/abi_v1_rc_golden/` + `scripts/verify-abi-v1-rc.py` | `.github/workflows/ci.yml`（ABI v1.0.0-beta.1 `1.0.0-beta.1` C89/C99/C23 头文件、Rust 绑定与 `"FMX1"` 弹性 ABI 逐字节快照门禁） |
-| `scripts/check_stage0_freeze.py` + `.github/workflows/pr-governance.yml` | [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)、[docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md)（Rust Stage-0 机械冻结与 `stage0-break-glass` 强制自举门禁） |
-| `crates/fermix-abi/src/resilient.rs` | `crates/fermix-codegen/src/c23.rs`、`crates/fermix-ffi-c`、`crates/fermix-ffi-rust` |
-| `crates/fermix-codegen/src/c23.rs` | `crates/fermix-std/src/lib.rs`、`crates/fermix-cli/src/main.rs`（跨平台 C23 编译器探测） |
+| `scripts/verify-bootstrap.py` + `.github/workflows/ci.yml` | `bootstrap/seed/fermix1.c`、`bootstrap/stage1/`、[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md)、[docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md)（零 Rust 自举固定点、二进制预算与种子刷新门禁） |
+| `bootstrap/stage1/src/abi_ir.fmx` | `bootstrap/stage1/src/emit_c23.fmx`、`tests/abi_v1_rc_golden/`、`runtime/fermix_std.{c,h}`、`std/`（ABI 头文件、弹性 VWT/PWT 与 C23 运行时契约） |
+| `bootstrap/stage1/src/emit_c23.fmx` | `bootstrap/stage1/src/cli.fmx`、`runtime/fermix_std.{c,h}`（C23 代码发射与跨平台编译器探测） |
 | `scripts/verify-governance.py` | `.github/workflows/ci.yml`、`.github/workflows/pr-governance.yml` |
 | [`fermix-lang/.github` Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) + [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) | [docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md)、`README*.md`、`docs/getting-started/`、`docs/guides/`（仓库本地镜像与 Diátaxis 文档入口） |
 
 ## 3. 子系统按需 SOP
 
 1. **自举 Stage-1 编译器（`bootstrap/stage1/`，活跃主开发目录）**：所有后续编译器特性、后端优化与契约演进均在 `bootstrap/stage1/` 下推进；常规 PR 严禁手动改动 `bootstrap/seed/fermix1.c`（未挂 `seed-break-glass` 标签将被 CI 拦截），须通过 `python3 scripts/verify-bootstrap.py --decoupled`（解耦自举不动点校验）与 `python3 scripts/verify-abi-v1-rc.py`；种子刷新统一由 `.github/workflows/seed-refresh.yml` 滚动 PR（或维护者加挂 `seed-break-glass` 标签后运行 `python3 scripts/verify-bootstrap.py --refresh-seed`）按 [docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 完成。
-2. **Rust Stage-0（`crates/`，CI 机械冻结，除 `crates/fermix-std/runtime/` 外禁止常规修改）**：
-   - 仅限紧急安全补丁或工具链兼容修复，且必须由维护者附加 `stage0-break-glass` 标签以触发强制完整自举校验。
-   - `resilient struct` 存在 `impl Drop` 时，必须置位 `ValueWitnessFlags::HAS_DESTRUCTOR` 并接入 `destroy_symbol`；VWT 魔数为 `"FMX1"`（`0x464D_5831`）。
-3. **治理、文档与 CI（`.github/`、`docs/`、`scripts/`）**：改动 CI 或门禁脚本后必须本地运行 `python3 scripts/verify-governance.py`、`python3 scripts/verify-abi-v1-rc.py` 与 `python3 -m unittest discover -s tests -v` 验证零告警通过。
+2. **纯 C23 运行时与标准库（`runtime/`、`std/`）**：`runtime/fermix_std.{c,h}` 承载 Stage-1 生成代码所依赖的扁平整数句柄 HIR 节点池、I/O 与内存运行时，`std/` 提供纯 Fermix 标准库模块；二者不得引入宿主绝对路径或隐式第三方依赖。`resilient struct` 存在 `Drop` 实现时，必须置位对应 VWT 析构标记并接入 `destroy` 槽位；VWT 魔数为 `"FMX1"`（`0x464D_5831`）。
+3. **治理、文档与 CI（`.github/`、`docs/`、`scripts/`）**：改动 CI 或门禁脚本后必须本地运行 `python3 scripts/verify_examples.py`、`python3 scripts/verify-governance.py`、`python3 scripts/verify-abi-v1-rc.py` 与 `python3 -m unittest discover -s tests -v` 验证零告警通过。
 
 ## 4. 验证等价性铁律
 
@@ -50,16 +48,11 @@
   ```sh
   python3 scripts/verify-bootstrap.py --decoupled
   python3 scripts/verify-abi-v1-rc.py
+  python3 scripts/verify_examples.py
   python3 scripts/verify-governance.py
   python3 -m unittest discover -s tests -v
   ```
-  如经 `stage0-break-glass` 批准改动冻结的 Rust Stage-0 路径，另须运行：
-  ```sh
-  cargo fmt --all -- --check
-  cargo clippy --workspace --all-targets -- -D warnings
-  RUSTFLAGS="-D warnings" cargo test --workspace
-  python3 scripts/verify-bootstrap.py --with-stage0
-  ```
+  主仓不再包含 Rust 工作区，无需运行 `cargo`；历史 Stage-0 参考实现见 [fermix-lang/fermix-stage0-archive](https://github.com/fermix-lang/fermix-stage0-archive)。
 - **Feature-with-Gate**：新增语言特性或修复缺陷必须在**同批变更**补齐对应单元测试与 `.fmx` 端到端用例。
 - **函数/模块契约级测试组织纪律**：按模块、函数或语言契约能力边界组织测试，禁止按补丁、PR 或 ADR 叙事不断新增独立文件或向文件末尾追加回归用例；未扩展公共 API 或语言表面时，必须就地更新或合并对应能力测试；测试文件名与用例名只描述契约行为（禁止使用 `adr12`、`edge_cases`、`修复…`、Issue/PR 编号等历史叙事）；跨模块端到端场景测试单独精简，避免重复执行同一条测试矩阵。
 - **以造真实基建检验编译器（Wheel-Driven Stress Testing）**：不满足于玩具单测，定期用纯 Fermix 编写高密度真实系统轮子（如加密散列、压缩编解码器、二进制/文本协议状态机、弹性 ABI 网关模块）并经由 C23（ASan+UBSan）与 `#![forbid(unsafe_code)]` Rust 双宿主端到端压测；造轮子过程中暴露出的任何编译器前端、类型/区间证明、代码生成或 FFI 缺陷，**严禁静默绕过或降级语义掩盖**，必须记录最小复现并在同批或追踪 PR 彻底修复。
