@@ -526,6 +526,8 @@ class FcoreTvSchemaOfflineTests(unittest.TestCase):
         core_fn = invalid_payloads[10][1]["functions"][0]
         core_fn["loweringSteps"] = [{"pass": "bogus-pass"}]
         invalid_payloads[11][1]["compilerFlags"] = ["-std=c23"]
+        for fn in invalid_payloads[11][1]["functions"]:
+            fn["wrappingHelpersEnabled"] = False
         invalid_payloads[12][1]["functions"][0]["rawUnalignedDerefCount"] = 1
         flat_fn = next(
             fn
