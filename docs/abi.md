@@ -1,6 +1,6 @@
 # Fermix ABI 1.0.0-beta.2 Specification (Wire-Compatible `"FMX1"` Header)
 
-> **Status: Beta (`1.0.0-beta.2`)** — Pre-GA beta line. Before GA, compiler and ABI releases use `1.0.0-beta.<N>`; the wire protocol remains `"FMX1"` (`0x464D5831`, `abi_major = 1`).
+> **Status: Frozen Specification (`1.0.0-beta.2`)** — The **Fermix ABI `1.0.0-beta.2` (`"FMX1"`)** specification and cryptographic registry (`0x0002–0x0009`, `0x0101–0x0103`) are formally frozen and anchored by `fermix-formal` `v1.0.0-beta.2`. The Stage-1 compiler `v1.0.0-beta.2` release remains upcoming on `main` while planned high-level syntax features are completed; the wire protocol remains `"FMX1"` (`0x464D5831`, `abi_major = 1`).
 >
 > **Normative vs. Informative (RFC 2119 / RFC 8174):** The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in RFC 2119 and RFC 8174 when, and only when, they appear in all capitals. Sections specifying binary layouts, calling conventions, registries, and compatibility rules are **Normative**; rationale, examples, and roadmap notes are **Informative**.
 >
@@ -10,8 +10,8 @@
 
 | Surface | Value / Rule |
 | --- | --- |
-| Compiler release | `1.0.0-beta.2` (`1.0.0-beta.<N>` before GA) |
-| ABI version string | `1.0.0-beta.2`; wire-compatible with `1.0.0-beta.1` |
+| Compiler release | `1.0.0-beta.2` (upcoming on `main`; `1.0.0-beta.<N>` before GA) |
+| ABI version string | `1.0.0-beta.2` (**frozen**; wire-compatible with `1.0.0-beta.1`, formally anchored by `fermix-formal` `v1.0.0-beta.2`) |
 | Wire protocol magic | `"FMX1"` (`0x464D5831`), `abi_major = 1` on both `fermix_vwt_t` and `FmxPwtHeader` |
 | `.fmxi` header | `// fermix-module-interface v1.0`, `abi_version = "FMX1";` |
 | `meta/manifest.json` `abi_version` | ABI line string `"1.0"` (major.minor; pre-GA beta suffix is not encoded). Pre-link consumers MUST compare it for exact equality against the accepted ABI line `A` and reject mismatches. |
