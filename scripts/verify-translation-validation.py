@@ -1349,11 +1349,18 @@ def main(argv: list[str] | None = None) -> int:
         for cname, csrc in v3_c23_targets:
             cjson = work / f"{cname}.c23_refinement.json"
             subprocess.run(
-                [str(stage1_bin), "emit-tv", "--mode=c23-refinement", "--wrapv", str(csrc), str(cjson)],
+                [str(stage1_bin), "emit-tv", "--mode=c23-refinement", str(csrc), str(cjson)],
                 cwd=REPO_ROOT,
                 check=True,
             )
             cw = json.loads(cjson.read_text(encoding="utf-8"))
+            if "-fwrapv" not in (cw.get("compilerFlags") or []):
+                subprocess.run(
+                    [str(stage1_bin), "emit-tv", "--mode=c23-refinement", "--wrapv", str(csrc), str(cjson)],
+                    cwd=REPO_ROOT,
+                    check=True,
+                )
+                cw = json.loads(cjson.read_text(encoding="utf-8"))
             validate_v3_c23_refinement_witness(cw)
             rc_c23, verdict_c23, raw_c23 = run_fmx_tv_check(lake_bin, formal_dir, cjson)
             if rc_c23 != 0 or verdict_c23.get("status") != "PASS":
