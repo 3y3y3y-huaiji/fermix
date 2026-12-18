@@ -3,7 +3,7 @@
 # Fermix 编程语言（`1.0.0-beta.1`）
 
 [![CI](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml/badge.svg)](https://github.com/fermix-lang/fermix/actions/workflows/ci.yml)
-[![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
+[![License: Apache-2.0 WITH LLVM-exception OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20WITH%20LLVM--exception%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
 
 **Fermix** 是一门面向操作系统内核、嵌入式固件与跨语言核心模块的系统编程语言：无垃圾回收（GC）、无需 `'a` 生命周期标注，通过局部可变值语义提供默认内存安全。它的纯自举单文件编译器（`fermix`）体积不到 1 MB（strip 后 `<= 1 MiB`），直接生成可读的 ISO C23/C99/C89 源码，并自带 C 头文件、零 `unsafe` 的 Rust 绑定、原生 x86_64/ELF64 后端、格式化器、语言服务器与 VS Code 扩展。
 
@@ -197,5 +197,7 @@ fermix-full native /tmp/out.fcore2 -o /tmp/out.elf
 
 本项目采用双协议发布，使用者可任选其一遵守：
 
-- Apache License, Version 2.0（[LICENSE](LICENSE)）
+- Apache License, Version 2.0（含 LLVM-exception，[LICENSE](LICENSE)）
 - 木兰宽松许可证第 2 版（[LICENSE-MULAN](LICENSE-MULAN)）
+
+SPDX `LLVM-exception` 覆盖编译器生成的 C/头文件产物及内联最小运行时/prelude 片段，在二进制/目标文件分发时不触发 Apache-2.0 署名义务，并支持与 GPLv2-only 生态兼容。
