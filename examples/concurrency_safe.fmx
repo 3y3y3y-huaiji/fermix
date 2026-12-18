@@ -1,73 +1,125 @@
 module concurrency_safe;
 
 import "../std/sync.fmx";
-import "../std/collections.fmx";
 
-// Demonstrates ADR-11 + ADR-12: zero-data-race, zero raw FFI blocks, no FFI capability
-// leakage, and strongly typed worker function pointers using safe RAII standard library modules
-// (`std/sync.fmx`, `std/collections.fmx`):
-//   1. AtomicI64:  4 OS threads * 5,000 atomic_fetch_add = 20,000 (RAII JoinHandle + AtomicI64 Drop)
-//   2. MutexI64:   4 OS threads * 2,000 MutexGuardI64 RAII auto-unlock adds = 8,000
+// Demonstrates ADR-11 + ADR-12 + ADR-13: zero-data-race, zero raw FFI blocks,
+// no manual fmx_*_free calls, scoped mutex_with critical sections, owned
+// `sink fn` worker closures, Arc[T] shared ownership, and deterministic
+// thread_scope joins:
+//   1. AtomicI64:  4 OS threads * 5,000 atomic_fetch_add = 20,000
+//   2. MutexI64:   4 OS threads * 2,000 scoped mutex_with adds = 8,000
 //   3. ChannelI64: bounded MPMC channel (cap 16), producer -> consumer sum(1..=100) = 5,050
-//   4. SafeString: RAII owned UTF-8 formatting with zero manual deallocation calls
 
 const ATOMIC_ITERS: i64 = 5000;
 const MUTEX_ITERS: i64 = 2000;
 const CHAN_CAP: i64 = 16;
 const CHAN_COUNT: i64 = 100;
 
-fn atomic_worker(counter: AtomicI64) {
-    for i in 0..ATOMIC_ITERS {
-        atomic_fetch_add(counter, 1);
-    }
+fn run_atomic_demo() -> i64 using (Spawn, FFI, Mem, Alloc) {
+    var counter: Arc[AtomicI64] = arc_new.[AtomicI64](atomic_new(0));
+    var scope = thread_scope();
+
+    var a0: Arc[AtomicI64] = arc_clone.[AtomicI64](inout counter);
+    let w_a0: sink fn(i64) -> unit = sink [a0] fn(_arg: i64) {
+
+        for i in 0..ATOMIC_ITERS {
+            arc_atomic_fetch_add(inout a0, 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_a0, 0);
+
+    var a1: Arc[AtomicI64] = arc_clone.[AtomicI64](inout counter);
+    let w_a1: sink fn(i64) -> unit = sink [a1] fn(_arg: i64) {
+
+        for i in 0..ATOMIC_ITERS {
+            arc_atomic_fetch_add(inout a1, 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_a1, 0);
+
+    var a2: Arc[AtomicI64] = arc_clone.[AtomicI64](inout counter);
+    let w_a2: sink fn(i64) -> unit = sink [a2] fn(_arg: i64) {
+
+        for i in 0..ATOMIC_ITERS {
+            arc_atomic_fetch_add(inout a2, 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_a2, 0);
+
+    var a3: Arc[AtomicI64] = arc_clone.[AtomicI64](inout counter);
+    let w_a3: sink fn(i64) -> unit = sink [a3] fn(_arg: i64) {
+
+        for i in 0..ATOMIC_ITERS {
+            arc_atomic_fetch_add(inout a3, 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_a3, 0);
+
+    thread_scope_join(inout scope);
+    return arc_atomic_load(inout counter);
 }
 
-fn mutex_worker(lock: MutexI64) {
-    for i in 0..MUTEX_ITERS {
-        var guard: MutexGuardI64 = mutex_lock(lock);
-        guard.value += 1;
-    }
+fn run_mutex_demo() -> i64 using (Spawn, FFI, Mem, Alloc) {
+    var lock: Arc[MutexI64] = arc_new.[MutexI64](mutex_new(0));
+    var scope = thread_scope();
+
+    var m0: Arc[MutexI64] = arc_clone.[MutexI64](inout lock);
+    let w_m0: sink fn(i64) -> unit = sink [m0] fn(_arg: i64) {
+
+        for i in 0..MUTEX_ITERS {
+            arc_mutex_with(inout m0, fn(v: i64) -> i64 => v + 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_m0, 0);
+
+    var m1: Arc[MutexI64] = arc_clone.[MutexI64](inout lock);
+    let w_m1: sink fn(i64) -> unit = sink [m1] fn(_arg: i64) {
+
+        for i in 0..MUTEX_ITERS {
+            arc_mutex_with(inout m1, fn(v: i64) -> i64 => v + 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_m1, 0);
+
+    var m2: Arc[MutexI64] = arc_clone.[MutexI64](inout lock);
+    let w_m2: sink fn(i64) -> unit = sink [m2] fn(_arg: i64) {
+
+        for i in 0..MUTEX_ITERS {
+            arc_mutex_with(inout m2, fn(v: i64) -> i64 => v + 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_m2, 0);
+
+    var m3: Arc[MutexI64] = arc_clone.[MutexI64](inout lock);
+    let w_m3: sink fn(i64) -> unit = sink [m3] fn(_arg: i64) {
+
+        for i in 0..MUTEX_ITERS {
+            arc_mutex_with(inout m3, fn(v: i64) -> i64 => v + 1);
+        }
+    };
+    thread_scope_spawn(inout scope, sink w_m3, 0);
+
+    thread_scope_join(inout scope);
+    return arc_mutex_with(inout lock, fn(v: i64) -> i64 => v);
 }
 
-fn chan_producer(ch: ChannelI64) {
-    var v: i64 = 1;
-    while v <= CHAN_COUNT {
-        chan_send(ch, v);
-        v += 1;
-    }
-    chan_close(ch);
-}
+fn run_channel_demo() -> i64 using (Spawn, FFI, Mem, Alloc) {
+    var ch: Arc[ChannelI64] = arc_new.[ChannelI64](chan_new(CHAN_CAP));
+    var pch: Arc[ChannelI64] = arc_clone.[ChannelI64](inout ch);
 
-fn run_atomic_demo() -> i64 using(Spawn) {
-    let counter: AtomicI64 = atomic_new(0);
-    {
-        let t0: JoinHandle = spawn_atomic(atomic_worker, counter);
-        let t1: JoinHandle = spawn_atomic(atomic_worker, counter);
-        let t2: JoinHandle = spawn_atomic(atomic_worker, counter);
-        let t3: JoinHandle = spawn_atomic(atomic_worker, counter);
-    }
-    return atomic_load(counter);
-}
-
-fn run_mutex_demo() -> i64 using(Spawn) {
-    let lock: MutexI64 = mutex_new(0);
-    {
-        let t0: JoinHandle = spawn_mutex(mutex_worker, lock);
-        let t1: JoinHandle = spawn_mutex(mutex_worker, lock);
-        let t2: JoinHandle = spawn_mutex(mutex_worker, lock);
-        let t3: JoinHandle = spawn_mutex(mutex_worker, lock);
-    }
-    let guard: MutexGuardI64 = mutex_lock(lock);
-    return guard.value;
-}
-
-fn run_channel_demo() -> i64 using(Spawn) {
-    let ch: ChannelI64 = chan_new(CHAN_CAP);
-    var producer: JoinHandle = spawn_chan(chan_producer, ch);
+    let w_producer: sink fn(i64) -> unit = sink [pch] fn(_arg: i64) {
+        var v: i64 = 1;
+        while v <= CHAN_COUNT {
+            arc_chan_send(inout pch, v);
+            v += 1;
+        }
+        arc_chan_close(inout pch);
+    };
+    var producer: JoinHandle = spawn(sink w_producer, 0);
 
     var sum: i64 = 0;
     while true {
-        let item: i64 = chan_recv(ch);
+        let item: i64 = arc_chan_recv(inout ch);
         if item == 0 {
             break;
         }
@@ -78,7 +130,7 @@ fn run_channel_demo() -> i64 using(Spawn) {
     return sum;
 }
 
-fn main() -> i32 using(Spawn) {
+fn main() -> i32 using (Spawn, FFI, Mem, Alloc, IO) {
     let atomic_val: i64 = run_atomic_demo();
     let mutex_val: i64 = run_mutex_demo();
     let chan_sum: i64 = run_channel_demo();
@@ -87,13 +139,11 @@ fn main() -> i32 using(Spawn) {
         return 1;
     }
 
-    var msg: SafeString = string_new();
-    string_push_cstr(inout msg, "concurrency_safe OK: atomic=");
-    string_push_i64(inout msg, atomic_val);
-    string_push_cstr(inout msg, " mutex=");
-    string_push_i64(inout msg, mutex_val);
-    string_push_cstr(inout msg, " chan_sum=");
-    string_push_i64(inout msg, chan_sum);
-    @print(string_as_cstr(msg));
+    @print("concurrency_safe OK: atomic=");
+    @print(atomic_val);
+    @print(" mutex=");
+    @print(mutex_val);
+    @print(" chan_sum=");
+    @print(chan_sum);
     return 0;
 }

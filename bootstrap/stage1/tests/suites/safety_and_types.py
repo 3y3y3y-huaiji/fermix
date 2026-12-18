@@ -795,8 +795,13 @@ def verify_generic_containers(
         "HashMap__i64__i64_drop",
         "RingBuf__u8_drop",
         "Pipeline_drop",
-        "fmx_bytes_hash",
-        "fmx_bytes_eq",
+        "Vec__Tracked_drop",
+        "RingBuf__Tracked_drop",
+        "HashMap__i64__Tracked_drop",
+        "i64_hash",
+        "i64_equals",
+        "PairKey_hash",
+        "PairKey_equals",
     ):
         if expected not in emitted:
             raise RuntimeError(f"Expected generic container C23 symbol missing: {expected!r}")
@@ -827,6 +832,7 @@ def verify_generic_containers(
         if "generic_containers_passed" not in proc.stdout:
             raise RuntimeError(f"Unexpected stdout from ASan+UBSan generic containers test: {proc.stdout!r}")
 
+    shutil.copy2(stdlib_src, work / "stdlib_generic.fmx")
     neg_cases: tuple[tuple[str, str, str], ...] = (
         (
             "generic_vec_shallow_copy",
@@ -868,6 +874,21 @@ def verify_generic_containers(
             (
                 "module neg_gc4;\n"
                 "fn bad() using (Mem) { let p: *var i64 = @heap_alloc.[i64](4); }\n"
+            ),
+        ),
+        (
+            "generic_containers_shallow_copy_tracked",
+            "E1002",
+            (
+                "module neg_gc5;\n"
+                "import \"stdlib_generic.fmx\";\n"
+                "struct Tracked { pub id: i64 }\n"
+                "impl Drop for Tracked { fn drop(sink self: Tracked) {} }\n"
+                "fn main() -> i32 using (Mem) {\n"
+                "    let v: Vec[Tracked] = vec_new.[Tracked]();\n"
+                "    let v2 = v;\n"
+                "    return 0;\n"
+                "}\n"
             ),
         ),
     )
