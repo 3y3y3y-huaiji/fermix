@@ -1201,18 +1201,18 @@ fn diff_into(out: i64, path: str, src: i64, formatted: i64) -> bool using (FFI) 
     var started: bool = false;
     var changed: bool = false;
     while true {
-        var as: i64 = 0;
+        var a_start: i64 = 0;
         var ae: i64 = 0;
         var ap: i64 = 0;
         var bs: i64 = 0;
         var be: i64 = 0;
         var bp: i64 = 0;
-        let has_a: bool = next_line(src, pa, inout as, inout ae, inout ap);
+        let has_a: bool = next_line(src, pa, inout a_start, inout ae, inout ap);
         let has_b: bool = next_line(formatted, pb, inout bs, inout be, inout bp);
         if !has_a && !has_b {
             break;
         }
-        if has_a && has_b && line_text_eq(src, as, ae, formatted, bs, be) {
+        if has_a && has_b && line_text_eq(src, a_start, ae, formatted, bs, be) {
             pa = ap;
             pb = bp;
             continue;
@@ -1228,7 +1228,7 @@ fn diff_into(out: i64, path: str, src: i64, formatted: i64) -> bool using (FFI) 
             fmx_str_push_byte(out, 10);
         }
         if has_a {
-            push_prefixed_line(out, "-", src, as, ae);
+            push_prefixed_line(out, "-", src, a_start, ae);
             pa = ap;
         }
         if has_b {
