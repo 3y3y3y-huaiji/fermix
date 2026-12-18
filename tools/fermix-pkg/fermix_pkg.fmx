@@ -1,0 +1,2198 @@
+module fermix_pkg;
+
+// Standalone zero-dependency pure-Fermix CLI for `fermix-pkg` (#264).
+//
+// Links against the 100% freestanding `fermix_pkg_core.fmx` module for
+// SHA-256, SHA-512 + RFC 8032 Ed25519, IEEE CRC-32, FMXPKG1 structural
+// validation, O(log N) TOC binary search, 16-byte inline signature envelope,
+// Fail-Closed #209 crypto policy table, and canonical `FMXSIG1\0` transcripts.
+//
+// Usage:
+//   fermix-pkg --version | --help
+//   fermix-pkg pack --name <N> --version <V> [--abi-version <A>] --header <H>
+//                   --obj <target>=<file> [--obj ...] [--capability <C> ...]
+//                   [--extra <path>=<file> ...] -o <out.fmxlib>
+//   fermix-pkg inspect <archive.fmxlib>
+//   fermix-pkg verify <archive.fmxlib> [--target <T>] [--abi-version <A>]
+//   fermix-pkg extract-obj <archive.fmxlib> --target <T> [--abi-version <A>] -o <out.o>
+//   fermix-pkg keygen --seed-hex <64-hex>
+//   fermix-pkg sign <in.fmxlib> --seed-hex <64-hex> [--key-id <16-hex>]
+//                   [--alg-id <hex|dec>] [--abi-hash <64-hex>]
+//                   [--has-untrusted-asm <0|1>] [--cap <C> ...] -o <out.fmxlib>
+//   fermix-pkg verify-sig <in.fmxlib> --pubkey-hex <64-hex>
+//                         [--expected-key-id <16-hex>] [--abi-hash <64-hex>]
+//                         [--has-untrusted-asm <0|1>] [--cap <C> ...]
+//                         [--target <T>] [--abi-version <A>]
+
+// Runtime FFI helpers (runtime/fermix_std.c)
+extern "C" fn putchar(c: i32) -> i32;
+extern "C" fn strlen(s: str) -> i64;
+extern "C" fn fermix_os_argc() -> i64;
+extern "C" fn fermix_os_argv(idx: i64) -> str;
+extern "C" fn fmx_str_new() -> i64;
+extern "C" fn fmx_str_len(h: i64) -> i64;
+extern "C" fn fmx_str_byte_at(h: i64, idx: i64) -> i64;
+extern "C" fn fmx_str_push_byte(h: i64, byte_val: i64);
+extern "C" fn fmx_str_push_cstr(h: i64, s: str);
+extern "C" fn fmx_str_push_i64(h: i64, val: i64);
+extern "C" fn fmx_str_eq_cstr(h: i64, s: str) -> i64;
+extern "C" fn fmx_str_eq(a: i64, b: i64) -> i64;
+extern "C" fn fmx_str_as_cstr(h: i64) -> str;
+extern "C" fn fmx_str_free(h: i64);
+extern "C" fn fmx_file_read(path: str) -> i64;
+extern "C" fn fmx_file_write(path: str, str_h: i64) -> i64;
+
+// Freestanding core module exports (tools/fermix-pkg/fermix_pkg_core.fmx)
+extern "C" fn fmxpkg_crc32_slice(data: [u8], start: usize, data_n: usize) -> u32;
+extern "C" fn fmxpkg_crc32(data: [u8], data_n: usize) -> u32;
+extern "C" fn fmxpkg_sha256_slice(data: [u8], start: usize, data_n: usize, inout out32: [u8]) -> i64;
+extern "C" fn fmxpkg_sha256(data: [u8], data_n: usize, inout out32: [u8]) -> i64;
+extern "C" fn fmxpkg_ed25519_public_key(seed: [u8], inout pk: [u8]) -> i64;
+extern "C" fn fmxpkg_policy_check(alg_id: u16, hash_id: u8, sig_len: u16, has_ring0_or_bridge_cap: i32) -> i64;
+extern "C" fn fmxpkg_sign_envelope(
+    alg_id: u16,
+    hash_id: u8,
+    seed: [u8],
+    key_id: [u8],
+    payload_digest: [u8],
+    fmx1_abi_hash: [u8],
+    has_untrusted_asm: u8,
+    caps_packed: [u8],
+    caps_n: usize,
+    cap_count: u32,
+    has_ring0_or_bridge_cap: i32,
+    inout out_env: [u8],
+) -> i64;
+extern "C" fn fmxpkg_verify_envelope(
+    env: [u8],
+    env_n: usize,
+    pk: [u8],
+    payload_digest: [u8],
+    fmx1_abi_hash: [u8],
+    has_untrusted_asm: u8,
+    caps_packed: [u8],
+    caps_n: usize,
+    cap_count: u32,
+    has_ring0_or_bridge_cap: i32,
+) -> i64;
+extern "C" fn fmxpkg_validate_container(data: [u8], data_n: usize) -> i64;
+extern "C" fn fmxpkg_toc_lookup(
+    data: [u8],
+    data_n: usize,
+    name: [u8],
+    name_n: usize,
+    inout out_offset: u64,
+    inout out_size: u64,
+) -> i64;
+
+const MAX_BUF: usize = 262144;
+const MAX_ENTRIES: i64 = 64;
+const MAX_CAPS: i64 = 32;
+const ALG_ID_EXT_ED25519_LOCAL: u16 = 32769; // 0x8001
+const HASH_ID_SHA256: u8 = 1;
+
+
+static var g_ent_name: [i64; 64] = @zeroed();
+static var g_ent_data: [i64; 64] = @zeroed();
+static var g_ent_count: i64 = 0;
+
+static var g_targets: [i64; 64] = @zeroed();
+static var g_target_count: i64 = 0;
+
+static var g_caps: [i64; 32] = @zeroed();
+static var g_cap_count: i64 = 0;
+
+// ---------------------------------------------------------------------------
+// Basic Output & String Helpers
+// ---------------------------------------------------------------------------
+
+fn print_cstr(s: str) using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(s);
+    }
+    var i: i64 = 0;
+    while i < n {
+        let ch: i32 = s[i] as i32;
+        raw(FFI) {
+            putchar(ch);
+        }
+        i = i + 1;
+    }
+}
+
+fn print_i64(v: i64) using (FFI) {
+    var h: i64 = 0;
+    raw(FFI) {
+        h = fmx_str_new();
+        fmx_str_push_i64(h, v);
+    }
+    print_handle(h);
+    raw(FFI) {
+        fmx_str_free(h);
+    }
+}
+
+fn print_handle(h: i64) using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = fmx_str_len(h);
+    }
+    var i: i64 = 0;
+    while i < n {
+        var b: i64 = 0;
+        raw(FFI) {
+            b = fmx_str_byte_at(h, i);
+            putchar(b as i32);
+        }
+        i = i + 1;
+    }
+}
+
+fn print_hex_bytes(buf: [u8], n: usize) using (FFI) {
+    var i: usize = 0;
+    while i < n {
+        let b: u8 = buf[i];
+        let hi: u8 = (b >> 4) & 15;
+        let lo: u8 = b & 15;
+        var c1: i32 = 48 + (hi as i32);
+        if hi >= 10 {
+            c1 = 87 + (hi as i32);
+        }
+        var c2: i32 = 48 + (lo as i32);
+        if lo >= 10 {
+            c2 = 87 + (lo as i32);
+        }
+        raw(FFI) {
+            putchar(c1);
+            putchar(c2);
+        }
+        i = i + 1;
+    }
+}
+
+fn push_hex_bytes(h: i64, buf: [u8], n: usize) using (FFI) {
+    var i: usize = 0;
+    while i < n {
+        let b: u8 = buf[i];
+        let hi: i64 = ((b >> 4) & 15) as i64;
+        let lo: i64 = (b & 15) as i64;
+        var c1: i64 = 48 + hi;
+        if hi >= 10 {
+            c1 = 87 + hi;
+        }
+        var c2: i64 = 48 + lo;
+        if lo >= 10 {
+            c2 = 87 + lo;
+        }
+        raw(FFI) {
+            fmx_str_push_byte(h, c1);
+            fmx_str_push_byte(h, c2);
+        }
+        i = i + 1;
+    }
+}
+
+fn cstr_eq(a: str, b: str) -> bool using (FFI) {
+    var na: i64 = 0;
+    var nb: i64 = 0;
+    raw(FFI) {
+        na = strlen(a);
+        nb = strlen(b);
+    }
+    if na != nb {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < na {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn make_str_from_cstr(s: str) -> i64 using (FFI) {
+    var h: i64 = 0;
+    raw(FFI) {
+        h = fmx_str_new();
+        fmx_str_push_cstr(h, s);
+    }
+    return h;
+}
+
+fn hex_nibble(b: i64) -> i64 {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87;
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55;
+    }
+    return -1;
+}
+
+fn parse_hex_cstr(s: str, expected_bytes: usize, inout out: [u8]) -> bool using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(s);
+    }
+    if (n as usize) != expected_bytes * 2 || out.len < expected_bytes {
+        return false;
+    }
+    var i: usize = 0;
+    while i < expected_bytes {
+        let hi: i64 = hex_nibble(s[(i * 2) as i64] as i64);
+        let lo: i64 = hex_nibble(s[(i * 2 + 1) as i64] as i64);
+        if hi < 0 || lo < 0 {
+            return false;
+        }
+        out[i] = ((hi << 4) | lo) as u8;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn parse_u16_cstr(s: str, inout out_val: u16) -> bool using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = strlen(s);
+    }
+    if n <= 0 {
+        return false;
+    }
+    var v: i64 = 0;
+    if n > 2 && s[0] == 48 && (s[1] == 120 || s[1] == 88) {
+        var i: i64 = 2;
+        while i < n {
+            let d: i64 = hex_nibble(s[i] as i64);
+            if d < 0 {
+                return false;
+            }
+            v = v * 16 + d;
+            if v > 65535 {
+                return false;
+            }
+            i = i + 1;
+        }
+        out_val = v as u16;
+        return true;
+    }
+    var i: i64 = 0;
+    while i < n {
+        let ch: i64 = s[i] as i64;
+        if ch < 48 || ch > 57 {
+            return false;
+        }
+        v = v * 10 + (ch - 48);
+        if v > 65535 {
+            return false;
+        }
+        i = i + 1;
+    }
+    out_val = v as u16;
+    return true;
+}
+
+fn handle_cmp(a: i64, b: i64) -> i32 using (FFI) {
+    var na: i64 = 0;
+    var nb: i64 = 0;
+    raw(FFI) {
+        na = fmx_str_len(a);
+        nb = fmx_str_len(b);
+    }
+    var mn: i64 = na;
+    if nb < mn {
+        mn = nb;
+    }
+    var i: i64 = 0;
+    while i < mn {
+        var ba: i64 = 0;
+        var bb: i64 = 0;
+        raw(FFI) {
+            ba = fmx_str_byte_at(a, i);
+            bb = fmx_str_byte_at(b, i);
+        }
+        if ba < bb {
+            return -1;
+        }
+        if ba > bb {
+            return 1;
+        }
+        i = i + 1;
+    }
+    if na < nb {
+        return -1;
+    }
+    if na > nb {
+        return 1;
+    }
+    return 0;
+}
+
+fn handle_to_buf(h: i64, inout buf: [u8]) -> i64 using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        n = fmx_str_len(h);
+    }
+    if n < 0 || (n as usize) > buf.len {
+        return -1;
+    }
+    var i: i64 = 0;
+    while i < n {
+        var b: i64 = 0;
+        raw(FFI) {
+            b = fmx_str_byte_at(h, i);
+        }
+        buf[i as usize] = (b & 255) as u8;
+        i = i + 1;
+    }
+    return n;
+}
+
+fn push_u32_le(h: i64, v: u32) using (FFI) {
+    raw(FFI) {
+        fmx_str_push_byte(h, (v & 255) as i64);
+        fmx_str_push_byte(h, ((v >> 8) & 255) as i64);
+        fmx_str_push_byte(h, ((v >> 16) & 255) as i64);
+        fmx_str_push_byte(h, ((v >> 24) & 255) as i64);
+    }
+}
+
+fn push_u64_le(h: i64, v: u64) using (FFI) {
+    push_u32_le(h, (v & 4294967295) as u32);
+    push_u32_le(h, ((v >> 32) & 4294967295) as u32);
+}
+
+fn read_u32_le_buf(buf: [u8], off: usize) -> u32 {
+    let b0: u32 = buf[off] as u32;
+    let b1: u32 = buf[off + 1] as u32;
+    let b2: u32 = buf[off + 2] as u32;
+    let b3: u32 = buf[off + 3] as u32;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+fn read_u64_le_buf(buf: [u8], off: usize) -> u64 {
+    let lo: u64 = read_u32_le_buf(buf, off) as u64;
+    let hi: u64 = read_u32_le_buf(buf, off + 4) as u64;
+    return lo | (hi << 32);
+}
+
+// ---------------------------------------------------------------------------
+// Sorting & Entry Table Management
+// ---------------------------------------------------------------------------
+
+fn reset_tables() using (FFI, Mem) {
+    raw(Mem) {
+        var i: i64 = 0;
+        while i < g_ent_count {
+            raw(FFI) {
+                fmx_str_free(g_ent_name[i]);
+                fmx_str_free(g_ent_data[i]);
+            }
+            g_ent_name[i] = 0;
+            g_ent_data[i] = 0;
+            i = i + 1;
+        }
+        g_ent_count = 0;
+
+        i = 0;
+        while i < g_target_count {
+            raw(FFI) {
+                fmx_str_free(g_targets[i]);
+            }
+            g_targets[i] = 0;
+            i = i + 1;
+        }
+        g_target_count = 0;
+
+        i = 0;
+        while i < g_cap_count {
+            raw(FFI) {
+                fmx_str_free(g_caps[i]);
+            }
+            g_caps[i] = 0;
+            i = i + 1;
+        }
+        g_cap_count = 0;
+    }
+}
+
+fn sort_entries() using (FFI, Mem) {
+    raw(Mem) {
+        var i: i64 = 1;
+        while i < g_ent_count {
+            let kn: i64 = g_ent_name[i];
+            let kd: i64 = g_ent_data[i];
+            var j: i64 = i - 1;
+            while j >= 0 && handle_cmp(g_ent_name[j], kn) > 0 {
+                g_ent_name[j + 1] = g_ent_name[j];
+                g_ent_data[j + 1] = g_ent_data[j];
+                j = j - 1;
+            }
+            g_ent_name[j + 1] = kn;
+            g_ent_data[j + 1] = kd;
+            i = i + 1;
+        }
+    }
+}
+
+fn sort_and_dedup_targets() using (FFI, Mem) {
+    raw(Mem) {
+        var i: i64 = 1;
+        while i < g_target_count {
+            let k: i64 = g_targets[i];
+            var j: i64 = i - 1;
+            while j >= 0 && handle_cmp(g_targets[j], k) > 0 {
+                g_targets[j + 1] = g_targets[j];
+                j = j - 1;
+            }
+            g_targets[j + 1] = k;
+            i = i + 1;
+        }
+        var out_n: i64 = 0;
+        i = 0;
+        while i < g_target_count {
+            if out_n > 0 && handle_cmp(g_targets[out_n - 1], g_targets[i]) == 0 {
+                raw(FFI) {
+                    fmx_str_free(g_targets[i]);
+                }
+            } else {
+                g_targets[out_n] = g_targets[i];
+                out_n = out_n + 1;
+            }
+            i = i + 1;
+        }
+        g_target_count = out_n;
+    }
+}
+
+fn sort_and_dedup_caps() using (FFI, Mem) {
+    raw(Mem) {
+        var i: i64 = 1;
+        while i < g_cap_count {
+            let k: i64 = g_caps[i];
+            var j: i64 = i - 1;
+            while j >= 0 && handle_cmp(g_caps[j], k) > 0 {
+                g_caps[j + 1] = g_caps[j];
+                j = j - 1;
+            }
+            g_caps[j + 1] = k;
+            i = i + 1;
+        }
+        var out_n: i64 = 0;
+        i = 0;
+        while i < g_cap_count {
+            if out_n > 0 && handle_cmp(g_caps[out_n - 1], g_caps[i]) == 0 {
+                raw(FFI) {
+                    fmx_str_free(g_caps[i]);
+                }
+            } else {
+                g_caps[out_n] = g_caps[i];
+                out_n = out_n + 1;
+            }
+            i = i + 1;
+        }
+        g_cap_count = out_n;
+    }
+}
+
+fn pack_sorted_caps_into_buf(inout caps_buf: [u8], inout out_n: usize, inout has_priv: i32) -> bool using (FFI, Mem) {
+    raw(Mem) {
+        sort_and_dedup_caps();
+        var pos: usize = 0;
+        has_priv = 0;
+        var i: i64 = 0;
+        while i < g_cap_count {
+            let ch: i64 = g_caps[i];
+            var is_r0: i64 = 0;
+            var is_br: i64 = 0;
+            var clen: i64 = 0;
+            raw(FFI) {
+                is_r0 = fmx_str_eq_cstr(ch, "RING0_EXEC");
+                is_br = fmx_str_eq_cstr(ch, "BRIDGE_CTL");
+                clen = fmx_str_len(ch);
+            }
+            if is_r0 != 0 || is_br != 0 {
+                has_priv = 1;
+            }
+            if clen <= 0 || clen > 65535 || pos + 2 + (clen as usize) > 4096 {
+                return false;
+            }
+            caps_buf[pos] = (clen & 255) as u8;
+            caps_buf[pos + 1] = ((clen >> 8) & 255) as u8;
+            pos = pos + 2;
+            var j: i64 = 0;
+            while j < clen {
+                var b: i64 = 0;
+                raw(FFI) {
+                    b = fmx_str_byte_at(ch, j);
+                }
+                caps_buf[pos] = (b & 255) as u8;
+                pos = pos + 1;
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        out_n = pos;
+        return true;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic FMXPKG1 Packing from g_ent_* Table
+// ---------------------------------------------------------------------------
+
+fn pack_current_entries_to_handle() -> i64 using (FFI, Mem) {
+    var tmp_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        sort_entries();
+        var i: i64 = 1;
+        while i < g_ent_count {
+            if handle_cmp(g_ent_name[i - 1], g_ent_name[i]) == 0 {
+                return -1;
+            }
+            i = i + 1;
+        }
+
+        let ec: u32 = g_ent_count as u32;
+        let toc_offset: u64 = 40;
+        let toc_size: u64 = (g_ent_count as u64) * 40;
+
+        var name_offs: [u32; 64] = @zeroed();
+        var strtab_h: i64 = 0;
+        raw(FFI) {
+            strtab_h = fmx_str_new();
+        }
+        var st_cursor: u32 = 0;
+        i = 0;
+        while i < g_ent_count {
+            name_offs[i] = st_cursor;
+            var nlen: i64 = 0;
+            raw(FFI) {
+                nlen = fmx_str_len(g_ent_name[i]);
+            }
+            var j: i64 = 0;
+            while j < nlen {
+                raw(FFI) {
+                    fmx_str_push_byte(strtab_h, fmx_str_byte_at(g_ent_name[i], j));
+                }
+                j = j + 1;
+            }
+            raw(FFI) {
+                fmx_str_push_byte(strtab_h, 0);
+            }
+            st_cursor = st_cursor + (nlen as u32) + 1;
+            i = i + 1;
+        }
+        let strtab_size: u32 = st_cursor;
+        let pre_data: u64 = toc_offset + toc_size + (strtab_size as u64);
+        let strtab_pad: u64 = (8 - (pre_data & 7)) & 7;
+        let data_offset: u64 = pre_data + strtab_pad;
+
+        var toc_h: i64 = 0;
+        var pay_h: i64 = 0;
+        raw(FFI) {
+            toc_h = fmx_str_new();
+            pay_h = fmx_str_new();
+        }
+
+        var p_cursor: u64 = data_offset;
+        i = 0;
+        while i < g_ent_count {
+            let plen: i64 = handle_to_buf(g_ent_data[i], inout tmp_buf);
+            if plen < 0 {
+                raw(FFI) {
+                    fmx_str_free(strtab_h);
+                    fmx_str_free(toc_h);
+                    fmx_str_free(pay_h);
+                }
+                return -1;
+            }
+            var ecrc: u32 = 0;
+            var nlen: i64 = 0;
+            raw(FFI) {
+                ecrc = fmxpkg_crc32(tmp_buf, plen as usize);
+                nlen = fmx_str_len(g_ent_name[i]);
+            }
+            push_u32_le(toc_h, name_offs[i]);
+            push_u32_le(toc_h, nlen as u32);
+            push_u32_le(toc_h, ecrc);
+            push_u32_le(toc_h, 0);
+            push_u64_le(toc_h, p_cursor);
+            push_u64_le(toc_h, plen as u64);
+            push_u64_le(toc_h, 0);
+
+            var j: i64 = 0;
+            while j < plen {
+                raw(FFI) {
+                    fmx_str_push_byte(pay_h, tmp_buf[j as usize] as i64);
+                }
+                j = j + 1;
+            }
+            let ppad: u64 = (8 - ((plen as u64) & 7)) & 7;
+            var k: u64 = 0;
+            while k < ppad {
+                raw(FFI) {
+                    fmx_str_push_byte(pay_h, 0);
+                }
+                k = k + 1;
+            }
+            p_cursor = p_cursor + (plen as u64) + ppad;
+            i = i + 1;
+        }
+
+        var hdr_h: i64 = 0;
+        raw(FFI) {
+            hdr_h = fmx_str_new();
+            fmx_str_push_cstr(hdr_h, "FMXPKG1");
+            fmx_str_push_byte(hdr_h, 0);
+        }
+        push_u32_le(hdr_h, 1);
+        push_u32_le(hdr_h, 0);
+        push_u32_le(hdr_h, ec);
+        push_u32_le(hdr_h, 0);
+        push_u64_le(hdr_h, toc_offset);
+        push_u32_le(hdr_h, strtab_size);
+
+        let hlen: i64 = handle_to_buf(hdr_h, inout tmp_buf);
+        if hlen != 36 {
+            raw(FFI) {
+                fmx_str_free(strtab_h);
+                fmx_str_free(toc_h);
+                fmx_str_free(pay_h);
+                fmx_str_free(hdr_h);
+            }
+            return -1;
+        }
+        var hcrc: u32 = 0;
+        raw(FFI) {
+            hcrc = fmxpkg_crc32(tmp_buf, 36);
+        }
+        push_u32_le(hdr_h, hcrc);
+
+        var out_h: i64 = hdr_h;
+        var tl: i64 = 0;
+        var sl: i64 = 0;
+        var pl: i64 = 0;
+        raw(FFI) {
+            tl = fmx_str_len(toc_h);
+            sl = fmx_str_len(strtab_h);
+            pl = fmx_str_len(pay_h);
+        }
+        var idx: i64 = 0;
+        while idx < tl {
+            raw(FFI) {
+                fmx_str_push_byte(out_h, fmx_str_byte_at(toc_h, idx));
+            }
+            idx = idx + 1;
+        }
+        idx = 0;
+        while idx < sl {
+            raw(FFI) {
+                fmx_str_push_byte(out_h, fmx_str_byte_at(strtab_h, idx));
+            }
+            idx = idx + 1;
+        }
+        var p: u64 = 0;
+        while p < strtab_pad {
+            raw(FFI) {
+                fmx_str_push_byte(out_h, 0);
+            }
+            p = p + 1;
+        }
+        idx = 0;
+        while idx < pl {
+            raw(FFI) {
+                fmx_str_push_byte(out_h, fmx_str_byte_at(pay_h, idx));
+            }
+            idx = idx + 1;
+        }
+
+        raw(FFI) {
+            fmx_str_free(toc_h);
+            fmx_str_free(strtab_h);
+            fmx_str_free(pay_h);
+        }
+        return out_h;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical meta/manifest.json Builder & Parser
+// ---------------------------------------------------------------------------
+
+fn push_json_str_handle(out: i64, h: i64) using (FFI) {
+    var n: i64 = 0;
+    raw(FFI) {
+        fmx_str_push_byte(out, 34);
+        n = fmx_str_len(h);
+    }
+    var i: i64 = 0;
+    while i < n {
+        var b: i64 = 0;
+        raw(FFI) {
+            b = fmx_str_byte_at(h, i);
+            fmx_str_push_byte(out, b);
+        }
+        i = i + 1;
+    }
+    raw(FFI) {
+        fmx_str_push_byte(out, 34);
+    }
+}
+
+fn build_canonical_manifest_json(name_s: str, ver_s: str, abi_s: str) -> i64 using (FFI, Mem) {
+    var tmp_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        sort_entries();
+        sort_and_dedup_targets();
+        sort_and_dedup_caps();
+
+        var j: i64 = 0;
+        raw(FFI) {
+            j = fmx_str_new();
+            fmx_str_push_cstr(j, "{\n  \"abi_version\": \"");
+            fmx_str_push_cstr(j, abi_s);
+            fmx_str_push_cstr(j, "\",\n  \"capabilities\": [");
+        }
+        if g_cap_count > 0 {
+            raw(FFI) {
+                fmx_str_push_cstr(j, "\n");
+            }
+            var ci: i64 = 0;
+            while ci < g_cap_count {
+                raw(FFI) {
+                    fmx_str_push_cstr(j, "    ");
+                }
+                push_json_str_handle(j, g_caps[ci]);
+                if ci + 1 < g_cap_count {
+                    raw(FFI) {
+                        fmx_str_push_cstr(j, ",\n");
+                    }
+                } else {
+                    raw(FFI) {
+                        fmx_str_push_cstr(j, "\n  ");
+                    }
+                }
+                ci = ci + 1;
+            }
+        }
+        raw(FFI) {
+            fmx_str_push_cstr(j, "],\n  \"entries\": {\n");
+        }
+        var first_ent: bool = true;
+        var ei: i64 = 0;
+        while ei < g_ent_count {
+            var is_man: i64 = 0;
+            var is_sig: i64 = 0;
+            raw(FFI) {
+                is_man = fmx_str_eq_cstr(g_ent_name[ei], "meta/manifest.json");
+                is_sig = fmx_str_eq_cstr(g_ent_name[ei], "meta/signature.fmxenv");
+            }
+            if is_man == 0 && is_sig == 0 {
+                if !first_ent {
+                    raw(FFI) {
+                        fmx_str_push_cstr(j, ",\n");
+                    }
+                }
+                first_ent = false;
+                let plen: i64 = handle_to_buf(g_ent_data[ei], inout tmp_buf);
+                var dig: [u8; 32] = @zeroed();
+                raw(FFI) {
+                    fmxpkg_sha256(tmp_buf, plen as usize, inout dig);
+                    fmx_str_push_cstr(j, "    ");
+                }
+                push_json_str_handle(j, g_ent_name[ei]);
+                raw(FFI) {
+                    fmx_str_push_cstr(j, ": {\n      \"sha256\": \"");
+                }
+                push_hex_bytes(j, dig, 32);
+                raw(FFI) {
+                    fmx_str_push_cstr(j, "\"\n    }");
+                }
+            }
+            ei = ei + 1;
+        }
+        raw(FFI) {
+            fmx_str_push_cstr(j, "\n  },\n  \"name\": \"");
+            fmx_str_push_cstr(j, name_s);
+            fmx_str_push_cstr(j, "\",\n  \"targets\": [\n");
+        }
+        var ti: i64 = 0;
+        while ti < g_target_count {
+            raw(FFI) {
+                fmx_str_push_cstr(j, "    ");
+            }
+            push_json_str_handle(j, g_targets[ti]);
+            if ti + 1 < g_target_count {
+                raw(FFI) {
+                    fmx_str_push_cstr(j, ",\n");
+                }
+            } else {
+                raw(FFI) {
+                    fmx_str_push_cstr(j, "\n  ");
+                }
+            }
+            ti = ti + 1;
+        }
+        raw(FFI) {
+            fmx_str_push_cstr(j, "],\n  \"version\": \"");
+            fmx_str_push_cstr(j, ver_s);
+            fmx_str_push_cstr(j, "\"\n}\n");
+        }
+        return j;
+    }
+}
+
+fn json_skip_ws(buf: [u8], pos: usize, end: usize) -> usize {
+    var p: usize = pos;
+    while p < end {
+        let b: u8 = buf[p];
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            p = p + 1;
+        } else {
+            return p;
+        }
+    }
+    return p;
+}
+
+fn json_read_string(buf: [u8], pos: usize, end: usize, inout next_pos: usize) -> i64 using (FFI) {
+    let p0: usize = json_skip_ws(buf, pos, end);
+    if p0 >= end || buf[p0] != 34 {
+        return -1;
+    }
+    var p: usize = p0 + 1;
+    var out: i64 = 0;
+    raw(FFI) {
+        out = fmx_str_new();
+    }
+    while p < end {
+        let b: u8 = buf[p];
+        if b == 34 {
+            next_pos = p + 1;
+            return out;
+        }
+        if b == 92 {
+            p = p + 1;
+            if p >= end {
+                raw(FFI) {
+                    fmx_str_free(out);
+                }
+                return -1;
+            }
+            let esc: u8 = buf[p];
+            raw(FFI) {
+                fmx_str_push_byte(out, esc as i64);
+            }
+        } else {
+            raw(FFI) {
+                fmx_str_push_byte(out, b as i64);
+            }
+        }
+        p = p + 1;
+    }
+    raw(FFI) {
+        fmx_str_free(out);
+    }
+    return -1;
+}
+
+fn json_find_key_value_pos(buf: [u8], start: usize, end: usize, key: str) -> i64 using (FFI) {
+    var p: usize = start;
+    var depth: i32 = 0;
+    while p < end {
+        let b: u8 = buf[p];
+        if b == 123 {
+            depth = depth + 1;
+            p = p + 1;
+        } else if b == 125 {
+            depth = depth - 1;
+            p = p + 1;
+        } else if b == 34 {
+            var after_s: usize = p;
+            let sh: i64 = json_read_string(buf, p, end, inout after_s);
+            if sh < 0 {
+                return -1;
+            }
+            let p_col: usize = json_skip_ws(buf, after_s, end);
+            var eq: i64 = 0;
+            raw(FFI) {
+                eq = fmx_str_eq_cstr(sh, key);
+                fmx_str_free(sh);
+            }
+            if depth == 1 && eq != 0 && p_col < end && buf[p_col] == 58 {
+                return json_skip_ws(buf, p_col + 1, end) as i64;
+            }
+            p = after_s;
+        } else {
+            p = p + 1;
+        }
+    }
+    return -1;
+}
+
+fn json_extract_string_array(buf: [u8], pos: usize, end: usize, is_caps: bool) -> bool using (FFI, Mem) {
+    raw(Mem) {
+        var p: usize = json_skip_ws(buf, pos, end);
+        if p >= end || buf[p] != 91 {
+            return false;
+        }
+        p = json_skip_ws(buf, p + 1, end);
+        if p < end && buf[p] == 93 {
+            return true;
+        }
+        while p < end {
+            var next_p: usize = p;
+            let sh: i64 = json_read_string(buf, p, end, inout next_p);
+            if sh < 0 {
+                return false;
+            }
+            if is_caps {
+                if g_cap_count >= MAX_CAPS {
+                    raw(FFI) { fmx_str_free(sh); }
+                    return false;
+                }
+                g_caps[g_cap_count] = sh;
+                g_cap_count = g_cap_count + 1;
+            } else {
+                if g_target_count >= MAX_ENTRIES {
+                    raw(FFI) { fmx_str_free(sh); }
+                    return false;
+                }
+                g_targets[g_target_count] = sh;
+                g_target_count = g_target_count + 1;
+            }
+            p = json_skip_ws(buf, next_p, end);
+            if p < end && buf[p] == 44 {
+                p = json_skip_ws(buf, p + 1, end);
+            } else if p < end && buf[p] == 93 {
+                return true;
+            } else {
+                return false;
+            }
+        }
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Full Archive Structural + Manifest SHA-256 Bijection Verification
+// ---------------------------------------------------------------------------
+
+fn verify_archive_in_buf(
+    in_buf: [u8],
+    data_n: usize,
+    exp_target: str,
+    has_exp_target: bool,
+    exp_abi: str,
+    has_exp_abi: bool,
+    load_caps: bool,
+) -> bool using (FFI, Mem) {
+    raw(Mem) {
+        var vrc: i64 = 0;
+        raw(FFI) {
+            vrc = fmxpkg_validate_container(in_buf, data_n);
+        }
+        if vrc != 0 {
+            print_cstr("error: FMXPKG1 structural validation failed (code ");
+            print_i64(vrc);
+            print_cstr(")\n");
+            return false;
+        }
+
+        var m_name: [u8; 32] = @zeroed();
+        let man_h: i64 = make_str_from_cstr("meta/manifest.json");
+        let man_nlen: i64 = handle_to_buf(man_h, inout m_name);
+        raw(FFI) { fmx_str_free(man_h); }
+        var m_off: u64 = 0;
+        var m_sz: u64 = 0;
+        var midx: i64 = -1;
+        raw(FFI) {
+            midx = fmxpkg_toc_lookup(in_buf, data_n, m_name, man_nlen as usize, inout m_off, inout m_sz);
+        }
+        if midx < 0 {
+            print_cstr("error: missing meta/manifest.json\n");
+            return false;
+        }
+
+        let ms: usize = m_off as usize;
+        let me: usize = ms + (m_sz as usize);
+
+        let abi_pos: i64 = json_find_key_value_pos(in_buf, ms, me, "abi_version");
+        if abi_pos < 0 {
+            print_cstr("error: manifest missing abi_version\n");
+            return false;
+        }
+        var tmp_np: usize = 0;
+        let abi_h: i64 = json_read_string(in_buf, abi_pos as usize, me, inout tmp_np);
+        if abi_h < 0 {
+            print_cstr("error: invalid manifest abi_version\n");
+            return false;
+        }
+        if has_exp_abi {
+            var abi_ok: i64 = 0;
+            raw(FFI) { abi_ok = fmx_str_eq_cstr(abi_h, exp_abi); }
+            if abi_ok == 0 {
+                raw(FFI) { fmx_str_free(abi_h); }
+                print_cstr("error: ABI version mismatch\n");
+                return false;
+            }
+        }
+        raw(FFI) { fmx_str_free(abi_h); }
+
+        let tgt_pos: i64 = json_find_key_value_pos(in_buf, ms, me, "targets");
+        if tgt_pos < 0 {
+            print_cstr("error: manifest missing targets\n");
+            return false;
+        }
+        var ti: i64 = 0;
+        while ti < g_target_count {
+            raw(FFI) { fmx_str_free(g_targets[ti]); }
+            g_targets[ti] = 0;
+            ti = ti + 1;
+        }
+        g_target_count = 0;
+        if !json_extract_string_array(in_buf, tgt_pos as usize, me, false) || g_target_count == 0 {
+            print_cstr("error: invalid or empty manifest targets\n");
+            return false;
+        }
+
+        if has_exp_target {
+            var found_t: bool = false;
+            ti = 0;
+            while ti < g_target_count {
+                var eq: i64 = 0;
+                raw(FFI) { eq = fmx_str_eq_cstr(g_targets[ti], exp_target); }
+                if eq != 0 {
+                    found_t = true;
+                }
+                ti = ti + 1;
+            }
+            if !found_t {
+                print_cstr("error: requested target not in manifest targets\n");
+                return false;
+            }
+        }
+
+        if load_caps {
+            let cap_pos: i64 = json_find_key_value_pos(in_buf, ms, me, "capabilities");
+            if cap_pos < 0 {
+                print_cstr("error: manifest missing capabilities\n");
+                return false;
+            }
+            var ci: i64 = 0;
+            while ci < g_cap_count {
+                raw(FFI) { fmx_str_free(g_caps[ci]); }
+                g_caps[ci] = 0;
+                ci = ci + 1;
+            }
+            g_cap_count = 0;
+            if !json_extract_string_array(in_buf, cap_pos as usize, me, true) {
+                print_cstr("error: invalid manifest capabilities\n");
+                return false;
+            }
+        }
+
+        let ent_pos: i64 = json_find_key_value_pos(in_buf, ms, me, "entries");
+        if ent_pos < 0 || in_buf[ent_pos as usize] != 123 {
+            print_cstr("error: manifest missing entries object\n");
+            return false;
+        }
+        var ep: usize = json_skip_ws(in_buf, (ent_pos as usize) + 1, me);
+        var manifest_entry_count: i64 = 0;
+        while ep < me && in_buf[ep] != 125 {
+            var next_ep: usize = ep;
+            let ename_h: i64 = json_read_string(in_buf, ep, me, inout next_ep);
+            if ename_h < 0 {
+                print_cstr("error: malformed manifest entries key\n");
+                return false;
+            }
+            var is_sig: i64 = 0;
+            raw(FFI) { is_sig = fmx_str_eq_cstr(ename_h, "meta/signature.fmxenv"); }
+            if is_sig != 0 {
+                raw(FFI) { fmx_str_free(ename_h); }
+                print_cstr("error: meta/signature.fmxenv must not appear in manifest entries\n");
+                return false;
+            }
+            ep = json_skip_ws(in_buf, next_ep, me);
+            if ep >= me || in_buf[ep] != 58 {
+                raw(FFI) { fmx_str_free(ename_h); }
+                return false;
+            }
+            ep = json_skip_ws(in_buf, ep + 1, me);
+            if ep >= me || in_buf[ep] != 123 {
+                raw(FFI) { fmx_str_free(ename_h); }
+                return false;
+            }
+            var inner_end: usize = ep + 1;
+            while inner_end < me && in_buf[inner_end] != 125 {
+                inner_end = inner_end + 1;
+            }
+            if inner_end >= me {
+                raw(FFI) { fmx_str_free(ename_h); }
+                return false;
+            }
+            let sha_pos: i64 = json_find_key_value_pos(in_buf, ep, inner_end + 1, "sha256");
+            if sha_pos < 0 {
+                raw(FFI) { fmx_str_free(ename_h); }
+                print_cstr("error: manifest entry missing sha256\n");
+                return false;
+            }
+            var after_sha: usize = 0;
+            let sha_h: i64 = json_read_string(in_buf, sha_pos as usize, inner_end + 1, inout after_sha);
+            if sha_h < 0 {
+                raw(FFI) { fmx_str_free(ename_h); }
+                return false;
+            }
+
+            var en_buf: [u8; 256] = @zeroed();
+            let en_len: i64 = handle_to_buf(ename_h, inout en_buf);
+            var e_off: u64 = 0;
+            var e_sz: u64 = 0;
+            var eidx: i64 = -1;
+            raw(FFI) {
+                eidx = fmxpkg_toc_lookup(in_buf, data_n, en_buf, en_len as usize, inout e_off, inout e_sz);
+            }
+            if eidx < 0 {
+                raw(FFI) {
+                    fmx_str_free(ename_h);
+                    fmx_str_free(sha_h);
+                }
+                print_cstr("error: manifest entry missing from archive\n");
+                return false;
+            }
+            var actual_dig: [u8; 32] = @zeroed();
+            raw(FFI) {
+                fmxpkg_sha256_slice(in_buf, e_off as usize, e_sz as usize, inout actual_dig);
+            }
+            var actual_hex_h: i64 = 0;
+            raw(FFI) { actual_hex_h = fmx_str_new(); }
+            push_hex_bytes(actual_hex_h, actual_dig, 32);
+            var sha_eq: i64 = 0;
+            raw(FFI) {
+                sha_eq = fmx_str_eq(sha_h, actual_hex_h);
+                fmx_str_free(actual_hex_h);
+                fmx_str_free(sha_h);
+                fmx_str_free(ename_h);
+            }
+            if sha_eq == 0 {
+                print_cstr("error: entry SHA-256 mismatch against manifest\n");
+                return false;
+            }
+            manifest_entry_count = manifest_entry_count + 1;
+            ep = json_skip_ws(in_buf, inner_end + 1, me);
+            if ep < me && in_buf[ep] == 44 {
+                ep = json_skip_ws(in_buf, ep + 1, me);
+            }
+        }
+
+        let ec: usize = read_u32_le_buf(in_buf, 16) as usize;
+        let strtab_off: usize = 40 + ec * 40;
+        var toc_non_reserved: i64 = 0;
+        var idx: usize = 0;
+        while idx < ec {
+            let off: usize = 40 + idx * 40;
+            let noff: usize = read_u32_le_buf(in_buf, off) as usize;
+            let nlen: usize = read_u32_le_buf(in_buf, off + 4) as usize;
+            var nh: i64 = 0;
+            raw(FFI) { nh = fmx_str_new(); }
+            var k: usize = 0;
+            while k < nlen {
+                let b: i64 = in_buf[strtab_off + noff + k] as i64;
+                raw(FFI) { fmx_str_push_byte(nh, b); }
+                k = k + 1;
+            }
+            var is_m: i64 = 0;
+            var is_s: i64 = 0;
+            raw(FFI) {
+                is_m = fmx_str_eq_cstr(nh, "meta/manifest.json");
+                is_s = fmx_str_eq_cstr(nh, "meta/signature.fmxenv");
+                fmx_str_free(nh);
+            }
+            if is_m == 0 && is_s == 0 {
+                toc_non_reserved = toc_non_reserved + 1;
+            }
+            idx = idx + 1;
+        }
+        if toc_non_reserved != manifest_entry_count {
+            print_cstr("error: archive entries do not match manifest bijection\n");
+            return false;
+        }
+
+        var pub_name: [u8; 32] = @zeroed();
+        let pub_h: i64 = make_str_from_cstr("abi/public.h");
+        let pub_nlen: i64 = handle_to_buf(pub_h, inout pub_name);
+        raw(FFI) { fmx_str_free(pub_h); }
+        var po: u64 = 0;
+        var ps: u64 = 0;
+        var pidx: i64 = -1;
+        raw(FFI) {
+            pidx = fmxpkg_toc_lookup(in_buf, data_n, pub_name, pub_nlen as usize, inout po, inout ps);
+        }
+        if pidx < 0 {
+            print_cstr("error: missing required entry abi/public.h\n");
+            return false;
+        }
+        return true;
+    }
+}
+
+fn load_unsigned_entries_from_in_buf(in_buf: [u8], data_n: usize) -> bool using (FFI, Mem) {
+    raw(Mem) {
+        let ec: usize = read_u32_le_buf(in_buf, 16) as usize;
+        let strtab_off: usize = 40 + ec * 40;
+
+        var i: i64 = 0;
+        while i < g_ent_count {
+            raw(FFI) {
+                fmx_str_free(g_ent_name[i]);
+                fmx_str_free(g_ent_data[i]);
+            }
+            g_ent_name[i] = 0;
+            g_ent_data[i] = 0;
+            i = i + 1;
+        }
+        g_ent_count = 0;
+
+        var idx: usize = 0;
+        while idx < ec {
+            let off: usize = 40 + idx * 40;
+            let noff: usize = read_u32_le_buf(in_buf, off) as usize;
+            let nlen: usize = read_u32_le_buf(in_buf, off + 4) as usize;
+            let poff: usize = read_u64_le_buf(in_buf, off + 16) as usize;
+            let psz: usize = read_u64_le_buf(in_buf, off + 24) as usize;
+
+            var nh: i64 = 0;
+            raw(FFI) { nh = fmx_str_new(); }
+            var k: usize = 0;
+            while k < nlen {
+                let b: i64 = in_buf[strtab_off + noff + k] as i64;
+                raw(FFI) { fmx_str_push_byte(nh, b); }
+                k = k + 1;
+            }
+            var is_sig: i64 = 0;
+            raw(FFI) { is_sig = fmx_str_eq_cstr(nh, "meta/signature.fmxenv"); }
+            if is_sig != 0 {
+                raw(FFI) { fmx_str_free(nh); }
+            } else {
+                if g_ent_count >= MAX_ENTRIES {
+                    raw(FFI) { fmx_str_free(nh); }
+                    return false;
+                }
+                var dh: i64 = 0;
+                raw(FFI) { dh = fmx_str_new(); }
+                k = 0;
+                while k < psz {
+                    let b: i64 = in_buf[poff + k] as i64;
+                    raw(FFI) { fmx_str_push_byte(dh, b); }
+                    k = k + 1;
+                }
+                g_ent_name[g_ent_count] = nh;
+                g_ent_data[g_ent_count] = dh;
+                g_ent_count = g_ent_count + 1;
+            }
+            idx = idx + 1;
+        }
+        return true;
+    }
+}
+
+fn compute_unsigned_payload_digest(in_buf: [u8], data_n: usize, inout out_digest: [u8]) -> bool using (FFI, Mem) {
+    var out_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        if !load_unsigned_entries_from_in_buf(in_buf, data_n) {
+            return false;
+        }
+        let unsigned_h: i64 = pack_current_entries_to_handle();
+        if unsigned_h < 0 {
+            return false;
+        }
+        let ulen: i64 = handle_to_buf(unsigned_h, inout out_buf);
+        raw(FFI) { fmx_str_free(unsigned_h); }
+        if ulen < 0 {
+            return false;
+        }
+        raw(FFI) {
+            fmxpkg_sha256(out_buf, ulen as usize, inout out_digest);
+        }
+        return true;
+    }
+}
+
+fn compute_abi_hash_from_in_buf(in_buf: [u8], data_n: usize, inout out_hash: [u8]) -> bool using (FFI, Mem) {
+    raw(Mem) {
+        var pub_name: [u8; 32] = @zeroed();
+        let pub_h: i64 = make_str_from_cstr("abi/public.h");
+        let pub_nlen: i64 = handle_to_buf(pub_h, inout pub_name);
+        raw(FFI) { fmx_str_free(pub_h); }
+        var po: u64 = 0;
+        var ps: u64 = 0;
+        var pidx: i64 = -1;
+        raw(FFI) {
+            pidx = fmxpkg_toc_lookup(in_buf, data_n, pub_name, pub_nlen as usize, inout po, inout ps);
+        }
+        if pidx < 0 {
+            return false;
+        }
+        raw(FFI) {
+            fmxpkg_sha256_slice(in_buf, po as usize, ps as usize, inout out_hash);
+        }
+        return true;
+    }
+}
+
+fn read_archive_file_to_in_buf(path: str, inout in_buf: [u8]) -> i64 using (FFI, Mem) {
+    raw(Mem) {
+        var fh: i64 = -1;
+        raw(FFI) { fh = fmx_file_read(path); }
+        if fh < 0 {
+            print_cstr("error: failed to read file\n");
+            return -1;
+        }
+        let n: i64 = handle_to_buf(fh, inout in_buf);
+        raw(FFI) { fmx_str_free(fh); }
+        if n < 0 {
+            print_cstr("error: archive exceeds maximum buffer size\n");
+            return -1;
+        }
+        return n;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subcommands
+// ---------------------------------------------------------------------------
+
+fn cmd_pack(argc: i64) -> i32 using (FFI, Mem) {
+    var in_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        reset_tables();
+        var pkg_name: str = "";
+        var pkg_ver: str = "";
+        var abi_ver: str = "1.0";
+        var hdr_path: str = "";
+        var out_path: str = "";
+
+        var i: i64 = 2;
+        while i < argc {
+            var arg: str = "";
+            raw(FFI) { arg = fermix_os_argv(i); }
+            if cstr_eq(arg, "--name") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { pkg_name = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--version") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { pkg_ver = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--abi-version") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { abi_ver = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--header") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { hdr_path = fermix_os_argv(i); }
+            } else if (cstr_eq(arg, "-o") || cstr_eq(arg, "--output")) && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { out_path = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--capability") && i + 1 < argc {
+                i = i + 1;
+                var cap_s: str = "";
+                raw(FFI) { cap_s = fermix_os_argv(i); }
+                if g_cap_count >= MAX_CAPS {
+                    print_cstr("error: too many capabilities\n");
+                    return 2;
+                }
+                g_caps[g_cap_count] = make_str_from_cstr(cap_s);
+                g_cap_count = g_cap_count + 1;
+            } else if (cstr_eq(arg, "--obj") || cstr_eq(arg, "--extra")) && i + 1 < argc {
+                let is_obj: bool = cstr_eq(arg, "--obj");
+                i = i + 1;
+                var spec: str = "";
+                var slen: i64 = 0;
+                raw(FFI) {
+                    spec = fermix_os_argv(i);
+                    slen = strlen(spec);
+                }
+                var eq_pos: i64 = -1;
+                var k: i64 = 0;
+                while k < slen {
+                    if spec[k] == 61 {
+                        eq_pos = k;
+                        break;
+                    }
+                    k = k + 1;
+                }
+                if eq_pos <= 0 || eq_pos + 1 >= slen {
+                    print_cstr("error: expected KEY=PATH for --obj/--extra\n");
+                    return 2;
+                }
+                var key_h: i64 = 0;
+                var val_h: i64 = 0;
+                raw(FFI) {
+                    key_h = fmx_str_new();
+                    val_h = fmx_str_new();
+                }
+                k = 0;
+                while k < eq_pos {
+                    raw(FFI) { fmx_str_push_byte(key_h, spec[k] as i64); }
+                    k = k + 1;
+                }
+                k = eq_pos + 1;
+                while k < slen {
+                    raw(FFI) { fmx_str_push_byte(val_h, spec[k] as i64); }
+                    k = k + 1;
+                }
+                var fdata: i64 = -1;
+                raw(FFI) {
+                    fdata = fmx_file_read(fmx_str_as_cstr(val_h));
+                    fmx_str_free(val_h);
+                }
+                if fdata < 0 {
+                    raw(FFI) { fmx_str_free(key_h); }
+                    print_cstr("error: failed to read input file for --obj/--extra\n");
+                    return 1;
+                }
+                if g_ent_count >= MAX_ENTRIES {
+                    raw(FFI) {
+                        fmx_str_free(key_h);
+                        fmx_str_free(fdata);
+                    }
+                    print_cstr("error: too many entries\n");
+                    return 1;
+                }
+                if is_obj {
+                    var obj_name_h: i64 = 0;
+                    var klen: i64 = 0;
+                    raw(FFI) {
+                        obj_name_h = fmx_str_new();
+                        fmx_str_push_cstr(obj_name_h, "obj/");
+                        klen = fmx_str_len(key_h);
+                    }
+                    var j: i64 = 0;
+                    while j < klen {
+                        raw(FFI) { fmx_str_push_byte(obj_name_h, fmx_str_byte_at(key_h, j)); }
+                        j = j + 1;
+                    }
+                    raw(FFI) { fmx_str_push_cstr(obj_name_h, ".o"); }
+                    g_ent_name[g_ent_count] = obj_name_h;
+                    g_ent_data[g_ent_count] = fdata;
+                    g_ent_count = g_ent_count + 1;
+                    g_targets[g_target_count] = key_h;
+                    g_target_count = g_target_count + 1;
+                } else {
+                    g_ent_name[g_ent_count] = key_h;
+                    g_ent_data[g_ent_count] = fdata;
+                    g_ent_count = g_ent_count + 1;
+                }
+            } else {
+                print_cstr("error: unknown pack argument\n");
+                return 2;
+            }
+            i = i + 1;
+        }
+
+        if cstr_eq(pkg_name, "") || cstr_eq(pkg_ver, "") || cstr_eq(hdr_path, "") || cstr_eq(out_path, "") || g_target_count == 0 {
+            print_cstr("error: pack requires --name, --version, --header, at least one --obj, and -o\n");
+            return 2;
+        }
+
+        var hdr_data: i64 = -1;
+        raw(FFI) { hdr_data = fmx_file_read(hdr_path); }
+        if hdr_data < 0 {
+            print_cstr("error: failed to read header file\n");
+            return 1;
+        }
+        g_ent_name[g_ent_count] = make_str_from_cstr("abi/public.h");
+        g_ent_data[g_ent_count] = hdr_data;
+        g_ent_count = g_ent_count + 1;
+
+        let manifest_h: i64 = build_canonical_manifest_json(pkg_name, pkg_ver, abi_ver);
+        g_ent_name[g_ent_count] = make_str_from_cstr("meta/manifest.json");
+        g_ent_data[g_ent_count] = manifest_h;
+        g_ent_count = g_ent_count + 1;
+
+        let archive_h: i64 = pack_current_entries_to_handle();
+        if archive_h < 0 {
+            print_cstr("error: failed to pack FMXPKG1 archive\n");
+            return 1;
+        }
+        let alen: i64 = handle_to_buf(archive_h, inout in_buf);
+        if alen < 0 {
+            raw(FFI) { fmx_str_free(archive_h); }
+            print_cstr("error: packed archive too large\n");
+            return 1;
+        }
+        var vrc: i64 = 0;
+        raw(FFI) { vrc = fmxpkg_validate_container(in_buf, alen as usize); }
+        if vrc != 0 {
+            raw(FFI) { fmx_str_free(archive_h); }
+            print_cstr("error: internal pack validation failed\n");
+            return 1;
+        }
+        var wrc: i64 = -1;
+        raw(FFI) {
+            wrc = fmx_file_write(out_path, archive_h);
+            fmx_str_free(archive_h);
+        }
+        if wrc != 0 {
+            print_cstr("error: failed to write output archive\n");
+            return 1;
+        }
+        print_cstr("packed ");
+        print_cstr(out_path);
+        print_cstr(" (");
+        print_i64(alen);
+        print_cstr(" bytes)\n");
+        return 0;
+    }
+}
+
+fn cmd_inspect(argc: i64) -> i32 using (FFI, Mem) {
+    var in_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        if argc < 3 {
+            print_cstr("error: inspect requires <archive.fmxlib>\n");
+            return 2;
+        }
+        var path: str = "";
+        raw(FFI) { path = fermix_os_argv(2); }
+        let n: i64 = read_archive_file_to_in_buf(path, inout in_buf);
+        if n < 0 {
+            return 1;
+        }
+        var vrc: i64 = 0;
+        raw(FFI) { vrc = fmxpkg_validate_container(in_buf, n as usize); }
+        if vrc != 0 {
+            print_cstr("error: invalid FMXPKG1 container\n");
+            return 1;
+        }
+        let ec: usize = read_u32_le_buf(in_buf, 16) as usize;
+        let strtab_off: usize = 40 + ec * 40;
+        print_cstr("format_version=1 entries=");
+        print_i64(ec as i64);
+        print_cstr(" size=");
+        print_i64(n);
+        print_cstr("\n");
+        var idx: usize = 0;
+        while idx < ec {
+            let off: usize = 40 + idx * 40;
+            let noff: usize = read_u32_le_buf(in_buf, off) as usize;
+            let nlen: usize = read_u32_le_buf(in_buf, off + 4) as usize;
+            let psz: u64 = read_u64_le_buf(in_buf, off + 24);
+            print_cstr("  ");
+            var k: usize = 0;
+            while k < nlen {
+                let c: i32 = in_buf[strtab_off + noff + k] as i32;
+                raw(FFI) { putchar(c); }
+                k = k + 1;
+            }
+            print_cstr(" (");
+            print_i64(psz as i64);
+            print_cstr(" bytes)\n");
+            idx = idx + 1;
+        }
+        return 0;
+    }
+}
+
+fn cmd_verify(argc: i64) -> i32 using (FFI, Mem) {
+    var in_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        reset_tables();
+        if argc < 3 {
+            print_cstr("error: verify requires <archive.fmxlib>\n");
+            return 2;
+        }
+        var path: str = "";
+        var exp_target: str = "";
+        var has_target: bool = false;
+        var exp_abi: str = "";
+        var has_abi: bool = false;
+        raw(FFI) { path = fermix_os_argv(2); }
+        var i: i64 = 3;
+        while i < argc {
+            var arg: str = "";
+            raw(FFI) { arg = fermix_os_argv(i); }
+            if cstr_eq(arg, "--target") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { exp_target = fermix_os_argv(i); }
+                has_target = true;
+            } else if cstr_eq(arg, "--abi-version") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { exp_abi = fermix_os_argv(i); }
+                has_abi = true;
+            } else {
+                print_cstr("error: unknown verify argument\n");
+                return 2;
+            }
+            i = i + 1;
+        }
+        let n: i64 = read_archive_file_to_in_buf(path, inout in_buf);
+        if n < 0 {
+            return 1;
+        }
+        if !verify_archive_in_buf(in_buf, n as usize, exp_target, has_target, exp_abi, has_abi, false) {
+            return 1;
+        }
+        print_cstr("verified ");
+        print_cstr(path);
+        print_cstr("\n");
+        return 0;
+    }
+}
+
+fn cmd_extract_obj(argc: i64) -> i32 using (FFI, Mem) {
+    var in_buf: [u8; 262144] = @zeroed();
+    raw(Mem) {
+        reset_tables();
+        if argc < 3 {
+            print_cstr("error: extract-obj requires <archive.fmxlib> --target <T> -o <out.o>\n");
+            return 2;
+        }
+        var path: str = "";
+        var target: str = "";
+        var exp_abi: str = "";
+        var has_abi: bool = false;
+        var out_path: str = "";
+        raw(FFI) { path = fermix_os_argv(2); }
+        var i: i64 = 3;
+        while i < argc {
+            var arg: str = "";
+            raw(FFI) { arg = fermix_os_argv(i); }
+            if cstr_eq(arg, "--target") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { target = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--abi-version") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { exp_abi = fermix_os_argv(i); }
+                has_abi = true;
+            } else if (cstr_eq(arg, "-o") || cstr_eq(arg, "--output")) && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { out_path = fermix_os_argv(i); }
+            } else {
+                print_cstr("error: unknown extract-obj argument\n");
+                return 2;
+            }
+            i = i + 1;
+        }
+        if cstr_eq(target, "") || cstr_eq(out_path, "") {
+            print_cstr("error: extract-obj requires --target and -o\n");
+            return 2;
+        }
+        let n: i64 = read_archive_file_to_in_buf(path, inout in_buf);
+        if n < 0 {
+            return 1;
+        }
+        if !verify_archive_in_buf(in_buf, n as usize, target, true, exp_abi, has_abi, false) {
+            return 1;
+        }
+        var obj_h: i64 = 0;
+        raw(FFI) {
+            obj_h = fmx_str_new();
+            fmx_str_push_cstr(obj_h, "obj/");
+            fmx_str_push_cstr(obj_h, target);
+            fmx_str_push_cstr(obj_h, ".o");
+        }
+        var obj_name: [u8; 256] = @zeroed();
+        let obj_nlen: i64 = handle_to_buf(obj_h, inout obj_name);
+        raw(FFI) { fmx_str_free(obj_h); }
+        var oo: u64 = 0;
+        var osz: u64 = 0;
+        var oidx: i64 = -1;
+        raw(FFI) {
+            oidx = fmxpkg_toc_lookup(in_buf, n as usize, obj_name, obj_nlen as usize, inout oo, inout osz);
+        }
+        if oidx < 0 {
+            print_cstr("error: target object not found in TOC\n");
+            return 1;
+        }
+        var out_h: i64 = 0;
+        raw(FFI) { out_h = fmx_str_new(); }
+        var k: usize = 0;
+        while k < (osz as usize) {
+            let b: i64 = in_buf[(oo as usize) + k] as i64;
+            raw(FFI) { fmx_str_push_byte(out_h, b); }
+            k = k + 1;
+        }
+        var wrc: i64 = -1;
+        raw(FFI) {
+            wrc = fmx_file_write(out_path, out_h);
+            fmx_str_free(out_h);
+        }
+        if wrc != 0 {
+            print_cstr("error: failed to write extracted object\n");
+            return 1;
+        }
+        print_cstr("extracted ");
+        print_cstr(out_path);
+        print_cstr("\n");
+        return 0;
+    }
+}
+
+fn cmd_keygen(argc: i64) -> i32 using (FFI) {
+    var seed_hex: str = "";
+    var i: i64 = 2;
+    while i < argc {
+        var arg: str = "";
+        raw(FFI) { arg = fermix_os_argv(i); }
+        if cstr_eq(arg, "--seed-hex") && i + 1 < argc {
+            i = i + 1;
+            raw(FFI) { seed_hex = fermix_os_argv(i); }
+        }
+        i = i + 1;
+    }
+    var seed: [u8; 32] = @zeroed();
+    if !parse_hex_cstr(seed_hex, 32, inout seed) {
+        print_cstr("error: keygen requires --seed-hex <64 lowercase/uppercase hex chars>\n");
+        return 2;
+    }
+    var pk: [u8; 32] = @zeroed();
+    var rc: i64 = -1;
+    raw(FFI) { rc = fmxpkg_ed25519_public_key(seed, inout pk); }
+    if rc != 0 {
+        print_cstr("error: Ed25519 keygen failed\n");
+        return 1;
+    }
+    var pk_hash: [u8; 32] = @zeroed();
+    raw(FFI) { fmxpkg_sha256(pk, 32, inout pk_hash); }
+    print_cstr("pubkey=");
+    print_hex_bytes(pk, 32);
+    print_cstr("\nkey_id=");
+    print_hex_bytes(pk_hash, 8);
+    print_cstr("\n");
+    return 0;
+}
+
+fn cmd_sign(argc: i64) -> i32 using (FFI, Mem) {
+    var in_buf: [u8; 262144] = @zeroed();
+    var caps_buf: [u8; 4096] = @zeroed();
+    raw(Mem) {
+        reset_tables();
+        if argc < 3 {
+            print_cstr("error: sign requires <in.fmxlib> --seed-hex <64-hex> -o <out.fmxlib>\n");
+            return 2;
+        }
+        var in_path: str = "";
+        var out_path: str = "";
+        var seed_hex: str = "";
+        var key_id_hex: str = "";
+        var abi_hash_hex: str = "";
+        var alg_id: u16 = ALG_ID_EXT_ED25519_LOCAL;
+        var has_untrusted_asm: u8 = 0;
+        var cli_caps_override: bool = false;
+        raw(FFI) { in_path = fermix_os_argv(2); }
+
+        var i: i64 = 3;
+        while i < argc {
+            var arg: str = "";
+            raw(FFI) { arg = fermix_os_argv(i); }
+            if cstr_eq(arg, "--seed-hex") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { seed_hex = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--key-id") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { key_id_hex = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--alg-id") && i + 1 < argc {
+                i = i + 1;
+                var a_s: str = "";
+                raw(FFI) { a_s = fermix_os_argv(i); }
+                if !parse_u16_cstr(a_s, inout alg_id) {
+                    print_cstr("error: invalid --alg-id\n");
+                    return 2;
+                }
+            } else if cstr_eq(arg, "--abi-hash") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { abi_hash_hex = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--has-untrusted-asm") && i + 1 < argc {
+                i = i + 1;
+                var b_s: str = "";
+                raw(FFI) { b_s = fermix_os_argv(i); }
+                if cstr_eq(b_s, "1") || cstr_eq(b_s, "true") {
+                    has_untrusted_asm = 1;
+                } else if cstr_eq(b_s, "0") || cstr_eq(b_s, "false") {
+                    has_untrusted_asm = 0;
+                } else {
+                    print_cstr("error: invalid --has-untrusted-asm (use 0 or 1)\n");
+                    return 2;
+                }
+            } else if cstr_eq(arg, "--cap") && i + 1 < argc {
+                i = i + 1;
+                var c_s: str = "";
+                raw(FFI) { c_s = fermix_os_argv(i); }
+                if g_cap_count < MAX_CAPS {
+                    g_caps[g_cap_count] = make_str_from_cstr(c_s);
+                    g_cap_count = g_cap_count + 1;
+                }
+                cli_caps_override = true;
+            } else if (cstr_eq(arg, "-o") || cstr_eq(arg, "--output")) && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { out_path = fermix_os_argv(i); }
+            } else {
+                print_cstr("error: unknown sign argument\n");
+                return 2;
+            }
+            i = i + 1;
+        }
+
+        if cstr_eq(out_path, "") {
+            print_cstr("error: sign requires -o <out.fmxlib>\n");
+            return 2;
+        }
+        var seed: [u8; 32] = @zeroed();
+        if !parse_hex_cstr(seed_hex, 32, inout seed) {
+            print_cstr("error: sign requires --seed-hex <64 hex chars>\n");
+            return 2;
+        }
+
+        let n: i64 = read_archive_file_to_in_buf(in_path, inout in_buf);
+        if n < 0 {
+            return 1;
+        }
+        if !verify_archive_in_buf(in_buf, n as usize, "", false, "", false, !cli_caps_override) {
+            return 1;
+        }
+
+        var key_id: [u8; 8] = @zeroed();
+        if !cstr_eq(key_id_hex, "") {
+            if !parse_hex_cstr(key_id_hex, 8, inout key_id) {
+                print_cstr("error: invalid --key-id (expected 16 hex chars)\n");
+                return 2;
+            }
+        } else {
+            var pk: [u8; 32] = @zeroed();
+            var pk_hash: [u8; 32] = @zeroed();
+            var krc: i64 = -1;
+            raw(FFI) {
+                krc = fmxpkg_ed25519_public_key(seed, inout pk);
+                fmxpkg_sha256(pk, 32, inout pk_hash);
+            }
+            if krc != 0 {
+                print_cstr("error: failed to derive key_id from seed\n");
+                return 1;
+            }
+            var j: usize = 0;
+            while j < 8 {
+                key_id[j] = pk_hash[j];
+                j = j + 1;
+            }
+        }
+
+        var payload_digest: [u8; 32] = @zeroed();
+        if !compute_unsigned_payload_digest(in_buf, n as usize, inout payload_digest) {
+            print_cstr("error: failed to compute canonical unsigned payload digest\n");
+            return 1;
+        }
+
+        var abi_hash: [u8; 32] = @zeroed();
+        if !cstr_eq(abi_hash_hex, "") {
+            if !parse_hex_cstr(abi_hash_hex, 32, inout abi_hash) {
+                print_cstr("error: invalid --abi-hash (expected 64 hex chars)\n");
+                return 2;
+            }
+        } else {
+            if !compute_abi_hash_from_in_buf(in_buf, n as usize, inout abi_hash) {
+                print_cstr("error: failed to compute FMX1 ABI hash from abi/public.h\n");
+                return 1;
+            }
+        }
+
+        var caps_n: usize = 0;
+        var has_priv: i32 = 0;
+        if !pack_sorted_caps_into_buf(inout caps_buf, inout caps_n, inout has_priv) {
+            print_cstr("error: failed to pack declared_caps\n");
+            return 1;
+        }
+
+        var env: [u8; 80] = @zeroed();
+        var env_len: i64 = -1;
+        raw(FFI) {
+            env_len = fmxpkg_sign_envelope(
+                alg_id,
+                HASH_ID_SHA256,
+                seed,
+                key_id,
+                payload_digest,
+                abi_hash,
+                has_untrusted_asm,
+                caps_buf,
+                caps_n,
+                g_cap_count as u32,
+                has_priv,
+                inout env,
+            );
+        }
+        if env_len != 80 {
+            print_cstr("error: fail-closed signing rejected (policy/crypto code ");
+            print_i64(env_len);
+            print_cstr(")\n");
+            return 1;
+        }
+
+        // Append meta/signature.fmxenv to g_ent_* (already loaded with unsigned entries)
+        var env_h: i64 = 0;
+        raw(FFI) { env_h = fmx_str_new(); }
+        var j: usize = 0;
+        while j < 80 {
+            let b: i64 = env[j] as i64;
+            raw(FFI) { fmx_str_push_byte(env_h, b); }
+            j = j + 1;
+        }
+        g_ent_name[g_ent_count] = make_str_from_cstr("meta/signature.fmxenv");
+        g_ent_data[g_ent_count] = env_h;
+        g_ent_count = g_ent_count + 1;
+
+        let signed_h: i64 = pack_current_entries_to_handle();
+        if signed_h < 0 {
+            print_cstr("error: failed to pack signed FMXPKG1 archive\n");
+            return 1;
+        }
+        var wrc: i64 = -1;
+        raw(FFI) {
+            wrc = fmx_file_write(out_path, signed_h);
+            fmx_str_free(signed_h);
+        }
+        if wrc != 0 {
+            print_cstr("error: failed to write signed archive\n");
+            return 1;
+        }
+        print_cstr("signed ");
+        print_cstr(out_path);
+        print_cstr(" key_id=");
+        print_hex_bytes(key_id, 8);
+        print_cstr("\n");
+        return 0;
+    }
+}
+
+fn cmd_verify_sig(argc: i64) -> i32 using (FFI, Mem) {
+    var in_buf: [u8; 262144] = @zeroed();
+    var caps_buf: [u8; 4096] = @zeroed();
+    raw(Mem) {
+        reset_tables();
+        if argc < 3 {
+            print_cstr("error: verify-sig requires <in.fmxlib> --pubkey-hex <64-hex>\n");
+            return 2;
+        }
+        var in_path: str = "";
+        var pk_hex: str = "";
+        var exp_key_id_hex: str = "";
+        var abi_hash_hex: str = "";
+        var exp_target: str = "";
+        var has_target: bool = false;
+        var exp_abi: str = "";
+        var has_abi: bool = false;
+        var has_untrusted_asm: u8 = 0;
+        var cli_caps_override: bool = false;
+        raw(FFI) { in_path = fermix_os_argv(2); }
+
+        var i: i64 = 3;
+        while i < argc {
+            var arg: str = "";
+            raw(FFI) { arg = fermix_os_argv(i); }
+            if cstr_eq(arg, "--pubkey-hex") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { pk_hex = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--expected-key-id") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { exp_key_id_hex = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--abi-hash") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { abi_hash_hex = fermix_os_argv(i); }
+            } else if cstr_eq(arg, "--target") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { exp_target = fermix_os_argv(i); }
+                has_target = true;
+            } else if cstr_eq(arg, "--abi-version") && i + 1 < argc {
+                i = i + 1;
+                raw(FFI) { exp_abi = fermix_os_argv(i); }
+                has_abi = true;
+            } else if cstr_eq(arg, "--has-untrusted-asm") && i + 1 < argc {
+                i = i + 1;
+                var b_s: str = "";
+                raw(FFI) { b_s = fermix_os_argv(i); }
+                if cstr_eq(b_s, "1") || cstr_eq(b_s, "true") {
+                    has_untrusted_asm = 1;
+                } else if cstr_eq(b_s, "0") || cstr_eq(b_s, "false") {
+                    has_untrusted_asm = 0;
+                } else {
+                    print_cstr("error: invalid --has-untrusted-asm\n");
+                    return 2;
+                }
+            } else if cstr_eq(arg, "--cap") && i + 1 < argc {
+                i = i + 1;
+                var c_s: str = "";
+                raw(FFI) { c_s = fermix_os_argv(i); }
+                if g_cap_count < MAX_CAPS {
+                    g_caps[g_cap_count] = make_str_from_cstr(c_s);
+                    g_cap_count = g_cap_count + 1;
+                }
+                cli_caps_override = true;
+            } else {
+                print_cstr("error: unknown verify-sig argument\n");
+                return 2;
+            }
+            i = i + 1;
+        }
+
+        var pk: [u8; 32] = @zeroed();
+        if !parse_hex_cstr(pk_hex, 32, inout pk) {
+            print_cstr("error: verify-sig requires --pubkey-hex <64 hex chars>\n");
+            return 2;
+        }
+
+        let n: i64 = read_archive_file_to_in_buf(in_path, inout in_buf);
+        if n < 0 {
+            return 1;
+        }
+        if !verify_archive_in_buf(in_buf, n as usize, exp_target, has_target, exp_abi, has_abi, !cli_caps_override) {
+            return 1;
+        }
+
+        // Lookup meta/signature.fmxenv
+        var sig_name: [u8; 32] = @zeroed();
+        let sig_nh: i64 = make_str_from_cstr("meta/signature.fmxenv");
+        let sig_nlen: i64 = handle_to_buf(sig_nh, inout sig_name);
+        raw(FFI) { fmx_str_free(sig_nh); }
+        var so: u64 = 0;
+        var ssz: u64 = 0;
+        var sidx: i64 = -1;
+        raw(FFI) {
+            sidx = fmxpkg_toc_lookup(in_buf, n as usize, sig_name, sig_nlen as usize, inout so, inout ssz);
+        }
+        if sidx < 0 {
+            print_cstr("error: archive has no meta/signature.fmxenv\n");
+            return 1;
+        }
+        if ssz > 8192 {
+            print_cstr("error: signature envelope exceeds maximum size\n");
+            return 1;
+        }
+        var env_buf: [u8; 8192] = @zeroed();
+        var k: usize = 0;
+        while k < (ssz as usize) {
+            env_buf[k] = in_buf[(so as usize) + k];
+            k = k + 1;
+        }
+
+        if !cstr_eq(exp_key_id_hex, "") {
+            var exp_kid: [u8; 8] = @zeroed();
+            if !parse_hex_cstr(exp_key_id_hex, 8, inout exp_kid) {
+                print_cstr("error: invalid --expected-key-id\n");
+                return 2;
+            }
+            if ssz < 16 {
+                print_cstr("error: truncated signature envelope\n");
+                return 1;
+            }
+            var j: usize = 0;
+            while j < 8 {
+                if env_buf[8 + j] != exp_kid[j] {
+                    print_cstr("error: key_id mismatch\n");
+                    return 1;
+                }
+                j = j + 1;
+            }
+        }
+
+        var payload_digest: [u8; 32] = @zeroed();
+        if !compute_unsigned_payload_digest(in_buf, n as usize, inout payload_digest) {
+            print_cstr("error: failed to compute unsigned payload digest\n");
+            return 1;
+        }
+
+        var abi_hash: [u8; 32] = @zeroed();
+        if !cstr_eq(abi_hash_hex, "") {
+            if !parse_hex_cstr(abi_hash_hex, 32, inout abi_hash) {
+                print_cstr("error: invalid --abi-hash\n");
+                return 2;
+            }
+        } else {
+            if !compute_abi_hash_from_in_buf(in_buf, n as usize, inout abi_hash) {
+                print_cstr("error: failed to compute FMX1 ABI hash\n");
+                return 1;
+            }
+        }
+
+        var caps_n: usize = 0;
+        var has_priv: i32 = 0;
+        if !pack_sorted_caps_into_buf(inout caps_buf, inout caps_n, inout has_priv) {
+            print_cstr("error: failed to pack declared_caps\n");
+            return 1;
+        }
+
+        var vrc: i64 = -1;
+        raw(FFI) {
+            vrc = fmxpkg_verify_envelope(
+                env_buf,
+                ssz as usize,
+                pk,
+                payload_digest,
+                abi_hash,
+                has_untrusted_asm,
+                caps_buf,
+                caps_n,
+                g_cap_count as u32,
+                has_priv,
+            );
+        }
+        if vrc != 0 {
+            print_cstr("error: signature verification FAILED (fail-closed code ");
+            print_i64(vrc);
+            print_cstr(")\n");
+            return 1;
+        }
+        print_cstr("signature verified OK\n");
+        return 0;
+    }
+}
+
+fn print_help() using (FFI) {
+    print_cstr("fermix-pkg 1.0.0-beta.2 (pure-Fermix FMXPKG1 + Ed25519/SHA-256)\n");
+    print_cstr("Usage: fermix-pkg <pack|inspect|verify|extract-obj|keygen|sign|verify-sig> [options]\n");
+}
+
+fn main() -> i32 using (FFI, Mem) {
+    var arg_count: i64 = 0;
+    raw(FFI) { arg_count = fermix_os_argc(); }
+    if arg_count < 2 {
+        print_help();
+        return 2;
+    }
+    var cmd: str = "";
+    raw(FFI) { cmd = fermix_os_argv(1); }
+    if cstr_eq(cmd, "--version") || cstr_eq(cmd, "-V") {
+        print_cstr("fermix-pkg 1.0.0-beta.2 (pure-Fermix)\n");
+        return 0;
+    }
+    if cstr_eq(cmd, "--help") || cstr_eq(cmd, "-h") {
+        print_help();
+        return 0;
+    }
+    if cstr_eq(cmd, "pack") {
+        return cmd_pack(arg_count);
+    }
+    if cstr_eq(cmd, "inspect") {
+        return cmd_inspect(arg_count);
+    }
+    if cstr_eq(cmd, "verify") {
+        return cmd_verify(arg_count);
+    }
+    if cstr_eq(cmd, "extract-obj") {
+        return cmd_extract_obj(arg_count);
+    }
+    if cstr_eq(cmd, "keygen") {
+        return cmd_keygen(arg_count);
+    }
+    if cstr_eq(cmd, "sign") {
+        return cmd_sign(arg_count);
+    }
+    if cstr_eq(cmd, "verify-sig") {
+        return cmd_verify_sig(arg_count);
+    }
+    print_cstr("error: unknown subcommand\n");
+    return 2;
+}

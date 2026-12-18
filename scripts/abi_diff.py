@@ -1183,6 +1183,580 @@ def render_pr_summary_markdown(report: PrSemanticReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+
+
+# ============================================================================
+# Semantic `.fmxi` Monotonic-Prefix Breaking-Change Checker (#264 / docs/abi.md)
+# ============================================================================
+
+_FMXI_KV_RE = re.compile(
+    r'^(abi_version|abi_magic|abi_major|abi_minor|interface_hash|endian)\s*=\s*([^;]+);\s*$'
+)
+_FMXI_STRUCT_HEADER_RE = re.compile(
+    r'^@(frozen|resilient)\s+pub\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\{.*\}|\{|;)\s*$'
+)
+_FMXI_ENUM_HEADER_RE = re.compile(
+    r'^pub\s+enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{\s*$'
+)
+_FMXI_EXPORT_FN_RE = re.compile(
+    r'^@export\([^)]+\)\s+pub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(.+);\s*$'
+)
+_FMXI_VWT_HEADER_RE = re.compile(
+    r'^vwt\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{\s*$'
+)
+_FMXI_PWT_HEADER_RE = re.compile(
+    r'^pwt\s+([A-Za-z_][A-Za-z0-9_]*)\s*(.*)\{\s*$'
+)
+_FMXI_PWT_ATTR_RE = re.compile(
+    r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\s,;]+)'
+)
+_FMXI_PWT_SLOT_RE = re.compile(
+    r'^slot\[(\d+)\]\s*:\s*(.+?);\s*$'
+)
+
+
+def _norm_ws(value: str) -> str:
+    return " ".join(value.strip().split())
+
+
+def _strip_quotes(value: str) -> str:
+    v = value.strip()
+    if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+        return v[1:-1]
+    return v
+
+
+@dataclasses.dataclass(frozen=True)
+class FmxiStruct:
+    name: str
+    layout_kind: str  # "frozen" or "resilient"
+    fields: tuple[tuple[str, str], ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class FmxiEnum:
+    name: str
+    variants: tuple[tuple[str, str], ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class FmxiPwt:
+    symbol: str
+    abi_magic: str | None = None
+    abi_major: int | None = None
+    abi_minor: int | None = None
+    declared_slots: int | None = None
+    interface_hash: str | None = None
+    slots: tuple[tuple[int, str], ...] = ()
+
+    @property
+    def slot_map(self) -> dict[int, str]:
+        return dict(self.slots)
+
+
+@dataclasses.dataclass(frozen=True)
+class FmxiDocument:
+    abi_version: str | None = None
+    abi_magic: str | None = None
+    abi_major: int | None = None
+    abi_minor: int | None = None
+    interface_hash: str | None = None
+    endian: str | None = None
+    structs: dict[str, FmxiStruct] = dataclasses.field(default_factory=dict)
+    enums: dict[str, FmxiEnum] = dataclasses.field(default_factory=dict)
+    functions: dict[str, str] = dataclasses.field(default_factory=dict)
+    vwts: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    pwts: dict[str, FmxiPwt] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class FmxiSemanticDiffResult:
+    classification: str
+    is_compatible: bool
+    breaking_reasons: tuple[str, ...]
+    additive_reasons: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": "fermix-fmxi-semantic-diff-v1",
+            "classification": self.classification,
+            "is_compatible": self.is_compatible,
+            "breaking_reasons": list(self.breaking_reasons),
+            "additive_reasons": list(self.additive_reasons),
+        }
+
+
+def parse_fmxi(text: str, *, ignore_provenance: bool = True) -> FmxiDocument:
+    """Parse a `.fmxi` module interface file into structured ABI records."""
+    cleaned = strip_provenance_header(text) if ignore_provenance else text
+    lines = cleaned.splitlines()
+
+    abi_version: str | None = None
+    abi_magic: str | None = None
+    abi_major: int | None = None
+    abi_minor: int | None = None
+    interface_hash: str | None = None
+    endian: str | None = None
+    structs: dict[str, FmxiStruct] = {}
+    enums: dict[str, FmxiEnum] = {}
+    functions: dict[str, str] = {}
+    vwts: dict[str, dict[str, str]] = {}
+    pwts: dict[str, FmxiPwt] = {}
+
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        raw = lines[idx].strip()
+        idx += 1
+        if not raw or raw.startswith("//"):
+            continue
+
+        m_kv = _FMXI_KV_RE.match(raw)
+        if m_kv:
+            key, val = m_kv.group(1), _strip_quotes(m_kv.group(2))
+            if key == "abi_version":
+                abi_version = val
+            elif key == "abi_magic":
+                abi_magic = val
+            elif key == "abi_major":
+                abi_major = int(val, 0)
+            elif key == "abi_minor":
+                abi_minor = int(val, 0)
+            elif key == "interface_hash":
+                interface_hash = val.lower()
+            elif key == "endian":
+                endian = val
+            continue
+
+        m_struct = _FMXI_STRUCT_HEADER_RE.match(raw)
+        if m_struct:
+            layout_kind, sname, delim = m_struct.group(1), m_struct.group(2), m_struct.group(3)
+            fields_list: list[tuple[str, str]] = []
+            if delim.startswith("{") and delim.endswith("}"):
+                inner = delim[1:-1].strip()
+                for part in inner.split(","):
+                    f_clean = part.strip().rstrip(",;")
+                    if not f_clean:
+                        continue
+                    if f_clean.startswith("pub "):
+                        f_clean = f_clean[4:].strip()
+                    if ":" in f_clean:
+                        fname, ftype = f_clean.split(":", 1)
+                        fields_list.append((fname.strip(), _norm_ws(ftype)))
+            elif delim == "{":
+                while idx < total:
+                    body_line = lines[idx].strip()
+                    idx += 1
+                    if body_line == "}":
+                        break
+                    if not body_line or body_line.startswith("//"):
+                        continue
+                    f_clean = body_line.rstrip(",;")
+                    if f_clean.startswith("pub "):
+                        f_clean = f_clean[4:].strip()
+                    if ":" in f_clean:
+                        fname, ftype = f_clean.split(":", 1)
+                        fields_list.append((fname.strip(), _norm_ws(ftype)))
+            structs[sname] = FmxiStruct(
+                name=sname,
+                layout_kind=layout_kind,
+                fields=tuple(fields_list),
+            )
+            continue
+
+        m_enum = _FMXI_ENUM_HEADER_RE.match(raw)
+        if m_enum:
+            ename = m_enum.group(1)
+            variants: list[tuple[str, str]] = []
+            while idx < total:
+                body_line = lines[idx].strip()
+                idx += 1
+                if body_line == "}":
+                    break
+                if not body_line or body_line.startswith("//"):
+                    continue
+                v_clean = body_line.rstrip(",;")
+                if "=" in v_clean:
+                    vname, vval = v_clean.split("=", 1)
+                    variants.append((vname.strip(), vval.strip()))
+                else:
+                    variants.append((v_clean.strip(), ""))
+            enums[ename] = FmxiEnum(name=ename, variants=tuple(variants))
+            continue
+
+        m_fn = _FMXI_EXPORT_FN_RE.match(raw)
+        if m_fn:
+            functions[m_fn.group(1)] = _norm_ws(m_fn.group(2))
+            continue
+
+        m_vwt = _FMXI_VWT_HEADER_RE.match(raw)
+        if m_vwt:
+            vsym = m_vwt.group(1)
+            vfields: dict[str, str] = {}
+            while idx < total:
+                body_line = lines[idx].strip()
+                idx += 1
+                if body_line == "}":
+                    break
+                if not body_line or body_line.startswith("//"):
+                    continue
+                if "=" in body_line:
+                    vk, vv = body_line.rstrip(";").split("=", 1)
+                    vfields[vk.strip()] = _strip_quotes(vv)
+            vwts[vsym] = vfields
+            continue
+
+        m_pwt = _FMXI_PWT_HEADER_RE.match(raw)
+        if m_pwt:
+            psym = m_pwt.group(1)
+            attr_str = m_pwt.group(2)
+            p_magic: str | None = None
+            p_major: int | None = None
+            p_minor: int | None = None
+            p_slots_decl: int | None = None
+            p_hash: str | None = None
+            for ak, av in _FMXI_PWT_ATTR_RE.findall(attr_str):
+                av_clean = _strip_quotes(av)
+                if ak in ("abi_magic", "magic"):
+                    p_magic = av_clean
+                elif ak == "abi_major":
+                    p_major = int(av_clean, 0)
+                elif ak == "abi_minor":
+                    p_minor = int(av_clean, 0)
+                elif ak == "slots":
+                    p_slots_decl = int(av_clean, 0)
+                elif ak in ("hash", "interface_hash"):
+                    p_hash = av_clean.lower()
+
+            slot_entries: list[tuple[int, str]] = []
+            while idx < total:
+                body_line = lines[idx].strip()
+                idx += 1
+                if body_line == "}":
+                    break
+                if not body_line or body_line.startswith("//"):
+                    continue
+                m_slot = _FMXI_PWT_SLOT_RE.match(body_line)
+                if m_slot:
+                    slot_entries.append((int(m_slot.group(1)), _norm_ws(m_slot.group(2))))
+                elif "=" in body_line:
+                    bk, bv = body_line.rstrip(";").split("=", 1)
+                    bk_s = bk.strip()
+                    bv_s = _strip_quotes(bv)
+                    if bk_s in ("abi_magic", "magic"):
+                        p_magic = bv_s
+                    elif bk_s == "abi_major":
+                        p_major = int(bv_s, 0)
+                    elif bk_s == "abi_minor":
+                        p_minor = int(bv_s, 0)
+                    elif bk_s == "slots":
+                        p_slots_decl = int(bv_s, 0)
+                    elif bk_s in ("hash", "interface_hash"):
+                        p_hash = bv_s.lower()
+
+            pwts[psym] = FmxiPwt(
+                symbol=psym,
+                abi_magic=p_magic,
+                abi_major=p_major,
+                abi_minor=p_minor,
+                declared_slots=p_slots_decl,
+                interface_hash=p_hash,
+                slots=tuple(slot_entries),
+            )
+            continue
+
+    return FmxiDocument(
+        abi_version=abi_version,
+        abi_magic=abi_magic,
+        abi_major=abi_major,
+        abi_minor=abi_minor,
+        interface_hash=interface_hash,
+        endian=endian,
+        structs=structs,
+        enums=enums,
+        functions=functions,
+        vwts=vwts,
+        pwts=pwts,
+    )
+
+
+def compare_fmxi_semantic(
+    old_text: str,
+    new_text: str,
+    *,
+    ignore_provenance: bool = True,
+) -> FmxiSemanticDiffResult:
+    """Compare two `.fmxi` snapshots using semantic monotonic-prefix ABI rules.
+
+    Allows:
+      - Trailing PWT slot additions (prefix slots 0..K-1 unchanged in order & signature)
+      - New exported functions, new structs/enums, new VWT/PWT entries, trailing enum variants
+      - Non-breaking `@resilient` struct internal evolution
+
+    Rejects (Breaking):
+      - Existing PWT slot signature changes, slot removal, slot reordering, or non-trailing inserts
+      - `@frozen` <-> `@resilient` switches in either direction
+      - `@frozen` struct field changes, removals, or reorderings
+      - `abi_version` / `abi_magic` / `abi_major` / `endian` changes or `abi_minor` regressions
+      - `interface_hash` regressions (changed without valid additive-only trailing growth, or cleared)
+      - Exported function removals or signature changes
+      - VWT removals or `magic` / `abi_major` / `type` / `symbol` changes
+    """
+    old_doc = parse_fmxi(old_text, ignore_provenance=ignore_provenance)
+    new_doc = parse_fmxi(new_text, ignore_provenance=ignore_provenance)
+
+    breaking: list[str] = []
+    additive: list[str] = []
+
+    # 1. Header-level metadata checks
+    if old_doc.abi_version != new_doc.abi_version:
+        breaking.append(
+            f"abi_version changed: {old_doc.abi_version!r} -> {new_doc.abi_version!r}"
+        )
+    if old_doc.abi_magic != new_doc.abi_magic:
+        breaking.append(
+            f"abi_magic changed: {old_doc.abi_magic!r} -> {new_doc.abi_magic!r}"
+        )
+    if old_doc.abi_major != new_doc.abi_major:
+        breaking.append(
+            f"abi_major changed: {old_doc.abi_major!r} -> {new_doc.abi_major!r}"
+        )
+    if old_doc.endian != new_doc.endian:
+        breaking.append(f"endian changed: {old_doc.endian!r} -> {new_doc.endian!r}")
+    if (
+        old_doc.abi_minor is not None
+        and new_doc.abi_minor is not None
+        and new_doc.abi_minor < old_doc.abi_minor
+    ):
+        breaking.append(
+            f"abi_minor regressed: {old_doc.abi_minor} -> {new_doc.abi_minor}"
+        )
+
+    # 2. Structs: frozen <-> resilient switches and frozen layout stability
+    for sname, old_s in sorted(old_doc.structs.items()):
+        if sname not in new_doc.structs:
+            breaking.append(f"struct `{sname}` removed")
+            continue
+        new_s = new_doc.structs[sname]
+        if old_s.layout_kind != new_s.layout_kind:
+            breaking.append(
+                f"struct `{sname}` switched layout contract: "
+                f"@{old_s.layout_kind} -> @{new_s.layout_kind}"
+            )
+            continue
+        if old_s.layout_kind == "frozen" and old_s.fields != new_s.fields:
+            breaking.append(
+                f"@frozen struct `{sname}` layout changed: "
+                f"{list(old_s.fields)} -> {list(new_s.fields)}"
+            )
+    for sname in sorted(new_doc.structs):
+        if sname not in old_doc.structs:
+            additive.append(f"struct `{sname}` added (@{new_doc.structs[sname].layout_kind})")
+
+    # 3. Enums: existing variants & discriminants must remain stable
+    for ename, old_e in sorted(old_doc.enums.items()):
+        if ename not in new_doc.enums:
+            breaking.append(f"enum `{ename}` removed")
+            continue
+        new_e = new_doc.enums[ename]
+        if len(new_e.variants) < len(old_e.variants):
+            breaking.append(
+                f"enum `{ename}` removed variants: {len(old_e.variants)} -> {len(new_e.variants)}"
+            )
+            continue
+        for i, old_v in enumerate(old_e.variants):
+            if new_e.variants[i] != old_v:
+                breaking.append(
+                    f"enum `{ename}` variant[{i}] changed: {old_v} -> {new_e.variants[i]}"
+                )
+        if len(new_e.variants) > len(old_e.variants):
+            for vname, vval in new_e.variants[len(old_e.variants):]:
+                additive.append(f"enum `{ename}` appended variant `{vname}` = {vval}")
+    for ename in sorted(new_doc.enums):
+        if ename not in old_doc.enums:
+            additive.append(f"enum `{ename}` added")
+
+    # 4. Exported functions
+    for fname, old_sig in sorted(old_doc.functions.items()):
+        if fname not in new_doc.functions:
+            breaking.append(f"exported function `{fname}` removed")
+        elif new_doc.functions[fname] != old_sig:
+            breaking.append(
+                f"exported function `{fname}` signature changed: "
+                f"`{old_sig}` -> `{new_doc.functions[fname]}`"
+            )
+    for fname in sorted(new_doc.functions):
+        if fname not in old_doc.functions:
+            additive.append(f"exported function `{fname}` added")
+
+    # 5. Value Witness Tables (VWT)
+    for vsym, old_v in sorted(old_doc.vwts.items()):
+        if vsym not in new_doc.vwts:
+            breaking.append(f"VWT `{vsym}` removed")
+            continue
+        new_v = new_doc.vwts[vsym]
+        for key in ("magic", "abi_magic", "abi_major", "type", "symbol"):
+            if old_v.get(key) != new_v.get(key):
+                breaking.append(
+                    f"VWT `{vsym}` field `{key}` changed: "
+                    f"{old_v.get(key)!r} -> {new_v.get(key)!r}"
+                )
+    for vsym in sorted(new_doc.vwts):
+        if vsym not in old_doc.vwts:
+            additive.append(f"VWT `{vsym}` added")
+
+    # 6. Protocol Witness Tables (PWT): monotonic-prefix evolution
+    for psym, old_p in sorted(old_doc.pwts.items()):
+        if psym not in new_doc.pwts:
+            breaking.append(f"PWT `{psym}` removed")
+            continue
+        new_p = new_doc.pwts[psym]
+        if old_p.abi_magic != new_p.abi_magic:
+            breaking.append(
+                f"PWT `{psym}` abi_magic changed: {old_p.abi_magic!r} -> {new_p.abi_magic!r}"
+            )
+        if old_p.abi_major != new_p.abi_major:
+            breaking.append(
+                f"PWT `{psym}` abi_major changed: {old_p.abi_major!r} -> {new_p.abi_major!r}"
+            )
+        if (
+            old_p.abi_minor is not None
+            and new_p.abi_minor is not None
+            and new_p.abi_minor < old_p.abi_minor
+        ):
+            breaking.append(
+                f"PWT `{psym}` abi_minor regressed: {old_p.abi_minor} -> {new_p.abi_minor}"
+            )
+
+        old_slots = old_p.slot_map
+        new_slots = new_p.slot_map
+        old_count = len(old_slots)
+        new_count = len(new_slots)
+
+        if (
+            old_p.declared_slots is not None
+            and new_p.declared_slots is not None
+            and new_p.declared_slots < old_p.declared_slots
+        ):
+            breaking.append(
+                f"PWT `{psym}` declared slot count shrank: "
+                f"{old_p.declared_slots} -> {new_p.declared_slots}"
+            )
+
+        if new_count < old_count:
+            breaking.append(
+                f"PWT `{psym}` removed slots: {old_count} -> {new_count}"
+            )
+
+        pwt_prefix_broken = False
+        old_sig_to_idx = {sig: i for i, sig in old_slots.items()}
+        new_sig_to_idx = {sig: i for i, sig in new_slots.items()}
+
+        for idx_slot, old_sig in sorted(old_slots.items()):
+            if idx_slot not in new_slots:
+                breaking.append(
+                    f"PWT `{psym}` slot[{idx_slot}] (`{old_sig}`) removed"
+                )
+                pwt_prefix_broken = True
+                continue
+            new_sig = new_slots[idx_slot]
+            if new_sig != old_sig:
+                pwt_prefix_broken = True
+                moved_to = new_sig_to_idx.get(old_sig)
+                if moved_to is not None and moved_to != idx_slot:
+                    breaking.append(
+                        f"PWT `{psym}` slot[{idx_slot}] (`{old_sig}`) reordered to slot[{moved_to}]"
+                    )
+                elif new_sig in old_sig_to_idx:
+                    breaking.append(
+                        f"PWT `{psym}` slot[{idx_slot}] reordered: "
+                        f"`{old_sig}` replaced by `{new_sig}`"
+                    )
+                else:
+                    breaking.append(
+                        f"PWT `{psym}` slot[{idx_slot}] signature changed: "
+                        f"`{old_sig}` -> `{new_sig}`"
+                    )
+
+        # Check new slots are strictly trailing (indices >= old_count, contiguous)
+        expected_next = old_count
+        appended_slots = 0
+        for idx_slot in sorted(new_slots):
+            if idx_slot in old_slots:
+                continue
+            if idx_slot != expected_next:
+                breaking.append(
+                    f"PWT `{psym}` non-trailing slot[{idx_slot}] inserted "
+                    f"(expected trailing slot[{expected_next}])"
+                )
+                pwt_prefix_broken = True
+            else:
+                additive.append(
+                    f"PWT `{psym}` appended trailing slot[{idx_slot}]: `{new_slots[idx_slot]}`"
+                )
+                appended_slots += 1
+                expected_next += 1
+
+        # PWT interface_hash regression check
+        if old_p.interface_hash != new_p.interface_hash:
+            if new_p.interface_hash is None:
+                breaking.append(
+                    f"PWT `{psym}` interface_hash removed (was {old_p.interface_hash})"
+                )
+            elif appended_slots == 0 or pwt_prefix_broken:
+                breaking.append(
+                    f"PWT `{psym}` interface_hash regressed without valid trailing slot append: "
+                    f"{old_p.interface_hash} -> {new_p.interface_hash}"
+                )
+
+    for psym in sorted(new_doc.pwts):
+        if psym not in old_doc.pwts:
+            additive.append(f"PWT `{psym}` added")
+
+    # 7. Top-level interface_hash regression check
+    if old_doc.interface_hash != new_doc.interface_hash:
+        if new_doc.interface_hash is None:
+            breaking.append(
+                f"interface_hash removed (was {old_doc.interface_hash})"
+            )
+        elif not additive or breaking:
+            breaking.append(
+                f"interface_hash regressed without valid additive evolution: "
+                f"{old_doc.interface_hash} -> {new_doc.interface_hash}"
+            )
+
+    if breaking:
+        classification = ABI_CLASS_BREAKING
+    elif additive:
+        classification = ABI_CLASS_ADDITIVE
+    else:
+        classification = ABI_CLASS_NONE
+
+    return FmxiSemanticDiffResult(
+        classification=classification,
+        is_compatible=not breaking,
+        breaking_reasons=tuple(breaking),
+        additive_reasons=tuple(additive),
+    )
+
+
+def render_fmxi_semantic_report(result: FmxiSemanticDiffResult) -> str:
+    """Render a deterministic human-readable report for semantic `.fmxi` comparison."""
+    lines = [
+        f"classification: {result.classification}",
+        f"compatible: {'yes' if result.is_compatible else 'no'}",
+    ]
+    if result.breaking_reasons:
+        lines.append("breaking:")
+        for reason in result.breaking_reasons:
+            lines.append(f"  - {reason}")
+    if result.additive_reasons:
+        lines.append("additive:")
+        for reason in result.additive_reasons:
+            lines.append(f"  - {reason}")
+    return "\n".join(lines) + "\n"
+
+
 def run_git_diff(
     base_ref: str,
     head_ref: str,
@@ -1286,6 +1860,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.semantic and args.old is not None and args.new is not None:
+        try:
+            old_text = args.old.read_text(encoding="utf-8")
+            new_text = args.new.read_text(encoding="utf-8")
+        except OSError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            return 2
+        fmxi_result = compare_fmxi_semantic(
+            old_text,
+            new_text,
+            ignore_provenance=not args.strict_provenance,
+        )
+        if args.json_out is not None:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(
+                json.dumps(fmxi_result.to_dict(), indent=2, sort_keys=False) + "\n",
+                encoding="utf-8",
+            )
+        sys.stdout.write(render_fmxi_semantic_report(fmxi_result))
+        return 0 if fmxi_result.is_compatible else 1
+
     if args.semantic or args.pr_summary:
         try:
             if args.diff_file is not None:
