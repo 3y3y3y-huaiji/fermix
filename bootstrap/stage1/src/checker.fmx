@@ -760,6 +760,22 @@ fn check_cap_body_range(
                     emit_diag_ident(diag_out, src, toks, q, "E2007", name_pos, "call to `using (Avx2)` function `", q, "` requires `using (Avx2)` or `if @cpu_has(Avx2)` guard");
                     errs += 1;
                 }
+                if has_flag_alloc(cf) && !has_flag_alloc(flags) {
+                    emit_diag_ident(diag_out, src, toks, q, "E2007", name_pos, "call to `using (Alloc)` function `", q, "` requires `using (Alloc)`");
+                    errs += 1;
+                }
+                if has_flag_io(cf) && !has_flag_io(flags) {
+                    emit_diag_ident(diag_out, src, toks, q, "E2007", name_pos, "call to `using (IO)` function `", q, "` requires `using (IO)`");
+                    errs += 1;
+                }
+                if has_flag_fs(cf) && !has_flag_fs(flags) {
+                    emit_diag_ident(diag_out, src, toks, q, "E2007", name_pos, "call to `using (FsCap)` function `", q, "` requires `using (FsCap)`");
+                    errs += 1;
+                }
+                if has_flag_net(cf) && !has_flag_net(flags) {
+                    emit_diag_ident(diag_out, src, toks, q, "E2007", name_pos, "call to `using (NetCap)` function `", q, "` requires `using (NetCap)`");
+                    errs += 1;
+                }
             }
         }
         q += 1;
@@ -2272,6 +2288,204 @@ fn check_expr_expected_nty(
     return 0;
 }
 
+const CTY_UNKNOWN: i64 = 0;
+const CTY_INT: i64 = 1;
+const CTY_FLOAT: i64 = 2;
+const CTY_BOOL: i64 = 3;
+const CTY_STR: i64 = 4;
+
+fn cty_tok_is(toks: i64, src: i64, pos: i64, lit: str) -> bool using (FFI) {
+    if tok_kind(toks, pos) != TOK_IDENT {
+        return false;
+    }
+    let a: i64 = fmx_ast_a(toks, pos);
+    let b: i64 = fmx_ast_b(toks, pos);
+    return fmx_str_slice_eq_cstr(src, a, b - a, lit) != 0;
+}
+
+fn cty_skip_group(toks: i64, pos: i64, open_k: i64, close_k: i64) -> i64 using (FFI) {
+    var depth: i64 = 0;
+    var q: i64 = pos;
+    while tok_kind(toks, q) != TOK_EOF {
+        let k: i64 = tok_kind(toks, q);
+        if k == open_k {
+            depth += 1;
+        } else if k == close_k {
+            depth -= 1;
+            if depth <= 0 {
+                return q + 1;
+            }
+        }
+        q += 1;
+    }
+    return q;
+}
+
+fn classify_call_type_kind(toks: i64, src: i64, tp: i64) -> i64 using (FFI) {
+    if tp < 0 || tok_kind(toks, tp) != TOK_IDENT {
+        return CTY_UNKNOWN;
+    }
+    if classify_int_type(toks, src, tp) != NTY_UNKNOWN {
+        return CTY_INT;
+    }
+    if cty_tok_is(toks, src, tp, "f32") || cty_tok_is(toks, src, tp, "f64") {
+        return CTY_FLOAT;
+    }
+    if cty_tok_is(toks, src, tp, "bool") {
+        return CTY_BOOL;
+    }
+    if cty_tok_is(toks, src, tp, "str") {
+        return CTY_STR;
+    }
+    return CTY_UNKNOWN;
+}
+
+fn call_type_kind_label(cty: i64, out: i64) using (FFI) {
+    if cty == CTY_INT {
+        fmx_str_push_cstr(out, "integer");
+    } else if cty == CTY_FLOAT {
+        fmx_str_push_cstr(out, "float");
+    } else if cty == CTY_BOOL {
+        fmx_str_push_cstr(out, "bool");
+    } else if cty == CTY_STR {
+        fmx_str_push_cstr(out, "str");
+    } else {
+        fmx_str_push_cstr(out, "unknown");
+    }
+}
+
+fn infer_call_expr_ty(toks: i64, src: i64, ctx: i64, tenv: i64, thead: i64, raw_start: i64, raw_end: i64) -> i64 using (FFI) {
+    let start: i64 = strip_outer_parens_start(toks, raw_start, raw_end);
+    let end: i64 = strip_outer_parens_end(toks, raw_start, raw_end);
+    if start >= end {
+        return CTY_UNKNOWN;
+    }
+    if cty_tok_is(toks, src, start, "if") || cty_tok_is(toks, src, start, "match") || cty_tok_is(toks, src, start, "loop") || cty_tok_is(toks, src, start, "while") || cty_tok_is(toks, src, start, "for") {
+        return CTY_UNKNOWN;
+    }
+    var last_as: i64 = -1;
+    var first_cmp_logic: i64 = -1;
+    var first_arith: i64 = -1;
+    var q: i64 = start;
+    while q < end {
+        let k: i64 = tok_kind(toks, q);
+        if k == TOK_LPAREN {
+            q = cty_skip_group(toks, q, TOK_LPAREN, TOK_RPAREN);
+            continue;
+        }
+        if k == TOK_LBRACKET {
+            q = cty_skip_group(toks, q, TOK_LBRACKET, TOK_RBRACKET);
+            continue;
+        }
+        if k == TOK_LBRACE {
+            return CTY_UNKNOWN;
+        }
+        if is_cmp_or_logic_binop(k) {
+            if first_cmp_logic < 0 {
+                first_cmp_logic = q;
+            }
+        } else if q > start && is_arith_or_bit_binop(k) {
+            if first_arith < 0 {
+                first_arith = q;
+            }
+        }
+        if cty_tok_is(toks, src, q, "as") {
+            last_as = q;
+        }
+        q += 1;
+    }
+    if first_cmp_logic >= 0 {
+        return CTY_BOOL;
+    }
+    if first_arith >= 0 {
+        if last_as > first_arith && last_as + 1 < end {
+            return classify_call_type_kind(toks, src, last_as + 1);
+        }
+        let lty: i64 = infer_call_expr_ty(toks, src, ctx, tenv, thead, start, first_arith);
+        let rty: i64 = infer_call_expr_ty(toks, src, ctx, tenv, thead, first_arith + 1, end);
+        if lty == CTY_FLOAT || rty == CTY_FLOAT {
+            return CTY_FLOAT;
+        }
+        if lty == CTY_INT && (rty == CTY_INT || rty == CTY_UNKNOWN) {
+            return CTY_INT;
+        }
+        if rty == CTY_INT && lty == CTY_UNKNOWN {
+            return CTY_INT;
+        }
+        return CTY_UNKNOWN;
+    }
+    if last_as >= 0 && last_as + 1 < end {
+        return classify_call_type_kind(toks, src, last_as + 1);
+    }
+    let fk: i64 = tok_kind(toks, start);
+    if start + 1 == end {
+        if fk == TOK_STR || fk == TOK_ML_STR {
+            return CTY_STR;
+        }
+        if fk == TOK_INT {
+            return CTY_INT;
+        }
+        if fk == TOK_FLOAT {
+            return CTY_FLOAT;
+        }
+        if cty_tok_is(toks, src, start, "true") || cty_tok_is(toks, src, start, "false") {
+            return CTY_BOOL;
+        }
+    }
+    if fk == TOK_BANG {
+        return CTY_BOOL;
+    }
+    if fk == TOK_MINUS || fk == TOK_TILDE {
+        return infer_call_expr_ty(toks, src, ctx, tenv, thead, start + 1, end);
+    }
+    if fk == TOK_IDENT {
+        if start + 1 < end && tok_kind(toks, start + 1) == TOK_LPAREN && cty_skip_group(toks, start + 1, TOK_LPAREN, TOK_RPAREN) == end {
+            let ret_tp: i64 = ctx_find_fn_ret(ctx, toks, src, start);
+            if ret_tp >= 0 {
+                return classify_call_type_kind(toks, src, ret_tp);
+            }
+            return CTY_UNKNOWN;
+        }
+        if parse_place_end(toks, start, end) == end {
+            let tp: i64 = resolve_place_type_pos(ctx, toks, src, tenv, thead, start, end);
+            if tp >= 0 {
+                return classify_call_type_kind(toks, src, tp);
+            }
+        }
+    }
+    return CTY_UNKNOWN;
+}
+
+fn check_expr_expected_call_ty(
+    toks: i64,
+    src: i64,
+    diag_out: i64,
+    ctx: i64,
+    tenv: i64,
+    thead: i64,
+    fn_pos: i64,
+    raw_start: i64,
+    raw_end: i64,
+    param_tp: i64
+) -> i64 using (FFI) {
+    let exp_cty: i64 = classify_call_type_kind(toks, src, param_tp);
+    if exp_cty == CTY_UNKNOWN {
+        return 0;
+    }
+    let act_cty: i64 = infer_call_expr_ty(toks, src, ctx, tenv, thead, raw_start, raw_end);
+    if act_cty == CTY_UNKNOWN || act_cty == exp_cty {
+        return 0;
+    }
+    let msg: i64 = fmx_str_new();
+    fmx_str_push_cstr(msg, "argument type mismatch in function call: expected ");
+    call_type_kind_label(exp_cty, msg);
+    fmx_str_push_cstr(msg, ", got ");
+    call_type_kind_label(act_cty, msg);
+    emit_diag(diag_out, src, toks, raw_start, "E1006", fn_pos, fmx_str_as_cstr(msg));
+    fmx_str_free(msg);
+    return 1;
+}
+
 fn check_narrow_calls_in_range(
     toks: i64,
     src: i64,
@@ -2303,9 +2517,14 @@ fn check_narrow_calls_in_range(
                             expr_start += 1;
                         }
                         let param_tp: i64 = ctx_find_fn_param_type(ctx, toks, src, p, arg_idx);
-                        let exp_nty: i64 = classify_int_type(toks, src, param_tp);
-                        if is_narrow_int_ty(exp_nty) {
-                            errs += check_expr_expected_nty(toks, src, diag_out, ctx, tenv, thead, fn_pos, expr_start, arg_end, exp_nty);
+                        let call_ty_errs: i64 = check_expr_expected_call_ty(toks, src, diag_out, ctx, tenv, thead, fn_pos, expr_start, arg_end, param_tp);
+                        if call_ty_errs > 0 {
+                            errs += call_ty_errs;
+                        } else {
+                            let exp_nty: i64 = classify_int_type(toks, src, param_tp);
+                            if is_narrow_int_ty(exp_nty) {
+                                errs += check_expr_expected_nty(toks, src, diag_out, ctx, tenv, thead, fn_pos, expr_start, arg_end, exp_nty);
+                            }
                         }
                     }
                     arg_idx += 1;
