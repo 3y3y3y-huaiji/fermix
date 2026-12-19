@@ -456,20 +456,86 @@ def check_stage1_runtime_abi_contract(root: Path = ROOT) -> list[str]:
     return errors
 
 
+STALE_README_SIZE_CLAIM_RE = re.compile(
+    r"(?:under\s+1\s*mb|不到\s*1\s*mb|低于\s*1\s*mib|<=\s*1\s*mib|\b1\s*mib\s*预算|<=\s*2\s*mib)",
+    re.IGNORECASE,
+)
+
+
 def check_binary_size_budget_doc(root: Path = ROOT) -> list[str]:
-    """Ensure docs/BINARY_SIZE_BUDGET.md exists and references FERMIX1_SIZE_LIMIT_BYTES."""
+    """Verify docs/BINARY_SIZE_BUDGET.md and README*.md stay synced with size budgets."""
+    errors: list[str] = []
     budget_doc = root / "docs" / "BINARY_SIZE_BUDGET.md"
     if not budget_doc.is_file():
-        return ["Missing required binary size budget policy doc: docs/BINARY_SIZE_BUDGET.md"]
-    text = budget_doc.read_text(encoding="utf-8")
-    if "FERMIX1_SIZE_LIMIT_BYTES" not in text:
-        return [
-            (
+        errors.append("Missing required binary size budget policy doc: docs/BINARY_SIZE_BUDGET.md")
+    else:
+        text = budget_doc.read_text(encoding="utf-8")
+        if "FERMIX1_SIZE_LIMIT_BYTES" not in text:
+            errors.append(
                 "docs/BINARY_SIZE_BUDGET.md must reference `FERMIX1_SIZE_LIMIT_BYTES` "
                 "(budget SSOT in scripts/verify-bootstrap.py)."
             )
-        ]
-    return []
+
+    for rel in ("README.md", "README.zh-CN.md"):
+        doc = root / rel
+        if not doc.is_file():
+            continue
+        doc_text = doc.read_text(encoding="utf-8")
+        for match in STALE_README_SIZE_CLAIM_RE.finditer(doc_text):
+            lineno = doc_text.count("\n", 0, match.start()) + 1
+            errors.append(
+                f"{rel}:{lineno}: stale binary size claim `{match.group(0)}` "
+                "(sync with docs/BINARY_SIZE_BUDGET.md v4: core <= 8 MiB, fermix-full <= 10 MiB)"
+            )
+    return errors
+
+
+# Legacy unquoted shell-interpolation sites pending Issue #353 remediation.
+# Format: (relative_path, normalized_stripped_line) -> max allowed occurrences.
+LEGACY_SHELL_EXEC_ALLOWLIST: dict[tuple[str, str], int] = {
+    ("bootstrap/stage1/src/cache.fmx", 'fmx_str_push_cstr(cmd, "d=\'");'): 3,
+    ("bootstrap/stage1/src/cli.fmx", 'fmx_str_push_cstr(rm_cmd, "rm -f \'");'): 3,
+}
+UNQUOTED_SHELL_EXEC_RE = re.compile(
+    r'fmx_str_(?:push|from)_cstr\((?:[^",\n]+,\s*)?"'
+    r"(?:d='|(?:rm\s+-[a-zA-Z]+\s+|test\s+-[a-zA-Z]+\s+|cp\s+|mv\s+"
+    r"|mkdir\s+-p\s+|chmod\s+[^\"']*\s+|cd\s+|sh\s+-c\s+)')",
+)
+
+
+def check_stage1_shell_exec_hygiene(root: Path = ROOT) -> list[str]:
+    """Reject new unquoted single-quote shell interpolation feeding fermix_os_exec."""
+    errors: list[str] = []
+    src_dir = root / "bootstrap" / "stage1" / "src"
+    if not src_dir.is_dir():
+        return errors
+
+    counts: dict[tuple[str, str], int] = {}
+    for fmx in sorted(src_dir.glob("*.fmx")):
+        rel = fmx.relative_to(root).as_posix()
+        text = fmx.read_text(encoding="utf-8")
+        if "fermix_os_exec" not in text:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                continue
+            if not UNQUOTED_SHELL_EXEC_RE.search(stripped):
+                continue
+            key = (rel, stripped)
+            counts[key] = counts.get(key, 0) + 1
+            limit = LEGACY_SHELL_EXEC_ALLOWLIST.get(key)
+            if limit is None:
+                errors.append(
+                    f"{rel}:{lineno}: unquoted shell interpolation feeding fermix_os_exec "
+                    f"(use shell_push_quoted_handle/shell_push_quoted_cstr): {stripped}"
+                )
+            elif counts[key] > limit:
+                errors.append(
+                    f"{rel}:{lineno}: legacy allowlisted shell interpolation exceeded ratchet "
+                    f"limit ({counts[key]} > {limit}; pending #353): {stripped}"
+                )
+    return errors
 
 
 def check_spec_diagnostic_codes(root: Path = ROOT) -> list[str]:
@@ -991,6 +1057,7 @@ def main() -> int:
     all_errors.extend(check_spec_diagnostic_codes())
     all_errors.extend(check_doc_ssot_invariants())
     all_errors.extend(check_stage1_runtime_abi_contract())
+    all_errors.extend(check_stage1_shell_exec_hygiene())
     all_errors.extend(check_ssot_manifest_sync())
     all_errors.extend(check_spec_consistency())
     all_errors.extend(check_new_syntax_gate_sync())

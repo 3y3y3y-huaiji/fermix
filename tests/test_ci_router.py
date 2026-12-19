@@ -377,6 +377,7 @@ class TestCIManifestRouter(unittest.TestCase):
             "scripts/verify-new-syntax-gate.py",
             "scripts/run_tests_parallel.py",
             "scripts/verify_examples.py",
+            "install.sh",
         ):
             res = _evaluate_org_ci_route_contract(
                 self.manifest,
