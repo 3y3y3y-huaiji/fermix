@@ -47,6 +47,14 @@ fn main() -> i32 {
 - **Ecosystem**: [`fermix-formal`](https://github.com/fermix-lang/fermix-formal) (Lean 4 proofs) · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels) (<!-- SSOT:fermix_wheels_count -->59<!-- /SSOT --> pure-Fermix systems libraries) · [`fermix-os`](https://github.com/fermix-lang/fermix-os) (bare-metal `x86_64` kernel) · [`.github`](https://github.com/fermix-lang/.github) (org control plane)
 - **Contributor & Governance**: [CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [Architecture Decisions (ADR)](docs/DECISIONS.en.md) · [Stage-0 Freeze & Bootstrap](docs/STAGE0_FREEZE.md) · [Doc Tavern Audit (#149)](https://github.com/fermix-lang/fermix/discussions/149) · [SECURITY.md](SECURITY.md)
 
+## Trophy Case — Upstream Bugs Caught During Porting
+
+Porting battle-tested C infrastructure 1:1 into Fermix forces implicit C sentinel and pointer-arithmetic assumptions into explicit bounds checks. Below are real bugs surfaced during porting and merged upstream:
+
+| Upstream Project | Merged Fix | Bug Summary | Fermix Mechanism That Exposed It |
+| --- | --- | --- | --- |
+| [`ibireme/yyjson`](https://github.com/ibireme/yyjson) | [PR #339](https://github.com/ibireme/yyjson/pull/339) | Under `YYJSON_DISABLE_UTF8_VALIDATION`, `skip_utf8` in `read_str_opt()` advanced `src` by 2–4 bytes from the lead byte alone, skipping past the chunk-end `'\0'` sentinel on split multi-byte UTF-8 in `yyjson_incr_read()` and reading past `len`. | Explicit slice bounds checking (`eof - src >= 2/3/4`) instead of relying on an implicit trailing NUL sentinel. |
+
 ## Quick Start (3 Minutes)
 
 You only need a C23-capable host compiler (`gcc`, `clang`, or `zig cc`).
@@ -203,3 +211,7 @@ Dual-licensed under either of:
 at your option.
 
 The SPDX `LLVM-exception` covers compiler-generated C/header outputs and embedded minimal runtime/prelude fragments, allowing redistribution in binary/object form without Apache-2.0 attribution requirements and enabling GPLv2-only compatibility.
+
+## Trademark
+
+Use of the Fermix name and logos is governed by the [Fermix Trademark Policy](https://github.com/fermix-lang/.github/blob/main/TRADEMARK.md).
