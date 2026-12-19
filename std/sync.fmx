@@ -35,6 +35,7 @@ extern "C" fn fmx_chan_free(h: i64);
 extern "C" fn scoped_spawn(sink closure: sink fn(i64) -> unit, arg: i64) -> i64;
 extern "C" fn fmx_thread_join(tid: i64) -> i64;
 extern "C" fn fmx_arc_ref_add(ref_addr: i64, delta: i64) -> i64;
+extern "C" fn fermix_trap(msg: str);
 
 // =========================================================================
 // AtomicI64 (RAII Sequentially-Consistent Atomic Integer)
@@ -241,6 +242,11 @@ pub fn arc_new[T](value: T) -> Arc[T] using (Mem) {
 }
 
 pub fn arc_clone[T](inout a: Arc[T]) -> Arc[T] using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
     var ref_addr: i64 = 0;
     raw(Mem) {
@@ -257,7 +263,12 @@ pub fn arc_addr[T](inout a: Arc[T]) -> i64 {
     return a.addr;
 }
 
-pub fn arc_ptr[T](inout a: Arc[T]) -> *var T using (Mem) {
+pub fn arc_ptr[T](inout a: Arc[T]) -> *var T using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
     var q: *var T = @null_ptr.[T]();
     raw(Mem) {
@@ -267,7 +278,12 @@ pub fn arc_ptr[T](inout a: Arc[T]) -> *var T using (Mem) {
     return q;
 }
 
-pub fn arc_get[T](inout a: Arc[T]) -> T using (Mem) {
+pub fn arc_get[T](inout a: Arc[T]) -> T using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[T] = @null_ptr.[ArcCell[T]]();
     raw(Mem) {
         p = @int_to_ptr.[*var ArcCell[T]](a.addr as usize);
@@ -297,7 +313,9 @@ pub fn thread_scope_spawn(
     arg: i64
 ) using (Spawn, FFI) {
     if s.count >= THREAD_SCOPE_MAX {
-        return;
+        raw(FFI) {
+            fermix_trap("thread_scope_spawn exceeded THREAD_SCOPE_MAX");
+        }
     }
     var tid: i64 = 0;
     raw(FFI) {
@@ -378,6 +396,11 @@ pub fn spawn(worker: sink fn(i64) -> unit, arg: i64) -> JoinHandle using (Spawn,
 // =========================================================================
 
 pub fn arc_atomic_load(inout a: Arc[AtomicI64]) -> i64 using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[AtomicI64] = @null_ptr.[ArcCell[AtomicI64]]();
     var h: i64 = 0;
     raw(Mem) {
@@ -392,6 +415,11 @@ pub fn arc_atomic_load(inout a: Arc[AtomicI64]) -> i64 using (Mem, FFI) {
 }
 
 pub fn arc_atomic_fetch_add(inout a: Arc[AtomicI64], delta: i64) -> i64 using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[AtomicI64] = @null_ptr.[ArcCell[AtomicI64]]();
     var h: i64 = 0;
     raw(Mem) {
@@ -406,6 +434,11 @@ pub fn arc_atomic_fetch_add(inout a: Arc[AtomicI64], delta: i64) -> i64 using (M
 }
 
 pub fn arc_mutex_with(inout a: Arc[MutexI64], f: fn(i64) -> i64) -> i64 using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[MutexI64] = @null_ptr.[ArcCell[MutexI64]]();
     var h: i64 = 0;
     raw(Mem) {
@@ -424,6 +457,11 @@ pub fn arc_mutex_with(inout a: Arc[MutexI64], f: fn(i64) -> i64) -> i64 using (M
 }
 
 pub fn arc_mutex_with_add(inout a: Arc[MutexI64], delta: i64) -> i64 using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[MutexI64] = @null_ptr.[ArcCell[MutexI64]]();
     var h: i64 = 0;
     raw(Mem) {
@@ -438,6 +476,11 @@ pub fn arc_mutex_with_add(inout a: Arc[MutexI64], delta: i64) -> i64 using (Mem,
 }
 
 pub fn arc_chan_send(inout a: Arc[ChannelI64], val: i64) -> bool using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[ChannelI64] = @null_ptr.[ArcCell[ChannelI64]]();
     var h: i64 = 0;
     raw(Mem) {
@@ -452,6 +495,11 @@ pub fn arc_chan_send(inout a: Arc[ChannelI64], val: i64) -> bool using (Mem, FFI
 }
 
 pub fn arc_chan_recv(inout a: Arc[ChannelI64]) -> i64 using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[ChannelI64] = @null_ptr.[ArcCell[ChannelI64]]();
     var h: i64 = 0;
     raw(Mem) {
@@ -466,6 +514,11 @@ pub fn arc_chan_recv(inout a: Arc[ChannelI64]) -> i64 using (Mem, FFI) {
 }
 
 pub fn arc_chan_close(inout a: Arc[ChannelI64]) using (Mem, FFI) {
+    if a.addr == 0 {
+        raw(FFI) {
+            fermix_trap("null Arc handle");
+        }
+    }
     var p: *var ArcCell[ChannelI64] = @null_ptr.[ArcCell[ChannelI64]]();
     var h: i64 = 0;
     raw(Mem) {
