@@ -21,12 +21,18 @@ jobs:
     outputs:
       mode: ${{ steps.route.outputs.mode }}
       reason: ${{ steps.route.outputs.reason }}
+      docs_only: ${{ steps.route.outputs.mode == 'merge-group-docs-only' }}
       governance: ${{ fromJSON(steps.route.outputs.lanes-json).governance }}
       compiler_bootstrap: ${{ fromJSON(steps.route.outputs.lanes-json).compiler_bootstrap }}
       abi_and_examples: ${{ fromJSON(steps.route.outputs.lanes-json).abi_and_examples }}
       stress_and_asm: ${{ fromJSON(steps.route.outputs.lanes-json).stress_and_asm }}
       lean_formal: ${{ fromJSON(steps.route.outputs.lanes-json).lean_formal }}
-      tools_and_editor: ${{ fromJSON(steps.route.outputs.lanes-json).tools_and_editor }}
+      tools_fmt: ${{ fromJSON(steps.route.outputs.lanes-json).tools_fmt }}
+      tools_full: ${{ fromJSON(steps.route.outputs.lanes-json).tools_full }}
+      tools_lsp: ${{ fromJSON(steps.route.outputs.lanes-json).tools_lsp }}
+      tools_pkg: ${{ fromJSON(steps.route.outputs.lanes-json).tools_pkg }}
+      editor_vscode: ${{ fromJSON(steps.route.outputs.lanes-json).editor_vscode }}
+      scripts_leaf: ${{ fromJSON(steps.route.outputs.lanes-json).scripts_leaf }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -45,6 +51,7 @@ jobs:
 
   governance-and-lint:
     name: Governance, Format & Clippy
+    needs: [route]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -57,12 +64,23 @@ jobs:
         run: |
           python3 scripts/verify-governance.py
           python3 scripts/verify-new-syntax-gate.py
-          python3 scripts/run_tests_parallel.py
+
+      - name: Skip notice for heavy gates on docs-only fast-path
+        if: needs.route.outputs.docs_only == 'true'
+        env:
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "CI route docs-only fast-path skipped Stage-2 test suite, example compile, and seed tarball dry-run (mode=${ROUTE_MODE})."
+
+      - name: Run parallel test suite (Stage-2 bootstrap)
+        if: needs.route.outputs.docs_only != 'true'
+        run: python3 scripts/run_tests_parallel.py
 
       - name: Verify documented Fermix examples
+        if: needs.route.outputs.docs_only != 'true'
         run: python3 scripts/verify_examples.py
 
       - name: Verify C23 seed tarball packaging dry-run
+        if: needs.route.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           if [ -f .github/workflows/release.yml ] && [ -d runtime ]; then
@@ -153,7 +171,7 @@ jobs:
         run: Write-Host "CI route skipped Windows compiler/example lanes (mode=$env:ROUTE_MODE)."
 
       - name: Skip notice when Linux test lanes are not affected
-        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_and_editor != 'true'
+        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_fmt != 'true' && needs.route.outputs.tools_full != 'true' && needs.route.outputs.tools_lsp != 'true' && needs.route.outputs.tools_pkg != 'true' && needs.route.outputs.editor_vscode != 'true' && needs.route.outputs.scripts_leaf != 'true'
         env:
           ROUTE_MODE: ${{ needs.route.outputs.mode }}
         run: echo "CI route skipped all Linux test-matrix lanes (mode=${ROUTE_MODE})."
@@ -161,7 +179,7 @@ jobs:
       - name: Checkout
         if: |
           (runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')) ||
-          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true' || needs.route.outputs.tools_and_editor == 'true'))
+          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true' || needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.tools_full == 'true' || needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.scripts_leaf == 'true'))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -222,8 +240,22 @@ jobs:
           python3 scripts/verify-stress.py --stage1 /tmp/fermix1_ci
           python3 scripts/verify-flatten-asm.py --stage1 /tmp/fermix1_ci
 
-      - name: Run standalone fermix-fmt, fermix-lsp & vscode-fermix tests (Linux)
-        if: runner.os == 'Linux' && needs.route.outputs.tools_and_editor == 'true'
-        run: |
-          python3 -m unittest discover -s tools -v
-          (cd editors/vscode-fermix && npm test)
+      - name: Run standalone fermix-fmt tests (Linux)
+        if: runner.os == 'Linux' && (needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-fmt/tests -v
+
+      - name: Run standalone fermix-full tests (Linux)
+        if: runner.os == 'Linux' && (needs.route.outputs.tools_full == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-full/tests -v
+
+      - name: Run standalone fermix-lsp tests (Linux)
+        if: runner.os == 'Linux' && (needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-lsp/tests -v
+
+      - name: Run standalone fermix-pkg tests (Linux)
+        if: runner.os == 'Linux' && (needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-pkg/tests -v
+
+      - name: Run vscode-fermix tests (Linux)
+        if: runner.os == 'Linux' && (needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: (cd editors/vscode-fermix && npm test)
