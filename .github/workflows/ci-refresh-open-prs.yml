@@ -4,6 +4,10 @@ run-name: CI Refresh Open PRs · ${{ github.sha }}
 on:
   push:
     branches: [main]
+  pull_request:
+    types: [ready_for_review, unlabeled]
+  schedule:
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
