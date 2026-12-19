@@ -16,6 +16,8 @@
 #ifndef FMX_INLINE
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
 #define FMX_INLINE inline
+#elif defined(__GNUC__) || defined(__clang__)
+#define FMX_INLINE __inline__
 #else
 #define FMX_INLINE
 #endif
@@ -182,12 +184,12 @@ typedef void (*FmxClosureFn)(void);
 typedef struct { FmxClosureFn fn; void *env; } FmxClosure;
 #endif
 
-FMX_MAYBE_UNUSED static FMX_INLINE int64_t fmx_idx_check(int64_t idx, int64_t len) {
-    if (FMX_UNLIKELY((uint64_t)idx >= (uint64_t)len)) {
+FMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_idx_check(int64_t idx, int64_t len) {
+    if (FMX_UNLIKELY(len <= 0 || idx < 0 || idx >= len)) {
         FMX_TRAP_MSG(FMX_TRAP_OOB, "fermix trap: array index out of bounds");
         return 0;
     }
-    return idx;
+    return (size_t)idx;
 }
 FMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_subslice_off(size_t base_len, int64_t lo, int64_t hi) {
     if (FMX_UNLIKELY(lo < 0 || hi < lo || (uint64_t)hi > (uint64_t)base_len)) {
@@ -14320,7 +14322,7 @@ FMX_MAYBE_UNUSED static FMX_INLINE void emit_portable_macros(int64_t out, int64_
     FMX_MAYBE_UNUSED bool _once = true;
     while (_once) {
         _once = false;
-        fmx_str_push_cstr(out, "#ifndef FMX_RESTRICT\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)\n#define FMX_RESTRICT restrict\n#else\n#define FMX_RESTRICT\n#endif\n#endif\n#ifndef FMX_INLINE\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)\n#define FMX_INLINE inline\n#else\n#define FMX_INLINE\n#endif\n#endif\n#ifndef FMX_ALWAYS_INLINE\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_ALWAYS_INLINE __attribute__((always_inline)) FMX_INLINE\n#else\n#define FMX_ALWAYS_INLINE FMX_INLINE\n#endif\n#endif\n#ifndef FMX_MAYBE_UNUSED\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)\n#define FMX_MAYBE_UNUSED [[maybe_unused]]\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_MAYBE_UNUSED __attribute__((unused))\n#else\n#define FMX_MAYBE_UNUSED\n#endif\n#endif\n#ifndef FMX_INTERRUPT\n#if (defined(__GNUC__) || defined(__clang__)) && !defined(__x86_64__) && !defined(__i386__)\n#define FMX_INTERRUPT __attribute__((interrupt))\n#else\n#define FMX_INTERRUPT\n#endif\n#endif\n#ifndef FMX_PACKED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_PACKED __attribute__((packed))\n#else\n#define FMX_PACKED\n#endif\n#endif\n#ifndef FMX_NAKED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_NAKED __attribute__((naked))\n#else\n#define FMX_NAKED\n#endif\n#endif\n#ifndef FMX_MS_ABI\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_MS_ABI __attribute__((ms_abi))\n#else\n#define FMX_MS_ABI\n#endif\n#endif\n");
+        fmx_str_push_cstr(out, "#ifndef FMX_RESTRICT\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)\n#define FMX_RESTRICT restrict\n#else\n#define FMX_RESTRICT\n#endif\n#endif\n#ifndef FMX_INLINE\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)\n#define FMX_INLINE inline\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_INLINE __inline__\n#else\n#define FMX_INLINE\n#endif\n#endif\n#ifndef FMX_ALWAYS_INLINE\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_ALWAYS_INLINE __attribute__((always_inline)) FMX_INLINE\n#else\n#define FMX_ALWAYS_INLINE FMX_INLINE\n#endif\n#endif\n#ifndef FMX_MAYBE_UNUSED\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)\n#define FMX_MAYBE_UNUSED [[maybe_unused]]\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_MAYBE_UNUSED __attribute__((unused))\n#else\n#define FMX_MAYBE_UNUSED\n#endif\n#endif\n#ifndef FMX_INTERRUPT\n#if (defined(__GNUC__) || defined(__clang__)) && !defined(__x86_64__) && !defined(__i386__)\n#define FMX_INTERRUPT __attribute__((interrupt))\n#else\n#define FMX_INTERRUPT\n#endif\n#endif\n#ifndef FMX_PACKED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_PACKED __attribute__((packed))\n#else\n#define FMX_PACKED\n#endif\n#endif\n#ifndef FMX_NAKED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_NAKED __attribute__((naked))\n#else\n#define FMX_NAKED\n#endif\n#endif\n#ifndef FMX_MS_ABI\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_MS_ABI __attribute__((ms_abi))\n#else\n#define FMX_MS_ABI\n#endif\n#endif\n");
         fmx_str_push_cstr(out, "#ifndef FMX_USED\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_USED __attribute__((used))\n#else\n#define FMX_USED\n#endif\n#endif\n#ifndef FMX_WEAK\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_WEAK __attribute__((weak))\n#else\n#define FMX_WEAK\n#endif\n#endif\n#ifndef FMX_FLATTEN\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_FLATTEN __attribute__((flatten))\n#else\n#define FMX_FLATTEN\n#endif\n#endif\n#ifndef FMX_LINK_NAME\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_LINK_NAME(sym) __asm__(sym)\n#else\n#define FMX_LINK_NAME(sym)\n#endif\n#endif\n#ifndef FMX_NORETURN\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)\n#define FMX_NORETURN [[noreturn]]\n#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)\n#define FMX_NORETURN _Noreturn\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_NORETURN __attribute__((noreturn))\n#else\n#define FMX_NORETURN\n#endif\n#endif\n");
         fmx_str_push_cstr(out, "#ifndef FMX_EXPORT\n#if defined(_WIN32) || defined(__CYGWIN__)\n#define FMX_EXPORT __declspec(dllexport)\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_EXPORT __attribute__((visibility(\"default\")))\n#else\n#define FMX_EXPORT\n#endif\n#endif\n#ifndef FMX_HIDDEN\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_HIDDEN __attribute__((visibility(\"hidden\")))\n#else\n#define FMX_HIDDEN\n#endif\n#endif\n#ifndef FMX_ALIGNOF\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)\n#define FMX_ALIGNOF(T) _Alignof(T)\n#else\n#define FMX_ALIGNOF(T) offsetof(struct { char c; T x; }, x)\n#endif\n#endif\n#ifndef FMX_LIKELY\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_LIKELY(x) __builtin_expect(!!(x), 1)\n#else\n#define FMX_LIKELY(x) (x)\n#endif\n#endif\n#ifndef FMX_UNLIKELY\n#if defined(__GNUC__) || defined(__clang__)\n#define FMX_UNLIKELY(x) __builtin_expect(!!(x), 0)\n#else\n#define FMX_UNLIKELY(x) (x)\n#endif\n#endif\n#ifndef FMX_TRAP_OOB\n#define FMX_TRAP_OOB 1\n#endif\n#ifndef FMX_TRAP_CONTRACT\n#define FMX_TRAP_CONTRACT 2\n#endif\n#ifndef FMX_TRAP_UNREACHABLE\n#define FMX_TRAP_UNREACHABLE 3\n#endif\n#ifndef FMX_TRAP_AUDIT\n#define FMX_TRAP_AUDIT 4\n#endif\n#ifndef FMX_TRAP_ARITH\n#define FMX_TRAP_ARITH 5\n#endif\n");
         if (ctx_is_freestanding(ctx)) {
@@ -15155,13 +15157,13 @@ FMX_MAYBE_UNUSED static bool can_call_unchecked_fastpath(int64_t toks, int64_t s
 }
 
 FMX_MAYBE_UNUSED static FMX_INLINE void emit_idx_check_helper(int64_t out, int64_t ctx) {
-    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE int64_t fmx_idx_check(int64_t idx, int64_t len) {\n    if (FMX_UNLIKELY((uint64_t)idx >= (uint64_t)len)) {\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_idx_check(int64_t idx, int64_t len) {\n    if (FMX_UNLIKELY(len <= 0 || idx < 0 || idx >= len)) {\n");
     if (ctx_is_freestanding(ctx)) {
         fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
     } else {
         fmx_str_push_cstr(out, "        FMX_TRAP_MSG(FMX_TRAP_OOB, \"fermix trap: array index out of bounds\");\n");
     }
-    fmx_str_push_cstr(out, "        return 0;\n    }\n    return idx;\n}\nFMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_subslice_off(size_t base_len, int64_t lo, int64_t hi) {\n    if (FMX_UNLIKELY(lo < 0 || hi < lo || (uint64_t)hi > (uint64_t)base_len)) {\n");
+    fmx_str_push_cstr(out, "        return 0;\n    }\n    return (size_t)idx;\n}\nFMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_subslice_off(size_t base_len, int64_t lo, int64_t hi) {\n    if (FMX_UNLIKELY(lo < 0 || hi < lo || (uint64_t)hi > (uint64_t)base_len)) {\n");
     if (ctx_is_freestanding(ctx)) {
         fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
     } else {
@@ -30777,10 +30779,10 @@ FMX_MAYBE_UNUSED static int64_t emit_single_fn_body_2(const CoreModule * FMX_RES
         fmx_str_push_cstr(out, " {\n");
         int64_t u_locals_head = register_param_locals(toks, src, lparen_pos, ctx, fc, allow_const_ptr);
         int64_t init_top = emit_fn_prologue(toks, src, out, lparen_pos, ctx, fc, false);
-        emit_unchecked_fn_silence_unused_params(toks, src, out, lparen_pos);
         int64_t body_lb = skip_where_clause(toks, src, where_start);
         u_locals_head = core_seed_fn_bounds_into_locals(cmod, name_pos, body_lb, toks, src, fc, u_locals_head);
         p = emit_block_body(toks, src, out, body_lb, ctx, fc, u_locals_head, init_top, 1, 1);
+        emit_unchecked_fn_silence_unused_params(toks, src, out, lparen_pos);
         fmx_str_push_cstr(out, "}\n\n");
         int64_t w_where = emit_fn_sig_full_2(toks, src, out, ctx, name_pos, linkage, prefix_pos, suffix_pos, suffix_pos2, fc);
         fmx_str_push_cstr(out, " {\n");
