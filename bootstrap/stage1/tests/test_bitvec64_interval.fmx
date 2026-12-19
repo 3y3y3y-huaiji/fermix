@@ -1,0 +1,213 @@
+module test_bitvec64_interval;
+
+import "../src/runtime.fmx";
+import "../src/lexer.fmx";
+import "../src/loader.fmx";
+import "../src/core_ir.fmx";
+import "../src/lower_core.fmx";
+
+fn test_lattice_basics() -> i32 {
+    let top: Bv64Interval = bv64_iv_top();
+    let bot: Bv64Interval = bv64_iv_bot();
+    let zero: Bv64Interval = bv64_iv_const(0);
+    let neg1: Bv64Interval = bv64_iv_const(-1);
+    let min_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MIN);
+    let max_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MAX);
+    let inverted: Bv64Interval = bv64_iv_make(10, 5);
+
+    if !bv64_iv_is_top(top) { return 1; }
+    if bv64_iv_is_bot(top) { return 2; }
+    if !bv64_iv_is_bot(bot) { return 3; }
+    if bv64_iv_is_top(bot) { return 4; }
+    if !bv64_iv_is_bot(inverted) { return 5; }
+
+    if !bv64_iv_contains(top, CORE_BV64_MIN) { return 6; }
+    if !bv64_iv_contains(top, CORE_BV64_MAX) { return 7; }
+    if !bv64_iv_contains(top, 0) { return 8; }
+    if !bv64_iv_contains(top, -1) { return 9; }
+    if bv64_iv_contains(bot, 0) { return 10; }
+    if !bv64_iv_contains(zero, 0) || bv64_iv_contains(zero, -1) { return 11; }
+    if !bv64_iv_contains(neg1, -1) || bv64_iv_contains(neg1, 0) { return 12; }
+    if !bv64_iv_contains(min_iv, CORE_BV64_MIN) { return 13; }
+    if !bv64_iv_contains(max_iv, CORE_BV64_MAX) { return 14; }
+
+    if !bv64_iv_leq(bot, zero) { return 15; }
+    if !bv64_iv_leq(bot, top) { return 16; }
+    if bv64_iv_leq(zero, bot) { return 17; }
+    if !bv64_iv_leq(min_iv, top) { return 18; }
+    if !bv64_iv_leq(max_iv, top) { return 19; }
+    if bv64_iv_leq(top, min_iv) { return 20; }
+    if !bv64_iv_eq(bv64_iv_join(bot, zero), zero) { return 21; }
+    if !bv64_iv_eq(bv64_iv_join(min_iv, max_iv), top) { return 22; }
+    if !bv64_iv_eq(bv64_iv_meet(top, neg1), neg1) { return 23; }
+    if !bv64_iv_is_bot(bv64_iv_meet(min_iv, max_iv)) { return 24; }
+    if !bv64_iv_is_bot(bv64_iv_meet(bot, top)) { return 25; }
+    return 0;
+}
+
+fn test_add_transfer_and_wraparound() -> i32 {
+    let bot: Bv64Interval = bv64_iv_bot();
+    let zero: Bv64Interval = bv64_iv_const(0);
+    let one: Bv64Interval = bv64_iv_const(1);
+    let neg1: Bv64Interval = bv64_iv_const(-1);
+    let min_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MIN);
+    let max_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MAX);
+
+    // Positive non-overflowing cases
+    let r1: Bv64Interval = bv64_iv_add(bv64_iv_const(CORE_BV64_MAX - 1), one);
+    if !bv64_iv_eq(r1, max_iv) { return 30; }
+    let r2: Bv64Interval = bv64_iv_add(bv64_iv_const(CORE_BV64_MIN + 1), neg1);
+    if !bv64_iv_eq(r2, min_iv) { return 31; }
+    let r3: Bv64Interval = bv64_iv_add(bv64_iv_make(-5, 10), bv64_iv_make(-3, 7));
+    if !bv64_iv_eq(r3, bv64_iv_make(-8, 17)) { return 32; }
+    let r4: Bv64Interval = bv64_iv_add(min_iv, max_iv);
+    if !bv64_iv_eq(r4, neg1) { return 33; }
+    let r5: Bv64Interval = bv64_iv_add(min_iv, zero);
+    if !bv64_iv_eq(r5, min_iv) { return 34; }
+    let r6: Bv64Interval = bv64_iv_add(max_iv, zero);
+    if !bv64_iv_eq(r6, max_iv) { return 35; }
+
+    // Overflow/underflow fallback to Top
+    if !bv64_iv_is_top(bv64_iv_add(max_iv, one)) { return 36; }
+    if !bv64_iv_is_top(bv64_iv_add(min_iv, neg1)) { return 37; }
+    if !bv64_iv_is_top(bv64_iv_add(max_iv, max_iv)) { return 38; }
+    if !bv64_iv_is_top(bv64_iv_add(min_iv, min_iv)) { return 39; }
+    if !bv64_iv_is_top(bv64_iv_add(bv64_iv_make(0, CORE_BV64_MAX), bv64_iv_make(0, 1))) { return 40; }
+    if !bv64_iv_is_top(bv64_iv_add(bv64_iv_make(CORE_BV64_MIN, 0), bv64_iv_make(-1, 0))) { return 41; }
+
+    // Bottom propagation
+    if !bv64_iv_is_bot(bv64_iv_add(bot, max_iv)) { return 42; }
+    if !bv64_iv_is_bot(bv64_iv_add(min_iv, bot)) { return 43; }
+    return 0;
+}
+
+fn test_sub_transfer_and_wraparound() -> i32 {
+    let bot: Bv64Interval = bv64_iv_bot();
+    let zero: Bv64Interval = bv64_iv_const(0);
+    let one: Bv64Interval = bv64_iv_const(1);
+    let neg1: Bv64Interval = bv64_iv_const(-1);
+    let min_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MIN);
+    let max_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MAX);
+
+    // Positive non-overflowing cases
+    let r1: Bv64Interval = bv64_iv_sub(bv64_iv_const(CORE_BV64_MIN + 1), one);
+    if !bv64_iv_eq(r1, min_iv) { return 50; }
+    let r2: Bv64Interval = bv64_iv_sub(zero, max_iv);
+    if !bv64_iv_eq(r2, bv64_iv_const(CORE_BV64_MIN + 1)) { return 51; }
+    let r3: Bv64Interval = bv64_iv_sub(min_iv, min_iv);
+    if !bv64_iv_eq(r3, zero) { return 52; }
+    let r4: Bv64Interval = bv64_iv_sub(neg1, min_iv);
+    if !bv64_iv_eq(r4, max_iv) { return 53; }
+    let r5: Bv64Interval = bv64_iv_sub(bv64_iv_make(10, 20), bv64_iv_make(3, 5));
+    if !bv64_iv_eq(r5, bv64_iv_make(5, 17)) { return 54; }
+
+    // Overflow/underflow fallback to Top
+    if !bv64_iv_is_top(bv64_iv_sub(min_iv, one)) { return 55; }
+    if !bv64_iv_is_top(bv64_iv_sub(max_iv, neg1)) { return 56; }
+    if !bv64_iv_is_top(bv64_iv_sub(zero, min_iv)) { return 57; }
+    if !bv64_iv_is_top(bv64_iv_sub(bv64_iv_make(-1, 0), min_iv)) { return 58; }
+    if !bv64_iv_is_top(bv64_iv_sub(max_iv, min_iv)) { return 59; }
+
+    // Bottom propagation
+    if !bv64_iv_is_bot(bv64_iv_sub(bot, one)) { return 60; }
+    if !bv64_iv_is_bot(bv64_iv_sub(one, bot)) { return 61; }
+    return 0;
+}
+
+fn test_mul_neg_and_wraparound() -> i32 {
+    let bot: Bv64Interval = bv64_iv_bot();
+    let zero: Bv64Interval = bv64_iv_const(0);
+    let one: Bv64Interval = bv64_iv_const(1);
+    let neg1: Bv64Interval = bv64_iv_const(-1);
+    let two: Bv64Interval = bv64_iv_const(2);
+    let min_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MIN);
+    let max_iv: Bv64Interval = bv64_iv_const(CORE_BV64_MAX);
+    let half_min_pos: i64 = 4611686018427387904;
+
+    // Positive non-overflowing cases
+    if !bv64_iv_eq(bv64_iv_mul(min_iv, zero), zero) { return 70; }
+    if !bv64_iv_eq(bv64_iv_mul(max_iv, zero), zero) { return 71; }
+    if !bv64_iv_eq(bv64_iv_mul(min_iv, one), min_iv) { return 72; }
+    if !bv64_iv_eq(bv64_iv_mul(one, min_iv), min_iv) { return 73; }
+    if !bv64_iv_eq(bv64_iv_mul(max_iv, neg1), bv64_iv_const(0 - CORE_BV64_MAX)) { return 74; }
+    if !bv64_iv_eq(bv64_iv_mul(bv64_iv_const(half_min_pos), bv64_iv_const(-2)), min_iv) { return 75; }
+    if !bv64_iv_eq(bv64_iv_mul(bv64_iv_make(-3, 5), bv64_iv_make(-2, 4)), bv64_iv_make(-12, 20)) { return 76; }
+    if !bv64_iv_eq(bv64_iv_mul(bv64_iv_const(0 - CORE_BV64_MAX), neg1), max_iv) { return 77; }
+
+    // Overflow fallback to Top
+    if !bv64_iv_is_top(bv64_iv_mul(min_iv, neg1)) { return 78; }
+    if !bv64_iv_is_top(bv64_iv_mul(neg1, min_iv)) { return 79; }
+    if !bv64_iv_is_top(bv64_iv_mul(max_iv, two)) { return 80; }
+    if !bv64_iv_is_top(bv64_iv_mul(min_iv, two)) { return 81; }
+    if !bv64_iv_is_top(bv64_iv_mul(bv64_iv_const(half_min_pos), bv64_iv_const(-3))) { return 82; }
+    if !bv64_iv_is_top(bv64_iv_mul(bv64_iv_make(0 - CORE_BV64_MAX, CORE_BV64_MAX), two)) { return 83; }
+
+    // neg
+    if !bv64_iv_eq(bv64_iv_neg(max_iv), bv64_iv_const(0 - CORE_BV64_MAX)) { return 84; }
+    if !bv64_iv_is_top(bv64_iv_neg(min_iv)) { return 85; }
+    if !bv64_iv_is_top(bv64_iv_neg(bv64_iv_make(CORE_BV64_MIN, 0))) { return 86; }
+    if !bv64_iv_is_bot(bv64_iv_neg(bot)) { return 87; }
+
+    // Bottom propagation
+    if !bv64_iv_is_bot(bv64_iv_mul(bot, max_iv)) { return 88; }
+    if !bv64_iv_is_bot(bv64_iv_mul(zero, bot)) { return 89; }
+    return 0;
+}
+
+fn test_loop_widening_convergence() -> i32 {
+    let bot: Bv64Interval = bv64_iv_bot();
+    let zero: Bv64Interval = bv64_iv_const(0);
+
+    // Bottom identity
+    if !bv64_iv_eq(bv64_iv_widen(bot, zero), zero) { return 90; }
+    if !bv64_iv_eq(bv64_iv_widen(zero, bot), zero) { return 91; }
+
+    // Upward loop widening with wrapping +1: converges cleanly to Top in <= 3 steps
+    var acc: Bv64Interval = zero;
+    var iters: i64 = 0;
+    while iters < 10 {
+        let next_step: Bv64Interval = bv64_iv_add(acc, bv64_iv_const(1));
+        let joined: Bv64Interval = bv64_iv_join(acc, next_step);
+        let widened: Bv64Interval = bv64_iv_widen(acc, joined);
+        iters += 1;
+        if bv64_iv_eq(widened, acc) {
+            break;
+        }
+        acc = widened;
+    }
+    if iters > 3 { return 92; }
+    if !bv64_iv_is_top(acc) { return 93; }
+
+    // Single upward widen step jumps to [0, I64_MAX] and stabilizes without overflow
+    let u1: Bv64Interval = bv64_iv_widen(zero, bv64_iv_make(0, 1));
+    if u1.lo != 0 || u1.hi != CORE_BV64_MAX { return 98; }
+    if !bv64_iv_eq(bv64_iv_widen(u1, bv64_iv_make(0, 5)), u1) { return 99; }
+
+    // Downward drift converges to [I64_MIN, 10]
+    let d1: Bv64Interval = bv64_iv_widen(bv64_iv_make(0, 10), bv64_iv_make(-1, 10));
+    if !bv64_iv_eq(d1, bv64_iv_make(CORE_BV64_MIN, 10)) { return 94; }
+    if !bv64_iv_eq(bv64_iv_widen(d1, bv64_iv_make(CORE_BV64_MIN, 5)), d1) { return 95; }
+
+    // Bidirectional drift converges immediately to Top
+    let b1: Bv64Interval = bv64_iv_widen(zero, bv64_iv_make(-1, 1));
+    if !bv64_iv_is_top(b1) { return 96; }
+
+    // Shrinking or equal interval stays stable (no needless widening)
+    let stable: Bv64Interval = bv64_iv_make(2, 8);
+    if !bv64_iv_eq(bv64_iv_widen(stable, bv64_iv_make(3, 7)), stable) { return 97; }
+    return 0;
+}
+
+fn main() -> i32 {
+    let r1: i32 = test_lattice_basics();
+    if r1 != 0 { return r1; }
+    let r2: i32 = test_add_transfer_and_wraparound();
+    if r2 != 0 { return r2; }
+    let r3: i32 = test_sub_transfer_and_wraparound();
+    if r3 != 0 { return r3; }
+    let r4: i32 = test_mul_neg_and_wraparound();
+    if r4 != 0 { return r4; }
+    let r5: i32 = test_loop_widening_convergence();
+    if r5 != 0 { return r5; }
+    return 0;
+}
