@@ -1,0 +1,613 @@
+module isle_rules;
+
+// Declarative ISLE-style instruction selection rule table for the pure-Fermix
+// native backend (Phase N2 / #340).
+//
+// Rules are ordered deterministically by strictly descending priority (higher
+// priority matches first). The opcode/subop/CC integer constants mirror those
+// in `native_core.fmx` so this module can be wired directly into N1/N2/N4
+// lowering passes while remaining independently compilable and testable.
+
+// ---- Error / status codes (fail-closed) ----
+const ISLE_OK: i64 = 0;
+const ISLE_ERR_UNMATCHED: i64 = -1;
+const ISLE_ERR_BAD_OPERAND: i64 = -2;
+const ISLE_ERR_BAD_SCALE: i64 = -3;
+const ISLE_ERR_IMM_RANGE: i64 = -4;
+const ISLE_ERR_RULE_CAP: i64 = -5;
+
+// ---- Source IR operation kinds (aligned with aegraph / NIR) ----
+const IR_CONST: i64 = 0;
+const IR_VAR: i64 = 1;
+const IR_ADD: i64 = 2;
+const IR_SUB: i64 = 3;
+const IR_MUL: i64 = 4;
+const IR_SDIV: i64 = 5;
+const IR_SREM: i64 = 6;
+const IR_AND: i64 = 7;
+const IR_OR: i64 = 8;
+const IR_XOR: i64 = 9;
+const IR_SHL: i64 = 10;
+const IR_SHR: i64 = 11;
+const IR_SAR: i64 = 12;
+const IR_NEG: i64 = 13;
+const IR_NOT: i64 = 14;
+const IR_CMP_EQ: i64 = 15;
+const IR_CMP_NE: i64 = 16;
+const IR_CMP_LT: i64 = 17;
+const IR_CMP_LE: i64 = 18;
+const IR_CMP_GT: i64 = 19;
+const IR_CMP_GE: i64 = 20;
+const IR_BRANCH_CMP: i64 = 21;
+const IR_LOAD_ADDR: i64 = 22;
+const IR_STORE_ADDR: i64 = 23;
+const IR_LOAD_RO: i64 = 24;
+const IR_LOAD_DATA: i64 = 25;
+const IR_LOAD_SLOT: i64 = 26;
+
+// ---- Operand shape tags used in rule matching ----
+const OPK_ANY: i64 = 0;
+const OPK_REG: i64 = 1;
+const OPK_IMM0: i64 = 2;
+const OPK_IMM1: i64 = 3;
+const OPK_IMM_NEG1: i64 = 4;
+const OPK_IMM_POW2: i64 = 5;
+const OPK_IMM_I32: i64 = 6;
+const OPK_IMM64: i64 = 7;
+const OPK_IMM_SHIFT: i64 = 8; // 0..63
+const OPK_ADDR_DISP: i64 = 9; // base + disp(i32)
+const OPK_ADDR_SIB: i64 = 10; // base + index * scale(1,2,4,8)
+const OPK_ADDR_SIB_DISP: i64 = 11; // base + index * scale + disp(i32)
+const OPK_SAME_REG: i64 = 12; // lhs and rhs are the same virtual reg / id
+const OPK_NONE: i64 = 13;
+
+// ---- Selected target instruction forms (NIR-aligned) ----
+const SEL_NOP: i64 = 0;
+const SEL_MOV_RI: i64 = 1;
+const SEL_ZERO_R: i64 = 2;
+const SEL_MOV_RR: i64 = 3;
+const SEL_ALU_RR: i64 = 4;
+const SEL_ALU_RI: i64 = 5;
+const SEL_SHIFT_RI: i64 = 6;
+const SEL_SHIFT_RC: i64 = 7;
+const SEL_NEG_R: i64 = 8;
+const SEL_NOT_R: i64 = 9;
+const SEL_IDIV_R: i64 = 10;
+const SEL_IMOD_R: i64 = 11;
+const SEL_CMP_RR_SETCC: i64 = 12;
+const SEL_CMP_RI_SETCC: i64 = 13;
+const SEL_TEST_RR_SETCC: i64 = 14;
+const SEL_CMP_RR_JCC: i64 = 15;
+const SEL_CMP_RI_JCC: i64 = 16;
+const SEL_TEST_RR_JCC: i64 = 17;
+const SEL_LOAD_BASE_DISP: i64 = 18;
+const SEL_LOAD_SIB: i64 = 19;
+const SEL_LOAD_SIB_DISP: i64 = 20;
+const SEL_STORE_BASE_DISP: i64 = 21;
+const SEL_STORE_SIB: i64 = 22;
+const SEL_STORE_SIB_DISP: i64 = 23;
+const SEL_LEA_RO: i64 = 24;
+const SEL_LEA_DATA: i64 = 25;
+const SEL_LOAD_SLOT: i64 = 26;
+const SEL_MOV64_THEN_ALU: i64 = 27;
+const SEL_MOV64_THEN_CMP_SETCC: i64 = 28;
+const SEL_MOV64_THEN_CMP_JCC: i64 = 29;
+const SEL_LEA_BASE_INDEX_SCALE: i64 = 30;
+
+// ---- Condition codes (matching native_core.fmx) ----
+const ISLE_CC_NONE: i64 = -1;
+const ISLE_CC_E: i64 = 4;
+const ISLE_CC_NE: i64 = 5;
+const ISLE_CC_L: i64 = 12;
+const ISLE_CC_GE: i64 = 13;
+const ISLE_CC_LE: i64 = 14;
+const ISLE_CC_G: i64 = 15;
+
+// ---- ALU sub-ops (matching native_core.fmx) ----
+const ISLE_ALU_ADD: i64 = 0;
+const ISLE_ALU_SUB: i64 = 1;
+const ISLE_ALU_AND: i64 = 2;
+const ISLE_ALU_OR: i64 = 3;
+const ISLE_ALU_XOR: i64 = 4;
+const ISLE_ALU_IMUL: i64 = 5;
+const ISLE_ALU_CMP: i64 = 6;
+const ISLE_ALU_TEST: i64 = 7;
+
+// ---- Shift sub-ops (matching native_core.fmx) ----
+const ISLE_SH_SHL: i64 = 0;
+const ISLE_SH_SAR: i64 = 1;
+const ISLE_SH_SHR: i64 = 2;
+
+// ---- Rule table capacity ----
+const ISLE_RULE_CAP: i64 = 128;
+
+// ---- Rule IDs (unique, declarative) ----
+const RULE_CONST_ZERO: i64 = 1001;
+const RULE_CONST_ANY: i64 = 1002;
+const RULE_VAR_COPY: i64 = 1003;
+
+const RULE_ADD_ZERO_R: i64 = 1101;
+const RULE_ADD_ZERO_L: i64 = 1102;
+const RULE_ADD_IMM32: i64 = 1103;
+const RULE_ADD_IMM64: i64 = 1104;
+const RULE_ADD_RR: i64 = 1105;
+
+const RULE_SUB_ZERO_R: i64 = 1201;
+const RULE_SUB_SELF: i64 = 1202;
+const RULE_SUB_IMM32: i64 = 1203;
+const RULE_SUB_IMM64: i64 = 1204;
+const RULE_SUB_RR: i64 = 1205;
+
+const RULE_MUL_ZERO_R: i64 = 1301;
+const RULE_MUL_ZERO_L: i64 = 1302;
+const RULE_MUL_ONE_R: i64 = 1303;
+const RULE_MUL_ONE_L: i64 = 1304;
+const RULE_MUL_NEG1_R: i64 = 1305;
+const RULE_MUL_POW2_R: i64 = 1306;
+const RULE_MUL_IMM32: i64 = 1307;
+const RULE_MUL_IMM64: i64 = 1308;
+const RULE_MUL_RR: i64 = 1309;
+
+const RULE_SDIV_ONE: i64 = 1401;
+const RULE_SDIV_RR: i64 = 1402;
+const RULE_SREM_ONE: i64 = 1403;
+const RULE_SREM_RR: i64 = 1404;
+
+const RULE_AND_ZERO_R: i64 = 1501;
+const RULE_AND_NEG1_R: i64 = 1502;
+const RULE_AND_SELF: i64 = 1503;
+const RULE_AND_IMM32: i64 = 1504;
+const RULE_AND_IMM64: i64 = 1505;
+const RULE_AND_RR: i64 = 1506;
+
+const RULE_OR_ZERO_R: i64 = 1601;
+const RULE_OR_NEG1_R: i64 = 1602;
+const RULE_OR_SELF: i64 = 1603;
+const RULE_OR_IMM32: i64 = 1604;
+const RULE_OR_IMM64: i64 = 1605;
+const RULE_OR_RR: i64 = 1606;
+
+const RULE_XOR_ZERO_R: i64 = 1701;
+const RULE_XOR_SELF: i64 = 1702;
+const RULE_XOR_IMM32: i64 = 1703;
+const RULE_XOR_IMM64: i64 = 1704;
+const RULE_XOR_RR: i64 = 1705;
+
+const RULE_SHL_ZERO: i64 = 1801;
+const RULE_SHL_IMM: i64 = 1802;
+const RULE_SHL_RC: i64 = 1803;
+const RULE_SHR_ZERO: i64 = 1811;
+const RULE_SHR_IMM: i64 = 1812;
+const RULE_SHR_RC: i64 = 1813;
+const RULE_SAR_ZERO: i64 = 1821;
+const RULE_SAR_IMM: i64 = 1822;
+const RULE_SAR_RC: i64 = 1823;
+
+const RULE_NEG_R: i64 = 1901;
+const RULE_NOT_R: i64 = 1902;
+
+const RULE_CMP_EQ_ZERO: i64 = 2001;
+const RULE_CMP_NE_ZERO: i64 = 2002;
+const RULE_CMP_IMM32: i64 = 2003;
+const RULE_CMP_IMM64: i64 = 2004;
+const RULE_CMP_RR: i64 = 2005;
+
+const RULE_BR_CMP_EQ_ZERO: i64 = 2101;
+const RULE_BR_CMP_NE_ZERO: i64 = 2102;
+const RULE_BR_CMP_IMM32: i64 = 2103;
+const RULE_BR_CMP_IMM64: i64 = 2104;
+const RULE_BR_CMP_RR: i64 = 2105;
+
+const RULE_LOAD_SIB_DISP: i64 = 2201;
+const RULE_LOAD_SIB: i64 = 2202;
+const RULE_LOAD_BASE_DISP: i64 = 2203;
+const RULE_STORE_SIB_DISP: i64 = 2211;
+const RULE_STORE_SIB: i64 = 2212;
+const RULE_STORE_BASE_DISP: i64 = 2213;
+const RULE_LOAD_RO: i64 = 2221;
+const RULE_LOAD_DATA: i64 = 2222;
+const RULE_LOAD_SLOT: i64 = 2223;
+
+struct IsleRule {
+    rule_id: i64,
+    priority: i64,
+    ir_op: i64,
+    lhs_kind: i64,
+    rhs_kind: i64,
+    sel_op: i64,
+    subop: i64,
+}
+
+struct IsleTable {
+    rules: [IsleRule; 128],
+    n_rules: i64,
+    overflow: i64,
+}
+
+// Query descriptor passed to `isle_select`.
+struct IsleQuery {
+    ir_op: i64,
+    lhs_is_imm: i64,
+    lhs_val: i64,
+    rhs_is_imm: i64,
+    rhs_val: i64,
+    same_reg: i64,
+    // Optional comparison condition code (for IR_BRANCH_CMP)
+    cmp_cc: i64,
+    // Optional addressing mode fields (for IR_LOAD_ADDR / IR_STORE_ADDR)
+    has_index: i64,
+    scale: i64,
+    disp: i64,
+}
+
+struct IsleMatch {
+    status: i64,
+    rule_id: i64,
+    priority: i64,
+    sel_op: i64,
+    subop: i64,
+    cc: i64,
+    imm: i64,
+    shift_amt: i64,
+    scale: i64,
+    disp: i64,
+}
+
+fn isle_fits_i32(v: i64) -> bool {
+    return v >= -2147483648 && v <= 2147483647;
+}
+
+fn isle_valid_scale(s: i64) -> bool {
+    return s == 1 || s == 2 || s == 4 || s == 8;
+}
+
+// Returns k in 1..62 if v == 2^k, otherwise -1.
+fn isle_pow2_shift(v: i64) -> i64 {
+    if v <= 1 { return -1; }
+    if (v & (v - 1)) != 0 { return -1; }
+    var k: i64 = 0;
+    var t: u64 = v as u64;
+    while t > 1 {
+        t = t >> 1;
+        k += 1;
+    }
+    if k >= 1 && k <= 62 { return k; }
+    return -1;
+}
+
+fn isle_is_cmp_op(op: i64) -> bool {
+    return op >= IR_CMP_EQ && op <= IR_CMP_GE;
+}
+
+fn isle_cmp_op_to_cc(op: i64) -> i64 {
+    if op == IR_CMP_EQ { return ISLE_CC_E; }
+    if op == IR_CMP_NE { return ISLE_CC_NE; }
+    if op == IR_CMP_LT { return ISLE_CC_L; }
+    if op == IR_CMP_LE { return ISLE_CC_LE; }
+    if op == IR_CMP_GT { return ISLE_CC_G; }
+    if op == IR_CMP_GE { return ISLE_CC_GE; }
+    return ISLE_CC_NONE;
+}
+
+fn isle_add_rule(
+    inout t: IsleTable,
+    rule_id: i64,
+    priority: i64,
+    ir_op: i64,
+    lhs_kind: i64,
+    rhs_kind: i64,
+    sel_op: i64,
+    subop: i64
+) {
+    if t.n_rules >= ISLE_RULE_CAP {
+        t.overflow = 1;
+        return;
+    }
+    let idx: i64 = t.n_rules;
+    t.rules[idx] = IsleRule.{
+        rule_id: rule_id,
+        priority: priority,
+        ir_op: ir_op,
+        lhs_kind: lhs_kind,
+        rhs_kind: rhs_kind,
+        sel_op: sel_op,
+        subop: subop,
+    };
+    t.n_rules = idx + 1;
+}
+
+// Deterministic insertion-sort descending by priority, breaking ties by
+// ascending rule_id so rule selection order is always canonical.
+fn isle_sort_rules(inout t: IsleTable) {
+    var i: i64 = 1;
+    while i < t.n_rules {
+        let key: IsleRule = t.rules[i];
+        var j: i64 = i - 1;
+        while j >= 0 {
+            let cur: IsleRule = t.rules[j];
+            let swap: bool = cur.priority < key.priority
+                || (cur.priority == key.priority && cur.rule_id > key.rule_id);
+            if !swap {
+                break;
+            }
+            t.rules[j + 1] = cur;
+            j -= 1;
+        }
+        t.rules[j + 1] = key;
+        i += 1;
+    }
+}
+
+fn isle_init_default_table(inout t: IsleTable) {
+    t.n_rules = 0;
+    t.overflow = 0;
+
+    // Constants and copies
+    isle_add_rule(inout t, RULE_CONST_ZERO, 100, IR_CONST, OPK_IMM0, OPK_NONE, SEL_ZERO_R, 0);
+    isle_add_rule(inout t, RULE_CONST_ANY, 90, IR_CONST, OPK_IMM64, OPK_NONE, SEL_MOV_RI, 0);
+    isle_add_rule(inout t, RULE_VAR_COPY, 80, IR_VAR, OPK_REG, OPK_NONE, SEL_MOV_RR, 0);
+
+    // Integer addition
+    isle_add_rule(inout t, RULE_ADD_ZERO_R, 100, IR_ADD, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_ALU_ADD);
+    isle_add_rule(inout t, RULE_ADD_ZERO_L, 99, IR_ADD, OPK_IMM0, OPK_ANY, SEL_NOP, ISLE_ALU_ADD);
+    isle_add_rule(inout t, RULE_ADD_IMM32, 80, IR_ADD, OPK_REG, OPK_IMM_I32, SEL_ALU_RI, ISLE_ALU_ADD);
+    isle_add_rule(inout t, RULE_ADD_IMM64, 70, IR_ADD, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_ALU, ISLE_ALU_ADD);
+    isle_add_rule(inout t, RULE_ADD_RR, 60, IR_ADD, OPK_REG, OPK_REG, SEL_ALU_RR, ISLE_ALU_ADD);
+
+    // Integer subtraction
+    isle_add_rule(inout t, RULE_SUB_ZERO_R, 100, IR_SUB, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_ALU_SUB);
+    isle_add_rule(inout t, RULE_SUB_SELF, 95, IR_SUB, OPK_SAME_REG, OPK_SAME_REG, SEL_ZERO_R, ISLE_ALU_SUB);
+    isle_add_rule(inout t, RULE_SUB_IMM32, 80, IR_SUB, OPK_REG, OPK_IMM_I32, SEL_ALU_RI, ISLE_ALU_SUB);
+    isle_add_rule(inout t, RULE_SUB_IMM64, 70, IR_SUB, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_ALU, ISLE_ALU_SUB);
+    isle_add_rule(inout t, RULE_SUB_RR, 60, IR_SUB, OPK_REG, OPK_REG, SEL_ALU_RR, ISLE_ALU_SUB);
+
+    // Integer multiplication
+    isle_add_rule(inout t, RULE_MUL_ZERO_R, 105, IR_MUL, OPK_ANY, OPK_IMM0, SEL_ZERO_R, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_ZERO_L, 104, IR_MUL, OPK_IMM0, OPK_ANY, SEL_ZERO_R, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_ONE_R, 100, IR_MUL, OPK_ANY, OPK_IMM1, SEL_NOP, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_ONE_L, 99, IR_MUL, OPK_IMM1, OPK_ANY, SEL_NOP, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_NEG1_R, 95, IR_MUL, OPK_REG, OPK_IMM_NEG1, SEL_NEG_R, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_POW2_R, 90, IR_MUL, OPK_REG, OPK_IMM_POW2, SEL_SHIFT_RI, ISLE_SH_SHL);
+    isle_add_rule(inout t, RULE_MUL_IMM32, 80, IR_MUL, OPK_REG, OPK_IMM_I32, SEL_ALU_RI, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_IMM64, 70, IR_MUL, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_ALU, ISLE_ALU_IMUL);
+    isle_add_rule(inout t, RULE_MUL_RR, 60, IR_MUL, OPK_REG, OPK_REG, SEL_ALU_RR, ISLE_ALU_IMUL);
+
+    // Signed division / remainder (no div-by-zero folding)
+    isle_add_rule(inout t, RULE_SDIV_ONE, 100, IR_SDIV, OPK_REG, OPK_IMM1, SEL_NOP, 0);
+    isle_add_rule(inout t, RULE_SDIV_RR, 60, IR_SDIV, OPK_REG, OPK_REG, SEL_IDIV_R, 0);
+    isle_add_rule(inout t, RULE_SREM_ONE, 100, IR_SREM, OPK_REG, OPK_IMM1, SEL_ZERO_R, 0);
+    isle_add_rule(inout t, RULE_SREM_RR, 60, IR_SREM, OPK_REG, OPK_REG, SEL_IMOD_R, 0);
+
+    // Bitwise AND
+    isle_add_rule(inout t, RULE_AND_ZERO_R, 105, IR_AND, OPK_ANY, OPK_IMM0, SEL_ZERO_R, ISLE_ALU_AND);
+    isle_add_rule(inout t, RULE_AND_NEG1_R, 100, IR_AND, OPK_ANY, OPK_IMM_NEG1, SEL_NOP, ISLE_ALU_AND);
+    isle_add_rule(inout t, RULE_AND_SELF, 95, IR_AND, OPK_SAME_REG, OPK_SAME_REG, SEL_NOP, ISLE_ALU_AND);
+    isle_add_rule(inout t, RULE_AND_IMM32, 80, IR_AND, OPK_REG, OPK_IMM_I32, SEL_ALU_RI, ISLE_ALU_AND);
+    isle_add_rule(inout t, RULE_AND_IMM64, 70, IR_AND, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_ALU, ISLE_ALU_AND);
+    isle_add_rule(inout t, RULE_AND_RR, 60, IR_AND, OPK_REG, OPK_REG, SEL_ALU_RR, ISLE_ALU_AND);
+
+    // Bitwise OR
+    isle_add_rule(inout t, RULE_OR_ZERO_R, 100, IR_OR, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_ALU_OR);
+    isle_add_rule(inout t, RULE_OR_NEG1_R, 99, IR_OR, OPK_ANY, OPK_IMM_NEG1, SEL_MOV_RI, ISLE_ALU_OR);
+    isle_add_rule(inout t, RULE_OR_SELF, 95, IR_OR, OPK_SAME_REG, OPK_SAME_REG, SEL_NOP, ISLE_ALU_OR);
+    isle_add_rule(inout t, RULE_OR_IMM32, 80, IR_OR, OPK_REG, OPK_IMM_I32, SEL_ALU_RI, ISLE_ALU_OR);
+    isle_add_rule(inout t, RULE_OR_IMM64, 70, IR_OR, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_ALU, ISLE_ALU_OR);
+    isle_add_rule(inout t, RULE_OR_RR, 60, IR_OR, OPK_REG, OPK_REG, SEL_ALU_RR, ISLE_ALU_OR);
+
+    // Bitwise XOR
+    isle_add_rule(inout t, RULE_XOR_ZERO_R, 100, IR_XOR, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_ALU_XOR);
+    isle_add_rule(inout t, RULE_XOR_SELF, 95, IR_XOR, OPK_SAME_REG, OPK_SAME_REG, SEL_ZERO_R, ISLE_ALU_XOR);
+    isle_add_rule(inout t, RULE_XOR_IMM32, 80, IR_XOR, OPK_REG, OPK_IMM_I32, SEL_ALU_RI, ISLE_ALU_XOR);
+    isle_add_rule(inout t, RULE_XOR_IMM64, 70, IR_XOR, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_ALU, ISLE_ALU_XOR);
+    isle_add_rule(inout t, RULE_XOR_RR, 60, IR_XOR, OPK_REG, OPK_REG, SEL_ALU_RR, ISLE_ALU_XOR);
+
+    // Shifts
+    isle_add_rule(inout t, RULE_SHL_ZERO, 100, IR_SHL, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_SH_SHL);
+    isle_add_rule(inout t, RULE_SHL_IMM, 80, IR_SHL, OPK_REG, OPK_IMM_SHIFT, SEL_SHIFT_RI, ISLE_SH_SHL);
+    isle_add_rule(inout t, RULE_SHL_RC, 60, IR_SHL, OPK_REG, OPK_REG, SEL_SHIFT_RC, ISLE_SH_SHL);
+
+    isle_add_rule(inout t, RULE_SHR_ZERO, 100, IR_SHR, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_SH_SHR);
+    isle_add_rule(inout t, RULE_SHR_IMM, 80, IR_SHR, OPK_REG, OPK_IMM_SHIFT, SEL_SHIFT_RI, ISLE_SH_SHR);
+    isle_add_rule(inout t, RULE_SHR_RC, 60, IR_SHR, OPK_REG, OPK_REG, SEL_SHIFT_RC, ISLE_SH_SHR);
+
+    isle_add_rule(inout t, RULE_SAR_ZERO, 100, IR_SAR, OPK_ANY, OPK_IMM0, SEL_NOP, ISLE_SH_SAR);
+    isle_add_rule(inout t, RULE_SAR_IMM, 80, IR_SAR, OPK_REG, OPK_IMM_SHIFT, SEL_SHIFT_RI, ISLE_SH_SAR);
+    isle_add_rule(inout t, RULE_SAR_RC, 60, IR_SAR, OPK_REG, OPK_REG, SEL_SHIFT_RC, ISLE_SH_SAR);
+
+    // Unary ops
+    isle_add_rule(inout t, RULE_NEG_R, 80, IR_NEG, OPK_REG, OPK_NONE, SEL_NEG_R, 0);
+    isle_add_rule(inout t, RULE_NOT_R, 80, IR_NOT, OPK_REG, OPK_NONE, SEL_NOT_R, 0);
+
+    // Comparisons -> SETCC (single generic matcher per priority tier over IR_CMP_EQ..GE)
+    isle_add_rule(inout t, RULE_CMP_EQ_ZERO, 100, IR_CMP_EQ, OPK_REG, OPK_IMM0, SEL_TEST_RR_SETCC, ISLE_ALU_TEST);
+    isle_add_rule(inout t, RULE_CMP_NE_ZERO, 100, IR_CMP_NE, OPK_REG, OPK_IMM0, SEL_TEST_RR_SETCC, ISLE_ALU_TEST);
+    isle_add_rule(inout t, RULE_CMP_IMM32, 80, IR_CMP_EQ, OPK_REG, OPK_IMM_I32, SEL_CMP_RI_SETCC, ISLE_ALU_CMP);
+    isle_add_rule(inout t, RULE_CMP_IMM64, 70, IR_CMP_EQ, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_CMP_SETCC, ISLE_ALU_CMP);
+    isle_add_rule(inout t, RULE_CMP_RR, 60, IR_CMP_EQ, OPK_REG, OPK_REG, SEL_CMP_RR_SETCC, ISLE_ALU_CMP);
+
+    // Fused compare + branch -> JCC
+    isle_add_rule(inout t, RULE_BR_CMP_EQ_ZERO, 100, IR_BRANCH_CMP, OPK_REG, OPK_IMM0, SEL_TEST_RR_JCC, ISLE_ALU_TEST);
+    isle_add_rule(inout t, RULE_BR_CMP_NE_ZERO, 100, IR_BRANCH_CMP, OPK_REG, OPK_IMM0, SEL_TEST_RR_JCC, ISLE_ALU_TEST);
+    isle_add_rule(inout t, RULE_BR_CMP_IMM32, 80, IR_BRANCH_CMP, OPK_REG, OPK_IMM_I32, SEL_CMP_RI_JCC, ISLE_ALU_CMP);
+    isle_add_rule(inout t, RULE_BR_CMP_IMM64, 70, IR_BRANCH_CMP, OPK_REG, OPK_IMM64, SEL_MOV64_THEN_CMP_JCC, ISLE_ALU_CMP);
+    isle_add_rule(inout t, RULE_BR_CMP_RR, 60, IR_BRANCH_CMP, OPK_REG, OPK_REG, SEL_CMP_RR_JCC, ISLE_ALU_CMP);
+
+    // Memory addressing modes
+    isle_add_rule(inout t, RULE_LOAD_SIB_DISP, 100, IR_LOAD_ADDR, OPK_ADDR_SIB_DISP, OPK_NONE, SEL_LOAD_SIB_DISP, 0);
+    isle_add_rule(inout t, RULE_LOAD_SIB, 90, IR_LOAD_ADDR, OPK_ADDR_SIB, OPK_NONE, SEL_LOAD_SIB, 0);
+    isle_add_rule(inout t, RULE_LOAD_BASE_DISP, 80, IR_LOAD_ADDR, OPK_ADDR_DISP, OPK_NONE, SEL_LOAD_BASE_DISP, 0);
+
+    isle_add_rule(inout t, RULE_STORE_SIB_DISP, 100, IR_STORE_ADDR, OPK_ADDR_SIB_DISP, OPK_NONE, SEL_STORE_SIB_DISP, 0);
+    isle_add_rule(inout t, RULE_STORE_SIB, 90, IR_STORE_ADDR, OPK_ADDR_SIB, OPK_NONE, SEL_STORE_SIB, 0);
+    isle_add_rule(inout t, RULE_STORE_BASE_DISP, 80, IR_STORE_ADDR, OPK_ADDR_DISP, OPK_NONE, SEL_STORE_BASE_DISP, 0);
+
+    isle_add_rule(inout t, RULE_LOAD_RO, 80, IR_LOAD_RO, OPK_ANY, OPK_NONE, SEL_LEA_RO, 0);
+    isle_add_rule(inout t, RULE_LOAD_DATA, 80, IR_LOAD_DATA, OPK_ANY, OPK_NONE, SEL_LEA_DATA, 0);
+    isle_add_rule(inout t, RULE_LOAD_SLOT, 80, IR_LOAD_SLOT, OPK_ANY, OPK_NONE, SEL_LOAD_SLOT, 0);
+
+    isle_sort_rules(inout t);
+}
+
+fn isle_match_operand(kind: i64, is_imm: i64, val: i64, q: IsleQuery) -> bool {
+    if kind == OPK_ANY { return true; }
+    if kind == OPK_NONE { return true; }
+    if kind == OPK_REG { return is_imm == 0; }
+    if kind == OPK_SAME_REG { return is_imm == 0 && q.same_reg != 0; }
+    if kind == OPK_IMM0 { return is_imm != 0 && val == 0; }
+    if kind == OPK_IMM1 { return is_imm != 0 && val == 1; }
+    if kind == OPK_IMM_NEG1 { return is_imm != 0 && val == -1; }
+    if kind == OPK_IMM_POW2 { return is_imm != 0 && isle_pow2_shift(val) >= 1; }
+    if kind == OPK_IMM_I32 { return is_imm != 0 && isle_fits_i32(val); }
+    if kind == OPK_IMM64 { return is_imm != 0; }
+    if kind == OPK_IMM_SHIFT { return is_imm != 0 && val >= 0 && val <= 63; }
+    if kind == OPK_ADDR_DISP {
+        return q.has_index == 0 && isle_fits_i32(q.disp);
+    }
+    if kind == OPK_ADDR_SIB {
+        return q.has_index != 0 && isle_valid_scale(q.scale) && q.disp == 0;
+    }
+    if kind == OPK_ADDR_SIB_DISP {
+        return q.has_index != 0 && isle_valid_scale(q.scale) && q.disp != 0 && isle_fits_i32(q.disp);
+    }
+    return false;
+}
+
+fn isle_empty_match(status: i64) -> IsleMatch {
+    return IsleMatch.{
+        status: status,
+        rule_id: 0,
+        priority: 0,
+        sel_op: SEL_NOP,
+        subop: 0,
+        cc: ISLE_CC_NONE,
+        imm: 0,
+        shift_amt: 0,
+        scale: 0,
+        disp: 0,
+    };
+}
+
+// Validates that the table is non-empty, sorted deterministically by descending
+// priority, and contains no duplicate rule IDs.
+fn isle_verify_table(inout t: IsleTable) -> i64 {
+    if t.overflow != 0 || t.n_rules <= 0 || t.n_rules > ISLE_RULE_CAP {
+        return ISLE_ERR_RULE_CAP;
+    }
+    var i: i64 = 0;
+    while i < t.n_rules {
+        if i > 0 {
+            let prev: IsleRule = t.rules[i - 1];
+            let cur: IsleRule = t.rules[i];
+            if prev.priority < cur.priority {
+                return ISLE_ERR_BAD_OPERAND;
+            }
+            if prev.priority == cur.priority && prev.rule_id >= cur.rule_id {
+                return ISLE_ERR_BAD_OPERAND;
+            }
+        }
+        var j: i64 = i + 1;
+        while j < t.n_rules {
+            if t.rules[i].rule_id == t.rules[j].rule_id {
+                return ISLE_ERR_BAD_OPERAND;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    return ISLE_OK;
+}
+
+fn isle_select(inout t: IsleTable, q: IsleQuery) -> IsleMatch {
+    // Explicit fail-closed guards for addressing modes
+    if q.ir_op == IR_LOAD_ADDR || q.ir_op == IR_STORE_ADDR {
+        if q.has_index != 0 && !isle_valid_scale(q.scale) {
+            return isle_empty_match(ISLE_ERR_BAD_SCALE);
+        }
+        if !isle_fits_i32(q.disp) {
+            return isle_empty_match(ISLE_ERR_IMM_RANGE);
+        }
+    }
+
+    // Explicit fail-closed guard for out-of-range immediate shift counts
+    if q.ir_op == IR_SHL || q.ir_op == IR_SHR || q.ir_op == IR_SAR {
+        if q.rhs_is_imm != 0 && (q.rhs_val < 0 || q.rhs_val > 63) {
+            return isle_empty_match(ISLE_ERR_IMM_RANGE);
+        }
+    }
+
+    // Resolve comparison opcode normalization for generic CMP_* rules
+    let is_cmp: bool = isle_is_cmp_op(q.ir_op);
+    let cmp_cc: i64 = if is_cmp { isle_cmp_op_to_cc(q.ir_op) } else { q.cmp_cc };
+    let is_branch_cmp: bool = q.ir_op == IR_BRANCH_CMP;
+
+    var i: i64 = 0;
+    while i < t.n_rules {
+        let r: IsleRule = t.rules[i];
+
+        // Match opcode (allow CMP_* family to share priority 80/70/60 generic rules)
+        var op_ok: bool = r.ir_op == q.ir_op;
+        if is_cmp && r.ir_op == IR_CMP_EQ && r.priority < 100 {
+            op_ok = true;
+        }
+        if !op_ok {
+            i += 1;
+            continue;
+        }
+
+        // Branch-cmp zero-test rule only applies to EQ / NE
+        if is_branch_cmp && r.priority == 100 {
+            if cmp_cc != ISLE_CC_E && cmp_cc != ISLE_CC_NE {
+                i += 1;
+                continue;
+            }
+            if r.rule_id == RULE_BR_CMP_EQ_ZERO && cmp_cc != ISLE_CC_E {
+                i += 1;
+                continue;
+            }
+            if r.rule_id == RULE_BR_CMP_NE_ZERO && cmp_cc != ISLE_CC_NE {
+                i += 1;
+                continue;
+            }
+        }
+
+        if !isle_match_operand(r.lhs_kind, q.lhs_is_imm, q.lhs_val, q) {
+            i += 1;
+            continue;
+        }
+        if !isle_match_operand(r.rhs_kind, q.rhs_is_imm, q.rhs_val, q) {
+            i += 1;
+            continue;
+        }
+
+        var imm_out: i64 = 0;
+        if q.ir_op == IR_CONST {
+            imm_out = q.lhs_val;
+        } else if q.rhs_is_imm != 0 {
+            imm_out = q.rhs_val;
+        } else if q.lhs_is_imm != 0 {
+            imm_out = q.lhs_val;
+        }
+
+        var sh_out: i64 = 0;
+        if r.rule_id == RULE_MUL_POW2_R {
+            sh_out = isle_pow2_shift(q.rhs_val);
+        } else if r.sel_op == SEL_SHIFT_RI {
+            sh_out = q.rhs_val;
+        }
+
+        return IsleMatch.{
+            status: ISLE_OK,
+            rule_id: r.rule_id,
+            priority: r.priority,
+            sel_op: r.sel_op,
+            subop: r.subop,
+            cc: if is_cmp || is_branch_cmp { cmp_cc } else { ISLE_CC_NONE },
+            imm: imm_out,
+            shift_amt: sh_out,
+            scale: if q.has_index != 0 { q.scale } else { 0 },
+            disp: q.disp,
+        };
+    }
+
+    return isle_empty_match(ISLE_ERR_UNMATCHED);
+}
