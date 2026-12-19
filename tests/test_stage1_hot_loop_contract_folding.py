@@ -306,6 +306,76 @@ fn main() -> i32 {
             self.assertNotEqual(chk_bad.returncode, 0, "unproved @flatten requires must fail closed")
             self.assertIn("E6001", chk_bad.stderr + chk_bad.stdout)
 
+    def test_freestanding_c89_always_inline_compiles_cleanly(self) -> None:
+        src = """module c89_inline_probe;
+
+fn read_be16(in buf: [u8], pos: u32) -> u16 where requires((pos as usize) + 2 <= buf.len) {
+    let hi: u16 = buf[pos as usize] as u16;
+    let lo: u16 = buf[(pos as usize) + 1] as u16;
+    return (hi << 8) | lo;
+}
+
+export "C" fn probe_sum_be16(in buf: [u8], count: u32) -> u32 {
+    var total: u32 = 0;
+    var i: u32 = 0;
+    while i < count {
+        let pos: u32 = i * 2;
+        if ((pos as usize) + 2) <= buf.len {
+            total += read_be16(in buf, pos) as u32;
+        }
+        i += 1;
+    }
+    return total;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="fmx_c89_inline_") as td:
+            fmx_path = Path(td) / "probe.fmx"
+            out_prefix = Path(td) / "probe_c89"
+            out_c = Path(td) / "probe_c89.c"
+            out_o = Path(td) / "probe_c89.o"
+            fmx_path.write_text(src, encoding="utf-8")
+
+            emit_res = subprocess.run(
+                [
+                    str(self.fermix),
+                    "emit",
+                    "--lib",
+                    "--profile=freestanding",
+                    "--c-std=c89",
+                    str(fmx_path),
+                    str(out_prefix),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(emit_res.returncode, 0, f"emit failed:\n{emit_res.stderr}\n{emit_res.stdout}")
+            c_src = out_c.read_text(encoding="utf-8")
+            self.assertIn("#define FMX_INLINE __inline__", c_src)
+            self.assertIn("FMX_ALWAYS_INLINE", c_src)
+
+            cc_res = subprocess.run(
+                [
+                    "gcc",
+                    "-std=c89",
+                    "-pedantic",
+                    "-O2",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-c",
+                    str(out_c),
+                    "-o",
+                    str(out_o),
+                ],
+                cwd=td,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cc_res.returncode, 0, f"C89 compile failed:\n{cc_res.stderr}\n{cc_res.stdout}")
+
 
 if __name__ == "__main__":
     unittest.main()
