@@ -1620,7 +1620,7 @@ fn make(x: i64) -> sink fn(i64) -> i64 using (Alloc) {
     return sink [x] fn(y: i64) -> i64 { return x + y; };
 }
 
-fn main() -> i32 {
+fn main() -> i32 using (Alloc) {
     let f: sink fn(i64) -> i64 = make(40);
     if f(2) == 42 { return 0; }
     return 1;
@@ -1737,7 +1737,7 @@ impl[T] Pure for Wrap[T] {
     fn compute(self: Wrap[T], x: i64) -> i64 using (IO) { return x; }
 }
 
-fn call_it(p: dyn Pure using (IO), x: i64) -> i64 { return p.compute(x); }
+fn call_it(p: dyn Pure using (IO), x: i64) -> i64 using (IO) { return p.compute(x); }
 
 fn main() -> i32 { return 0; }
 """,
