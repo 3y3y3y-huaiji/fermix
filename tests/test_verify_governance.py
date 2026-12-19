@@ -650,6 +650,81 @@ class VerifyGovernanceShaPinTests(unittest.TestCase):
             )
             self.assertFalse(any("new-valid.yml" in e for e in errors), errors)
 
+    def test_check_pr_metadata_enforces_collapsible_details_zh_only(self) -> None:
+        from unittest import mock
+
+        valid_body = (
+            "<details>\n"
+            "<summary>简体中文</summary>\n\n"
+            "测试中文摘要。\n\n"
+            "</details>\n\n"
+            "## Summary\n\n"
+            "Test English summary.\n\n"
+            "## Verification\n\n"
+            "- [x] `python3 scripts/verify-governance.py`\n"
+        )
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "PR_TITLE": "feat(governance): enforce collapsible zh summary",
+                "PR_BODY": valid_body,
+                "PR_CHANGED_FILES": "",
+                "PR_LABELS": "",
+            },
+            clear=False,
+        ):
+            self.assertEqual(gov.check_pr_metadata(), [])
+
+        legacy_body = (
+            "## 简体中文\n\n"
+            "旧版标题格式。\n\n"
+            "## Summary\n\n"
+            "Test English summary.\n\n"
+            "## Verification\n\n"
+            "- [x] `python3 scripts/verify-governance.py`\n"
+        )
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "PR_TITLE": "feat(governance): enforce collapsible zh summary",
+                "PR_BODY": legacy_body,
+                "PR_CHANGED_FILES": "",
+                "PR_LABELS": "",
+            },
+            clear=False,
+        ):
+            errors = gov.check_pr_metadata()
+            self.assertTrue(
+                any("<details><summary>简体中文</summary>...</details>" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("legacy" in e.lower() for e in errors), errors)
+
+        after_summary_body = (
+            "## Summary\n\n"
+            "Test English summary.\n\n"
+            "<details><summary>简体中文</summary>\n\n"
+            "顺序错误。\n\n"
+            "</details>\n\n"
+            "## Verification\n\n"
+            "- [x] `python3 scripts/verify-governance.py`\n"
+        )
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "PR_TITLE": "feat(governance): enforce collapsible zh summary",
+                "PR_BODY": after_summary_body,
+                "PR_CHANGED_FILES": "",
+                "PR_LABELS": "",
+            },
+            clear=False,
+        ):
+            errors = gov.check_pr_metadata()
+            self.assertTrue(
+                any("before `## Summary`" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
