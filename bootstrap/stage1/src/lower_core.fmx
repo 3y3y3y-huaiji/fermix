@@ -3619,7 +3619,7 @@ fn core_eval_index_interval(
             }
             return false;
         }
-        // 4. Top-level binary `+` or `-` (right-to-left for left-associativity)
+        // 4. Top-level binary `+`, `-`, or `*` (right-to-left for left-associativity)
         var split: i64 = -1;
         var split_op: i64 = 0;
         var par: i64 = 0;
@@ -3637,24 +3637,58 @@ fn core_eval_index_interval(
             }
             p += 1;
         }
+        if split < 0 {
+            par = 0;
+            brk = 0;
+            p = s;
+            while p < e {
+                let k: i64 = tok_kind(toks, p);
+                if k == TOK_LPAREN { par += 1; }
+                else if k == TOK_RPAREN && par > 0 { par -= 1; }
+                else if k == TOK_LBRACKET { brk += 1; }
+                else if k == TOK_RBRACKET && brk > 0 { brk -= 1; }
+                else if par == 0 && brk == 0 && p > s && k == TOK_STAR {
+                    split = p;
+                    split_op = k;
+                }
+                p += 1;
+            }
+        }
         if split > s && split + 1 < e {
             var llo: i64 = 0;
             var lhi: i64 = 0;
             var rlo: i64 = 0;
             var rhi: i64 = 0;
             if core_eval_index_interval(toks, src, s, split, env, cur_env, depth + 1, inout llo, inout lhi) && core_eval_index_interval(toks, src, split + 1, e, env, cur_env, depth + 1, inout rlo, inout rhi) {
+                let liv: Bv64Interval = bv64_iv_make(llo, lhi);
+                let riv: Bv64Interval = bv64_iv_make(rlo, rhi);
                 if split_op == TOK_PLUS {
-                    if llo >= 0 && rlo >= 0 && lhi <= 1000000000 && rhi <= 1000000000 {
-                        out_lo = llo + rlo;
-                        out_hi = lhi + rhi;
-                        return true;
+                    if llo >= 0 && rlo >= 0 {
+                        let res: Bv64Interval = bv64_iv_add(liv, riv);
+                        if !bv64_iv_is_bot(res) && !bv64_iv_is_top(res) && res.lo >= 0 {
+                            out_lo = res.lo;
+                            out_hi = res.hi;
+                            return true;
+                        }
                     }
                 } else if split_op == TOK_MINUS {
                     // Soundness: NEVER eliminate unsigned/signed subtraction without proven `llo >= rhi`
                     if llo >= rhi && rlo >= 0 {
-                        out_lo = llo - rhi;
-                        out_hi = lhi - rlo;
-                        return true;
+                        let res: Bv64Interval = bv64_iv_sub(liv, riv);
+                        if !bv64_iv_is_bot(res) && !bv64_iv_is_top(res) && res.lo >= 0 {
+                            out_lo = res.lo;
+                            out_hi = res.hi;
+                            return true;
+                        }
+                    }
+                } else if split_op == TOK_STAR {
+                    if llo >= 0 && rlo >= 0 {
+                        let res: Bv64Interval = bv64_iv_mul(liv, riv);
+                        if !bv64_iv_is_bot(res) && !bv64_iv_is_top(res) && res.lo >= 0 {
+                            out_lo = res.lo;
+                            out_hi = res.hi;
+                            return true;
+                        }
                     }
                 }
             }
@@ -4585,6 +4619,266 @@ fn core_validate_module_exprs(toks: i64, src: i64, errs_out: i64) -> i64 using (
 // (Shared SSOT consumed by C23 codegen, Lean 4 extraction, and `--json-contracts`)
 // ============================================================================
 
+// ============================================================================
+// BitVec 64 Wraparound Interval Domain (G3)
+//
+// Closed signed 64-bit interval lattice over `[CORE_BV64_MIN, CORE_BV64_MAX]`
+// with explicit Bottom (`is_bot = true`) and Top (`[I64_MIN, I64_MAX]`).
+// Every arithmetic transfer function (`add`/`sub`/`mul`/`neg`) checks for
+// signed 64-bit overflow/underflow without UB and cleanly falls back to `Top`
+// on any wraparound.
+// ============================================================================
+
+const CORE_BV64_MIN: i64 = -9223372036854775807 - 1;
+const CORE_BV64_MAX: i64 = 9223372036854775807;
+
+pub frozen struct Bv64Interval {
+    pub lo: i64,
+    pub hi: i64,
+    pub is_bot: bool,
+}
+
+fn bv64_checked_add(a: i64, b: i64, inout out_val: i64) -> bool {
+    if b > 0 && a > CORE_BV64_MAX - b {
+        return false;
+    }
+    if b < 0 && a < CORE_BV64_MIN - b {
+        return false;
+    }
+    out_val = a + b;
+    return true;
+}
+
+fn bv64_checked_sub(a: i64, b: i64, inout out_val: i64) -> bool {
+    if b < 0 && a > CORE_BV64_MAX + b {
+        return false;
+    }
+    if b > 0 && a < CORE_BV64_MIN + b {
+        return false;
+    }
+    out_val = a - b;
+    return true;
+}
+
+fn bv64_checked_mul(a: i64, b: i64, inout out_val: i64) -> bool {
+    if a == 0 || b == 0 {
+        out_val = 0;
+        return true;
+    }
+    if a == CORE_BV64_MIN {
+        if b == 1 {
+            out_val = CORE_BV64_MIN;
+            return true;
+        }
+        return false;
+    }
+    if b == CORE_BV64_MIN {
+        if a == 1 {
+            out_val = CORE_BV64_MIN;
+            return true;
+        }
+        return false;
+    }
+    if a > 0 && b > 0 {
+        if a > CORE_BV64_MAX / b {
+            return false;
+        }
+    } else if a > 0 && b < 0 {
+        if b < CORE_BV64_MIN / a {
+            return false;
+        }
+    } else if a < 0 && b > 0 {
+        if a < CORE_BV64_MIN / b {
+            return false;
+        }
+    } else {
+        if a < CORE_BV64_MAX / b {
+            return false;
+        }
+    }
+    out_val = a * b;
+    return true;
+}
+
+fn bv64_iv_top() -> Bv64Interval {
+    return Bv64Interval.{ lo: CORE_BV64_MIN, hi: CORE_BV64_MAX, is_bot: false };
+}
+
+fn bv64_iv_bot() -> Bv64Interval {
+    return Bv64Interval.{ lo: 0, hi: -1, is_bot: true };
+}
+
+fn bv64_iv_const(v: i64) -> Bv64Interval {
+    return Bv64Interval.{ lo: v, hi: v, is_bot: false };
+}
+
+fn bv64_iv_make(lo: i64, hi: i64) -> Bv64Interval {
+    if lo > hi {
+        return bv64_iv_bot();
+    }
+    return Bv64Interval.{ lo: lo, hi: hi, is_bot: false };
+}
+
+fn bv64_iv_is_top(a: Bv64Interval) -> bool {
+    return !a.is_bot && a.lo == CORE_BV64_MIN && a.hi == CORE_BV64_MAX;
+}
+
+fn bv64_iv_is_bot(a: Bv64Interval) -> bool {
+    return a.is_bot;
+}
+
+fn bv64_iv_eq(a: Bv64Interval, b: Bv64Interval) -> bool {
+    if a.is_bot && b.is_bot {
+        return true;
+    }
+    if a.is_bot || b.is_bot {
+        return false;
+    }
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+fn bv64_iv_contains(a: Bv64Interval, v: i64) -> bool {
+    if a.is_bot {
+        return false;
+    }
+    return v >= a.lo && v <= a.hi;
+}
+
+fn bv64_iv_leq(a: Bv64Interval, b: Bv64Interval) -> bool {
+    if a.is_bot {
+        return true;
+    }
+    if b.is_bot {
+        return false;
+    }
+    return a.lo >= b.lo && a.hi <= b.hi;
+}
+
+fn bv64_iv_join(a: Bv64Interval, b: Bv64Interval) -> Bv64Interval {
+    if a.is_bot {
+        return b;
+    }
+    if b.is_bot {
+        return a;
+    }
+    var out_lo: i64 = a.lo;
+    if b.lo < out_lo {
+        out_lo = b.lo;
+    }
+    var out_hi: i64 = a.hi;
+    if b.hi > out_hi {
+        out_hi = b.hi;
+    }
+    return Bv64Interval.{ lo: out_lo, hi: out_hi, is_bot: false };
+}
+
+fn bv64_iv_meet(a: Bv64Interval, b: Bv64Interval) -> Bv64Interval {
+    if a.is_bot || b.is_bot {
+        return bv64_iv_bot();
+    }
+    var out_lo: i64 = a.lo;
+    if b.lo > out_lo {
+        out_lo = b.lo;
+    }
+    var out_hi: i64 = a.hi;
+    if b.hi < out_hi {
+        out_hi = b.hi;
+    }
+    if out_lo > out_hi {
+        return bv64_iv_bot();
+    }
+    return Bv64Interval.{ lo: out_lo, hi: out_hi, is_bot: false };
+}
+
+fn bv64_iv_widen(old_iv: Bv64Interval, new_iv: Bv64Interval) -> Bv64Interval {
+    if old_iv.is_bot {
+        return new_iv;
+    }
+    if new_iv.is_bot {
+        return old_iv;
+    }
+    var out_lo: i64 = old_iv.lo;
+    if new_iv.lo < old_iv.lo {
+        out_lo = CORE_BV64_MIN;
+    }
+    var out_hi: i64 = old_iv.hi;
+    if new_iv.hi > old_iv.hi {
+        out_hi = CORE_BV64_MAX;
+    }
+    return Bv64Interval.{ lo: out_lo, hi: out_hi, is_bot: false };
+}
+
+fn bv64_iv_add(a: Bv64Interval, b: Bv64Interval) -> Bv64Interval {
+    if a.is_bot || b.is_bot {
+        return bv64_iv_bot();
+    }
+    var lo: i64 = 0;
+    var hi: i64 = 0;
+    if !bv64_checked_add(a.lo, b.lo, inout lo) {
+        return bv64_iv_top();
+    }
+    if !bv64_checked_add(a.hi, b.hi, inout hi) {
+        return bv64_iv_top();
+    }
+    return Bv64Interval.{ lo: lo, hi: hi, is_bot: false };
+}
+
+fn bv64_iv_sub(a: Bv64Interval, b: Bv64Interval) -> Bv64Interval {
+    if a.is_bot || b.is_bot {
+        return bv64_iv_bot();
+    }
+    var lo: i64 = 0;
+    var hi: i64 = 0;
+    if !bv64_checked_sub(a.lo, b.hi, inout lo) {
+        return bv64_iv_top();
+    }
+    if !bv64_checked_sub(a.hi, b.lo, inout hi) {
+        return bv64_iv_top();
+    }
+    return Bv64Interval.{ lo: lo, hi: hi, is_bot: false };
+}
+
+fn bv64_iv_mul(a: Bv64Interval, b: Bv64Interval) -> Bv64Interval {
+    if a.is_bot || b.is_bot {
+        return bv64_iv_bot();
+    }
+    var p1: i64 = 0;
+    var p2: i64 = 0;
+    var p3: i64 = 0;
+    var p4: i64 = 0;
+    if !bv64_checked_mul(a.lo, b.lo, inout p1) {
+        return bv64_iv_top();
+    }
+    if !bv64_checked_mul(a.lo, b.hi, inout p2) {
+        return bv64_iv_top();
+    }
+    if !bv64_checked_mul(a.hi, b.lo, inout p3) {
+        return bv64_iv_top();
+    }
+    if !bv64_checked_mul(a.hi, b.hi, inout p4) {
+        return bv64_iv_top();
+    }
+    var out_lo: i64 = p1;
+    var out_hi: i64 = p1;
+    if p2 < out_lo { out_lo = p2; }
+    if p2 > out_hi { out_hi = p2; }
+    if p3 < out_lo { out_lo = p3; }
+    if p3 > out_hi { out_hi = p3; }
+    if p4 < out_lo { out_lo = p4; }
+    if p4 > out_hi { out_hi = p4; }
+    return Bv64Interval.{ lo: out_lo, hi: out_hi, is_bot: false };
+}
+
+fn bv64_iv_neg(a: Bv64Interval) -> Bv64Interval {
+    if a.is_bot {
+        return bv64_iv_bot();
+    }
+    if a.lo == CORE_BV64_MIN {
+        return bv64_iv_top();
+    }
+    return Bv64Interval.{ lo: 0 - a.hi, hi: 0 - a.lo, is_bot: false };
+}
+
 fn core_dump_bce_kind(out: i64, gk: i64) using (FFI) {
     while true {
 
@@ -4844,12 +5138,16 @@ fn core_assume_cond_into_iv_and_bce(
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, true, kval, false, 0, 0);
                         if kval >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, ls, -1, 1, scope_tok); }
                     } else if op == TOK_GT {
-                        n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, true, kval + 1, false, 0, 0);
-                        if kval + 1 >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, ls, -1, 1, scope_tok); }
+                        if kval < CORE_BV64_MAX {
+                            n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, true, kval + 1, false, 0, 0);
+                            if kval + 1 >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, ls, -1, 1, scope_tok); }
+                        }
                     } else if op == TOK_LE {
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, false, 0, true, kval, 0);
                     } else if op == TOK_LT {
-                        n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, false, 0, true, kval - 1, 0);
+                        if kval > CORE_BV64_MIN {
+                            n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, false, 0, true, kval - 1, 0);
+                        }
                     } else if op == TOK_EQEQ {
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, true, kval, true, kval, 0);
                         if kval >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, ls, -1, 1, scope_tok); }
@@ -4860,12 +5158,16 @@ fn core_assume_cond_into_iv_and_bce(
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, true, kval, false, 0, 0);
                         if kval >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, rs, -1, 1, scope_tok); }
                     } else if fop == TOK_GT {
-                        n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, true, kval + 1, false, 0, 0);
-                        if kval + 1 >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, rs, -1, 1, scope_tok); }
+                        if kval < CORE_BV64_MAX {
+                            n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, true, kval + 1, false, 0, 0);
+                            if kval + 1 >= 0 { core_push_interval(inout cmod, CORE_BCE_NONNEG, fi, -1, rs, -1, 1, scope_tok); }
+                        }
                     } else if fop == TOK_LE {
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, false, 0, true, kval, 0);
                     } else if fop == TOK_LT {
-                        n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, false, 0, true, kval - 1, 0);
+                        if kval > CORE_BV64_MIN {
+                            n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, false, 0, true, kval - 1, 0);
+                        }
                     } else if fop == TOK_EQEQ {
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, true, kval, true, kval, 0);
                     }
@@ -4874,7 +5176,7 @@ fn core_assume_cond_into_iv_and_bce(
                     if (op == TOK_GE || op == TOK_EQEQ) && kval > 0 {
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, true, kval, op == TOK_EQEQ, kval, 4);
                         core_push_interval(inout cmod, CORE_BCE_MIN_LEN, fi, ls, -1, kval, 1, scope_tok);
-                    } else if op == TOK_GT && kval >= 0 {
+                    } else if op == TOK_GT && kval >= 0 && kval < CORE_BV64_MAX {
                         n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, ls, true, kval + 1, false, 0, 4);
                         core_push_interval(inout cmod, CORE_BCE_MIN_LEN, fi, ls, -1, kval + 1, 1, scope_tok);
                     }
@@ -4884,7 +5186,7 @@ fn core_assume_cond_into_iv_and_bce(
                         if (op == TOK_LE || op == TOK_EQEQ) && kval > 0 {
                             n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, true, kval, op == TOK_EQEQ, kval, 4);
                             core_push_interval(inout cmod, CORE_BCE_MIN_LEN, fi, rs, -1, kval, 1, scope_tok);
-                        } else if op == TOK_LT && kval >= 0 {
+                        } else if op == TOK_LT && kval >= 0 && kval < CORE_BV64_MAX {
                             n_iv = core_iv_push_or_narrow(iv, n_iv, toks, src, rs, true, kval + 1, false, 0, 4);
                             core_push_interval(inout cmod, CORE_BCE_MIN_LEN, fi, rs, -1, kval + 1, 1, scope_tok);
                         }
