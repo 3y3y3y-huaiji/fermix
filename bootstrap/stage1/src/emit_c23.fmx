@@ -6216,10 +6216,10 @@ fn emit_single_fn_body_2(
         fmx_str_push_cstr(out, " {\n");
         var u_locals_head: i64 = register_param_locals(toks, src, lparen_pos, ctx, fc, allow_const_ptr);
         let init_top: i64 = emit_fn_prologue(toks, src, out, lparen_pos, ctx, fc, false);
-        emit_unchecked_fn_silence_unused_params(toks, src, out, lparen_pos);
         let body_lb: i64 = skip_where_clause(toks, src, where_start);
         u_locals_head = core_seed_fn_bounds_into_locals(cmod, name_pos, body_lb, toks, src, fc, u_locals_head);
         p = emit_block_body(toks, src, out, body_lb, ctx, fc, u_locals_head, init_top, 1, 1);
+        emit_unchecked_fn_silence_unused_params(toks, src, out, lparen_pos);
         fmx_str_push_cstr(out, "}\n\n");
 
         let w_where: i64 = emit_fn_sig_full_2(toks, src, out, ctx, name_pos, linkage, prefix_pos, suffix_pos, suffix_pos2, fc);
