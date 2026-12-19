@@ -32,6 +32,7 @@ jobs:
       tools_lsp: ${{ fromJSON(steps.route.outputs.lanes-json).tools_lsp }}
       tools_pkg: ${{ fromJSON(steps.route.outputs.lanes-json).tools_pkg }}
       editor_vscode: ${{ fromJSON(steps.route.outputs.lanes-json).editor_vscode }}
+      native_backend: ${{ fromJSON(steps.route.outputs.lanes-json).native_backend }}
       scripts_leaf: ${{ fromJSON(steps.route.outputs.lanes-json).scripts_leaf }}
     steps:
       - name: Checkout
@@ -42,7 +43,7 @@ jobs:
 
       - name: Evaluate CI manifest routes
         id: route
-        uses: fermix-lang/.github/.github/actions/ci-route@50cd3e2b979d23c0744b03ec3fae9bf66a337b6a
+        uses: fermix-lang/.github/.github/actions/ci-route@829455237fb0aa9bc98a5e59a87181de4edff00b
         with:
           manifest: .github/ci-routes.json
           event: ${{ github.event_name }}
@@ -286,7 +287,7 @@ jobs:
         run: Write-Host "CI route skipped Windows compiler/example lanes (mode=$env:ROUTE_MODE)."
 
       - name: Skip notice when Linux test lanes are not affected
-        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_fmt != 'true' && needs.route.outputs.tools_full != 'true' && needs.route.outputs.tools_lsp != 'true' && needs.route.outputs.tools_pkg != 'true' && needs.route.outputs.editor_vscode != 'true' && needs.route.outputs.scripts_leaf != 'true'
+        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_fmt != 'true' && needs.route.outputs.tools_full != 'true' && needs.route.outputs.tools_lsp != 'true' && needs.route.outputs.tools_pkg != 'true' && needs.route.outputs.editor_vscode != 'true' && needs.route.outputs.native_backend != 'true' && needs.route.outputs.scripts_leaf != 'true'
         env:
           ROUTE_MODE: ${{ needs.route.outputs.mode }}
         run: echo "CI route skipped all Linux test-matrix lanes (mode=${ROUTE_MODE})."
@@ -294,7 +295,7 @@ jobs:
       - name: Checkout
         if: |
           (runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')) ||
-          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true' || needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.tools_full == 'true' || needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.scripts_leaf == 'true'))
+          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true' || needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.tools_full == 'true' || needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.native_backend == 'true' || needs.route.outputs.scripts_leaf == 'true'))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -374,3 +375,7 @@ jobs:
       - name: Run vscode-fermix tests (Linux)
         if: runner.os == 'Linux' && (needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.scripts_leaf == 'true')
         run: (cd editors/vscode-fermix && npm test)
+
+      - name: Run standalone native backend guard tests (Linux)
+        if: runner.os == 'Linux' && needs.route.outputs.native_backend == 'true'
+        run: python3 -m unittest discover -s backends/native/tests -p 'test_*.py' -v
