@@ -102,6 +102,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         data,
         expected_target=args.target,
         expected_abi_version=args.abi_version,
+        allow_caps=args.allow_cap,
     )
     print(
         f"ok: {pkg_manifest['name']}@{pkg_manifest['version']} "
@@ -224,6 +225,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("archive", help="Path to .fmxlib archive.")
     p_verify.add_argument("--target", default=None, help="Require target triple object.")
     p_verify.add_argument("--abi-version", default=None, help="Require exact ABI version.")
+    p_verify.add_argument(
+        "--allow-cap",
+        action="append",
+        default=None,
+        help="Allowed capability whitelist entry (repeatable).",
+    )
     p_verify.set_defaults(func=_cmd_verify)
 
     p_extract = sub.add_parser("extract-obj", help="Verify and extract obj/{target}.o from a .fmxlib archive.")
