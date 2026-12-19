@@ -1369,7 +1369,7 @@ fn abi_pwt_emit_default_expr(toks: i64, src: i64, body_lb: i64, out: i64) -> boo
 }
 
 fn abi_emit_pwt_typedef(out: i64) using (FFI) {
-    fmx_str_push_cstr(out, "#ifndef FMX_INLINE\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)\n#define FMX_INLINE inline\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_INLINE __inline__\n#else\n#define FMX_INLINE\n#endif\n#endif\n#ifndef FERMIX_PWT_T_DEFINED\n#define FERMIX_PWT_T_DEFINED\n#define FERMIX_PWT_MAGIC UINT32_C(0x464D5831)\n#define FERMIX_PWT_ABI_MAJOR 1U\n#define FERMIX_PWT_HEADER_BYTES 40U\ntypedef struct FmxPwtHeader {\n    uint32_t abi_magic;\n    uint16_t abi_major;\n    uint16_t abi_minor;\n    uint32_t table_bytes;\n    uint32_t slot_count;\n    uint64_t interface_hash;\n    uint64_t reserved[2];\n} FmxPwtHeader;\ntypedef FmxPwtHeader fermix_pwt_t;\ntypedef FmxPwtHeader fermix_pwt_header_t;\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n_Static_assert(sizeof(FmxPwtHeader) == 40, \"FmxPwtHeader size\");\n_Static_assert(sizeof(fermix_pwt_header_t) == 40, \"fermix_pwt_header_t size\");\n_Static_assert(offsetof(FmxPwtHeader, table_bytes) == 8, \"FmxPwtHeader table_bytes offset\");\n_Static_assert(offsetof(FmxPwtHeader, interface_hash) == 16, \"FmxPwtHeader interface_hash offset\");\n#endif\n#endif\n\n");
+    fmx_str_push_cstr(out, "#ifndef FMX_INLINE\n#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)\n#define FMX_INLINE inline\n#elif defined(__GNUC__) || defined(__clang__)\n#define FMX_INLINE __inline__\n#else\n#define FMX_INLINE\n#endif\n#endif\n#ifndef FERMIX_PWT_T_DEFINED\n#define FERMIX_PWT_T_DEFINED\n#define FERMIX_PWT_MAGIC UINT32_C(0x464D5831)\n#define FERMIX_PWT_ABI_MAJOR 1U\n#define FERMIX_PWT_HEADER_BYTES 40U\ntypedef struct FmxPwtHeader {\n    uint32_t abi_magic;\n    uint16_t abi_major;\n    uint16_t abi_minor;\n    uint32_t table_bytes;\n    uint32_t slot_count;\n    uint64_t interface_hash;\n    uint64_t reserved[2];\n} FmxPwtHeader;\ntypedef FmxPwtHeader fermix_pwt_t;\ntypedef FmxPwtHeader fermix_pwt_header_t;\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n_Static_assert(sizeof(FmxPwtHeader) == 40, \"FmxPwtHeader size\");\n_Static_assert(sizeof(fermix_pwt_header_t) == 40, \"fermix_pwt_header_t size\");\n_Static_assert(offsetof(FmxPwtHeader, table_bytes) == 8, \"FmxPwtHeader table_bytes offset\");\n_Static_assert(offsetof(FmxPwtHeader, interface_hash) == 16, \"FmxPwtHeader interface_hash offset\");\n#endif\nstatic FMX_INLINE int fmx_pwt_header_is_valid(const FmxPwtHeader *pwt, uint64_t expected_hash) {\n    size_t slot_sz = sizeof(void (*)(void));\n    size_t max_slots;\n    if (pwt == NULL) {\n        return 0;\n    }\n    if (pwt->abi_magic != FERMIX_PWT_MAGIC || pwt->abi_major != FERMIX_PWT_ABI_MAJOR) {\n        return 0;\n    }\n    if (pwt->interface_hash != expected_hash) {\n        return 0;\n    }\n    max_slots = (((size_t)-1) - (size_t)FERMIX_PWT_HEADER_BYTES) / slot_sz;\n    if (max_slots == 0U || (size_t)pwt->slot_count > max_slots - 1U) {\n        return 0;\n    }\n    return (size_t)pwt->table_bytes == (size_t)FERMIX_PWT_HEADER_BYTES + ((size_t)pwt->slot_count + 1U) * slot_sz;\n}\n#endif\n\n");
 }
 
 fn abi_pwt_emit_c_params(toks: i64, src: i64, lp: i64, rp: i64, out: i64, with_names: bool) using (FFI) {
@@ -1537,8 +1537,17 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
             fmx_str_push_cstr(out, " fmx_pwt_");
             abi_pwt_emit_prefix(toks, src, ctx, iname, out);
             fmx_str_push_cstr(out, "_t;\n");
+            fmx_str_push_cstr(out, "static FMX_INLINE int fmx_pwt_validate_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, "(const FmxPwtHeader *pwt) {\n    return fmx_pwt_header_is_valid(pwt, FMX_PWT_HASH_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, ");\n}\nstatic FMX_INLINE const FmxPwtHeader *fmx_pwt_bind_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, "(const FmxPwtHeader *pwt) {\n    return fmx_pwt_validate_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, "(pwt) ? pwt : NULL;\n}\n");
 
-            // Emit static default fallback thunks & caller-side bounds-checked dispatch helpers
+            // Emit static default fallback thunks & hot call-site i < slot_count dispatch helpers
             p = lb + 1;
             var sidx: i64 = 0;
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
@@ -1597,13 +1606,9 @@ fn abi_emit_pwt_c_decls_mode(toks: i64, src: i64, ctx: i64, out: i64, emit_exter
                         fmx_str_push_cstr(out, "const void *self");
                     }
                     abi_pwt_emit_c_params(toks, src, lp, rp, out, true);
-                    fmx_str_push_cstr(out, ") {\n    if (pwt != NULL && pwt->abi_magic == FERMIX_PWT_MAGIC && pwt->abi_major == FERMIX_PWT_ABI_MAJOR && pwt->interface_hash == FMX_PWT_HASH_");
-                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
-                    fmx_str_push_cstr(out, " && ");
+                    fmx_str_push_cstr(out, ") {\n    if (pwt != NULL && ");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, "U < pwt->slot_count && (size_t)pwt->table_bytes >= (size_t)FERMIX_PWT_HEADER_BYTES + ((size_t)");
-                    fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, "U + 2U) * sizeof(void (*)(void))) {\n        typedef ");
+                    fmx_str_push_cstr(out, "U < pwt->slot_count) {\n        typedef ");
                     if has_ret {
                         emit_c_type(toks, src, out, rp + 1);
                     } else {
@@ -1750,7 +1755,7 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
     if !abi_pwt_has_exported_ifaces(toks, src, ctx) {
         return;
     }
-    fmx_str_push_cstr(out, "pub const FERMIX_PWT_MAGIC: u32 = 0x464D5831;\npub const FERMIX_PWT_ABI_MAJOR: u16 = 1;\npub const FERMIX_PWT_HEADER_BYTES: usize = 40;\n\n#[allow(non_camel_case_types, non_snake_case, dead_code)]\n#[repr(C)]\n#[derive(Debug, Copy, Clone, PartialEq, Eq)]\npub struct FmxPwtHeader {\n    pub abi_magic: u32,\n    pub abi_major: u16,\n    pub abi_minor: u16,\n    pub table_bytes: u32,\n    pub slot_count: u32,\n    pub interface_hash: u64,\n    pub reserved: [u64; 2],\n}\nconst _: [u8; 40] = [0; core::mem::size_of::<FmxPwtHeader>()];\n\n");
+    fmx_str_push_cstr(out, "pub const FERMIX_PWT_MAGIC: u32 = 0x464D5831;\npub const FERMIX_PWT_ABI_MAJOR: u16 = 1;\npub const FERMIX_PWT_HEADER_BYTES: usize = 40;\n\n#[allow(non_camel_case_types, non_snake_case, dead_code)]\n#[repr(C)]\n#[derive(Debug, Copy, Clone, PartialEq, Eq)]\npub struct FmxPwtHeader {\n    pub abi_magic: u32,\n    pub abi_major: u16,\n    pub abi_minor: u16,\n    pub table_bytes: u32,\n    pub slot_count: u32,\n    pub interface_hash: u64,\n    pub reserved: [u64; 2],\n}\nconst _: [u8; 40] = [0; core::mem::size_of::<FmxPwtHeader>()];\n\n/// # Safety\n/// `pwt` must be null or point to a readable `FmxPwtHeader`.\n#[allow(non_snake_case, dead_code)]\n#[inline]\npub unsafe fn fmx_pwt_header_is_valid(pwt: *const FmxPwtHeader, expected_hash: u64) -> bool {\n    if pwt.is_null() {\n        return false;\n    }\n    let hdr = unsafe { core::ptr::read_unaligned(pwt) };\n    if hdr.abi_magic != FERMIX_PWT_MAGIC || hdr.abi_major != FERMIX_PWT_ABI_MAJOR {\n        return false;\n    }\n    if hdr.interface_hash != expected_hash {\n        return false;\n    }\n    let slot_sz = core::mem::size_of::<usize>();\n    let expected = match (hdr.slot_count as usize)\n        .checked_add(1)\n        .and_then(|n| n.checked_mul(slot_sz))\n        .and_then(|b| FERMIX_PWT_HEADER_BYTES.checked_add(b))\n    {\n        Some(v) => v,\n        None => return false,\n    };\n    (hdr.table_bytes as usize) == expected\n}\n\n");
 
     let arr: i64 = fmx_ast_tag(ctx, CTX_INTERFACES);
     let n: i64 = fmx_ast_a(ctx, CTX_INTERFACES);
@@ -1804,9 +1809,17 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                 }
                 p += 1;
             }
-            fmx_str_push_cstr(out, "}\n\n");
+            fmx_str_push_cstr(out, "}\n\n/// # Safety\n/// `pwt` must be null or point to a readable `FmxPwtHeader`.\n#[allow(non_snake_case, dead_code)]\n#[inline]\npub unsafe fn fmx_pwt_validate_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, "(pwt: *const FmxPwtHeader) -> bool {\n    unsafe { fmx_pwt_header_is_valid(pwt, FMX_PWT_HASH_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, ") }\n}\n\n/// # Safety\n/// `pwt` must be null or point to a readable `FmxPwtHeader`.\n#[allow(non_snake_case, dead_code)]\n#[inline]\npub unsafe fn fmx_pwt_bind_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, "(pwt: *const FmxPwtHeader) -> Option<*const FmxPwtHeader> {\n    if unsafe { fmx_pwt_validate_");
+            abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+            fmx_str_push_cstr(out, "(pwt) } { Some(pwt) } else { None }\n}\n\n");
 
-            // Emit default thunks & bounds-checked inline dispatch helpers
+            // Emit default thunks & hot call-site i < slot_count inline dispatch helpers
             p = lb + 1;
             var sidx: i64 = 0;
             while tok_kind(toks, p) != TOK_RBRACE && tok_kind(toks, p) != TOK_EOF {
@@ -1844,7 +1857,11 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                         }
                         fmx_str_push_cstr(out, "\n");
                     }
-                    fmx_str_push_cstr(out, "}\n\n/// # Safety\n/// `pwt` must be null or point to a valid `FmxPwtHeader` with `table_bytes` readable bytes.\n#[allow(non_snake_case, unused_variables, dead_code)]\n#[inline]\npub unsafe fn fmx_pwt_call_");
+                    fmx_str_push_cstr(out, "}\n\n/// # Safety\n/// `pwt` must be null or a valid `FmxPwtHeader` previously verified by `fmx_pwt_validate_");
+                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                    fmx_str_push_cstr(out, "` or `fmx_pwt_bind_");
+                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
+                    fmx_str_push_cstr(out, "`.\n#[allow(non_snake_case, unused_variables, dead_code)]\n#[inline]\npub unsafe fn fmx_pwt_call_");
                     abi_pwt_emit_prefix(toks, src, ctx, iname, out);
                     fmx_str_push_cstr(out, "_");
                     emit_tok_text(toks, src, out, mname);
@@ -1860,13 +1877,9 @@ fn abi_emit_pwt_rust(toks: i64, src: i64, ctx: i64, out: i64) using (FFI) {
                         fmx_str_push_cstr(out, " -> ");
                         abi_pwt_emit_rust_ty(toks, src, rp + 1, out);
                     }
-                    fmx_str_push_cstr(out, " {\n    if !pwt.is_null() {\n        let hdr = unsafe { core::ptr::read(pwt) };\n        let needed = FERMIX_PWT_HEADER_BYTES + (");
+                    fmx_str_push_cstr(out, " {\n    if !pwt.is_null() {\n        let slot_count = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*pwt).slot_count)) };\n        if (");
                     fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, " + 2) * core::mem::size_of::<usize>();\n        if hdr.abi_magic == FERMIX_PWT_MAGIC && hdr.abi_major == FERMIX_PWT_ABI_MAJOR && hdr.interface_hash == FMX_PWT_HASH_");
-                    abi_pwt_emit_prefix(toks, src, ctx, iname, out);
-                    fmx_str_push_cstr(out, " && (");
-                    fmx_str_push_i64(out, sidx);
-                    fmx_str_push_cstr(out, " as u32) < hdr.slot_count && (hdr.table_bytes as usize) >= needed {\n            let slot_ptr = unsafe { (pwt as *const u8).add(FERMIX_PWT_HEADER_BYTES + (");
+                    fmx_str_push_cstr(out, " as u32) < slot_count {\n            let slot_ptr = unsafe { (pwt as *const u8).add(FERMIX_PWT_HEADER_BYTES + (");
                     fmx_str_push_i64(out, sidx);
                     fmx_str_push_cstr(out, " + 1) * core::mem::size_of::<usize>()) as *const Option<unsafe extern \"C\" fn(");
                     if recv_mut {

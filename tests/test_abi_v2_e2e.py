@@ -392,6 +392,266 @@ pub fn check_pos(x: i64) -> i64 {
         self.assertEqual(proc.returncode, 0, f"export-h --with-provenance failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertRegex(header_path.read_text(encoding="utf-8").splitlines()[0], prov_re)
 
+    def test_pwt_load_vs_call_split_c_and_rust_e2e(self) -> None:
+        import shutil
+
+        fmx = ROOT / "examples" / "resilient_abi_upgrade" / "meter_pwt_v1_1.fmx"
+        h_path = self.work / "pwt_split_v1_1.h"
+        rs_path = self.work / "pwt_split_v1_1.rs"
+
+        proc = _run([str(self.fermix1), "export-h", "--profile=freestanding", str(fmx), "-o", str(h_path)])
+        self.assertEqual(proc.returncode, 0, f"export-h failed:\n{proc.stdout}\n{proc.stderr}")
+        proc = _run([str(self.fermix1), "bindgen-rust", str(fmx), "-o", str(rs_path)])
+        self.assertEqual(proc.returncode, 0, f"bindgen-rust failed:\n{proc.stdout}\n{proc.stderr}")
+
+        h_text = h_path.read_text(encoding="utf-8")
+        rs_text = rs_path.read_text(encoding="utf-8")
+
+        # Structural check: C cold validators hold header checks; hot call sites only check i < slot_count
+        for sym in ("fmx_pwt_header_is_valid", "fmx_pwt_validate_meter_Meter", "fmx_pwt_bind_meter_Meter"):
+            self.assertIn(sym, h_text)
+            self.assertIn(sym, rs_text)
+
+        c_calls = re.findall(r"static FMX_INLINE [^\n]* fmx_pwt_call_meter_Meter_\w+\([^)]*\)\s*\{.*?\n\}", h_text, re.S)
+        self.assertGreaterEqual(len(c_calls), 3)
+        for body in c_calls:
+            self.assertIn("< pwt->slot_count", body)
+            for forbidden in ("abi_magic", "abi_major", "interface_hash", "table_bytes"):
+                self.assertNotIn(forbidden, body, f"unexpected {forbidden} check on C hot call path:\n{body}")
+
+        rs_calls = re.findall(r"pub unsafe fn fmx_pwt_call_meter_Meter_\w+\([^)]*\)[^{]*\{.*?\n\}", rs_text, re.S)
+        self.assertGreaterEqual(len(rs_calls), 3)
+        for body in rs_calls:
+            self.assertIn("< slot_count", body)
+            for forbidden in ("abi_magic", "abi_major", "interface_hash", "table_bytes"):
+                self.assertNotIn(forbidden, body, f"unexpected {forbidden} check on Rust hot call path:\n{body}")
+
+        # Runtime C test under C89/C99/C23 compile-strict and ASan+UBSan execution
+        c_test = self.work / "test_pwt_split.c"
+        c_test.write_text(
+            r"""#include <stdint.h>
+#include "pwt_split_v1_1.h"
+
+static int64_t impl_value(const void *self) {
+    (void)self;
+    return 42;
+}
+static int64_t impl_scaled(const void *self, int64_t factor) {
+    (void)self;
+    return factor * 10;
+}
+static int64_t impl_bonus(const void *self, int64_t extra) {
+    (void)self;
+    return extra + 500;
+}
+
+typedef struct PrefixV1Table {
+    FmxPwtHeader header;
+    void (*drop_fn)(void *);
+    int64_t (*value)(const void *);
+    int64_t (*scaled)(const void *, int64_t);
+} PrefixV1Table;
+
+int main(void) {
+    int dummy = 0;
+    FmxPwt_meter_Meter full_tbl;
+    PrefixV1Table v1_tbl;
+    FmxPwtHeader bad;
+    const FmxPwtHeader *bound;
+
+    full_tbl.header.abi_magic = FERMIX_PWT_MAGIC;
+    full_tbl.header.abi_major = FERMIX_PWT_ABI_MAJOR;
+    full_tbl.header.abi_minor = 1U;
+    full_tbl.header.slot_count = 3U;
+    full_tbl.header.table_bytes = (uint32_t)(FERMIX_PWT_HEADER_BYTES + 4U * sizeof(void (*)(void)));
+    full_tbl.header.interface_hash = FMX_PWT_HASH_meter_Meter;
+    full_tbl.header.reserved[0] = 0U;
+    full_tbl.header.reserved[1] = 0U;
+    full_tbl.drop_fn = NULL;
+    full_tbl.value = impl_value;
+    full_tbl.scaled = NULL;
+    full_tbl.bonus = impl_bonus;
+
+    v1_tbl.header.abi_magic = FERMIX_PWT_MAGIC;
+    v1_tbl.header.abi_major = FERMIX_PWT_ABI_MAJOR;
+    v1_tbl.header.abi_minor = 0U;
+    v1_tbl.header.slot_count = 2U;
+    v1_tbl.header.table_bytes = (uint32_t)(FERMIX_PWT_HEADER_BYTES + 3U * sizeof(void (*)(void)));
+    v1_tbl.header.interface_hash = FMX_PWT_HASH_meter_Meter;
+    v1_tbl.header.reserved[0] = 0U;
+    v1_tbl.header.reserved[1] = 0U;
+    v1_tbl.drop_fn = NULL;
+    v1_tbl.value = impl_value;
+    v1_tbl.scaled = impl_scaled;
+
+    if (fmx_pwt_validate_meter_Meter(NULL) != 0) return 1;
+    if (fmx_pwt_bind_meter_Meter(NULL) != NULL) return 2;
+    if (fmx_pwt_validate_meter_Meter(&full_tbl.header) != 1) return 3;
+    bound = fmx_pwt_bind_meter_Meter(&full_tbl.header);
+    if (bound != &full_tbl.header) return 4;
+
+    /* Bad magic */
+    bad = full_tbl.header;
+    bad.abi_magic = 0xDEADBEEFU;
+    if (fmx_pwt_validate_meter_Meter(&bad) != 0 || fmx_pwt_bind_meter_Meter(&bad) != NULL) return 5;
+    /* Bad major */
+    bad = full_tbl.header;
+    bad.abi_major = 2U;
+    if (fmx_pwt_validate_meter_Meter(&bad) != 0) return 6;
+    /* Bad interface_hash */
+    bad = full_tbl.header;
+    bad.interface_hash ^= UINT64_C(1);
+    if (fmx_pwt_validate_meter_Meter(&bad) != 0) return 7;
+    /* Truncated table_bytes */
+    bad = full_tbl.header;
+    bad.table_bytes -= 1U;
+    if (fmx_pwt_validate_meter_Meter(&bad) != 0) return 8;
+    /* Oversized table_bytes */
+    bad = full_tbl.header;
+    bad.table_bytes += 8U;
+    if (fmx_pwt_validate_meter_Meter(&bad) != 0) return 9;
+    /* Overflow slot_count */
+    bad = full_tbl.header;
+    bad.slot_count = UINT32_MAX;
+    if (fmx_pwt_validate_meter_Meter(&bad) != 0) return 10;
+
+    /* Hot call-site dispatch on full table (including NULL slot fallback) */
+    if (fmx_pwt_call_meter_Meter_value(bound, &dummy) != 42) return 11;
+    if (fmx_pwt_call_meter_Meter_scaled(bound, &dummy, 3) != 0) return 12;
+    if (fmx_pwt_call_meter_Meter_bonus(bound, &dummy, 7) != 507) return 13;
+
+    /* Hot call-site dispatch on v1.0 prefix table (slot 2 out of bounds -> default thunk: extra + 100) */
+    bound = fmx_pwt_bind_meter_Meter(&v1_tbl.header);
+    if (bound != &v1_tbl.header) return 14;
+    if (fmx_pwt_call_meter_Meter_value(bound, &dummy) != 42) return 15;
+    if (fmx_pwt_call_meter_Meter_scaled(bound, &dummy, 3) != 30) return 16;
+    if (fmx_pwt_call_meter_Meter_bonus(bound, &dummy, 7) != 107) return 17;
+
+    /* NULL pwt fallback */
+    if (fmx_pwt_call_meter_Meter_bonus(NULL, &dummy, 7) != 107) return 18;
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        for std_flag in ("-std=c89", "-std=c99", "-std=c23"):
+            obj = self.work / f"test_pwt_split_{std_flag[5:]}.o"
+            proc = _run([self.cc, std_flag, "-Wall", "-Wextra", "-Werror", f"-I{self.work}", "-c", str(c_test), "-o", str(obj)])
+            self.assertEqual(proc.returncode, 0, f"C compile ({std_flag}) failed:\n{proc.stdout}\n{proc.stderr}")
+
+        c_bin = self.work / "test_pwt_split_asan"
+        proc = _run(
+            [self.cc, "-std=c23", "-O1", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-Werror", f"-I{self.work}", str(c_test), "-o", str(c_bin)]
+        )
+        self.assertEqual(proc.returncode, 0, f"C ASan build failed:\n{proc.stdout}\n{proc.stderr}")
+        proc = _run([str(c_bin)])
+        self.assertEqual(proc.returncode, 0, f"C PWT split test failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+
+        # Runtime Rust test if rustc is available
+        rustc_bin = shutil.which("rustc")
+        if rustc_bin:
+            rs_driver = self.work / "test_pwt_split_driver.rs"
+            rs_driver.write_text(
+                r"""mod pwt_split_v1_1;
+use core::ffi::c_void;
+use pwt_split_v1_1::*;
+
+unsafe extern "C" fn impl_value(_self: *const c_void) -> i64 { 42 }
+unsafe extern "C" fn impl_scaled(_self: *const c_void, factor: i64) -> i64 { factor * 10 }
+unsafe extern "C" fn impl_bonus(_self: *const c_void, extra: i64) -> i64 { extra + 500 }
+
+#[repr(C)]
+struct PrefixV1Table {
+    header: FmxPwtHeader,
+    drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    value: Option<unsafe extern "C" fn(*const c_void) -> i64>,
+    scaled: Option<unsafe extern "C" fn(*const c_void, i64) -> i64>,
+}
+
+fn main() {
+    let slot_sz = core::mem::size_of::<usize>();
+    let full_tbl = FmxPwt_meter_Meter {
+        header: FmxPwtHeader {
+            abi_magic: FERMIX_PWT_MAGIC,
+            abi_major: FERMIX_PWT_ABI_MAJOR,
+            abi_minor: 1,
+            table_bytes: (FERMIX_PWT_HEADER_BYTES + 4 * slot_sz) as u32,
+            slot_count: 3,
+            interface_hash: FMX_PWT_HASH_meter_Meter,
+            reserved: [0, 0],
+        },
+        drop_fn: None,
+        value: Some(impl_value),
+        scaled: None,
+        bonus: Some(impl_bonus),
+    };
+    let v1_tbl = PrefixV1Table {
+        header: FmxPwtHeader {
+            abi_magic: FERMIX_PWT_MAGIC,
+            abi_major: FERMIX_PWT_ABI_MAJOR,
+            abi_minor: 0,
+            table_bytes: (FERMIX_PWT_HEADER_BYTES + 3 * slot_sz) as u32,
+            slot_count: 2,
+            interface_hash: FMX_PWT_HASH_meter_Meter,
+            reserved: [0, 0],
+        },
+        drop_fn: None,
+        value: Some(impl_value),
+        scaled: Some(impl_scaled),
+    };
+    let dummy: u8 = 0;
+    let self_ptr = (&dummy as *const u8) as *const c_void;
+    unsafe {
+        assert!(!fmx_pwt_validate_meter_Meter(core::ptr::null()));
+        assert!(fmx_pwt_bind_meter_Meter(core::ptr::null()).is_none());
+        assert!(fmx_pwt_validate_meter_Meter(&full_tbl.header));
+        let bound = fmx_pwt_bind_meter_Meter(&full_tbl.header).expect("valid full table");
+
+        let mut bad = full_tbl.header;
+        bad.abi_magic = 0xDEAD_BEEF;
+        assert!(!fmx_pwt_validate_meter_Meter(&bad));
+        assert!(fmx_pwt_bind_meter_Meter(&bad).is_none());
+
+        let mut bad = full_tbl.header;
+        bad.abi_major = 2;
+        assert!(!fmx_pwt_validate_meter_Meter(&bad));
+
+        let mut bad = full_tbl.header;
+        bad.interface_hash ^= 1;
+        assert!(!fmx_pwt_validate_meter_Meter(&bad));
+
+        let mut bad = full_tbl.header;
+        bad.table_bytes -= 1;
+        assert!(!fmx_pwt_validate_meter_Meter(&bad));
+
+        let mut bad = full_tbl.header;
+        bad.table_bytes += 8;
+        assert!(!fmx_pwt_validate_meter_Meter(&bad));
+
+        let mut bad = full_tbl.header;
+        bad.slot_count = u32::MAX;
+        assert!(!fmx_pwt_validate_meter_Meter(&bad));
+
+        assert_eq!(fmx_pwt_call_meter_Meter_value(bound, self_ptr), 42);
+        assert_eq!(fmx_pwt_call_meter_Meter_scaled(bound, self_ptr, 3), 0);
+        assert_eq!(fmx_pwt_call_meter_Meter_bonus(bound, self_ptr, 7), 507);
+
+        let v1_bound = fmx_pwt_bind_meter_Meter(&v1_tbl.header).expect("valid v1 prefix");
+        assert_eq!(fmx_pwt_call_meter_Meter_value(v1_bound, self_ptr), 42);
+        assert_eq!(fmx_pwt_call_meter_Meter_scaled(v1_bound, self_ptr, 3), 30);
+        assert_eq!(fmx_pwt_call_meter_Meter_bonus(v1_bound, self_ptr, 7), 107);
+        assert_eq!(fmx_pwt_call_meter_Meter_bonus(core::ptr::null(), self_ptr, 7), 107);
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            rs_bin = self.work / "test_pwt_split_rust"
+            proc = _run([rustc_bin, "--edition", "2024", "-D", "warnings", str(rs_driver), "-o", str(rs_bin)])
+            self.assertEqual(proc.returncode, 0, f"Rust compile failed:\n{proc.stdout}\n{proc.stderr}")
+            proc = _run([str(rs_bin)])
+            self.assertEqual(proc.returncode, 0, f"Rust PWT split test failed:\n{proc.stdout}\n{proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
