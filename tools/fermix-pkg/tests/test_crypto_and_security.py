@@ -698,6 +698,67 @@ class TestSecurityAllowCapsAndLockMetadata(unittest.TestCase):
             with self.assertRaisesRegex(manifest.ManifestError, "not permitted by"):
                 manifest.generate_lockfile(manifest_path)
 
+    def test_child_cannot_relax_transitive_deprecated_legacy_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            leaf = root / "leaf"
+            leaf.mkdir()
+            (leaf / "fermix.toml").write_text(
+                '[package]\nname = "leaf"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\nlegacy = { path = "legacy" }\n',
+                encoding="utf-8",
+            )
+            legacy = leaf / "legacy"
+            legacy.mkdir()
+            (legacy / "fermix.toml").write_text(
+                '[package]\nname = "legacy"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            # Child dependency attempts to self-relax allow_deprecated_legacy.
+            (leaf / "fermix.toml").write_text(
+                '[package]\nname = "leaf"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\nallow_deprecated_legacy = true\n'
+                '[dependencies]\nlegacy = { path = "legacy", sig_alg = "ecdsa-p256-raw" }\n',
+                encoding="utf-8",
+            )
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\nname = "root"\nversion = "0.1.0"\n'
+                '[dependencies]\nleaf = { path = "leaf" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "deprecated"):
+                manifest.generate_lockfile(manifest_path)
+
+    def test_wheel_dependencies_fail_closed_on_invalid_artifact_and_unknown_caps(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bad_wheel = root / "bad.wheel"
+            bad_wheel.write_bytes(b"NOT_FMXPKG1_ARCHIVE")
+            manifest_path = root / "fermix.toml"
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\n'
+                'bad = { wheel = "bad", version = "0.1.0", path = "bad.wheel" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "FMXPKG1"):
+                manifest.generate_lockfile(manifest_path)
+
+            # Without a local artifact, capabilities cannot be verified under strict allow_caps.
+            manifest_path.write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n'
+                '[security]\nallow_caps = ["Alloc"]\nsig_alg = "ed25519+ml-dsa-65"\n'
+                '[dependencies]\n'
+                'remote = { wheel = "remote", version = "0.1.0", '
+                'sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(manifest.ManifestError, "fail-closed"):
+                manifest.generate_lockfile(manifest_path)
+
     def test_manifest_rejects_excluded_and_unknown_sig_and_hash_algs(self) -> None:
         for bad_sec in (
             'sig_alg = "ecdsa-p256"\n',
