@@ -553,7 +553,8 @@ fn parse_primary(inout c: Compiler) -> i64 using (FFI) {
     let k: i64 = cur_k(inout c);
     if k == TOK_INT {
         let v: i64 = new_vreg(inout c);
-        emit_rtl(inout c, RTL_CONST, v, cur_v(inout c), 0, 0, 0);
+        let imm_val: i64 = cur_v(inout c);
+        emit_rtl(inout c, RTL_CONST, v, imm_val, 0, 0, 0);
         advance_tok(inout c);
         return v;
     }
@@ -609,7 +610,11 @@ fn parse_primary(inout c: Compiler) -> i64 using (FFI) {
 
 fn parse_postfix(inout c: Compiler) -> i64 using (FFI) {
     let v: i64 = parse_primary(inout c);
-    while cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "as") {
+    while cur_k(inout c) == TOK_IDENT {
+        let kw_id: i64 = cur_v(inout c);
+        if !str_matches_id(inout c, kw_id, "as") {
+            break;
+        }
         advance_tok(inout c);
         if cur_k(inout c) == TOK_IDENT {
             advance_tok(inout c);
@@ -709,8 +714,11 @@ fn parse_core_value(inout c: Compiler) -> i64 using (FFI) {
             advance_tok(inout c);
             if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
             var imm: i64 = 0;
-            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "true") {
-                imm = 1;
+            if cur_k(inout c) == TOK_IDENT {
+                let bool_id: i64 = cur_v(inout c);
+                if str_matches_id(inout c, bool_id, "true") {
+                    imm = 1;
+                }
             }
             if cur_k(inout c) == TOK_IDENT { advance_tok(inout c); }
             if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
@@ -732,12 +740,15 @@ fn parse_core_value(inout c: Compiler) -> i64 using (FFI) {
 }
 
 fn parse_core_cond(inout c: Compiler, false_lbl: i64) using (FFI) {
-    if cur_k(inout c) == TOK_IDENT && (str_matches_id(inout c, cur_v(inout c), "expr") || str_matches_id(inout c, cur_v(inout c), "cond")) {
-        advance_tok(inout c);
-        if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
-        parse_cond_branch(inout c, false_lbl);
-        if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
-        return;
+    if cur_k(inout c) == TOK_IDENT {
+        let cond_kw: i64 = cur_v(inout c);
+        if str_matches_id(inout c, cond_kw, "expr") || str_matches_id(inout c, cond_kw, "cond") {
+            advance_tok(inout c);
+            if cur_k(inout c) == TOK_LPAREN { advance_tok(inout c); }
+            parse_cond_branch(inout c, false_lbl);
+            if cur_k(inout c) == TOK_RPAREN { advance_tok(inout c); }
+            return;
+        }
     }
     parse_cond_branch(inout c, false_lbl);
 }
@@ -789,12 +800,18 @@ fn parse_block(inout c: Compiler) using (FFI) {
             let head_lbl: i64 = new_label(inout c);
             let exit_lbl: i64 = new_label(inout c);
             emit_rtl(inout c, RTL_LABEL, head_lbl, 0, 0, 0, 0);
-            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "cond") {
-                parse_core_cond(inout c, exit_lbl);
+            if cur_k(inout c) == TOK_IDENT {
+                let cond_id: i64 = cur_v(inout c);
+                if str_matches_id(inout c, cond_id, "cond") {
+                    parse_core_cond(inout c, exit_lbl);
+                }
             }
-            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "inv") {
-                advance_tok(inout c);
-                skip_parens(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                let inv_id: i64 = cur_v(inout c);
+                if str_matches_id(inout c, inv_id, "inv") {
+                    advance_tok(inout c);
+                    skip_parens(inout c);
+                }
             }
             parse_block(inout c);
             emit_rtl(inout c, RTL_JMP, head_lbl, 0, 0, 0, 0);
@@ -806,7 +823,12 @@ fn parse_block(inout c: Compiler) using (FFI) {
             let end_lbl: i64 = new_label(inout c);
             parse_core_cond(inout c, else_lbl);
             parse_block(inout c);
-            if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "else") {
+            var has_else: bool = false;
+            if cur_k(inout c) == TOK_IDENT {
+                let else_id: i64 = cur_v(inout c);
+                has_else = str_matches_id(inout c, else_id, "else");
+            }
+            if has_else {
                 advance_tok(inout c);
                 emit_rtl(inout c, RTL_JMP, end_lbl, 0, 0, 0, 0);
                 emit_rtl(inout c, RTL_LABEL, else_lbl, 0, 0, 0, 0);
@@ -1078,7 +1100,8 @@ fn compute_liveness(inout c: Compiler) {
 
     var p: i64 = 0;
     while p < c.n_params {
-        mark_live(inout c, c.param_vreg[p], 0);
+        let pv: i64 = c.param_vreg[p];
+        mark_live(inout c, pv, 0);
         p += 1;
     }
 
@@ -1294,20 +1317,24 @@ fn emit_mach(inout c: Compiler, op: i64, a: i64, b: i64) {
 }
 
 fn emit_load_vreg(inout c: Compiler, v: i64, scratch: i64) {
-    if c.vreg_reg[v] >= 0 {
-        emit_mach(inout c, MACH_MOV_RR, alloc_preg(c.vreg_reg[v]), scratch);
-    } else if c.vreg_spill[v] >= 0 {
-        emit_mach(inout c, MACH_MOV_MR, spill_off(c.vreg_spill[v]), scratch);
+    let reg: i64 = c.vreg_reg[v];
+    let sp: i64 = c.vreg_spill[v];
+    if reg >= 0 {
+        emit_mach(inout c, MACH_MOV_RR, alloc_preg(reg), scratch);
+    } else if sp >= 0 {
+        emit_mach(inout c, MACH_MOV_MR, spill_off(sp), scratch);
     } else {
         emit_mach(inout c, MACH_MOV_IR, 0, scratch);
     }
 }
 
 fn emit_store_vreg(inout c: Compiler, v: i64, src: i64) {
-    if c.vreg_reg[v] >= 0 {
-        emit_mach(inout c, MACH_MOV_RR, src, alloc_preg(c.vreg_reg[v]));
-    } else if c.vreg_spill[v] >= 0 {
-        emit_mach(inout c, MACH_MOV_RM, src, spill_off(c.vreg_spill[v]));
+    let reg: i64 = c.vreg_reg[v];
+    let sp: i64 = c.vreg_spill[v];
+    if reg >= 0 {
+        emit_mach(inout c, MACH_MOV_RR, src, alloc_preg(reg));
+    } else if sp >= 0 {
+        emit_mach(inout c, MACH_MOV_RM, src, spill_off(sp));
     }
 }
 
@@ -1320,7 +1347,8 @@ fn lower_rtl_to_mach(inout c: Compiler) {
         if p == 1 { arg_preg = PREG_RSI; }
         else if p == 2 { arg_preg = PREG_RDX; }
         else if p == 3 { arg_preg = PREG_RCX; }
-        emit_store_vreg(inout c, c.param_vreg[p], arg_preg);
+        let pv: i64 = c.param_vreg[p];
+        emit_store_vreg(inout c, pv, arg_preg);
         p += 1;
     }
 
@@ -1336,15 +1364,18 @@ fn lower_rtl_to_mach(inout c: Compiler) {
         if op == RTL_LABEL {
             emit_mach(inout c, MACH_LABEL, d, 0);
         } else if op == RTL_CONST {
-            if c.vreg_reg[d] >= 0 {
-                emit_mach(inout c, MACH_MOV_IR, a, alloc_preg(c.vreg_reg[d]));
+            let dreg: i64 = c.vreg_reg[d];
+            if dreg >= 0 {
+                emit_mach(inout c, MACH_MOV_IR, a, alloc_preg(dreg));
             } else {
                 emit_mach(inout c, MACH_MOV_IR, a, PREG_RAX);
                 emit_store_vreg(inout c, d, PREG_RAX);
             }
         } else if op == RTL_MOV {
-            if c.vreg_reg[a] >= 0 && c.vreg_reg[d] >= 0 {
-                emit_mach(inout c, MACH_MOV_RR, alloc_preg(c.vreg_reg[a]), alloc_preg(c.vreg_reg[d]));
+            let areg: i64 = c.vreg_reg[a];
+            let dreg: i64 = c.vreg_reg[d];
+            if areg >= 0 && dreg >= 0 {
+                emit_mach(inout c, MACH_MOV_RR, alloc_preg(areg), alloc_preg(dreg));
             } else {
                 emit_load_vreg(inout c, a, PREG_RAX);
                 emit_store_vreg(inout c, d, PREG_RAX);
@@ -1394,8 +1425,10 @@ fn mach_peephole(inout c: Compiler) {
 
     var i: i64 = 0;
     while i < c.n_mach {
-        if c.mach_op[i] == MACH_MOV_RR && c.mach_a[i] == c.mach_b[i] {
-            record_mach_rw(inout c, MACH_RW_SELF_MOV, i, c.mach_a[i], c.mach_b[i]);
+        let ma: i64 = c.mach_a[i];
+        let mb: i64 = c.mach_b[i];
+        if c.mach_op[i] == MACH_MOV_RR && ma == mb {
+            record_mach_rw(inout c, MACH_RW_SELF_MOV, i, ma, mb);
             c.mach_op[i] = MACH_NOP;
             elim += 1;
         }
@@ -1405,8 +1438,10 @@ fn mach_peephole(inout c: Compiler) {
     i = 0;
     while i + 1 < c.n_mach {
         if c.mach_op[i] == MACH_MOV_RR && c.mach_op[i + 1] == MACH_MOV_RR {
-            if c.mach_a[i] == c.mach_b[i + 1] && c.mach_b[i] == c.mach_a[i + 1] {
-                record_mach_rw(inout c, MACH_RW_REDUNDANT_PAIR, i, c.mach_a[i], c.mach_b[i]);
+            let ma: i64 = c.mach_a[i];
+            let mb: i64 = c.mach_b[i];
+            if ma == c.mach_b[i + 1] && mb == c.mach_a[i + 1] {
+                record_mach_rw(inout c, MACH_RW_REDUNDANT_PAIR, i, ma, mb);
                 c.mach_op[i + 1] = MACH_NOP;
                 elim += 1;
             }
@@ -1531,7 +1566,8 @@ fn emit_fn_witness(inout c: Compiler) using (FFI) {
         emit_cstr(",");
     }
     emit_cstr("\n    {\"name\":");
-    emit_id_json(inout c, c.cur_fn_name_id);
+    let fn_name_id: i64 = c.cur_fn_name_id;
+    emit_id_json(inout c, fn_name_id);
     emit_cstr(",\"passes\":[");
 
     // 1. CoreIR -> RTL
@@ -1646,7 +1682,12 @@ fn compile_and_emit_tv(inout c: Compiler) using (FFI) {
 
     c.cur_fn_idx = 0;
     while cur_k(inout c) != TOK_EOF {
-        if cur_k(inout c) == TOK_IDENT && str_matches_id(inout c, cur_v(inout c), "fn") {
+        var is_fn_kw: bool = false;
+        if cur_k(inout c) == TOK_IDENT {
+            let tok_id: i64 = cur_v(inout c);
+            is_fn_kw = str_matches_id(inout c, tok_id, "fn");
+        }
+        if is_fn_kw {
             advance_tok(inout c);
             if cur_k(inout c) != TOK_IDENT { continue; }
             c.cur_fn_name_id = cur_v(inout c);
