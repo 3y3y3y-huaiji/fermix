@@ -1276,11 +1276,15 @@ static int64_t fmx_str_pool_alloc_locked(FermixStr initial) {
 }
 
 static FermixStr *fmx_str_pool_get_locked(int64_t h) {
-    if (h <= 0) {
+    if (h == 0) {
         return FERMIX_NULLPTR;
     }
-    size_t idx = (size_t)(h - 1);
-    if (idx >= g_fmx_str_pool.len || !g_fmx_str_pool.slots[idx].alive) {
+    uint64_t raw = (uint64_t)h;
+    if (raw > (uint64_t)g_fmx_str_pool.len) {
+        return FERMIX_NULLPTR;
+    }
+    size_t idx = (size_t)(raw - 1U);
+    if (!g_fmx_str_pool.slots[idx].alive) {
         return FERMIX_NULLPTR;
     }
     return &g_fmx_str_pool.slots[idx].str;
@@ -1461,16 +1465,19 @@ const char *fmx_str_as_cstr(int64_t h) {
 }
 
 void fmx_str_free(int64_t h) {
-    if (h <= 0) {
+    if (h == 0) {
         return;
     }
+    uint64_t raw = (uint64_t)h;
     int locked = fmx_pool_lock();
-    size_t idx = (size_t)(h - 1);
-    if (idx < g_fmx_str_pool.len && g_fmx_str_pool.slots[idx].alive) {
-        fermix_str_free(&g_fmx_str_pool.slots[idx].str);
-        g_fmx_str_pool.slots[idx].alive = false;
-        g_fmx_str_pool.slots[idx].next_free = g_fmx_str_pool.free_head;
-        g_fmx_str_pool.free_head = (int64_t)idx;
+    if (raw <= (uint64_t)g_fmx_str_pool.len) {
+        size_t idx = (size_t)(raw - 1U);
+        if (g_fmx_str_pool.slots[idx].alive) {
+            fermix_str_free(&g_fmx_str_pool.slots[idx].str);
+            g_fmx_str_pool.slots[idx].alive = false;
+            g_fmx_str_pool.slots[idx].next_free = g_fmx_str_pool.free_head;
+            g_fmx_str_pool.free_head = (int64_t)idx;
+        }
     }
     fmx_pool_unlock(locked);
 }
@@ -1534,11 +1541,15 @@ static FmxAstPool g_fmx_ast_pool = {
 };
 
 static FmxAstArena *fmx_ast_pool_get_locked(int64_t arena_h) {
-    if (arena_h <= 0) {
+    if (arena_h == 0) {
         return FERMIX_NULLPTR;
     }
-    size_t idx = (size_t)(arena_h - 1);
-    if (idx >= g_fmx_ast_pool.len || !g_fmx_ast_pool.arenas[idx].alive) {
+    uint64_t raw = (uint64_t)arena_h;
+    if (raw > (uint64_t)g_fmx_ast_pool.len) {
+        return FERMIX_NULLPTR;
+    }
+    size_t idx = (size_t)(raw - 1U);
+    if (!g_fmx_ast_pool.arenas[idx].alive) {
         return FERMIX_NULLPTR;
     }
     return &g_fmx_ast_pool.arenas[idx];
@@ -1648,19 +1659,22 @@ int64_t fmx_ast_c(int64_t arena_h, int64_t node_id) {
 }
 
 void fmx_ast_free(int64_t arena_h) {
-    if (arena_h <= 0) {
+    if (arena_h == 0) {
         return;
     }
+    uint64_t raw = (uint64_t)arena_h;
     int locked = fmx_pool_lock();
-    size_t idx = (size_t)(arena_h - 1);
-    if (idx < g_fmx_ast_pool.len && g_fmx_ast_pool.arenas[idx].alive) {
-        free(g_fmx_ast_pool.arenas[idx].nodes);
-        g_fmx_ast_pool.arenas[idx].nodes = FERMIX_NULLPTR;
-        g_fmx_ast_pool.arenas[idx].len = 0;
-        g_fmx_ast_pool.arenas[idx].cap = 0;
-        g_fmx_ast_pool.arenas[idx].alive = false;
-        g_fmx_ast_pool.arenas[idx].next_free = g_fmx_ast_pool.free_head;
-        g_fmx_ast_pool.free_head = (int64_t)idx;
+    if (raw <= (uint64_t)g_fmx_ast_pool.len) {
+        size_t idx = (size_t)(raw - 1U);
+        if (g_fmx_ast_pool.arenas[idx].alive) {
+            free(g_fmx_ast_pool.arenas[idx].nodes);
+            g_fmx_ast_pool.arenas[idx].nodes = FERMIX_NULLPTR;
+            g_fmx_ast_pool.arenas[idx].len = 0;
+            g_fmx_ast_pool.arenas[idx].cap = 0;
+            g_fmx_ast_pool.arenas[idx].alive = false;
+            g_fmx_ast_pool.arenas[idx].next_free = g_fmx_ast_pool.free_head;
+            g_fmx_ast_pool.free_head = (int64_t)idx;
+        }
     }
     fmx_pool_unlock(locked);
 }
