@@ -534,6 +534,7 @@ def verify_archive(
     *,
     expected_target: str | None = None,
     expected_abi_version: str | None = None,
+    allow_caps: Sequence[str] | None = None,
 ) -> tuple[FmxArchive, dict[str, Any]]:
     """Run full FMXPKG1 structural, CRC-32, manifest SHA-256, and pre-link checks."""
     archive = parse_archive(data)
@@ -586,6 +587,18 @@ def verify_archive(
         obj_name = f"obj/{expected_target}.o"
         if archive.lookup_index(obj_name) is None:
             raise FmxPkgError(f"missing object for target {expected_target!r}: {obj_name!r}")
+
+    if allow_caps is not None:
+        for cap in allow_caps:
+            if not isinstance(cap, str) or "*" in cap or "?" in cap or not _CAP_RE.match(cap):
+                raise FmxPkgError(f"invalid or wildcard capability in allow_caps: {cap!r}")
+        allowed_set = set(allow_caps)
+        disallowed = sorted(set(manifest["capabilities"]) - allowed_set)
+        if disallowed:
+            raise FmxPkgError(
+                f"capability(ies) {disallowed!r} not permitted by "
+                f"allow_caps {sorted(allowed_set)!r}"
+            )
 
     return archive, manifest
 
