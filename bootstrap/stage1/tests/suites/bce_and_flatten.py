@@ -127,8 +127,10 @@ def verify_slice_views_and_bounds_elim(
     run_cmd([cc, "-std=c23", "-O2", "-fwrapv", "-Werror", *narrow_san, str(narrow_c), "-o", str(narrow_bin)], cwd=root, env=env)
     run_cmd([str(narrow_bin)], cwd=root, env=env)
 
-    if "(uint64_t)idx >= (uint64_t)len" not in c_text:
-        raise RuntimeError("Expected unsigned single-compare fmx_idx_check (`(uint64_t)idx >= (uint64_t)len`) in emitted C")
+    if "size_t fmx_idx_check(int64_t idx, int64_t len)" not in c_text or "len <= 0 || idx < 0 || idx >= len" not in c_text:
+        raise RuntimeError(
+            "Expected VRP-safe fmx_idx_check (`size_t` return and `len <= 0 || idx < 0 || idx >= len`) in emitted C"
+        )
 
     host_c = work / "slice_views_host.c"
     host_c.write_text(
