@@ -596,7 +596,7 @@ fn compile_file_to_lib_with_provenance(in_path: str, out_prefix: str, profile: i
             ifi += 1;
         }
         emit_protos_pass(toks, src, c_out, ctx, v2, true);
-        emit_lifted_closures_pass(toks, src, c_out, ctx);
+        emit_lifted_closures_pass(toks, src, c_out, ctx, v2);
         emit_definitions_pass(toks, src, c_out, ctx, v2, emit_os_args, true);
         fc2_module_free(v2);
         free_ctx(ctx);

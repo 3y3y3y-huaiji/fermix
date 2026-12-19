@@ -5449,7 +5449,7 @@ fn emit_fcore_lifted_closure(
     }
 }
 
-fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI) {
+fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Module) using (FFI) {
     let cl_out: i64 = fmx_ast_new();
     let cl_meta: i64 = fmx_ast_new();
     let cl_ranges: i64 = fmx_ast_new();
@@ -5458,8 +5458,6 @@ fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI
     var ignore_errs: i64 = 0;
     let cl_n: i64 = core_collect_module_closures(toks, src, cl_out, cl_meta, cl_ranges, cl_params, cl_caps, -1, inout ignore_errs);
     if cl_n > 0 {
-        var cl_cmod: CoreModule = core_module_new();
-        core_collect_module_matches(inout cl_cmod, toks, src);
         var i: i64 = 0;
         while i < cl_n {
             let cl_pos: i64 = fmx_ast_tag(cl_out, i);
@@ -5472,10 +5470,9 @@ fn emit_lifted_closures_pass(toks: i64, src: i64, out: i64, ctx: i64) using (FFI
             let p_start: i64 = fmx_ast_tag(cl_ranges, meta_idx);
             let c_start: i64 = fmx_ast_a(cl_ranges, meta_idx);
             let is_owned: bool = fmx_ast_b(cl_ranges, meta_idx) != 0;
-            emit_fcore_lifted_closure(toks, src, out, ctx, cl_pos, body_s, is_block, ret_pos, cl_params, p_start, cp_n, cl_caps, c_start, cap_n, cl_cmod.matches, cl_cmod.n_matches, is_owned);
+            emit_fcore_lifted_closure(toks, src, out, ctx, cl_pos, body_s, is_block, ret_pos, cl_params, p_start, cp_n, cl_caps, c_start, cap_n, v2.matches, v2.n_matches, is_owned);
             i += 1;
         }
-        core_module_free(cl_cmod);
     }
     fmx_ast_free(cl_caps);
     fmx_ast_free(cl_params);
@@ -6156,29 +6153,29 @@ fn emit_declarations_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mo
     emit_simd_typedefs_v2(v2, out);
     emit_types_pass_v2(toks, src, out, ctx, v2, true);
     emit_protos_pass(toks, src, out, ctx, v2, false);
-    emit_lifted_closures_pass(toks, src, out, ctx);
+    emit_lifted_closures_pass(toks, src, out, ctx, v2);
 }
 
-// Seed function-entry BCE bounds directly from unified F-Core `cmod.intervals` IR (#85).
-fn core_seed_fn_bounds_into_locals(cmod: CoreModule, name_pos: i64, fn_body_lbrace: i64, toks: i64, src: i64, fc: i64, locals_head: i64) -> i64 using (FFI) {
+// Seed function-entry BCE bounds directly from F-Core v2 `v2.intervals` IR (#85, #365).
+fn core_seed_fn_bounds_into_locals(v2: FcoreV2Module, name_pos: i64, fn_body_lbrace: i64, toks: i64, src: i64, fc: i64, locals_head: i64) -> i64 using (FFI) {
     while true {
-        let fi: i64 = core_find_fn_idx(cmod, toks, src, name_pos);
+        let fi: i64 = fc2_find_fn_idx(v2, toks, src, name_pos);
         if fi < 0 || fc < 0 {
             return locals_head;
         }
         let locals: i64 = fc_locals(fc);
         var head: i64 = locals_head;
         var ii: i64 = 0;
-        while ii < cmod.n_intervals {
-            if fmx_ast_a(cmod.intervals, ii) == fi {
-                let scope_tok: i64 = fmx_ast_c(cmod.intervals, ii);
+        while ii < v2.n_intervals {
+            if fmx_ast_a(v2.intervals, ii) == fi {
+                let scope_tok: i64 = fmx_ast_c(v2.intervals, ii);
                 if fn_body_lbrace < 0 || scope_tok < fn_body_lbrace {
-                    let gk: i64 = fmx_ast_tag(cmod.intervals, ii);
-                    let iex: i64 = fmx_ast_b(cmod.intervals, ii);
-                    let sl_t: i64 = fmx_ast_tag(cmod.extras, iex);
-                    let bs_t: i64 = fmx_ast_a(cmod.extras, iex);
-                    let ln_t: i64 = fmx_ast_b(cmod.extras, iex);
-                    let nn: i64 = fmx_ast_c(cmod.extras, iex);
+                    let gk: i64 = fmx_ast_tag(v2.intervals, ii);
+                    let iex: i64 = fmx_ast_b(v2.intervals, ii);
+                    let sl_t: i64 = fmx_ast_tag(v2.interval_extras, iex);
+                    let bs_t: i64 = fmx_ast_a(v2.interval_extras, iex);
+                    let ln_t: i64 = fmx_ast_b(v2.interval_extras, iex);
+                    let nn: i64 = fmx_ast_c(v2.interval_extras, iex);
                     if gk == CORE_BCE_MIN_LEN && sl_t >= 0 && ln_t > 0 {
                         head = push_bound_min_len(locals, head, fmx_ast_a(toks, sl_t), fmx_ast_b(toks, sl_t), ln_t);
                     } else if gk == CORE_BCE_NONNEG && bs_t >= 0 {
@@ -6202,7 +6199,7 @@ fn core_seed_fn_bounds_into_locals(cmod: CoreModule, name_pos: i64, fn_body_lbra
 }
 
 fn emit_single_fn_body_2(
-    cmod: CoreModule,
+    v2: FcoreV2Module,
     toks: i64,
     src: i64,
     out: i64,
@@ -6240,7 +6237,7 @@ fn emit_single_fn_body_2(
 
     let locals: i64 = fmx_ast_new();
     let cleanups: i64 = fmx_ast_new();
-    let fc: i64 = make_fn_ctx_core(subst_from, subst_to, subst_from2, subst_to2, res_ok, res_err, locals, cleanups, ret_tuple_pos, cmod.matches, cmod.n_matches);
+    let fc: i64 = make_fn_ctx_core(subst_from, subst_to, subst_from2, subst_to2, res_ok, res_err, locals, cleanups, ret_tuple_pos, v2.matches, v2.n_matches);
 
     let is_naked: bool = linkage != LINK_EXTERN && name_pos > 0 && decl_has_attr(toks, src, name_pos - 1, "naked");
     let allow_const_ptr: bool = linkage == LINK_STATIC && prefix_pos < 0 && suffix_pos < 0 && ctx >= 0;
@@ -6252,7 +6249,7 @@ fn emit_single_fn_body_2(
         var u_locals_head: i64 = register_param_locals(toks, src, lparen_pos, ctx, fc, allow_const_ptr);
         let init_top: i64 = emit_fn_prologue(toks, src, out, lparen_pos, ctx, fc, false);
         let body_lb: i64 = skip_where_clause(toks, src, where_start);
-        u_locals_head = core_seed_fn_bounds_into_locals(cmod, name_pos, body_lb, toks, src, fc, u_locals_head);
+        u_locals_head = core_seed_fn_bounds_into_locals(v2, name_pos, body_lb, toks, src, fc, u_locals_head);
         p = emit_block_body(toks, src, out, body_lb, ctx, fc, u_locals_head, init_top, 1, 1);
         emit_unchecked_fn_silence_unused_params(toks, src, out, lparen_pos);
         fmx_str_push_cstr(out, "}\n\n");
@@ -6286,7 +6283,7 @@ fn emit_single_fn_body_2(
                 emit_export_c_audit_checks(toks, src, out, lparen_pos, ctx, fc, name_pos);
             }
             p = lower_where_clauses(toks, src, out, p, ctx, fc, locals_head, 1);
-            locals_head = core_seed_fn_bounds_into_locals(cmod, name_pos, body_lb, toks, src, fc, locals_head);
+            locals_head = core_seed_fn_bounds_into_locals(v2, name_pos, body_lb, toks, src, fc, locals_head);
             if has_where_c89 {
                 fmx_str_push_cstr(out, "    {\n");
                 p = emit_block_body(toks, src, out, p, ctx, fc, locals_head, init_top, 1, 2);
@@ -6305,7 +6302,7 @@ fn emit_single_fn_body_2(
 }
 
 fn emit_single_fn_body(
-    cmod: CoreModule,
+    v2: FcoreV2Module,
     toks: i64,
     src: i64,
     out: i64,
@@ -6318,12 +6315,11 @@ fn emit_single_fn_body(
     subst_to: i64,
     is_drop_method: bool
 ) -> i64 using (FFI) {
-    return emit_single_fn_body_2(cmod, toks, src, out, ctx, name_pos, linkage, prefix_pos, suffix_pos, -1, subst_from, subst_to, -1, -1, is_drop_method);
+    return emit_single_fn_body_2(v2, toks, src, out, ctx, name_pos, linkage, prefix_pos, suffix_pos, -1, subst_from, subst_to, -1, -1, is_drop_method);
 }
 
 // Pass 2: emit all function, subscript, impl method, and monomorphized generic bodies via F-Core v2.
 fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Module, emit_os_args: bool, lib_mode: bool) using (FFI) {
-    let cmod: CoreModule = core_lower_module(toks, src);
     var di_d: i64 = 0;
     while di_d < v2.n_decls {
         let dk: i64 = fmx_ast_tag(v2.decls, di_d);
@@ -6347,7 +6343,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                 var cur: i64 = impl_lb + 1;
                 while cur < rb - 1 && tok_kind(toks, cur) != TOK_EOF {
                     if tok_is_kw(toks, src, cur, "fn") {
-                        cur = emit_single_fn_body(cmod, toks, src, out, ctx, cur + 1, LINK_STATIC, type_pos, -1, -1, -1, is_drop_impl);
+                        cur = emit_single_fn_body(v2, toks, src, out, ctx, cur + 1, LINK_STATIC, type_pos, -1, -1, -1, is_drop_impl);
                         continue;
                     }
                     cur += 1;
@@ -6381,13 +6377,13 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                 extract_generic_tparams(toks, name_pos, inout tp1, inout tp2);
                 if tp1 >= 0 {
                     let tp2s: i64 = if tp2 >= 0 { -2 } else { -1 };
-                    emit_single_fn_body_2(cmod, toks, src, out, ctx, name_pos, LINK_EXPORT, -1, -1, -1, tp1, -2, tp2, tp2s, false);
+                    emit_single_fn_body_2(v2, toks, src, out, ctx, name_pos, LINK_EXPORT, -1, -1, -1, tp1, -2, tp2, tp2s, false);
                 }
             } else if (df & FC2_DFLAG_MAIN) != 0 {
                 if !ctx_is_library(ctx) {
                     let locals: i64 = fmx_ast_new();
                     let cleanups: i64 = fmx_ast_new();
-                    let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
+                    let fc: i64 = make_fn_ctx_core(-1, -1, -1, -1, -1, -1, locals, cleanups, -1, v2.matches, v2.n_matches);
                     fmx_str_push_cstr(out, "int main(int argc, char **argv) {\n    (void)argc;\n    (void)argv;\n");
                     if emit_os_args {
                         fmx_str_push_cstr(out, "    fermix_os_init_args(argc, argv);\n");
@@ -6413,7 +6409,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                 let is_pub: bool = (df & FC2_DFLAG_PUB) != 0;
                 let is_export: bool = (df & FC2_DFLAG_EXPORT) != 0;
                 let link: i64 = if is_export || (lib_mode && is_pub) { LINK_EXPORT } else { LINK_STATIC };
-                emit_single_fn_body(cmod, toks, src, out, ctx, name_pos, link, -1, -1, -1, -1, false);
+                emit_single_fn_body(v2, toks, src, out, ctx, name_pos, link, -1, -1, -1, -1, false);
             }
         }
         di_d += 1;
@@ -6507,7 +6503,7 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
                         bp = skip_where_clause(toks, src, bp);
                         let locals: i64 = fmx_ast_new();
                         let cleanups: i64 = fmx_ast_new();
-                        let fc: i64 = make_fn_ctx_core(dtp1, ta1, dtp2, ta2, -1, -1, locals, cleanups, -1, cmod.matches, cmod.n_matches);
+                        let fc: i64 = make_fn_ctx_core(dtp1, ta1, dtp2, ta2, -1, -1, locals, cleanups, -1, v2.matches, v2.n_matches);
                         emit_mono_drop_sig(toks, src, out, sname, ta1, ta2);
                         fmx_str_push_cstr(out, " {\n");
                         let locals_head: i64 = register_param_locals(toks, src, lp, ctx, fc, false);
@@ -6537,15 +6533,13 @@ fn emit_definitions_pass(toks: i64, src: i64, out: i64, ctx: i64, v2: FcoreV2Mod
         let gname_pos: i64 = fmx_ast_a(g_arr, gi);
         let tparam_pos: i64 = fmx_ast_b(g_arr, gi);
         let tparam_pos2: i64 = fmx_ast_c(g_arr, gi);
-        emit_single_fn_body_2(cmod, toks, src, out, ctx, gname_pos, LINK_STATIC, -1, targ_pos, targ_pos2, tparam_pos, targ_pos, tparam_pos2, targ_pos2, false);
+        emit_single_fn_body_2(v2, toks, src, out, ctx, gname_pos, LINK_STATIC, -1, targ_pos, targ_pos2, tparam_pos, targ_pos, tparam_pos2, targ_pos2, false);
         mi += 1;
     }
 
     // Emit canonical "FMX1" .rodata Value Witness Tables & 6 lifecycle witness trampolines for resilient structs
     emit_resilient_vwts(v2, toks, src, out, ctx);
     emit_interface_pwts(v2, toks, src, out, ctx);
-
-    core_module_free(cmod);
 }
 
 fn emit_vwt_trampoline_prefix(toks: i64, src: i64, ctx: i64, sname_pos: i64, out: i64) using (FFI) {

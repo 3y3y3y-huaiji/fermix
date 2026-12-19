@@ -5915,3 +5915,146 @@ fn core_analyze_intervals_and_contracts(inout cmod: CoreModule, toks: i64, src: 
         break;
     }
 }
+
+// Lightweight collector for F-Core v2 codegen convergence: registers only fn header
+// name_pos entries (skipping full v1 CoreModule node/link/contract/ghost lowering)
+// and computes match-kind + BCE interval tables.
+fn core_collect_fn_headers_and_intervals(inout cmod: CoreModule, toks: i64, src: i64) using (FFI) {
+    var p: i64 = 0;
+    while tok_kind(toks, p) != TOK_EOF {
+        if tok_kind(toks, p) == TOK_AT {
+            let is_gasm: bool = tok_is_kw(toks, src, p + 1, "global_asm");
+            p += 1;
+            if tok_kind(toks, p) == TOK_IDENT {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_LPAREN {
+                p = core_skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+            }
+            if is_gasm {
+                if tok_is_kw(toks, src, p, "using") {
+                    p += 1;
+                    if tok_kind(toks, p) == TOK_LPAREN {
+                        p = core_skip_balanced(toks, p, TOK_LPAREN, TOK_RPAREN);
+                    }
+                }
+                if tok_kind(toks, p) == TOK_SEMI {
+                    p += 1;
+                }
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "raw") && tok_kind(toks, p + 1) == TOK_LPAREN {
+            p = core_skip_balanced(toks, p + 1, TOK_LPAREN, TOK_RPAREN);
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "comptime") && tok_kind(toks, p + 1) == TOK_LBRACE {
+            p = core_skip_balanced(toks, p + 1, TOK_LBRACE, TOK_RBRACE);
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "export") && tok_is_kw(toks, src, p + 1, "module") {
+            p += 2;
+            while tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "pub") || tok_is_kw(toks, src, p, "export") {
+            p += 1;
+            if tok_kind(toks, p) == TOK_STR {
+                p += 1;
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "ghost") {
+            p += 1;
+            while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            } else if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "extern") || tok_is_kw(toks, src, p, "static") || tok_is_kw(toks, src, p, "type") {
+            while tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "fn") {
+            let name_pos: i64 = p + 1;
+            if tok_kind(toks, name_pos) == TOK_IDENT {
+                fmx_ast_push(cmod.fns, name_pos, -1, -1, 0);
+                cmod.n_fns += 1;
+            }
+            while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            } else if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "impl") {
+            while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_LBRACE {
+                let impl_end: i64 = core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                p += 1;
+                while p < impl_end - 1 && tok_kind(toks, p) != TOK_EOF {
+                    if tok_is_kw(toks, src, p, "pub") {
+                        p += 1;
+                        continue;
+                    }
+                    if tok_is_kw(toks, src, p, "fn") {
+                        let mname_pos: i64 = p + 1;
+                        if tok_kind(toks, mname_pos) == TOK_IDENT {
+                            fmx_ast_push(cmod.fns, mname_pos, -1, -1, 0);
+                            cmod.n_fns += 1;
+                        }
+                        while p < impl_end - 1 && tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                            p += 1;
+                        }
+                        if p < impl_end - 1 && tok_kind(toks, p) == TOK_LBRACE {
+                            p = core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+                        } else if p < impl_end - 1 && tok_kind(toks, p) == TOK_SEMI {
+                            p += 1;
+                        }
+                        continue;
+                    }
+                    p += 1;
+                }
+                p = impl_end;
+            }
+            continue;
+        }
+        if tok_is_kw(toks, src, p, "struct") || tok_is_kw(toks, src, p, "enum") || tok_is_kw(toks, src, p, "interface") || tok_is_kw(toks, src, p, "resilient") || tok_is_kw(toks, src, p, "frozen") {
+            while tok_kind(toks, p) != TOK_LBRACE && tok_kind(toks, p) != TOK_SEMI && tok_kind(toks, p) != TOK_EOF {
+                p += 1;
+            }
+            if tok_kind(toks, p) == TOK_LBRACE {
+                p = core_skip_balanced(toks, p, TOK_LBRACE, TOK_RBRACE);
+            } else if tok_kind(toks, p) == TOK_SEMI {
+                p += 1;
+            }
+            continue;
+        }
+        p += 1;
+    }
+    core_analyze_intervals_and_contracts(inout cmod, toks, src);
+}
