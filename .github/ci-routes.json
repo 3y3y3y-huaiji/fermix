@@ -12,6 +12,7 @@
     "docs/abi.md"
   ],
   "docs_only_routable_events": [
+    "pull_request",
     "merge_group"
   ],
   "docs_only_patterns": [
@@ -111,13 +112,51 @@
         "scripts/verify-translation-validation.py"
       ]
     },
-    "tools_and_editor": {
+    "tools_fmt": {
       "always": false,
       "tier": "leaf",
-      "description": "Standalone fermix-fmt, fermix-lsp, vscode-fermix, and tooling scripts",
+      "description": "Standalone fermix-fmt formatter",
       "patterns": [
-        "tools/**",
-        "editors/vscode-fermix/**",
+        "tools/fermix-fmt/**"
+      ]
+    },
+    "tools_full": {
+      "always": false,
+      "tier": "leaf",
+      "description": "Standalone fermix-full packaging tool",
+      "patterns": [
+        "tools/fermix-full/**"
+      ]
+    },
+    "tools_lsp": {
+      "always": false,
+      "tier": "leaf",
+      "description": "Standalone fermix-lsp language server",
+      "patterns": [
+        "tools/fermix-lsp/**"
+      ]
+    },
+    "tools_pkg": {
+      "always": false,
+      "tier": "leaf",
+      "description": "Standalone fermix-pkg package manager",
+      "patterns": [
+        "tools/fermix-pkg/**"
+      ]
+    },
+    "editor_vscode": {
+      "always": false,
+      "tier": "leaf",
+      "description": "VS Code extension (editors/vscode-fermix)",
+      "patterns": [
+        "editors/vscode-fermix/**"
+      ]
+    },
+    "scripts_leaf": {
+      "always": false,
+      "tier": "leaf",
+      "description": "Standalone tooling and verification scripts",
+      "patterns": [
         "scripts/**"
       ]
     }

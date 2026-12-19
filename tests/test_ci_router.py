@@ -18,13 +18,22 @@ CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SSOT_MANIFEST_PATH = REPO_ROOT / "ssot" / "manifest.json"
 REMOVED_LOCAL_ROUTER = REPO_ROOT / "scripts" / "ci_router.py"
 
+LEAF_LANES: tuple[str, ...] = (
+    "tools_fmt",
+    "tools_full",
+    "tools_lsp",
+    "tools_pkg",
+    "editor_vscode",
+    "scripts_leaf",
+)
+
 REQUIRED_LANES: tuple[str, ...] = (
     "governance",
     "compiler_bootstrap",
     "abi_and_examples",
     "stress_and_asm",
     "lean_formal",
-    "tools_and_editor",
+    *LEAF_LANES,
 )
 
 
@@ -126,7 +135,8 @@ class TestCIManifestRouter(unittest.TestCase):
         self.assertFalse(REMOVED_LOCAL_ROUTER.exists(), "redundant scripts/ci_router.py must stay removed")
         for ev in ("push", "merge_group", "workflow_dispatch"):
             self.assertIn(ev, self.manifest["always_full_events"])
-        self.assertIn("merge_group", self.manifest["docs_only_routable_events"])
+        for ev in ("pull_request", "merge_group"):
+            self.assertIn(ev, self.manifest["docs_only_routable_events"])
         self.assertTrue(self.manifest["docs_only_patterns"])
 
         for req_path in (
@@ -174,7 +184,7 @@ class TestCIManifestRouter(unittest.TestCase):
             "abi_and_examples": "root",
             "stress_and_asm": "root",
             "lean_formal": "root",
-            "tools_and_editor": "leaf",
+            **{lane: "leaf" for lane in LEAF_LANES},
         }
         lanes = self.manifest["lanes"]
         for lane_name, cfg in lanes.items():
@@ -190,6 +200,48 @@ class TestCIManifestRouter(unittest.TestCase):
                 expected,
                 f"Lane {lane_name!r} expected tier {expected!r}",
             )
+
+    def test_leaf_lanes_are_pairwise_disjoint_and_cover_tools_and_editors(self) -> None:
+        lanes = self.manifest["lanes"]
+        leaf_lanes = {name: cfg for name, cfg in lanes.items() if cfg.get("tier") == "leaf"}
+        self.assertEqual(set(leaf_lanes.keys()), set(LEAF_LANES))
+
+        prefixes: list[tuple[str, str]] = []
+        for lane_name, cfg in leaf_lanes.items():
+            self.assertTrue(cfg.get("patterns"), f"Leaf lane {lane_name!r} must define patterns")
+            for pat in cfg["patterns"]:
+                norm = _normalize(pat)
+                prefix = norm.removesuffix("/**")
+                prefixes.append((lane_name, prefix.rstrip("/")))
+
+        for i, (lane_a, pref_a) in enumerate(prefixes):
+            for lane_b, pref_b in prefixes[i + 1 :]:
+                if lane_a == lane_b:
+                    continue
+                self.assertFalse(
+                    pref_a == pref_b
+                    or pref_a.startswith(f"{pref_b}/")
+                    or pref_b.startswith(f"{pref_a}/"),
+                    f"Leaf lanes {lane_a!r} ({pref_a!r}) and {lane_b!r} ({pref_b!r}) overlap",
+                )
+
+        # Every subdirectory under tools/ and editors/ must map to exactly one leaf lane.
+        for parent in ("tools", "editors"):
+            parent_dir = REPO_ROOT / parent
+            subdirs = sorted(p for p in parent_dir.iterdir() if p.is_dir())
+            self.assertTrue(subdirs, f"Expected subdirectories under {parent}/")
+            for subdir in subdirs:
+                sample = f"{parent}/{subdir.name}/README.md"
+                matched = [
+                    lane_name
+                    for lane_name, cfg in leaf_lanes.items()
+                    if any(_match_pattern(sample, pat) for pat in cfg["patterns"])
+                ]
+                self.assertEqual(
+                    len(matched),
+                    1,
+                    f"Expected exactly 1 leaf lane for {sample!r}, got {matched}",
+                )
 
     def test_push_and_workflow_dispatch_force_full(self) -> None:
         for event in ("push", "workflow_dispatch"):
@@ -212,7 +264,7 @@ class TestCIManifestRouter(unittest.TestCase):
                 "abi_and_examples": False,
                 "stress_and_asm": False,
                 "lean_formal": False,
-                "tools_and_editor": False,
+                **{lane: False for lane in LEAF_LANES},
             },
         )
         for critical in ("SPEC.md", "docs/abi.md", "bootstrap/stage1/src/cli.fmx"):
@@ -230,7 +282,7 @@ class TestCIManifestRouter(unittest.TestCase):
             event="pull_request",
             files=["README.md", "docs/STAGE0_FREEZE.md"],
         )
-        self.assertEqual(res["mode"], "pr-routed")
+        self.assertEqual(res["mode"], "merge-group-docs-only")
         self.assertEqual(
             res["lanes"],
             {
@@ -239,7 +291,7 @@ class TestCIManifestRouter(unittest.TestCase):
                 "abi_and_examples": False,
                 "stress_and_asm": False,
                 "lean_formal": False,
-                "tools_and_editor": False,
+                **{lane: False for lane in LEAF_LANES},
             },
         )
 
@@ -253,28 +305,49 @@ class TestCIManifestRouter(unittest.TestCase):
             self.assertEqual(res["mode"], "full", f"{spec_file} must force full CI")
             self.assertTrue(all(res["lanes"].values()))
 
-    def test_tools_only_pr_enables_governance_and_tools(self) -> None:
-        res = _evaluate_org_ci_route_contract(
-            self.manifest,
-            event="pull_request",
-            files=["tools/fermix-fmt/fermix_fmt.py"],
+    def test_leaf_lane_path_routing_isolation(self) -> None:
+        # Evaluate path-based PR routing with docs_only_routable_events restricted to
+        # merge_group to verify the manifest's disjoint leaf lane patterns independently
+        # of the pinned org ci-route action's non-docs fail-closed behavior.
+        pr_routed_manifest = {
+            **self.manifest,
+            "docs_only_routable_events": ["merge_group"],
+        }
+        cases = (
+            ("tools/fermix-fmt/fermix_fmt.fmx", "tools_fmt"),
+            ("tools/fermix-full/fermix_full.c", "tools_full"),
+            ("tools/fermix-lsp/fermix_lsp.fmx", "tools_lsp"),
+            ("tools/fermix-pkg/fermix_pkg.py", "tools_pkg"),
+            ("editors/vscode-fermix/package.json", "editor_vscode"),
+            ("scripts/verify-governance.py", "scripts_leaf"),
         )
-        self.assertEqual(res["mode"], "pr-routed")
-        self.assertEqual(
-            res["lanes"],
-            {
-                "governance": True,
-                "compiler_bootstrap": False,
-                "abi_and_examples": False,
-                "stress_and_asm": False,
-                "lean_formal": False,
-                "tools_and_editor": True,
-            },
-        )
+        for sample_path, expected_leaf in cases:
+            res = _evaluate_org_ci_route_contract(
+                pr_routed_manifest,
+                event="pull_request",
+                files=[sample_path],
+            )
+            self.assertEqual(res["mode"], "pr-routed")
+            self.assertEqual(
+                res["lanes"],
+                {
+                    "governance": True,
+                    "compiler_bootstrap": False,
+                    "abi_and_examples": False,
+                    "stress_and_asm": False,
+                    "lean_formal": False,
+                    **{lane: (lane == expected_leaf) for lane in LEAF_LANES},
+                },
+                f"Unexpected lane routing for {sample_path}",
+            )
 
     def test_stage1_compiler_pr_enables_compiler_abi_stress_lean(self) -> None:
+        pr_routed_manifest = {
+            **self.manifest,
+            "docs_only_routable_events": ["merge_group"],
+        }
         res = _evaluate_org_ci_route_contract(
-            self.manifest,
+            pr_routed_manifest,
             event="pull_request",
             files=["bootstrap/stage1/src/emit_c23.fmx"],
         )
@@ -287,7 +360,7 @@ class TestCIManifestRouter(unittest.TestCase):
                 "abi_and_examples": True,
                 "stress_and_asm": True,
                 "lean_formal": True,
-                "tools_and_editor": False,
+                **{lane: False for lane in LEAF_LANES},
             },
         )
 
@@ -331,8 +404,13 @@ class TestCIManifestRouter(unittest.TestCase):
         org_sha = ssot["pins"]["org_github_workflow_sha"]
 
         self.assertNotIn("scripts/ci_router.py", ci_text)
+        self.assertNotIn("tools_and_editor", ci_text)
         self.assertIn(
             f"uses: fermix-lang/.github/.github/actions/ci-route@{org_sha}",
+            ci_text,
+        )
+        self.assertIn(
+            "docs_only: ${{ steps.route.outputs.mode == 'merge-group-docs-only' }}",
             ci_text,
         )
         for lane in REQUIRED_LANES:
@@ -352,7 +430,7 @@ class TestCIManifestRouter(unittest.TestCase):
                 ci_text,
                 f"Required job display name missing from ci.yml: {required_name}",
             )
-        for job_id in ("lean-triple-check", "test-matrix"):
+        for job_id in ("governance-and-lint", "lean-triple-check", "test-matrix"):
             m = re.search(
                 rf"(?m)^  {re.escape(job_id)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)",
                 ci_text,
