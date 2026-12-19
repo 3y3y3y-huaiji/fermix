@@ -69,14 +69,33 @@ jobs:
         if: needs.route.outputs.docs_only == 'true'
         env:
           ROUTE_MODE: ${{ needs.route.outputs.mode }}
-        run: echo "CI route docs-only fast-path skipped Stage-2 test suite, example compile, and seed tarball dry-run (mode=${ROUTE_MODE})."
+        run: echo "CI route docs-only fast-path skipped bootstrap cache, example compile, and seed tarball dry-run (mode=${ROUTE_MODE})."
 
-      - name: Run parallel test suite (Stage-2 bootstrap)
+      - name: Cache Stage-2 bootstrap compiler
+        id: bootstrap-cache
         if: needs.route.outputs.docs_only != 'true'
-        run: python3 scripts/run_tests_parallel.py
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fermix-bootstrap
+          key: fermix-bootstrap-${{ runner.os }}-${{ hashFiles('bootstrap/seed/fermix1.c', 'bootstrap/stage1/src/**', 'bootstrap/stage1/*.fmx', 'runtime/**', 'std/**') }}
+
+      - name: Build Stage-2 bootstrap compiler (on cache miss)
+        if: needs.route.outputs.docs_only != 'true' && steps.bootstrap-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/fermix-bootstrap"
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "scripts")
+          from run_tests_parallel import bootstrap_shared_stage2
+          bootstrap_shared_stage2(Path(".").resolve(), Path.home() / ".cache" / "fermix-bootstrap")
+          PY
 
       - name: Verify documented Fermix examples
         if: needs.route.outputs.docs_only != 'true'
+        env:
+          FERMIX_STAGE1_BIN: ${{ env.HOME }}/.cache/fermix-bootstrap/fermix1_stage2
         run: python3 scripts/verify_examples.py
 
       - name: Verify C23 seed tarball packaging dry-run
@@ -93,6 +112,59 @@ jobs:
             tar -czf "$stage_dir/fermix-seed-c23.tar.gz" -C "$stage_dir" bootstrap runtime LICENSE LICENSE-MULAN
             tar -tzf "$stage_dir/fermix-seed-c23.tar.gz" >/dev/null
           fi
+
+  test-shards-ubuntu:
+    name: Test Shard (ubuntu-latest ${{ matrix.shard }}/3)
+    needs: [route, governance-and-lint]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Skip notice for docs-only fast-path
+        if: needs.route.outputs.docs_only == 'true'
+        env:
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+          SHARD_INDEX: ${{ matrix.shard }}
+        run: echo "CI route docs-only fast-path skipped test shard ${SHARD_INDEX}/3 (mode=${ROUTE_MODE})."
+
+      - name: Checkout
+        if: needs.route.outputs.docs_only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Cache Stage-2 bootstrap compiler
+        id: bootstrap-cache
+        if: needs.route.outputs.docs_only != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fermix-bootstrap
+          key: fermix-bootstrap-${{ runner.os }}-${{ hashFiles('bootstrap/seed/fermix1.c', 'bootstrap/stage1/src/**', 'bootstrap/stage1/*.fmx', 'runtime/**', 'std/**') }}
+
+      - name: Build Stage-2 bootstrap compiler (on cache miss)
+        if: needs.route.outputs.docs_only != 'true' && steps.bootstrap-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.cache/fermix-bootstrap/fermix1_stage2" ]; then
+            mkdir -p "$HOME/.cache/fermix-bootstrap"
+            python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "scripts")
+          from run_tests_parallel import bootstrap_shared_stage2
+          bootstrap_shared_stage2(Path(".").resolve(), Path.home() / ".cache" / "fermix-bootstrap")
+          PY
+          fi
+
+      - name: Run parallel test suite shard (${{ matrix.shard }}/3)
+        if: needs.route.outputs.docs_only != 'true'
+        env:
+          FERMIX1_BIN: ${{ env.HOME }}/.cache/fermix-bootstrap/fermix1_stage2
+          FERMIX_STAGE1_BIN: ${{ env.HOME }}/.cache/fermix-bootstrap/fermix1_stage2
+        run: python3 scripts/run_tests_parallel.py --shard-index ${{ matrix.shard }} --shard-count 3
 
   lean-triple-check:
     name: Lean 4.36 Triple-Check Gate
@@ -132,14 +204,55 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
+      - name: Cache Stage-1 binary for Lean & TV gates
+        id: stage1-lean-cache
+        if: needs.route.outputs.lean_formal == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fermix-stage1-lean
+          key: fermix-stage1-lean-${{ runner.os }}-${{ hashFiles('bootstrap/seed/fermix1.c', 'runtime/**') }}
+
       - name: Build shared Stage-1 binary for Lean & TV gates
         if: needs.route.outputs.lean_formal == 'true'
+        env:
+          STAGE1_CACHE_HIT: ${{ steps.stage1-lean-cache.outputs.cache-hit }}
         run: |
-          gcc -std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror \
-            -Iruntime \
-            bootstrap/seed/fermix1.c \
-            runtime/fermix_std.c \
-            -o /tmp/fermix1_lean
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/fermix-stage1-lean"
+          if [ "$STAGE1_CACHE_HIT" != "true" ] || [ ! -x "$HOME/.cache/fermix-stage1-lean/fermix1_lean" ]; then
+            gcc -std=c23 -O2 -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror \
+              -Iruntime \
+              bootstrap/seed/fermix1.c \
+              runtime/fermix_std.c \
+              -o "$HOME/.cache/fermix-stage1-lean/fermix1_lean"
+          else
+            echo "Reusing cached Stage-1 binary for Lean & TV gates."
+          fi
+          cp "$HOME/.cache/fermix-stage1-lean/fermix1_lean" /tmp/fermix1_lean
+
+      - name: Cache Lean 4.36.0 fermix-formal TV build
+        id: lean-tv-cache
+        if: needs.route.outputs.lean_formal == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fermix-formal
+          key: fermix-formal-tv-${{ runner.os }}-v4.36.0-${{ hashFiles('SPEC.md', 'scripts/verify-translation-validation.py') }}
+
+      - name: Build fermix-formal TV verifier (on cache miss)
+        if: needs.route.outputs.lean_formal == 'true' && steps.lean-tv-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          formal_dir="$HOME/.cache/fermix-formal"
+          if [ ! -x "$formal_dir/.lake/build/bin/fmx-tv" ]; then
+            rm -rf "$formal_dir"
+            mkdir -p "$formal_dir"
+            formal_sha="$(python3 -c 'import re, pathlib; s = pathlib.Path("scripts/verify-translation-validation.py").read_text(); m = re.search(r"FERMIX_FORMAL_SHA\s*=\s*\"([0-9a-f]+)\"", s); assert m; print(m.group(1))')"
+            git -C "$formal_dir" init -q
+            git -C "$formal_dir" remote add origin https://github.com/fermix-lang/fermix-formal.git
+            git -C "$formal_dir" fetch --depth 1 origin "$formal_sha"
+            git -C "$formal_dir" checkout -q FETCH_HEAD
+            lake -d "$formal_dir" build fmx-tv
+          fi
 
       - name: Run Lean 4.36.0 Triple-Check Gate (zero-Rust Stage-1)
         if: needs.route.outputs.lean_formal == 'true'
@@ -147,11 +260,11 @@ jobs:
 
       - name: Run Lean 4.36.0 Translation Validation Gate (`fmx-tv-v1` & `fmx-tv-v2`, Issue #106)
         if: needs.route.outputs.lean_formal == 'true'
-        run: python3 scripts/verify-translation-validation.py --check-v2 --stage1 /tmp/fermix1_lean
+        run: python3 scripts/verify-translation-validation.py --check-v2 --stage1 /tmp/fermix1_lean --formal-dir "$HOME/.cache/fermix-formal"
 
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
-    needs: [route, governance-and-lint]
+    needs: [route, governance-and-lint, test-shards-ubuntu]
     strategy:
       fail-fast: false
       matrix:
