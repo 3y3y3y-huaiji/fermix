@@ -515,6 +515,9 @@ fn translate_nir_to_asm(inout c: Compiler, fn_idx: i64) using (FFI) {
             asm_cstr("\n");
         } else if op == N_TRAP {
             asm_cstr("    ud2\n");
+        } else if op != N_NOP {
+            c.has_error = 4;
+            return;
         }
         i += 1;
     }
@@ -611,6 +614,14 @@ fn main() -> i32 using (FFI) {
     }
     if c.has_error == 2 {
         err_stdout_stderr("error: unsupported F-Core node CORE_DROP in experimental native backend (fail-closed)\n");
+        return 1;
+    }
+    if c.has_error == 4 {
+        err_stdout_stderr("error: malformed or unsupported F-Core IR in x86_64 native backend (fail-closed)\n");
+        return 1;
+    }
+    if c.has_error != 0 {
+        err_stdout_stderr("error: native backend compilation failed (fail-closed)\n");
         return 1;
     }
     if c.overflow != 0 {

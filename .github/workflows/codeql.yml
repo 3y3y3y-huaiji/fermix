@@ -12,6 +12,10 @@ on:
       - 'tests/**'
       - 'bootstrap/stage1/tests/*.py'
       - 'examples/**/*.py'
+      - 'runtime/**'
+      - 'bootstrap/seed/**'
+      - 'examples/**/*.c'
+      - 'tools/**/*.c'
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
@@ -35,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ['actions', 'python']
+        language: ['actions', 'python', 'c-cpp']
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

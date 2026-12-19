@@ -4,7 +4,7 @@
   "description": "Zero-dependency Fermix (.fmx) language support: syntax highlighting, live Stage-1 diagnostics, standalone fermix-lsp integration (definition, hover, completion) and fermix-fmt formatting.",
   "version": "0.3.0",
   "publisher": "fermix-lang",
-  "license": "MIT",
+  "license": "Apache-2.0 WITH LLVM-exception OR MulanPSL-2.0",
   "engines": {
     "vscode": "^1.75.0"
   },

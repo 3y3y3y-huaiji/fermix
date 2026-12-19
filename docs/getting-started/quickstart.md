@@ -20,7 +20,7 @@ From a local clone of the repository, inspect `install.sh` and install with:
 sh install.sh --from-local
 ```
 
-The installer compiles `bootstrap/seed/fermix1.c` plus `crates/fermix-std/runtime/fermix_std.c` and places the `fermix` binary in `~/.local/bin` (pass `--prefix <dir>` to change the location). Add that directory to your `PATH` if the installer reminds you to.
+The installer compiles `bootstrap/seed/fermix1.c` plus `runtime/fermix_std.c` and places the `fermix` binary in `~/.local/bin` (pass `--prefix <dir>` to change the location). Add that directory to your `PATH` if the installer reminds you to.
 
 ## 2. Write and run `hello.fmx`
 
