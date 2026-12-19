@@ -19,8 +19,8 @@
 
 <!-- Check `[x]` only for checks you actually ran; leave unrun items as `[ ]`. -->
 
-- [ ] Formatting & lint checks passed (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`)
-- [ ] Workspace tests passed (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [ ] Repository governance & SPEC gates passed (`python scripts/verify-governance.py`)
+- [ ] Repository governance & SPEC gates passed (`python3 scripts/verify-governance.py`)
+- [ ] Parallel test suite passed (`python3 scripts/run_tests_parallel.py`)
+- [ ] Bootstrap self-hosting check passed (`python3 scripts/verify-bootstrap.py`, when touching compiler/runtime)
 - [ ] Tracking Issue & Roadmap Sync: linked `Closes #N` / `Refs #N` and ticked completed sub-items on tracking issues (e.g. `#34`, `#113`)
 - [ ] Docs-only / config-only change (verified locally & handed to CI)

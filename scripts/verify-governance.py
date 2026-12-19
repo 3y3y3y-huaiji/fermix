@@ -923,15 +923,13 @@ def check_pr_metadata() -> list[str]:
             f"PR title `{pr_title}` must follow English Conventional Commits (e.g. `feat(check): ...`)."
         )
     if pr_body:
-        collapsed_zh_match = re.search(
+        zh_match = re.search(
             r"(?ms)^\s*<details\b[^>]*>\s*<summary>\s*简体中文\s*</summary>.*?</details>",
             pr_body,
         )
-        heading_zh_match = re.search(r"(?m)^##\s+简体中文\s*$", pr_body)
-        zh_match = collapsed_zh_match or heading_zh_match
         if not zh_match:
             errors.append(
-                "PR body must include a `<details><summary>简体中文</summary>...</details>` block (or legacy `## 简体中文` heading during org transition)."
+                "PR body must include a `<details><summary>简体中文</summary>...</details>` block."
             )
         if "## Summary" not in pr_body:
             errors.append("PR body must include an English `## Summary` section.")
@@ -940,7 +938,7 @@ def check_pr_metadata() -> list[str]:
             en_pos = pr_body.index("## Summary")
             if zh_pos > en_pos:
                 errors.append(
-                    "PR body must place the Simplified Chinese section before `## Summary`."
+                    "PR body must place the `<details><summary>简体中文</summary>...</details>` block before `## Summary`."
                 )
         if "## Verification" not in pr_body or "- [" not in pr_body:
             errors.append("PR body must include a `## Verification` checklist with checkboxes.")
