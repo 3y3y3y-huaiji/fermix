@@ -51,7 +51,7 @@ jobs:
   org-pr-governance:
     name: Org PR Governance & Actionlint
     if: github.event_name == 'pull_request'
-    uses: fermix-lang/.github/.github/workflows/pr-governance.yml@5e7e6dd6b60c3741066e9cbc30f1463a33e8e99f
+    uses: fermix-lang/.github/.github/workflows/pr-governance.yml@50cd3e2b979d23c0744b03ec3fae9bf66a337b6a
     with:
-      control_plane_ref: 5e7e6dd6b60c3741066e9cbc30f1463a33e8e99f
+      control_plane_ref: 50cd3e2b979d23c0744b03ec3fae9bf66a337b6a
       run_actionlint: true
