@@ -97,6 +97,17 @@ def discover_modules(tests_dir: Path, pattern: str) -> list[str]:
     return modules
 
 
+def shard_modules(modules: list[str], shard_index: int, shard_count: int) -> list[str]:
+    """Deterministically partition `modules` across `shard_count` 1-based shards."""
+    if shard_count < 1:
+        raise ValueError(f"shard_count must be >= 1, got {shard_count}")
+    if shard_index < 1 or shard_index > shard_count:
+        raise ValueError(f"shard_index must be in 1..{shard_count}, got {shard_index}")
+    if shard_count == 1:
+        return list(modules)
+    return [mod for idx, mod in enumerate(modules) if idx % shard_count == shard_index - 1]
+
+
 def run_module(
     module: str,
     root: Path,
@@ -139,14 +150,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pattern", default="test_*.py")
     parser.add_argument("--timeout", type=int, default=600, help="Per-module timeout in seconds")
     parser.add_argument(
+        "--shard-index",
+        type=int,
+        default=1,
+        help="1-based shard index when partitioning tests (default: 1)",
+    )
+    parser.add_argument(
+        "--shard-count",
+        type=int,
+        default=1,
+        help="Total number of shards to partition tests across (default: 1)",
+    )
+    parser.add_argument(
         "--no-bootstrap",
         action="store_true",
         help="Skip bootstrapping a shared Stage-2 compiler before running tests",
     )
     args = parser.parse_args(argv)
 
+    if args.shard_count < 1:
+        parser.error(f"--shard-count must be >= 1, got {args.shard_count}")
+    if args.shard_index < 1 or args.shard_index > args.shard_count:
+        parser.error(f"--shard-index must be in 1..{args.shard_count}, got {args.shard_index}")
+
     jobs = max(1, args.jobs)
-    modules = discover_modules(args.tests_dir, args.pattern)
+    all_modules = discover_modules(args.tests_dir, args.pattern)
+    modules = shard_modules(all_modules, args.shard_index, args.shard_count)
+    if not modules:
+        print(
+            f"Shard {args.shard_index}/{args.shard_count}: 0 of {len(all_modules)} test modules assigned; nothing to run.",
+            flush=True,
+        )
+        return 0
     child_env = os.environ.copy()
 
     with tempfile.TemporaryDirectory(prefix="fermix_parallel_stage2_") as tmp_dir:
@@ -160,7 +195,14 @@ def main(argv: list[str] | None = None) -> int:
             child_env["FERMIX1_BIN"] = str(stage2_bin)
             child_env["FERMIX_STAGE1_BIN"] = str(stage2_bin)
 
-        print(f"Running {len(modules)} test modules with {jobs} parallel worker(s)...", flush=True)
+        if args.shard_count > 1:
+            print(
+                f"Shard {args.shard_index}/{args.shard_count}: running {len(modules)} of "
+                f"{len(all_modules)} test modules with {jobs} parallel worker(s)...",
+                flush=True,
+            )
+        else:
+            print(f"Running {len(modules)} test modules with {jobs} parallel worker(s)...", flush=True)
 
         wall_start = time.monotonic()
         results: list[tuple[str, int, float, str]] = []
