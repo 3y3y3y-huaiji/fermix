@@ -835,12 +835,12 @@ fn build_file_to_bin_ex(in_path: str, out_bin: str, link_std: bool, static_link:
     if static_link {
         fmx_str_push_cstr(cmd, "-static ");
     }
-    fmx_str_push_handle(cmd, c_path);
+    shell_push_quoted_handle(cmd, c_path);
     if link_std {
         fmx_str_push_cstr(cmd, " -DFMX_SINGLE_THREADED runtime/fermix_std.c -Iruntime");
     }
     fmx_str_push_cstr(cmd, " -o ");
-    fmx_str_push_cstr(cmd, out_bin);
+    shell_push_quoted_cstr(cmd, out_bin);
 
     let rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
     fmx_str_free(cmd);
@@ -1523,6 +1523,77 @@ fn run_build_cmd(argc: i64) -> i32 using (FFI) {
     return 0;
 }
 
+fn push_sanitized_uuid(dst: i64) -> bool using (FFI) {
+    let uuid_buf: i64 = fmx_file_read("/proc/sys/kernel/random/uuid");
+    if uuid_buf < 0 {
+        return false;
+    }
+    let n: i64 = fmx_str_len(uuid_buf);
+    var pushed: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        let b: i64 = fmx_str_byte_at(uuid_buf, i);
+        let is_digit: bool = b >= 48 && b <= 57;
+        let is_upper: bool = b >= 65 && b <= 70;
+        let is_lower: bool = b >= 97 && b <= 102;
+        if is_digit || is_upper || is_lower || b == 45 {
+            fmx_str_push_byte(dst, b);
+            pushed += 1;
+        }
+        i += 1;
+    }
+    fmx_str_free(uuid_buf);
+    return pushed >= 16;
+}
+
+fn create_private_tmp_dir(prefix: str, in_path: str) -> i64 using (FFI) {
+    let base_env: str = fermix_os_getenv("TMPDIR");
+    let dir: i64 = fmx_str_new();
+    if !cstr_eq(base_env, "") {
+        fmx_str_push_cstr(dir, base_env);
+        let blen: i64 = fmx_str_len(dir);
+        if blen > 0 && fmx_str_byte_at(dir, blen - 1) != 47 {
+            fmx_str_push_byte(dir, 47);
+        }
+    } else {
+        fmx_str_push_cstr(dir, "/tmp/");
+    }
+    fmx_str_push_cstr(dir, prefix);
+    if !push_sanitized_uuid(dir) {
+        let in_h: i64 = fmx_str_from_cstr(in_path);
+        let h: i64 = cache_hash_content(in_h, fermix_os_argv(0), fermix_os_getenv("HOME"));
+        fmx_str_push_handle(dir, h);
+        fmx_str_free(h);
+        fmx_str_free(in_h);
+    }
+    let mk_cmd: i64 = fmx_str_new();
+    fmx_str_push_cstr(mk_cmd, "mkdir -m 700 ");
+    shell_push_quoted_handle(mk_cmd, dir);
+    let mk_rc: i32 = fermix_os_exec(fmx_str_as_cstr(mk_cmd));
+    fmx_str_free(mk_cmd);
+    if mk_rc != 0 {
+        fmx_str_free(dir);
+        return -1;
+    }
+    return dir;
+}
+
+fn remove_private_tmp_dir(tmp_dir: i64) using (FFI) {
+    let rm_cmd: i64 = fmx_str_new();
+    fmx_str_push_cstr(rm_cmd, "rm -rf ");
+    shell_push_quoted_handle(rm_cmd, tmp_dir);
+    fermix_os_exec(fmx_str_as_cstr(rm_cmd));
+    fmx_str_free(rm_cmd);
+}
+
+fn exec_quoted_bin(bin_path: i64) -> i32 using (FFI) {
+    let run_cmd: i64 = fmx_str_new();
+    shell_push_quoted_handle(run_cmd, bin_path);
+    let rc: i32 = fermix_os_exec(fmx_str_as_cstr(run_cmd));
+    fmx_str_free(run_cmd);
+    return rc;
+}
+
 fn run_run_cmd(argc: i64) -> i32 using (FFI) {
     while true {
     if argc < 3 {
@@ -1595,29 +1666,27 @@ fn run_run_cmd(argc: i64) -> i32 using (FFI) {
         return 2;
     }
 
-    let base_h: i64 = path_basename(in_path);
+    let tmp_dir: i64 = create_private_tmp_dir("fermix_run_", in_path);
+    if tmp_dir < 0 {
+        return 4;
+    }
     let tmp_bin: i64 = fmx_str_new();
-    fmx_str_push_cstr(tmp_bin, "/tmp/fermix_run_");
-    fmx_str_push_handle(tmp_bin, base_h);
-    fmx_str_free(base_h);
+    fmx_str_push_handle(tmp_bin, tmp_dir);
+    fmx_str_push_cstr(tmp_bin, "/prog");
 
     let build_rc: i32 = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, no_cache, fuel_limit);
     if build_rc != 0 {
+        remove_private_tmp_dir(tmp_dir);
         fmx_str_free(tmp_bin);
+        fmx_str_free(tmp_dir);
         return build_rc;
     }
 
-    let run_rc: i32 = fermix_os_exec(fmx_str_as_cstr(tmp_bin));
+    let run_rc: i32 = exec_quoted_bin(tmp_bin);
 
-    let rm_cmd: i64 = fmx_str_new();
-    fmx_str_push_cstr(rm_cmd, "rm -f '");
-    fmx_str_push_handle(rm_cmd, tmp_bin);
-    fmx_str_push_cstr(rm_cmd, "' '");
-    fmx_str_push_handle(rm_cmd, tmp_bin);
-    fmx_str_push_cstr(rm_cmd, ".c'");
-    fermix_os_exec(fmx_str_as_cstr(rm_cmd));
-    fmx_str_free(rm_cmd);
+    remove_private_tmp_dir(tmp_dir);
     fmx_str_free(tmp_bin);
+    fmx_str_free(tmp_dir);
     return run_rc;
     }
     return 0;
@@ -1775,27 +1844,25 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
         fmx_ast_free(tests);
         fmx_ast_free(toks);
         fmx_str_free(src);
-        let base_h: i64 = path_basename(in_path);
+        let tmp_dir: i64 = create_private_tmp_dir("fermix_test_", in_path);
+        if tmp_dir < 0 {
+            return 4;
+        }
         let tmp_bin: i64 = fmx_str_new();
-        fmx_str_push_cstr(tmp_bin, "/tmp/fermix_test_");
-        fmx_str_push_handle(tmp_bin, base_h);
-        fmx_str_free(base_h);
+        fmx_str_push_handle(tmp_bin, tmp_dir);
+        fmx_str_push_cstr(tmp_bin, "/prog");
 
         let brc: i32 = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, false, fuel_limit);
         if brc != 0 {
+            remove_private_tmp_dir(tmp_dir);
             fmx_str_free(tmp_bin);
+            fmx_str_free(tmp_dir);
             return brc;
         }
-        let rrc: i32 = fermix_os_exec(fmx_str_as_cstr(tmp_bin));
-        let rm_cmd: i64 = fmx_str_new();
-        fmx_str_push_cstr(rm_cmd, "rm -f '");
-        fmx_str_push_handle(rm_cmd, tmp_bin);
-        fmx_str_push_cstr(rm_cmd, "' '");
-        fmx_str_push_handle(rm_cmd, tmp_bin);
-        fmx_str_push_cstr(rm_cmd, ".c'");
-        fermix_os_exec(fmx_str_as_cstr(rm_cmd));
-        fmx_str_free(rm_cmd);
+        let rrc: i32 = exec_quoted_bin(tmp_bin);
+        remove_private_tmp_dir(tmp_dir);
         fmx_str_free(tmp_bin);
+        fmx_str_free(tmp_dir);
         return rrc;
     }
 
@@ -1860,11 +1927,13 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     fmx_ast_free(toks);
     fmx_str_free(src);
 
-    let base_h: i64 = path_basename(in_path);
+    let tmp_dir: i64 = create_private_tmp_dir("fermix_test_", in_path);
+    if tmp_dir < 0 {
+        return 4;
+    }
     let tmp_bin: i64 = fmx_str_new();
-    fmx_str_push_cstr(tmp_bin, "/tmp/fermix_test_");
-    fmx_str_push_handle(tmp_bin, base_h);
-    fmx_str_free(base_h);
+    fmx_str_push_handle(tmp_bin, tmp_dir);
+    fmx_str_push_cstr(tmp_bin, "/prog");
 
     let c_path: i64 = fmx_str_new();
     fmx_str_push_handle(c_path, tmp_bin);
@@ -1873,8 +1942,10 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     let wr: i64 = fmx_file_write(fmx_str_as_cstr(c_path), c_out);
     fmx_str_free(c_out);
     if wr != 0 {
+        remove_private_tmp_dir(tmp_dir);
         fmx_str_free(c_path);
         fmx_str_free(tmp_bin);
+        fmx_str_free(tmp_dir);
         return 4;
     }
 
@@ -1882,33 +1953,29 @@ fn run_test_cmd(argc: i64) -> i32 using (FFI) {
     let cmd: i64 = fmx_str_new();
     fmx_str_push_cstr(cmd, cc);
     fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
-    fmx_str_push_handle(cmd, c_path);
+    shell_push_quoted_handle(cmd, c_path);
     if link_std {
         fmx_str_push_cstr(cmd, " -DFMX_SINGLE_THREADED runtime/fermix_std.c -Iruntime");
     }
     fmx_str_push_cstr(cmd, " -o ");
-    fmx_str_push_handle(cmd, tmp_bin);
+    shell_push_quoted_handle(cmd, tmp_bin);
 
     let comp_rc: i32 = fermix_os_exec(fmx_str_as_cstr(cmd));
     fmx_str_free(cmd);
     if comp_rc != 0 {
+        remove_private_tmp_dir(tmp_dir);
         fmx_str_free(c_path);
         fmx_str_free(tmp_bin);
+        fmx_str_free(tmp_dir);
         return comp_rc;
     }
 
-    let run_rc: i32 = fermix_os_exec(fmx_str_as_cstr(tmp_bin));
+    let run_rc: i32 = exec_quoted_bin(tmp_bin);
 
-    let rm_cmd: i64 = fmx_str_new();
-    fmx_str_push_cstr(rm_cmd, "rm -f '");
-    fmx_str_push_handle(rm_cmd, tmp_bin);
-    fmx_str_push_cstr(rm_cmd, "' '");
-    fmx_str_push_handle(rm_cmd, c_path);
-    fmx_str_push_cstr(rm_cmd, "'");
-    fermix_os_exec(fmx_str_as_cstr(rm_cmd));
-    fmx_str_free(rm_cmd);
+    remove_private_tmp_dir(tmp_dir);
     fmx_str_free(c_path);
     fmx_str_free(tmp_bin);
+    fmx_str_free(tmp_dir);
     return run_rc;
     }
     return 0;
