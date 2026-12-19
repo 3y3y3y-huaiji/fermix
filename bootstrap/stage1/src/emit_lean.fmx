@@ -422,6 +422,435 @@ fn lean_fn_is_tcb(toks: i64, src: i64, using_s: i64, using_e: i64, body_s: i64, 
 // Pure Value / Prop Expression Extractor for Lean 4 `def` Bodies
 // ============================================================================
 
+fn lean_emit_trailing_fields(toks: i64, src: i64, out: i64, p_in: i64, end_pos: i64) -> i64 using (FFI) {
+    var p: i64 = p_in;
+    while p + 1 < end_pos && tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_IDENT {
+        fmx_str_push_cstr(out, ".");
+        lean_emit_ident(toks, src, out, p + 1);
+        p += 2;
+    }
+    return p;
+}
+
+fn lean_is_generic_call_hdr(toks: i64, p: i64) -> bool using (FFI) {
+    return tok_kind(toks, p + 2) == TOK_DOT
+        && tok_kind(toks, p + 3) == TOK_LBRACKET
+        && tok_kind(toks, p + 5) == TOK_RBRACKET
+        && tok_kind(toks, p + 6) == TOK_LPAREN;
+}
+
+fn lean_next_is_eq_op(toks: i64, p: i64, end_pos: i64) -> bool using (FFI) {
+    return p < end_pos && (tok_kind(toks, p) == TOK_EQEQ || tok_kind(toks, p) == TOK_NE);
+}
+
+fn lean_emit_bool_lit(toks: i64, out: i64, p: i64, end_pos: i64, prop_mode: bool, after_eq_op: bool, is_true: bool) using (FFI) {
+    let as_prop: bool = prop_mode && !after_eq_op && !lean_next_is_eq_op(toks, p + 1, end_pos);
+    if is_true {
+        if as_prop { fmx_str_push_cstr(out, "True"); } else { fmx_str_push_cstr(out, "true"); }
+    } else {
+        if as_prop { fmx_str_push_cstr(out, "False"); } else { fmx_str_push_cstr(out, "false"); }
+    }
+}
+
+fn lean_emit_bf_get_val(out: i64, b0: i64, off_v: i64, w_v: i64, bv_mode: bool) using (FFI) {
+    if bv_mode {
+        if off_v == 0 {
+            fmx_str_push_cstr(out, "((");
+            fmx_str_push_handle(out, b0);
+            fmx_str_push_cstr(out, ") &&& (");
+            lean_pow2_minus1_str(out, w_v);
+            fmx_str_push_cstr(out, " : BitVec 64))");
+        } else {
+            fmx_str_push_cstr(out, "(((");
+            fmx_str_push_handle(out, b0);
+            fmx_str_push_cstr(out, ") >>> (");
+            fmx_str_push_i64(out, off_v);
+            fmx_str_push_cstr(out, " : BitVec 64)) &&& (");
+            lean_pow2_minus1_str(out, w_v);
+            fmx_str_push_cstr(out, " : BitVec 64))");
+        }
+    } else if off_v == 0 {
+        fmx_str_push_cstr(out, "((");
+        fmx_str_push_handle(out, b0);
+        fmx_str_push_cstr(out, ") % (");
+        lean_pow2_str(out, w_v);
+        fmx_str_push_cstr(out, " : Int))");
+    } else {
+        fmx_str_push_cstr(out, "(((");
+        fmx_str_push_handle(out, b0);
+        fmx_str_push_cstr(out, ") / (");
+        lean_pow2_str(out, off_v);
+        fmx_str_push_cstr(out, " : Int)) % (");
+        lean_pow2_str(out, w_v);
+        fmx_str_push_cstr(out, " : Int))");
+    }
+}
+
+fn lean_extract_bf_get(amod: AbiModule, lctx: LeanCtx, out: i64, p: i64, bv_mode: bool) -> i64 using (FFI) {
+    let toks: i64 = lctx.toks;
+    let lp: i64 = p + 6;
+    let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+    let lim: i64 = rp_end - 1;
+    let a0_s: i64 = lp + 1;
+    let a0_e: i64 = lean_find_arg_end(toks, a0_s, lim);
+    if a0_e <= a0_s || tok_kind(toks, a0_e) != TOK_COMMA { return -1; }
+    let a1_s: i64 = a0_e + 1;
+    let a1_e: i64 = lean_find_arg_end(toks, a1_s, lim);
+    if a1_e != a1_s + 1 || tok_kind(toks, a1_s) != TOK_INT || tok_kind(toks, a1_e) != TOK_COMMA { return -1; }
+    let a2_s: i64 = a1_e + 1;
+    let a2_e: i64 = lean_find_arg_end(toks, a2_s, lim);
+    if a2_e != a2_s + 1 || tok_kind(toks, a2_s) != TOK_INT { return -1; }
+    let off_v: i64 = fmx_ast_c(toks, a1_s);
+    let w_v: i64 = fmx_ast_c(toks, a2_s);
+    if off_v < 0 || off_v >= 64 || w_v < 1 || w_v > 64 { return -1; }
+    let b0: i64 = fmx_str_new();
+    let ok0: bool = lean_extract_expr(amod, lctx, b0, a0_s, a0_e, bv_mode, false);
+    if !ok0 {
+        fmx_str_free(b0);
+        return -1;
+    }
+    lean_emit_bf_get_val(out, b0, off_v, w_v, bv_mode);
+    fmx_str_free(b0);
+    return rp_end;
+}
+
+fn lean_emit_sat_wrap_op(out: i64, ak: i64, tcode: i64, b0: i64, b1: i64, bv_mode: bool) using (FFI) {
+    let expr_b: i64 = fmx_str_new();
+    fmx_str_push_cstr(expr_b, "((");
+    fmx_str_push_handle(expr_b, b0);
+    if ak == 1 || ak == 5 {
+        fmx_str_push_cstr(expr_b, ") + (");
+    } else if ak == 2 || ak == 6 {
+        fmx_str_push_cstr(expr_b, ") - (");
+    } else {
+        fmx_str_push_cstr(expr_b, ") * (");
+    }
+    fmx_str_push_handle(expr_b, b1);
+    fmx_str_push_cstr(expr_b, "))");
+    let is_unsigned: bool = tcode == 1 || tcode == 2 || tcode == 3 || tcode == 8;
+    if ak <= 3 {
+        fmx_str_push_cstr(out, "(if ");
+        fmx_str_push_handle(out, expr_b);
+        fmx_str_push_cstr(out, " > (");
+        lean_emit_arith_hi(out, tcode);
+        fmx_str_push_cstr(out, " : Int) then (");
+        lean_emit_arith_hi(out, tcode);
+        fmx_str_push_cstr(out, " : Int) else if ");
+        fmx_str_push_handle(out, expr_b);
+        fmx_str_push_cstr(out, " < (");
+        lean_emit_type_lo(out, tcode);
+        fmx_str_push_cstr(out, " : Int) then (");
+        lean_emit_type_lo(out, tcode);
+        fmx_str_push_cstr(out, " : Int) else ");
+        fmx_str_push_handle(out, expr_b);
+        fmx_str_push_cstr(out, ")");
+    } else if bv_mode && is_unsigned {
+        if tcode == 8 {
+            fmx_str_push_handle(out, expr_b);
+        } else {
+            fmx_str_push_cstr(out, "(");
+            fmx_str_push_handle(out, expr_b);
+            fmx_str_push_cstr(out, " &&& (");
+            lean_emit_type_hi(out, tcode);
+            fmx_str_push_cstr(out, " : BitVec 64))");
+        }
+    } else if is_unsigned {
+        fmx_str_push_cstr(out, "(");
+        fmx_str_push_handle(out, expr_b);
+        fmx_str_push_cstr(out, " % (");
+        lean_emit_type_mod(out, tcode);
+        fmx_str_push_cstr(out, " : Int))");
+    } else {
+        fmx_str_push_cstr(out, "(((");
+        fmx_str_push_handle(out, expr_b);
+        fmx_str_push_cstr(out, " - (");
+        lean_emit_type_lo(out, tcode);
+        fmx_str_push_cstr(out, " : Int)) % (");
+        lean_emit_type_mod(out, tcode);
+        fmx_str_push_cstr(out, " : Int)) + (");
+        lean_emit_type_lo(out, tcode);
+        fmx_str_push_cstr(out, " : Int))");
+    }
+    fmx_str_free(expr_b);
+}
+
+fn lean_extract_arith_intrinsic(amod: AbiModule, lctx: LeanCtx, out: i64, p: i64, ak: i64, bv_mode: bool) -> i64 using (FFI) {
+    let toks: i64 = lctx.toks;
+    let tcode: i64 = lean_int_type_code(toks, lctx.src, p + 4);
+    if tcode == 0 { return -1; }
+    let lp: i64 = p + 6;
+    let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
+    let lim: i64 = rp_end - 1;
+    let a0_s: i64 = lp + 1;
+    let a0_e: i64 = lean_find_arg_end(toks, a0_s, lim);
+    if a0_e <= a0_s || tok_kind(toks, a0_e) != TOK_COMMA { return -1; }
+    let a1_s: i64 = a0_e + 1;
+    let a1_e: i64 = lean_find_arg_end(toks, a1_s, lim);
+    if a1_e <= a1_s { return -1; }
+    let b0: i64 = fmx_str_new();
+    let b1: i64 = fmx_str_new();
+    let ok0: bool = lean_extract_expr(amod, lctx, b0, a0_s, a0_e, bv_mode, false);
+    let ok1: bool = lean_extract_expr(amod, lctx, b1, a1_s, a1_e, bv_mode, false);
+    if !ok0 || !ok1 {
+        fmx_str_free(b0);
+        fmx_str_free(b1);
+        return -1;
+    }
+    if ak == 4 {
+        if tok_kind(toks, a1_e) != TOK_COMMA {
+            fmx_str_free(b0);
+            fmx_str_free(b1);
+            return -1;
+        }
+        let a2_s: i64 = a1_e + 1;
+        let a2_e: i64 = lean_find_arg_end(toks, a2_s, lim);
+        let b2: i64 = fmx_str_new();
+        let ok2: bool = lean_extract_expr(amod, lctx, b2, a2_s, a2_e, bv_mode, false);
+        if !ok2 {
+            fmx_str_free(b0);
+            fmx_str_free(b1);
+            fmx_str_free(b2);
+            return -1;
+        }
+        fmx_str_push_cstr(out, "(if (");
+        fmx_str_push_handle(out, b1);
+        fmx_str_push_cstr(out, ") > (");
+        fmx_str_push_handle(out, b2);
+        fmx_str_push_cstr(out, ") then (");
+        fmx_str_push_handle(out, b1);
+        fmx_str_push_cstr(out, ") else if (");
+        fmx_str_push_handle(out, b0);
+        fmx_str_push_cstr(out, ") < (");
+        fmx_str_push_handle(out, b1);
+        fmx_str_push_cstr(out, ") then (");
+        fmx_str_push_handle(out, b1);
+        fmx_str_push_cstr(out, ") else if (");
+        fmx_str_push_handle(out, b0);
+        fmx_str_push_cstr(out, ") > (");
+        fmx_str_push_handle(out, b2);
+        fmx_str_push_cstr(out, ") then (");
+        fmx_str_push_handle(out, b2);
+        fmx_str_push_cstr(out, ") else (");
+        fmx_str_push_handle(out, b0);
+        fmx_str_push_cstr(out, "))");
+        fmx_str_free(b2);
+    } else {
+        lean_emit_sat_wrap_op(out, ak, tcode, b0, b1, bv_mode);
+    }
+    fmx_str_free(b0);
+    fmx_str_free(b1);
+    return rp_end;
+}
+
+fn lean_extract_struct_lit(amod: AbiModule, lctx: LeanCtx, out: i64, p: i64, slit_lb: i64, end_pos: i64) -> i64 using (FFI) {
+    let toks: i64 = lctx.toks;
+    let src: i64 = lctx.src;
+    let srb: i64 = skip_balanced(toks, slit_lb, TOK_LBRACE, TOK_RBRACE);
+    if srb > end_pos {
+        return -1;
+    }
+    fmx_str_push_cstr(out, "({ ");
+    var fp: i64 = slit_lb + 1;
+    var fcnt: i64 = 0;
+    while fp < srb - 1 && tok_kind(toks, fp) != TOK_EOF {
+        if tok_kind(toks, fp) != TOK_IDENT || tok_kind(toks, fp + 1) != TOK_COLON {
+            return -1;
+        }
+        let fval_s: i64 = fp + 2;
+        let fval_e: i64 = lean_find_arg_end(toks, fval_s, srb - 1);
+        if fval_e <= fval_s {
+            return -1;
+        }
+        if fcnt > 0 {
+            fmx_str_push_cstr(out, ", ");
+        }
+        lean_emit_ident(toks, src, out, fp);
+        fmx_str_push_cstr(out, " := (");
+        if !lean_extract_expr(amod, lctx, out, fval_s, fval_e, false, false) {
+            return -1;
+        }
+        fmx_str_push_cstr(out, ")");
+        fcnt += 1;
+        if fval_e < srb - 1 && tok_kind(toks, fval_e) == TOK_COMMA {
+            fp = fval_e + 1;
+        } else {
+            fp = fval_e;
+        }
+    }
+    if fcnt == 0 {
+        return -1;
+    }
+    fmx_str_push_cstr(out, " } : ");
+    emit_tok_text(toks, src, out, p);
+    fmx_str_push_cstr(out, ")");
+    return lean_emit_trailing_fields(toks, src, out, srb, end_pos);
+}
+
+fn lean_extract_fn_call(
+    amod: AbiModule,
+    lctx: LeanCtx,
+    out: i64,
+    p_in: i64,
+    end_pos: i64,
+    bv_mode: bool,
+    prop_mode: bool,
+    after_eq_op: bool
+) -> i64 using (FFI) {
+    let toks: i64 = lctx.toks;
+    let src: i64 = lctx.src;
+    let fidx: i64 = lean_lookup_emitted_fn(lctx.efns, lctx.n_efns, toks, src, p_in);
+    if fidx < 0 {
+        return -1;
+    }
+    let ftag: i64 = fmx_ast_tag(lctx.efns, fidx);
+    let farity: i64 = fmx_ast_b(lctx.efns, fidx);
+    let fret_k: i64 = fmx_ast_c(lctx.efns, fidx);
+    if bv_mode && ftag != 2 {
+        return -1;
+    }
+    if !bv_mode && ftag != 1 && ftag != 3 {
+        return -1;
+    }
+    let rp_end: i64 = skip_balanced(toks, p_in + 1, TOK_LPAREN, TOK_RPAREN);
+    if rp_end > end_pos {
+        return -1;
+    }
+    let call_buf: i64 = fmx_str_new();
+    fmx_str_push_cstr(call_buf, "(");
+    lean_emit_ident(toks, src, call_buf, p_in);
+    var ap: i64 = p_in + 2;
+    var acnt: i64 = 0;
+    while ap < rp_end - 1 && tok_kind(toks, ap) != TOK_EOF {
+        let ae: i64 = lean_find_arg_end(toks, ap, rp_end - 1);
+        if ae <= ap {
+            fmx_str_free(call_buf);
+            return -1;
+        }
+        fmx_str_push_cstr(call_buf, " (");
+        if !lean_extract_expr(amod, lctx, call_buf, ap, ae, bv_mode, false) {
+            fmx_str_free(call_buf);
+            return -1;
+        }
+        fmx_str_push_cstr(call_buf, ")");
+        acnt += 1;
+        if ae < rp_end - 1 && tok_kind(toks, ae) == TOK_COMMA {
+            ap = ae + 1;
+        } else {
+            ap = ae;
+        }
+    }
+    if acnt != farity {
+        fmx_str_free(call_buf);
+        return -1;
+    }
+    fmx_str_push_cstr(call_buf, ")");
+    let p: i64 = lean_emit_trailing_fields(toks, src, call_buf, rp_end, end_pos);
+    if prop_mode && fret_k == 2 && !after_eq_op && !lean_next_is_eq_op(toks, p, end_pos) {
+        fmx_str_push_cstr(out, "(");
+        fmx_str_push_handle(out, call_buf);
+        fmx_str_push_cstr(out, " = true)");
+    } else {
+        fmx_str_push_handle(out, call_buf);
+    }
+    fmx_str_free(call_buf);
+    return p;
+}
+
+fn lean_extract_ident_var(lctx: LeanCtx, out: i64, p_in: i64, end_pos: i64, prop_mode: bool, after_eq_op: bool) -> i64 using (FFI) {
+    let toks: i64 = lctx.toks;
+    let src: i64 = lctx.src;
+    var vk: i64 = lean_lookup_param_kind(lctx.ltab, lctx.ln, toks, src, p_in);
+    if vk == 0 {
+        vk = lean_lookup_param_kind(lctx.ptab, lctx.pn, toks, src, p_in);
+    }
+    if vk != 1 && vk != 2 && vk != 4 && vk != 5 && vk != 6 {
+        return -1;
+    }
+    let vbuf: i64 = fmx_str_new();
+    lean_emit_ident(toks, src, vbuf, p_in);
+    let p: i64 = lean_emit_trailing_fields(toks, src, vbuf, p_in + 1, end_pos);
+    let has_field: bool = p > p_in + 1;
+    if prop_mode && vk == 2 && !has_field && !after_eq_op && !lean_next_is_eq_op(toks, p, end_pos) {
+        fmx_str_push_cstr(out, "(");
+        fmx_str_push_handle(out, vbuf);
+        fmx_str_push_cstr(out, " = true)");
+    } else {
+        fmx_str_push_handle(out, vbuf);
+    }
+    fmx_str_free(vbuf);
+    return p;
+}
+
+fn lean_extract_ident_atom(
+    amod: AbiModule,
+    lctx: LeanCtx,
+    out: i64,
+    p: i64,
+    end_pos: i64,
+    bv_mode: bool,
+    prop_mode: bool,
+    after_eq_op: bool
+) -> i64 using (FFI) {
+    let toks: i64 = lctx.toks;
+    let src: i64 = lctx.src;
+    // 1. Unit enum variant: `Enum.Variant`
+    if p + 2 < end_pos && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT && lean_is_unit_enum(amod, toks, src, p) {
+        emit_tok_text(toks, src, out, p);
+        fmx_str_push_cstr(out, ".");
+        emit_tok_text(toks, src, out, p + 2);
+        return p + 3;
+    }
+    // 2. Struct literal: `StructName.{ field: expr, ... }` or `StructName { field: expr, ... }`
+    var slit_lb: i64 = -1;
+    if !bv_mode && lean_is_emitted_struct(lctx.es, lctx.n_es, toks, src, p) {
+        slit_lb = core_struct_lit_lbrace(toks, src, p, end_pos);
+        if slit_lb < 0 && p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_LBRACE && tok_kind(toks, p + 2) == TOK_RBRACE {
+            slit_lb = p + 1;
+        }
+    }
+    if slit_lb >= 0 {
+        return lean_extract_struct_lit(amod, lctx, out, p, slit_lb, end_pos);
+    }
+    // 3. Pure or TCB-opaque function call: `foo(e1, e2, ...)`
+    if p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_LPAREN {
+        return lean_extract_fn_call(amod, lctx, out, p, end_pos, bv_mode, prop_mode, after_eq_op);
+    }
+    // 4. Local variable or parameter lookup (locals shadow params)
+    return lean_extract_ident_var(lctx, out, p, end_pos, prop_mode, after_eq_op);
+}
+
+// Returns 0 if not an operator, 1 if matched (after_eq_op = false), 2 if matched (after_eq_op = true).
+fn lean_emit_expr_op(out: i64, k: i64, prev_atom: bool, bv_mode: bool, prop_mode: bool) -> i64 using (FFI) {
+    if k == TOK_PLUS { fmx_str_push_cstr(out, " + "); return 1; }
+    if k == TOK_MINUS {
+        if prev_atom { fmx_str_push_cstr(out, " - "); } else { fmx_str_push_cstr(out, "-"); }
+        return 1;
+    }
+    if k == TOK_STAR { fmx_str_push_cstr(out, " * "); return 1; }
+    if k == TOK_SLASH && !bv_mode { fmx_str_push_cstr(out, " / "); return 1; }
+    if k == TOK_PERCENT && !bv_mode { fmx_str_push_cstr(out, " % "); return 1; }
+    if bv_mode {
+        if k == TOK_AMP { fmx_str_push_cstr(out, " &&& "); return 1; }
+        if k == TOK_PIPE { fmx_str_push_cstr(out, " ||| "); return 1; }
+        if k == TOK_CARET { fmx_str_push_cstr(out, " ^^^ "); return 1; }
+        if k == TOK_SHL { fmx_str_push_cstr(out, " <<< "); return 1; }
+        if k == TOK_SHR { fmx_str_push_cstr(out, " >>> "); return 1; }
+        if k == TOK_TILDE { fmx_str_push_cstr(out, "~~~"); return 1; }
+    }
+    if prop_mode {
+        if k == TOK_LT { fmx_str_push_cstr(out, " < "); return 1; }
+        if k == TOK_LE { fmx_str_push_cstr(out, " <= "); return 1; }
+        if k == TOK_GT { fmx_str_push_cstr(out, " > "); return 1; }
+        if k == TOK_GE { fmx_str_push_cstr(out, " >= "); return 1; }
+        if k == TOK_EQEQ { fmx_str_push_cstr(out, " = "); return 2; }
+        if k == TOK_NE { fmx_str_push_cstr(out, " != "); return 2; }
+        if k == TOK_ANDAND { fmx_str_push_cstr(out, " /\\ "); return 1; }
+        if k == TOK_OROR { fmx_str_push_cstr(out, " \\/ "); return 1; }
+        if k == TOK_BANG { fmx_str_push_cstr(out, "Not "); return 1; }
+    }
+    return 0;
+}
+
 fn lean_extract_expr(
     amod: AbiModule,
     lctx: LeanCtx,
@@ -468,12 +897,7 @@ fn lean_extract_expr(
                 return false;
             }
             fmx_str_push_cstr(out, ")");
-            p = close_p;
-            while p + 1 < end_pos && tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_IDENT {
-                fmx_str_push_cstr(out, ".");
-                lean_emit_ident(toks, src, out, p + 1);
-                p += 2;
-            }
+            p = lean_emit_trailing_fields(toks, src, out, close_p, end_pos);
             prev_atom = true;
             after_eq_op = false;
             continue;
@@ -484,200 +908,25 @@ fn lean_extract_expr(
             after_eq_op = false;
             continue;
         }
-        // `@bf_get.[T](val, off, width)`
-        if k == TOK_AT && p + 6 < end_pos && tok_is_kw(toks, src, p + 1, "bf_get") {
-            if tok_kind(toks, p + 2) == TOK_DOT && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 5) == TOK_RBRACKET && tok_kind(toks, p + 6) == TOK_LPAREN {
-                let lp: i64 = p + 6;
-                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
-                let lim: i64 = rp_end - 1;
-                let a0_s: i64 = lp + 1;
-                let a0_e: i64 = lean_find_arg_end(toks, a0_s, lim);
-                if a0_e > a0_s && tok_kind(toks, a0_e) == TOK_COMMA {
-                    let a1_s: i64 = a0_e + 1;
-                    let a1_e: i64 = lean_find_arg_end(toks, a1_s, lim);
-                    if a1_e == a1_s + 1 && tok_kind(toks, a1_s) == TOK_INT && tok_kind(toks, a1_e) == TOK_COMMA {
-                        let a2_s: i64 = a1_e + 1;
-                        let a2_e: i64 = lean_find_arg_end(toks, a2_s, lim);
-                        if a2_e == a2_s + 1 && tok_kind(toks, a2_s) == TOK_INT {
-                            let off_v: i64 = fmx_ast_c(toks, a1_s);
-                            let w_v: i64 = fmx_ast_c(toks, a2_s);
-                            if off_v >= 0 && off_v < 64 && w_v >= 1 && w_v <= 64 {
-                                let b0: i64 = fmx_str_new();
-                                let ok0: bool = lean_extract_expr(amod, lctx, b0, a0_s, a0_e, bv_mode, false);
-                                if !ok0 {
-                                    fmx_str_free(b0);
-                                    return false;
-                                }
-                                if bv_mode {
-                                    if off_v == 0 {
-                                        fmx_str_push_cstr(out, "((");
-                                        fmx_str_push_handle(out, b0);
-                                        fmx_str_push_cstr(out, ") &&& (");
-                                        lean_pow2_minus1_str(out, w_v);
-                                        fmx_str_push_cstr(out, " : BitVec 64))");
-                                    } else {
-                                        fmx_str_push_cstr(out, "(((");
-                                        fmx_str_push_handle(out, b0);
-                                        fmx_str_push_cstr(out, ") >>> (");
-                                        fmx_str_push_i64(out, off_v);
-                                        fmx_str_push_cstr(out, " : BitVec 64)) &&& (");
-                                        lean_pow2_minus1_str(out, w_v);
-                                        fmx_str_push_cstr(out, " : BitVec 64))");
-                                    }
-                                } else if off_v == 0 {
-                                    fmx_str_push_cstr(out, "((");
-                                    fmx_str_push_handle(out, b0);
-                                    fmx_str_push_cstr(out, ") % (");
-                                    lean_pow2_str(out, w_v);
-                                    fmx_str_push_cstr(out, " : Int))");
-                                } else {
-                                    fmx_str_push_cstr(out, "(((");
-                                    fmx_str_push_handle(out, b0);
-                                    fmx_str_push_cstr(out, ") / (");
-                                    lean_pow2_str(out, off_v);
-                                    fmx_str_push_cstr(out, " : Int)) % (");
-                                    lean_pow2_str(out, w_v);
-                                    fmx_str_push_cstr(out, " : Int))");
-                                }
-                                fmx_str_free(b0);
-                                p = rp_end;
-                                prev_atom = true;
-                                after_eq_op = false;
-                                continue;
-                            }
-                        }
-                    }
-                }
-                return false;
-            }
-        }
-        // `@sat_*` / `@wrap_*` intrinsics
         if k == TOK_AT && p + 6 < end_pos {
-            let ak: i64 = arith_intrinsic_kind(toks, src, p + 1);
-            if ak >= 1 && ak <= 7 && tok_kind(toks, p + 2) == TOK_DOT && tok_kind(toks, p + 3) == TOK_LBRACKET && tok_kind(toks, p + 5) == TOK_RBRACKET && tok_kind(toks, p + 6) == TOK_LPAREN {
-                let tcode: i64 = lean_int_type_code(toks, src, p + 4);
-                if tcode == 0 { return false; }
-                let lp: i64 = p + 6;
-                let rp_end: i64 = skip_balanced(toks, lp, TOK_LPAREN, TOK_RPAREN);
-                let lim: i64 = rp_end - 1;
-                let a0_s: i64 = lp + 1;
-                let a0_e: i64 = lean_find_arg_end(toks, a0_s, lim);
-                if a0_e <= a0_s || tok_kind(toks, a0_e) != TOK_COMMA { return false; }
-                let a1_s: i64 = a0_e + 1;
-                let a1_e: i64 = lean_find_arg_end(toks, a1_s, lim);
-                if a1_e <= a1_s { return false; }
-                let b0: i64 = fmx_str_new();
-                let b1: i64 = fmx_str_new();
-                let ok0: bool = lean_extract_expr(amod, lctx, b0, a0_s, a0_e, bv_mode, false);
-                let ok1: bool = lean_extract_expr(amod, lctx, b1, a1_s, a1_e, bv_mode, false);
-                if !ok0 || !ok1 {
-                    fmx_str_free(b0);
-                    fmx_str_free(b1);
-                    return false;
-                }
-                if ak == 4 {
-                    if tok_kind(toks, a1_e) != TOK_COMMA {
-                        fmx_str_free(b0);
-                        fmx_str_free(b1);
-                        return false;
-                    }
-                    let a2_s: i64 = a1_e + 1;
-                    let a2_e: i64 = lean_find_arg_end(toks, a2_s, lim);
-                    let b2: i64 = fmx_str_new();
-                    let ok2: bool = lean_extract_expr(amod, lctx, b2, a2_s, a2_e, bv_mode, false);
-                    if !ok2 {
-                        fmx_str_free(b0);
-                        fmx_str_free(b1);
-                        fmx_str_free(b2);
-                        return false;
-                    }
-                    fmx_str_push_cstr(out, "(if (");
-                    fmx_str_push_handle(out, b1);
-                    fmx_str_push_cstr(out, ") > (");
-                    fmx_str_push_handle(out, b2);
-                    fmx_str_push_cstr(out, ") then (");
-                    fmx_str_push_handle(out, b1);
-                    fmx_str_push_cstr(out, ") else if (");
-                    fmx_str_push_handle(out, b0);
-                    fmx_str_push_cstr(out, ") < (");
-                    fmx_str_push_handle(out, b1);
-                    fmx_str_push_cstr(out, ") then (");
-                    fmx_str_push_handle(out, b1);
-                    fmx_str_push_cstr(out, ") else if (");
-                    fmx_str_push_handle(out, b0);
-                    fmx_str_push_cstr(out, ") > (");
-                    fmx_str_push_handle(out, b2);
-                    fmx_str_push_cstr(out, ") then (");
-                    fmx_str_push_handle(out, b2);
-                    fmx_str_push_cstr(out, ") else (");
-                    fmx_str_push_handle(out, b0);
-                    fmx_str_push_cstr(out, "))");
-                    fmx_str_free(b2);
-                } else {
-                    let expr_b: i64 = fmx_str_new();
-                    fmx_str_push_cstr(expr_b, "((");
-                    fmx_str_push_handle(expr_b, b0);
-                    if ak == 1 || ak == 5 {
-                        fmx_str_push_cstr(expr_b, ") + (");
-                    } else if ak == 2 || ak == 6 {
-                        fmx_str_push_cstr(expr_b, ") - (");
-                    } else {
-                        fmx_str_push_cstr(expr_b, ") * (");
-                    }
-                    fmx_str_push_handle(expr_b, b1);
-                    fmx_str_push_cstr(expr_b, "))");
-                    if ak <= 3 {
-                        fmx_str_push_cstr(out, "(if ");
-                        fmx_str_push_handle(out, expr_b);
-                        fmx_str_push_cstr(out, " > (");
-                        lean_emit_arith_hi(out, tcode);
-                        fmx_str_push_cstr(out, " : Int) then (");
-                        lean_emit_arith_hi(out, tcode);
-                        fmx_str_push_cstr(out, " : Int) else if ");
-                        fmx_str_push_handle(out, expr_b);
-                        fmx_str_push_cstr(out, " < (");
-                        lean_emit_type_lo(out, tcode);
-                        fmx_str_push_cstr(out, " : Int) then (");
-                        lean_emit_type_lo(out, tcode);
-                        fmx_str_push_cstr(out, " : Int) else ");
-                        fmx_str_push_handle(out, expr_b);
-                        fmx_str_push_cstr(out, ")");
-                    } else if bv_mode && (tcode == 1 || tcode == 2 || tcode == 3 || tcode == 8) {
-                        if tcode == 8 {
-                            fmx_str_push_handle(out, expr_b);
-                        } else {
-                            fmx_str_push_cstr(out, "(");
-                            fmx_str_push_handle(out, expr_b);
-                            fmx_str_push_cstr(out, " &&& (");
-                            lean_emit_type_hi(out, tcode);
-                            fmx_str_push_cstr(out, " : BitVec 64))");
-                        }
-                    } else if tcode == 1 || tcode == 2 || tcode == 3 || tcode == 8 {
-                        fmx_str_push_cstr(out, "(");
-                        fmx_str_push_handle(out, expr_b);
-                        fmx_str_push_cstr(out, " % (");
-                        lean_emit_type_mod(out, tcode);
-                        fmx_str_push_cstr(out, " : Int))");
-                    } else {
-                        fmx_str_push_cstr(out, "(((");
-                        fmx_str_push_handle(out, expr_b);
-                        fmx_str_push_cstr(out, " - (");
-                        lean_emit_type_lo(out, tcode);
-                        fmx_str_push_cstr(out, " : Int)) % (");
-                        lean_emit_type_mod(out, tcode);
-                        fmx_str_push_cstr(out, " : Int)) + (");
-                        lean_emit_type_lo(out, tcode);
-                        fmx_str_push_cstr(out, " : Int))");
-                    }
-                    fmx_str_free(expr_b);
-                }
-                fmx_str_free(b0);
-                fmx_str_free(b1);
-                p = rp_end;
+            if tok_is_kw(toks, src, p + 1, "bf_get") && lean_is_generic_call_hdr(toks, p) {
+                let np: i64 = lean_extract_bf_get(amod, lctx, out, p, bv_mode);
+                if np < 0 { return false; }
+                p = np;
                 prev_atom = true;
                 after_eq_op = false;
                 continue;
             }
+            let ak: i64 = arith_intrinsic_kind(toks, src, p + 1);
+            if ak >= 1 && ak <= 7 && lean_is_generic_call_hdr(toks, p) {
+                let np: i64 = lean_extract_arith_intrinsic(amod, lctx, out, p, ak, bv_mode);
+                if np < 0 { return false; }
+                p = np;
+                prev_atom = true;
+                after_eq_op = false;
+                continue;
+            }
+            return false;
         }
         if k == TOK_INT {
             if bv_mode { fmx_str_push_cstr(out, "("); }
@@ -690,249 +939,27 @@ fn lean_extract_expr(
             after_eq_op = false;
             continue;
         }
-        if tok_is_kw(toks, src, p, "true") {
-            let next_eq: bool = p + 1 < end_pos && (tok_kind(toks, p + 1) == TOK_EQEQ || tok_kind(toks, p + 1) == TOK_NE);
-            if prop_mode && !after_eq_op && !next_eq {
-                fmx_str_push_cstr(out, "True");
-            } else {
-                fmx_str_push_cstr(out, "true");
-            }
-            p += 1;
-            prev_atom = true;
-            after_eq_op = false;
-            continue;
-        }
-        if tok_is_kw(toks, src, p, "false") {
-            let next_eq: bool = p + 1 < end_pos && (tok_kind(toks, p + 1) == TOK_EQEQ || tok_kind(toks, p + 1) == TOK_NE);
-            if prop_mode && !after_eq_op && !next_eq {
-                fmx_str_push_cstr(out, "False");
-            } else {
-                fmx_str_push_cstr(out, "false");
-            }
+        if tok_is_kw(toks, src, p, "true") || tok_is_kw(toks, src, p, "false") {
+            lean_emit_bool_lit(toks, out, p, end_pos, prop_mode, after_eq_op, tok_is_kw(toks, src, p, "true"));
             p += 1;
             prev_atom = true;
             after_eq_op = false;
             continue;
         }
         if k == TOK_IDENT {
-            // 1. Unit enum variant: `Enum.Variant`
-            if p + 2 < end_pos && tok_kind(toks, p + 1) == TOK_DOT && tok_kind(toks, p + 2) == TOK_IDENT && lean_is_unit_enum(amod, toks, src, p) {
-                emit_tok_text(toks, src, out, p);
-                fmx_str_push_cstr(out, ".");
-                emit_tok_text(toks, src, out, p + 2);
-                p += 3;
-                prev_atom = true;
-                after_eq_op = false;
-                continue;
-            }
-            // 2. Struct literal: `StructName.{ field: expr, ... }` or `StructName { field: expr, ... }`
-            var slit_lb: i64 = -1;
-            if !bv_mode && lean_is_emitted_struct(lctx.es, lctx.n_es, toks, src, p) {
-                slit_lb = core_struct_lit_lbrace(toks, src, p, end_pos);
-                if slit_lb < 0 && p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_LBRACE && tok_kind(toks, p + 2) == TOK_RBRACE {
-                    slit_lb = p + 1;
-                }
-            }
-            if slit_lb >= 0 {
-                let srb: i64 = skip_balanced(toks, slit_lb, TOK_LBRACE, TOK_RBRACE);
-                if srb > end_pos {
-                    return false;
-                }
-                fmx_str_push_cstr(out, "({ ");
-                var fp: i64 = slit_lb + 1;
-                var fcnt: i64 = 0;
-                while fp < srb - 1 && tok_kind(toks, fp) != TOK_EOF {
-                    if tok_kind(toks, fp) != TOK_IDENT || tok_kind(toks, fp + 1) != TOK_COLON {
-                        return false;
-                    }
-                    let fval_s: i64 = fp + 2;
-                    let fval_e: i64 = lean_find_arg_end(toks, fval_s, srb - 1);
-                    if fval_e <= fval_s {
-                        return false;
-                    }
-                    if fcnt > 0 {
-                        fmx_str_push_cstr(out, ", ");
-                    }
-                    lean_emit_ident(toks, src, out, fp);
-                    fmx_str_push_cstr(out, " := (");
-                    if !lean_extract_expr(amod, lctx, out, fval_s, fval_e, false, false) {
-                        return false;
-                    }
-                    fmx_str_push_cstr(out, ")");
-                    fcnt += 1;
-                    if fval_e < srb - 1 && tok_kind(toks, fval_e) == TOK_COMMA {
-                        fp = fval_e + 1;
-                    } else {
-                        fp = fval_e;
-                    }
-                }
-                if fcnt == 0 {
-                    return false;
-                }
-                fmx_str_push_cstr(out, " } : ");
-                emit_tok_text(toks, src, out, p);
-                fmx_str_push_cstr(out, ")");
-                p = srb;
-                while p + 1 < end_pos && tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_IDENT {
-                    fmx_str_push_cstr(out, ".");
-                    lean_emit_ident(toks, src, out, p + 1);
-                    p += 2;
-                }
-                prev_atom = true;
-                after_eq_op = false;
-                continue;
-            }
-            // 3. Pure or TCB-opaque function call: `foo(e1, e2, ...)`
-            if p + 1 < end_pos && tok_kind(toks, p + 1) == TOK_LPAREN {
-                let fidx: i64 = lean_lookup_emitted_fn(lctx.efns, lctx.n_efns, toks, src, p);
-                if fidx < 0 {
-                    return false;
-                }
-                let ftag: i64 = fmx_ast_tag(lctx.efns, fidx);
-                let farity: i64 = fmx_ast_b(lctx.efns, fidx);
-                let fret_k: i64 = fmx_ast_c(lctx.efns, fidx);
-                if bv_mode && ftag != 2 {
-                    return false;
-                }
-                if !bv_mode && ftag != 1 && ftag != 3 {
-                    return false;
-                }
-                let rp_end: i64 = skip_balanced(toks, p + 1, TOK_LPAREN, TOK_RPAREN);
-                if rp_end > end_pos {
-                    return false;
-                }
-                let call_buf: i64 = fmx_str_new();
-                fmx_str_push_cstr(call_buf, "(");
-                lean_emit_ident(toks, src, call_buf, p);
-                var ap: i64 = p + 2;
-                var acnt: i64 = 0;
-                while ap < rp_end - 1 && tok_kind(toks, ap) != TOK_EOF {
-                    let ae: i64 = lean_find_arg_end(toks, ap, rp_end - 1);
-                    if ae <= ap {
-                        fmx_str_free(call_buf);
-                        return false;
-                    }
-                    fmx_str_push_cstr(call_buf, " (");
-                    if !lean_extract_expr(amod, lctx, call_buf, ap, ae, bv_mode, false) {
-                        fmx_str_free(call_buf);
-                        return false;
-                    }
-                    fmx_str_push_cstr(call_buf, ")");
-                    acnt += 1;
-                    if ae < rp_end - 1 && tok_kind(toks, ae) == TOK_COMMA {
-                        ap = ae + 1;
-                    } else {
-                        ap = ae;
-                    }
-                }
-                if acnt != farity {
-                    fmx_str_free(call_buf);
-                    return false;
-                }
-                fmx_str_push_cstr(call_buf, ")");
-                p = rp_end;
-                while p + 1 < end_pos && tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_IDENT {
-                    fmx_str_push_cstr(call_buf, ".");
-                    lean_emit_ident(toks, src, call_buf, p + 1);
-                    p += 2;
-                }
-                let next_eq: bool = p < end_pos && (tok_kind(toks, p) == TOK_EQEQ || tok_kind(toks, p) == TOK_NE);
-                if prop_mode && fret_k == 2 && !after_eq_op && !next_eq {
-                    fmx_str_push_cstr(out, "(");
-                    fmx_str_push_handle(out, call_buf);
-                    fmx_str_push_cstr(out, " = true)");
-                } else {
-                    fmx_str_push_handle(out, call_buf);
-                }
-                fmx_str_free(call_buf);
-                prev_atom = true;
-                after_eq_op = false;
-                continue;
-            }
-            // 4. Local variable or parameter lookup (locals shadow params)
-            var vk: i64 = lean_lookup_param_kind(lctx.ltab, lctx.ln, toks, src, p);
-            if vk == 0 {
-                vk = lean_lookup_param_kind(lctx.ptab, lctx.pn, toks, src, p);
-            }
-            if vk == 1 || vk == 2 || vk == 4 || vk == 5 || vk == 6 {
-                let vbuf: i64 = fmx_str_new();
-                lean_emit_ident(toks, src, vbuf, p);
-                var has_field: bool = false;
-                p += 1;
-                while p + 1 < end_pos && tok_kind(toks, p) == TOK_DOT && tok_kind(toks, p + 1) == TOK_IDENT {
-                    fmx_str_push_cstr(vbuf, ".");
-                    lean_emit_ident(toks, src, vbuf, p + 1);
-                    has_field = true;
-                    p += 2;
-                }
-                let next_eq: bool = p < end_pos && (tok_kind(toks, p) == TOK_EQEQ || tok_kind(toks, p) == TOK_NE);
-                if prop_mode && vk == 2 && !has_field && !after_eq_op && !next_eq {
-                    fmx_str_push_cstr(out, "(");
-                    fmx_str_push_handle(out, vbuf);
-                    fmx_str_push_cstr(out, " = true)");
-                } else {
-                    fmx_str_push_handle(out, vbuf);
-                }
-                fmx_str_free(vbuf);
-                prev_atom = true;
-                after_eq_op = false;
-                continue;
-            }
-            return false;
-        }
-        if k == TOK_PLUS {
-            fmx_str_push_cstr(out, " + ");
-            p += 1;
-            prev_atom = false;
+            let np: i64 = lean_extract_ident_atom(amod, lctx, out, p, end_pos, bv_mode, prop_mode, after_eq_op);
+            if np < 0 { return false; }
+            p = np;
+            prev_atom = true;
             after_eq_op = false;
             continue;
         }
-        if k == TOK_MINUS {
-            if prev_atom { fmx_str_push_cstr(out, " - "); } else { fmx_str_push_cstr(out, "-"); }
+        let op_res: i64 = lean_emit_expr_op(out, k, prev_atom, bv_mode, prop_mode);
+        if op_res > 0 {
             p += 1;
             prev_atom = false;
-            after_eq_op = false;
+            after_eq_op = op_res == 2;
             continue;
-        }
-        if k == TOK_STAR {
-            fmx_str_push_cstr(out, " * ");
-            p += 1;
-            prev_atom = false;
-            after_eq_op = false;
-            continue;
-        }
-        if k == TOK_SLASH && !bv_mode {
-            fmx_str_push_cstr(out, " / ");
-            p += 1;
-            prev_atom = false;
-            after_eq_op = false;
-            continue;
-        }
-        if k == TOK_PERCENT && !bv_mode {
-            fmx_str_push_cstr(out, " % ");
-            p += 1;
-            prev_atom = false;
-            after_eq_op = false;
-            continue;
-        }
-        if bv_mode {
-            if k == TOK_AMP { fmx_str_push_cstr(out, " &&& "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_PIPE { fmx_str_push_cstr(out, " ||| "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_CARET { fmx_str_push_cstr(out, " ^^^ "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_SHL { fmx_str_push_cstr(out, " <<< "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_SHR { fmx_str_push_cstr(out, " >>> "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_TILDE { fmx_str_push_cstr(out, "~~~"); p += 1; prev_atom = false; after_eq_op = false; continue; }
-        }
-        if prop_mode {
-            if k == TOK_LT { fmx_str_push_cstr(out, " < "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_LE { fmx_str_push_cstr(out, " <= "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_GT { fmx_str_push_cstr(out, " > "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_GE { fmx_str_push_cstr(out, " >= "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_EQEQ { fmx_str_push_cstr(out, " = "); p += 1; prev_atom = false; after_eq_op = true; continue; }
-            if k == TOK_NE { fmx_str_push_cstr(out, " != "); p += 1; prev_atom = false; after_eq_op = true; continue; }
-            if k == TOK_ANDAND { fmx_str_push_cstr(out, " /\\ "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_OROR { fmx_str_push_cstr(out, " \\/ "); p += 1; prev_atom = false; after_eq_op = false; continue; }
-            if k == TOK_BANG { fmx_str_push_cstr(out, "Not "); p += 1; prev_atom = false; after_eq_op = false; continue; }
         }
         return false;
     }
