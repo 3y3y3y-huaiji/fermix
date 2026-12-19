@@ -7,7 +7,7 @@
   "tv_schema": "fmx-tv-v3",
   "pins": {
     "fermix_formal_sha": "83a067f8cf26acc657ff5e1e571ca501fcfa02c0",
-    "org_github_workflow_sha": "829455237fb0aa9bc98a5e59a87181de4edff00b"
+    "org_github_workflow_sha": "34ed350ff1b37269f6fb4524af20295def52d22d"
   },
   "ecosystem": {
     "fermix_wheels_count": 59

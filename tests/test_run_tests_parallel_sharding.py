@@ -78,9 +78,17 @@ class TestRunTestsParallelSharding(unittest.TestCase):
             self.assertGreater(steps_idx, 0)
             self.assertNotRegex(job_block[:steps_idx], r"(?m)^    if:")
 
-        # Sharding wiring in ci.yml
-        self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 3', ci_text)
+        # Sharding wiring in ci.yml (4 parallel shards + offloaded Linux suites)
+        self.assertIn("shard: [1, 2, 3, 4]", ci_text)
+        self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 4', ci_text)
         self.assertIn("needs: [route, governance-and-lint, test-shards-ubuntu]", ci_text)
+        self.assertIn("Run Stage-1 ABI RC & showcase gates (shard 1/4)", ci_text)
+        self.assertIn(
+            "Run Stage-1 adversarial stress suite & @flatten asm gate (shard 2/4)",
+            ci_text,
+        )
+        self.assertIn("Run Stage-1 quality gate (shard 3/4)", ci_text)
+        self.assertIn("Run standalone fermix-pkg tests (shard 4/4)", ci_text)
 
         # Every actions/cache usage must be SHA-pinned.
         cache_uses = re.findall(r"uses:\s*(actions/cache@\S+)", ci_text)
