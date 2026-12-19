@@ -324,8 +324,7 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
                 c.overflow = 1;
             }
         } else if op == N_MOVSD_RO || op == N_MOVSS_RO {
-            emit_u8(inout c, 242); // F2 movsd
-            if op == N_MOVSS_RO { emit_u8(inout c, 243); }
+            if op == N_MOVSS_RO { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
             if av >= 8 { emit_u8(inout c, 68); }
             emit_u8(inout c, 15);
             emit_u8(inout c, 16);
@@ -342,36 +341,31 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
                 c.overflow = 1;
             }
         } else if op == N_MOVSD_SLOT || op == N_MOVSS_SLOT {
-            emit_u8(inout c, 242);
-            if op == N_MOVSS_SLOT { emit_u8(inout c, 243); }
+            if op == N_MOVSS_SLOT { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
             if av >= 8 { emit_u8(inout c, 68); }
             emit_u8(inout c, 15);
             emit_u8(inout c, 16);
             emit_modrm_mem(inout c, av, REG_RBP, bv);
         } else if op == N_MOVSD_SLOT_ST || op == N_MOVSS_SLOT_ST {
-            emit_u8(inout c, 242);
-            if op == N_MOVSS_SLOT_ST { emit_u8(inout c, 243); }
+            if op == N_MOVSS_SLOT_ST { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
             if bv >= 8 { emit_u8(inout c, 68); }
             emit_u8(inout c, 15);
             emit_u8(inout c, 17);
             emit_modrm_mem(inout c, bv, REG_RBP, av);
         } else if op == N_MOVSD_MEM || op == N_MOVSS_MEM {
-            emit_u8(inout c, 242);
-            if op == N_MOVSS_MEM { emit_u8(inout c, 243); }
+            if op == N_MOVSS_MEM { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
             if av >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, av, 0, bv)); }
             emit_u8(inout c, 15);
             emit_u8(inout c, 16);
             emit_modrm_mem(inout c, av, bv, cv);
         } else if op == N_MOVSD_MEM_ST || op == N_MOVSS_MEM_ST {
-            emit_u8(inout c, 242);
-            if op == N_MOVSS_MEM_ST { emit_u8(inout c, 243); }
+            if op == N_MOVSS_MEM_ST { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
             if cv >= 8 || av >= 8 { emit_u8(inout c, rex_byte(0, cv, 0, av)); }
             emit_u8(inout c, 15);
             emit_u8(inout c, 17);
             emit_modrm_mem(inout c, cv, av, bv);
         } else if op == N_MOVSD_RR || op == N_MOVSS_RR {
-            emit_u8(inout c, 242);
-            if op == N_MOVSS_RR { emit_u8(inout c, 243); }
+            if op == N_MOVSS_RR { emit_u8(inout c, 243); } else { emit_u8(inout c, 242); }
             if av >= 8 || bv >= 8 {
                 emit_u8(inout c, rex_byte(0, av, 0, bv));
             }
@@ -546,7 +540,7 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
             emit_u8(inout c, opc);
             emit_u8(inout c, modrm_rr(dv, cv));
         } else if op == N_UCOMIS {
-            if bv == PREC_F32 {
+            if av == PREC_F32 {
                 if cv >= 8 || bv >= 8 { emit_u8(inout c, rex_byte(0, bv, 0, cv)); }
             } else {
                 emit_u8(inout c, 102);
@@ -1100,8 +1094,60 @@ fn read_all_fd(inout c: Compiler, fd: i32) using (FFI) {
             total += 1;
             i += 1;
         }
+        if i < n {
+            c.overflow = 1;
+            return;
+        }
+    }
+    if total == SRC_CAP - 1 {
+        let extra: i64 = read(fd, buf as *u8, 1);
+        if extra > 0 {
+            c.overflow = 1;
+            return;
+        }
     }
     c.src_len = total;
+}
+
+fn count_top_level_fns_overflow(inout c: Compiler) {
+    let saved_cur: i64 = c.cur;
+    c.cur = 0;
+    var count: i64 = 0;
+    while c.cur < c.n_toks {
+        while cur_k(inout c) == TOK_NL { adv(inout c); }
+        if cur_k(inout c) == TOK_EOF { break; }
+        if cur_k(inout c) != TOK_IDENT { skip_to_nl(inout c); continue; }
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "fn") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                adv(inout c);
+                count += 1;
+                if count > FN_CAP {
+                    c.overflow = 1;
+                    c.cur = saved_cur;
+                    return;
+                }
+                var body_pos: i64 = c.cur;
+                var p: i64 = c.cur;
+                var depth: i64 = 0;
+                while p < c.n_toks {
+                    let kk: i64 = c.tok_kind[p];
+                    if kk == TOK_LPAREN { depth += 1; }
+                    else if kk == TOK_RPAREN { depth -= 1; }
+                    else if kk == TOK_LBRACE && depth == 0 { body_pos = p; break; }
+                    p += 1;
+                }
+                c.cur = body_pos;
+                if cur_k(inout c) == TOK_LBRACE {
+                    skip_balanced_tok(inout c, TOK_LBRACE, TOK_RBRACE);
+                }
+            }
+        } else {
+            skip_to_nl(inout c);
+        }
+    }
+    c.cur = saved_cur;
 }
 
 fn print_err_fd2(msg: str) using (FFI) {
@@ -1164,9 +1210,18 @@ fn main() -> i32 using (FFI) {
     } else {
         read_all_fd(inout c, 0);
     }
+    if c.overflow != 0 {
+        print_err_fd2("error: input .fcore exceeds maximum supported size (fail-closed)\n");
+        return 1;
+    }
     c.cur = 0;
     lex_all(inout c);
-    parse_tables_and_scan_fns(inout c, 1);
+    if c.overflow == 0 {
+        count_top_level_fns_overflow(inout c);
+    }
+    if c.overflow == 0 {
+        parse_tables_and_scan_fns(inout c, 1);
+    }
     if c.has_error == 0 && c.overflow == 0 {
         compile_all(inout c);
     }
