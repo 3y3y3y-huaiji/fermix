@@ -10,7 +10,13 @@ extern "C" fn close(fd: i32) -> i32;
 extern "C" fn chmod(path: str, mode: u32) -> i32;
 
 const BUF_CAP: i64 = 4096;
+const ELF_EHDR_SIZE: i64 = 64;
+const ELF_PHDR_SIZE: i64 = 56;
+const ELF_PHNUM: i64 = 1;
 const ELF_HDR_SIZE: i64 = 120; // 64 (Elf64_Ehdr) + 56 (Elf64_Phdr)
+const ELF_PAGE_ALIGN: u64 = 4096;
+const PHDR_FILESZ_OFF: i64 = 96; // 64 + 32
+const PHDR_MEMSZ_OFF: i64 = 104; // 64 + 40
 const VADDR_BASE: u64 = 4194304; // 0x400000
 const ENTRY_VADDR: u64 = 4194424; // 0x400078
 
@@ -86,34 +92,48 @@ fn emit_i64_le(inout b: CodeBuf, v: i64) {
 }
 
 fn patch_u64_le(inout b: CodeBuf, offset: i64, v: u64) {
-    if offset >= 0 && offset + 8 <= b.len {
-        b.data[offset] = (v & 255) as u8;
-        b.data[offset + 1] = ((v >> 8) & 255) as u8;
-        b.data[offset + 2] = ((v >> 16) & 255) as u8;
-        b.data[offset + 3] = ((v >> 24) & 255) as u8;
-        b.data[offset + 4] = ((v >> 32) & 255) as u8;
-        b.data[offset + 5] = ((v >> 40) & 255) as u8;
-        b.data[offset + 6] = ((v >> 48) & 255) as u8;
-        b.data[offset + 7] = ((v >> 56) & 255) as u8;
+    if b.overflow != 0 || offset < 0 || offset + 8 > b.len || offset + 8 > BUF_CAP {
+        b.overflow = 1;
+        return;
     }
+    b.data[offset] = (v & 255) as u8;
+    b.data[offset + 1] = ((v >> 8) & 255) as u8;
+    b.data[offset + 2] = ((v >> 16) & 255) as u8;
+    b.data[offset + 3] = ((v >> 24) & 255) as u8;
+    b.data[offset + 4] = ((v >> 32) & 255) as u8;
+    b.data[offset + 5] = ((v >> 40) & 255) as u8;
+    b.data[offset + 6] = ((v >> 48) & 255) as u8;
+    b.data[offset + 7] = ((v >> 56) & 255) as u8;
 }
 
 fn patch_rel8(inout b: CodeBuf, disp_offset: i64, target_offset: i64) {
-    let rel: i64 = target_offset - (disp_offset + 1);
-    if disp_offset >= 0 && disp_offset < b.len {
-        b.data[disp_offset] = (rel & 255) as u8;
+    if b.overflow != 0 || disp_offset < 0 || disp_offset >= b.len || target_offset < 0 || target_offset > b.len {
+        b.overflow = 1;
+        return;
     }
+    let rel: i64 = target_offset - (disp_offset + 1);
+    if rel < -128 || rel > 127 {
+        b.overflow = 1;
+        return;
+    }
+    b.data[disp_offset] = (rel & 255) as u8;
 }
 
 fn patch_rel32(inout b: CodeBuf, disp_offset: i64, target_offset: i64) {
-    let rel: i64 = target_offset - (disp_offset + 4);
-    let u: u32 = (rel as i32) as u32;
-    if disp_offset >= 0 && disp_offset + 4 <= b.len {
-        b.data[disp_offset] = (u & 255) as u8;
-        b.data[disp_offset + 1] = ((u >> 8) & 255) as u8;
-        b.data[disp_offset + 2] = ((u >> 16) & 255) as u8;
-        b.data[disp_offset + 3] = ((u >> 24) & 255) as u8;
+    if b.overflow != 0 || disp_offset < 0 || disp_offset + 4 > b.len || target_offset < 0 || target_offset > b.len {
+        b.overflow = 1;
+        return;
     }
+    let rel: i64 = target_offset - (disp_offset + 4);
+    if rel < -2147483648 || rel > 2147483647 {
+        b.overflow = 1;
+        return;
+    }
+    let u: u32 = (rel as i32) as u32;
+    b.data[disp_offset] = (u & 255) as u8;
+    b.data[disp_offset + 1] = ((u >> 8) & 255) as u8;
+    b.data[disp_offset + 2] = ((u >> 16) & 255) as u8;
+    b.data[disp_offset + 3] = ((u >> 24) & 255) as u8;
 }
 
 // --- x86_64 Machine-Code Encoder ---
@@ -339,14 +359,92 @@ fn emit_elf64_headers(inout b: CodeBuf) {
     emit_u64_le(inout b, 4096);       // p_align = 0x1000
 }
 
-fn finalize_elf64_sizes(inout b: CodeBuf) {
+fn read_u16_le(in b: CodeBuf, offset: i64) -> u16 {
+    let b0: u16 = b.data[offset] as u16;
+    let b1: u16 = b.data[offset + 1] as u16;
+    return b0 | (b1 << 8);
+}
+
+fn read_u32_le(in b: CodeBuf, offset: i64) -> u32 {
+    let lo: u32 = read_u16_le(in b, offset) as u32;
+    let hi: u32 = read_u16_le(in b, offset + 2) as u32;
+    return lo | (hi << 16);
+}
+
+fn read_u64_le(in b: CodeBuf, offset: i64) -> u64 {
+    let lo: u64 = read_u32_le(in b, offset) as u64;
+    let hi: u64 = read_u32_le(in b, offset + 4) as u64;
+    return lo | (hi << 32);
+}
+
+fn validate_elf64_buf(in b: CodeBuf) -> i32 {
+    if b.overflow != 0 {
+        return -1;
+    }
+    if b.len < ELF_HDR_SIZE || b.len > BUF_CAP {
+        return -2;
+    }
+    // ELF magic + 64-bit little-endian version 1
+    if b.data[0] != 127 || b.data[1] != 69 || b.data[2] != 76 || b.data[3] != 70 {
+        return -3;
+    }
+    if b.data[4] != 2 || b.data[5] != 1 || b.data[6] != 1 {
+        return -4;
+    }
+    let e_type: u16 = read_u16_le(in b, 16);
+    let e_machine: u16 = read_u16_le(in b, 18);
+    let e_version: u32 = read_u32_le(in b, 20);
+    let e_entry: u64 = read_u64_le(in b, 24);
+    let e_phoff: u64 = read_u64_le(in b, 32);
+    let e_ehsize: u16 = read_u16_le(in b, 52);
+    let e_phentsize: u16 = read_u16_le(in b, 54);
+    let e_phnum: u16 = read_u16_le(in b, 56);
+    if e_type != 2 || e_machine != 62 || e_version != 1 {
+        return -5;
+    }
+    if e_ehsize != (ELF_EHDR_SIZE as u16) || e_phentsize != (ELF_PHDR_SIZE as u16) || e_phnum != (ELF_PHNUM as u16) {
+        return -6;
+    }
     let total: u64 = b.len as u64;
-    patch_u64_le(inout b, 96, total);  // p_filesz
-    patch_u64_le(inout b, 104, total); // p_memsz
+    let ph_bytes: u64 = (e_phnum as u64) * (e_phentsize as u64);
+    if e_phoff != (ELF_EHDR_SIZE as u64) || e_phoff + ph_bytes > total {
+        return -7;
+    }
+    if e_entry < VADDR_BASE + (ELF_HDR_SIZE as u64) || e_entry >= VADDR_BASE + total {
+        return -8;
+    }
+    // Elf64_Phdr invariants (PT_LOAD at offset 64)
+    let p_type: u32 = read_u32_le(in b, 64);
+    let p_offset: u64 = read_u64_le(in b, 72);
+    let p_vaddr: u64 = read_u64_le(in b, 80);
+    let p_paddr: u64 = read_u64_le(in b, 88);
+    let p_filesz: u64 = read_u64_le(in b, PHDR_FILESZ_OFF);
+    let p_memsz: u64 = read_u64_le(in b, PHDR_MEMSZ_OFF);
+    let p_align: u64 = read_u64_le(in b, 112);
+    if p_type != 1 || p_offset != 0 || p_vaddr != VADDR_BASE || p_paddr != VADDR_BASE {
+        return -9;
+    }
+    if p_filesz != total || p_memsz < p_filesz {
+        return -10;
+    }
+    if p_align == 0 || (p_align & (p_align - 1)) != 0 || (p_offset % p_align) != (p_vaddr % p_align) {
+        return -11;
+    }
+    return 0;
+}
+
+fn finalize_elf64_sizes(inout b: CodeBuf) {
+    if b.overflow != 0 || b.len < ELF_HDR_SIZE || b.len > BUF_CAP {
+        b.overflow = 1;
+        return;
+    }
+    let total: u64 = b.len as u64;
+    patch_u64_le(inout b, PHDR_FILESZ_OFF, total); // p_filesz
+    patch_u64_le(inout b, PHDR_MEMSZ_OFF, total);  // p_memsz
 }
 
 fn write_elf64_file(path: str, in b: CodeBuf) -> i32 using (FFI) {
-    if b.overflow != 0 {
+    if validate_elf64_buf(in b) != 0 {
         return -1;
     }
     var rc: i32 = -1;
@@ -433,6 +531,9 @@ fn main() -> i32 using (FFI) {
     @print_kv("out_sum45_bytes", elf_sum.len);
     @print_kv("out_arith42_bytes", elf_arith.len);
     if rc1 != 0 || rc2 != 0 {
+        raw(FFI) {
+            let _w: i64 = write(2, "error: ELF64 validation or write failed (fail-closed)\n" as *u8, 54);
+        }
         return 1;
     }
     return 0;

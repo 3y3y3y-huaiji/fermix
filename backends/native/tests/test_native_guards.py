@@ -153,6 +153,143 @@ class TestNativeGuards(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("CORE_ASSERT", proc.stderr)
 
+    def _run_elf64_direct_variant(self, name: str, patch_fn) -> tuple[int, str, Path]:
+        out_dir = self.work / f"elf64_{name}"
+        out_dir.mkdir(exist_ok=True)
+        src = (NATIVE_DIR / "elf64_direct.fmx").read_text(encoding="utf-8")
+        src = src.replace("/tmp/fermix-verify", str(out_dir))
+        src = patch_fn(src)
+        src_path = self.work / f"elf64_direct_{name}.fmx"
+        src_path.write_text(src, encoding="utf-8")
+        binary = self.build.emit_and_build(
+            self.stage1,
+            src_path,
+            self.work / f"elf64_direct_{name}",
+            cc=self.build.find_cc(),
+            work=self.work,
+        )
+        proc = _run([str(binary)])
+        return proc.returncode, proc.stderr, out_dir
+
+    def _assert_valid_elf64_header(self, data: bytes, *, expected_phnum: int) -> None:
+        import struct
+
+        self.assertGreaterEqual(len(data), 64)
+        self.assertEqual(data[:4], b"\x7fELF")
+        self.assertEqual(data[4], 2)  # ELFCLASS64
+        self.assertEqual(data[5], 1)  # ELFDATA2LSB
+        self.assertEqual(data[6], 1)  # EV_CURRENT
+        e_type, e_machine, e_version, e_entry, e_phoff, _e_shoff, _e_flags, e_ehsize, e_phentsize, e_phnum = (
+            struct.unpack_from("<HHIQQQIHHH", data, 16)
+        )
+        self.assertEqual(e_type, 2)  # ET_EXEC
+        self.assertEqual(e_machine, 62)  # EM_X86_64
+        self.assertEqual(e_version, 1)
+        self.assertEqual(e_ehsize, 64)
+        self.assertEqual(e_phentsize, 56)
+        self.assertEqual(e_phnum, expected_phnum)
+        self.assertEqual(e_phoff, 64)
+        self.assertLessEqual(e_phoff + e_phnum * e_phentsize, len(data))
+
+        text_end = 0
+        for idx in range(e_phnum):
+            p_type, _p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
+                "<IIQQQQQQ", data, e_phoff + idx * e_phentsize
+            )
+            self.assertEqual(p_type, 1)  # PT_LOAD
+            self.assertEqual(p_vaddr, p_paddr)
+            self.assertLessEqual(p_filesz, p_memsz)
+            self.assertLessEqual(p_offset + p_filesz, len(data))
+            self.assertGreater(p_align, 0)
+            self.assertEqual(p_align & (p_align - 1), 0)
+            self.assertEqual(p_offset % p_align, p_vaddr % p_align)
+            if idx == 0:
+                text_end = p_vaddr + p_filesz
+                self.assertGreaterEqual(e_entry, p_vaddr + e_phoff + e_phnum * e_phentsize)
+                self.assertLess(e_entry, text_end)
+
+    def test_elf64_direct_valid_output_and_execution(self) -> None:
+        rc, stderr, out_dir = self._run_elf64_direct_variant("valid", lambda s: s)
+        self.assertEqual(rc, 0, stderr)
+        sum_elf = out_dir / "out_sum45"
+        arith_elf = out_dir / "out_arith42"
+        self.assertTrue(sum_elf.is_file())
+        self.assertTrue(arith_elf.is_file())
+        self._assert_valid_elf64_header(sum_elf.read_bytes(), expected_phnum=1)
+        self._assert_valid_elf64_header(arith_elf.read_bytes(), expected_phnum=1)
+        self.assertEqual(_run([str(sum_elf)]).returncode, 45)
+        self.assertEqual(_run([str(arith_elf)]).returncode, 42)
+
+    def test_elf64_direct_rel8_overflow_fails_closed(self) -> None:
+        def _patch(src: str) -> str:
+            return src.replace(
+                "patch_rel8(inout b, jge_disp, loop_end);",
+                "patch_rel8(inout b, jge_disp, loop_end + 130);",
+            )
+
+        rc, stderr, out_dir = self._run_elf64_direct_variant("rel8_ovf", _patch)
+        self.assertNotEqual(rc, 0, "rel8 displacement overflow must fail closed")
+        self.assertIn("overflow", stderr.lower())
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_elf64_direct_rel32_oob_fails_closed(self) -> None:
+        def _patch(src: str) -> str:
+            return src.replace(
+                "patch_rel32(inout b, call_disp, fn_start);",
+                "patch_rel32(inout b, call_disp + 1000, fn_start);",
+            )
+
+        rc, stderr, out_dir = self._run_elf64_direct_variant("rel32_oob", _patch)
+        self.assertNotEqual(rc, 0, "out-of-bounds rel32 patch must fail closed")
+        self.assertIn("overflow", stderr.lower())
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_elf64_direct_invalid_phdr_align_fails_closed(self) -> None:
+        def _patch(src: str) -> str:
+            return src.replace(
+                "emit_u64_le(inout b, 4096);       // p_align = 0x1000",
+                "emit_u64_le(inout b, 3000);       // invalid non-power-of-two p_align",
+            )
+
+        rc, stderr, out_dir = self._run_elf64_direct_variant("bad_align", _patch)
+        self.assertNotEqual(rc, 0, "invalid p_align must fail closed")
+        self.assertIn("validation", stderr.lower())
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_fermix_native_valid_elf64_layout_and_execution(self) -> None:
+        fcore = self._write_fcore(
+            "ret42.fcore2",
+            "fn main() {\n  CORE_TAGGED_RET[plain] const_i64(42)\n}\n",
+        )
+        out_elf = self.work / "ret42.elf"
+        proc = _run([str(self.native_bin), str(fcore), "-o", str(out_elf)])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(out_elf.is_file())
+        self._assert_valid_elf64_header(out_elf.read_bytes(), expected_phnum=3)
+        self.assertEqual(_run([str(out_elf)]).returncode, 42)
+
+    def test_fermix_native_missing_main_fails_closed(self) -> None:
+        fcore = self._write_fcore(
+            "no_main.fcore2",
+            "fn helper() {\n  CORE_TAGGED_RET[plain] const_i64(0)\n}\n",
+        )
+        out_elf = self.work / "no_main.elf"
+        proc = _run([str(self.native_bin), str(fcore), "-o", str(out_elf)])
+        self.assertNotEqual(proc.returncode, 0, "unresolved call to main must fail closed")
+        self.assertFalse(out_elf.exists(), "no ELF artifact may be written on unresolved call")
+
+    def test_fermix_native_compiled_fn_table_overflow_fails_closed(self) -> None:
+        lines = []
+        for idx in range(260):
+            lines.append(f"fn f{idx}() {{\n  CORE_TAGGED_RET[plain] const_i64(0)\n}}")
+        lines.append("fn main() {\n  CORE_TAGGED_RET[plain] const_i64(0)\n}")
+        fcore = self._write_fcore("many_fns.fcore2", "\n".join(lines) + "\n")
+        out_elf = self.work / "many_fns.elf"
+        proc = _run([str(self.native_bin), str(fcore), "-o", str(out_elf)])
+        self.assertNotEqual(proc.returncode, 0, "compiled function table overflow must fail closed")
+        self.assertIn("capacity overflow", proc.stderr)
+        self.assertFalse(out_elf.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
