@@ -47,6 +47,14 @@ fn main() -> i32 {
 - **生态仓库**：[`fermix-formal`](https://github.com/fermix-lang/fermix-formal)（Lean 4 形式化验证） · [`fermix-wheels`](https://github.com/fermix-lang/fermix-wheels)（<!-- SSOT:fermix_wheels_count -->59<!-- /SSOT --> 个纯 Fermix 系统库） · [`fermix-os`](https://github.com/fermix-lang/fermix-os)（裸机 `x86_64` 内核） · [`.github`](https://github.com/fermix-lang/.github)（组织治理控制面）
 - **贡献与治理**：[CONTRIBUTING.md](CONTRIBUTING.md) · [架构决策记录（ADR）](docs/DECISIONS.md) · [Stage-0 冻结与自举指南](docs/STAGE0_FREEZE.zh-CN.md) · [文档酒馆审查记录（#149）](https://github.com/fermix-lang/fermix/discussions/149) · [SECURITY.md](SECURITY.md)
 
+## 实战战果 —— 移植中捕获的上游缺陷
+
+将久经考验的经典 C 基础设施 1:1 移植到 Fermix 时，C 代码中隐式的哨兵字节与指针算术假设会被强制显式化为边界检查。以下是在真实移植过程中暴露并已合入上游的缺陷记录：
+
+| 上游项目 | 已合入修复 | 缺陷摘要 | 触发暴露的 Fermix 机制 |
+| --- | --- | --- | --- |
+| [`ibireme/yyjson`](https://github.com/ibireme/yyjson) | [PR #339](https://github.com/ibireme/yyjson/pull/339) | 开启 `YYJSON_DISABLE_UTF8_VALIDATION` 时，`read_str_opt()` 的 `skip_utf8` 仅凭首字节直接推进 `src += 2/3/4`，在 `yyjson_incr_read()` 遇到跨块截断的多字节 UTF-8 时会一步跨过块尾 `'\0'` 哨兵并越界读取 `len` 之后的内存。 | 强制显式切片边界检查（`eof - src >= 2/3/4`），不依赖隐式末尾 NUL 哨兵假设。 |
+
 ## 3 分钟快速上手
 
 仅需一台装有支持 C23 的编译器（`gcc`、`clang` 或 `zig cc`）的机器。
