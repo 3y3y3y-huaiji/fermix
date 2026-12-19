@@ -166,6 +166,31 @@ class TestCIManifestRouter(unittest.TestCase):
                 else:
                     self.assertTrue((REPO_ROOT / pat).exists(), pat)
 
+    def test_every_lane_declares_valid_tier(self) -> None:
+        valid_tiers = {"root", "leaf"}
+        expected_tiers = {
+            "governance": "root",
+            "compiler_bootstrap": "root",
+            "abi_and_examples": "root",
+            "stress_and_asm": "root",
+            "lean_formal": "root",
+            "tools_and_editor": "leaf",
+        }
+        lanes = self.manifest["lanes"]
+        for lane_name, cfg in lanes.items():
+            self.assertIn("tier", cfg, f"Lane {lane_name!r} missing required 'tier' field")
+            self.assertIn(
+                cfg["tier"],
+                valid_tiers,
+                f"Lane {lane_name!r} has invalid tier {cfg['tier']!r}; expected one of {sorted(valid_tiers)}",
+            )
+        for lane_name, expected in expected_tiers.items():
+            self.assertEqual(
+                lanes[lane_name]["tier"],
+                expected,
+                f"Lane {lane_name!r} expected tier {expected!r}",
+            )
+
     def test_push_and_workflow_dispatch_force_full(self) -> None:
         for event in ("push", "workflow_dispatch"):
             res = _evaluate_org_ci_route_contract(self.manifest, event=event, files=["README.md"])

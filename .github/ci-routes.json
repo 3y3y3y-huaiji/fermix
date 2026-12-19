@@ -58,11 +58,13 @@
   "lanes": {
     "governance": {
       "always": true,
+      "tier": "root",
       "description": "Repository governance, unit tests, and seed packaging dry-run (always runs)",
       "patterns": []
     },
     "compiler_bootstrap": {
       "always": false,
+      "tier": "root",
       "description": "Stage-1 C23 seed bootstrap and compiler quality gates",
       "patterns": [
         "bootstrap/**",
@@ -74,6 +76,7 @@
     },
     "abi_and_examples": {
       "always": false,
+      "tier": "root",
       "description": "ABI v1 RC golden checks, hot-upgrade, motor_ctrl, and example verification",
       "patterns": [
         "bootstrap/**",
@@ -86,6 +89,7 @@
     },
     "stress_and_asm": {
       "always": false,
+      "tier": "root",
       "description": "Stage-1 adversarial stress suite and @flatten assembly gate",
       "patterns": [
         "bootstrap/stage1/src/**",
@@ -96,6 +100,7 @@
     },
     "lean_formal": {
       "always": false,
+      "tier": "root",
       "description": "Lean 4.36 triple-check and translation validation gates",
       "patterns": [
         "bootstrap/**",
@@ -108,6 +113,7 @@
     },
     "tools_and_editor": {
       "always": false,
+      "tier": "leaf",
       "description": "Standalone fermix-fmt, fermix-lsp, vscode-fermix, and tooling scripts",
       "patterns": [
         "tools/**",
