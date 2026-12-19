@@ -79,6 +79,12 @@ extern "C" {
 #ifndef FMX_STR_T_DEFINED
 #define FMX_STR_T_DEFINED
 typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(fmx_str_t) == 2 * sizeof(size_t), "fmx_str_t size");
+_Static_assert(offsetof(fmx_str_t, ptr) == 0, "fmx_str_t ptr offset");
+_Static_assert(offsetof(fmx_str_t, len) == sizeof(void *), "fmx_str_t len offset");
+_Static_assert(_Alignof(fmx_str_t) == _Alignof(void *), "fmx_str_t align");
+#endif
 #endif
 
 /* Fermix ABI v1.0 canonical "FMX1" Value Witness Table (.rodata const) */
@@ -113,9 +119,18 @@ typedef struct fermix_vwt_t {
     uint64_t reserved[2];
 } fermix_vwt_t;
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(offsetof(fermix_vwt_t, magic) == 0, "fermix_vwt_t magic offset");
+_Static_assert(offsetof(fermix_vwt_t, vwt_size) == 4, "fermix_vwt_t vwt_size offset");
+_Static_assert(offsetof(fermix_vwt_t, flags) == 8, "fermix_vwt_t flags offset");
 _Static_assert(offsetof(fermix_vwt_t, abi_minor) == 12, "fermix_vwt_t abi_minor offset");
 _Static_assert(offsetof(fermix_vwt_t, proof_alg) == 14, "fermix_vwt_t proof_alg offset");
 _Static_assert(offsetof(fermix_vwt_t, size) == 16, "fermix_vwt_t size offset");
+_Static_assert(offsetof(fermix_vwt_t, align) == 24, "fermix_vwt_t align offset");
+_Static_assert(offsetof(fermix_vwt_t, stride) == 32, "fermix_vwt_t stride offset");
+_Static_assert(offsetof(fermix_vwt_t, proof_hash) == 40, "fermix_vwt_t proof_hash offset");
+_Static_assert(offsetof(fermix_vwt_t, init_default) == 72, "fermix_vwt_t init_default offset");
+_Static_assert(sizeof(fermix_vwt_t) == 72 + 6 * sizeof(void (*)(void)) + 2 * sizeof(uint64_t), "fermix_vwt_t size");
+_Static_assert(_Alignof(fermix_vwt_t) == _Alignof(uint64_t), "fermix_vwt_t align");
 #endif
 #endif
 
