@@ -43,7 +43,7 @@ jobs:
 
       - name: Evaluate CI manifest routes
         id: route
-        uses: fermix-lang/.github/.github/actions/ci-route@829455237fb0aa9bc98a5e59a87181de4edff00b
+        uses: fermix-lang/.github/.github/actions/ci-route@34ed350ff1b37269f6fb4524af20295def52d22d
         with:
           manifest: .github/ci-routes.json
           event: ${{ github.event_name }}
@@ -115,12 +115,12 @@ jobs:
           fi
 
   test-shards-ubuntu:
-    name: Test Shard (ubuntu-latest ${{ matrix.shard }}/3)
+    name: Test Shard (ubuntu-latest ${{ matrix.shard }}/4)
     needs: [route, governance-and-lint]
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -129,7 +129,7 @@ jobs:
         env:
           ROUTE_MODE: ${{ needs.route.outputs.mode }}
           SHARD_INDEX: ${{ matrix.shard }}
-        run: echo "CI route docs-only fast-path skipped test shard ${SHARD_INDEX}/3 (mode=${ROUTE_MODE})."
+        run: echo "CI route docs-only fast-path skipped test shard ${SHARD_INDEX}/4 (mode=${ROUTE_MODE})."
 
       - name: Checkout
         if: needs.route.outputs.docs_only != 'true'
@@ -160,14 +160,58 @@ jobs:
           PY
           fi
 
-      - name: Run parallel test suite shard (${{ matrix.shard }}/3)
+      - name: Run parallel test suite shard (${{ matrix.shard }}/4)
         if: needs.route.outputs.docs_only != 'true'
         env:
           SHARD_INDEX: ${{ matrix.shard }}
         run: |
           export FERMIX1_BIN="$HOME/.cache/fermix-bootstrap/fermix1_stage2"
           export FERMIX_STAGE1_BIN="$HOME/.cache/fermix-bootstrap/fermix1_stage2"
-          python3 scripts/run_tests_parallel.py --shard-index "$SHARD_INDEX" --shard-count 3
+          python3 scripts/run_tests_parallel.py --shard-index "$SHARD_INDEX" --shard-count 4
+
+      - name: Run Stage-1 ABI RC & showcase gates (shard 1/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 1 && needs.route.outputs.abi_and_examples == 'true'
+        run: |
+          gcc --version
+          rustc --version
+          python3 scripts/verify-abi-v1-rc.py --compiler "$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+          python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py --stage1 "$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+          python3 examples/fmx_motor_ctrl/verify_motor_ctrl.py --compiler "$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+
+      - name: Run Stage-1 adversarial stress suite & @flatten asm gate (shard 2/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 2 && needs.route.outputs.stress_and_asm == 'true'
+        run: |
+          python3 scripts/verify-stress.py --stage1 "$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+          python3 scripts/verify-flatten-asm.py --stage1 "$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+
+      - name: Run Stage-1 quality gate (shard 3/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 3 && needs.route.outputs.compiler_bootstrap == 'true'
+        run: |
+          python3 scripts/verify-quality.py --stage1 "$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+
+      - name: Run standalone fermix-fmt tests (shard 4/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 4 && (needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-fmt/tests -v
+
+      - name: Run standalone fermix-full tests (shard 4/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 4 && (needs.route.outputs.tools_full == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-full/tests -v
+
+      - name: Run standalone fermix-lsp tests (shard 4/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 4 && (needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-lsp/tests -v
+
+      - name: Run standalone fermix-pkg tests (shard 4/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 4 && (needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: python3 -m unittest discover -s tools/fermix-pkg/tests -v
+
+      - name: Run vscode-fermix tests (shard 4/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 4 && (needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.scripts_leaf == 'true')
+        run: (cd editors/vscode-fermix && npm test)
+
+      - name: Run standalone native backend guard tests (shard 4/4)
+        if: needs.route.outputs.docs_only != 'true' && matrix.shard == 4 && needs.route.outputs.native_backend == 'true'
+        run: python3 -m unittest discover -s backends/native/tests -p 'test_*.py' -v
 
   lean-triple-check:
     name: Lean 4.36 Triple-Check Gate
@@ -286,25 +330,24 @@ jobs:
           ROUTE_MODE: ${{ needs.route.outputs.mode }}
         run: Write-Host "CI route skipped Windows compiler/example lanes (mode=$env:ROUTE_MODE)."
 
-      - name: Skip notice when Linux test lanes are not affected
-        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true' && needs.route.outputs.tools_fmt != 'true' && needs.route.outputs.tools_full != 'true' && needs.route.outputs.tools_lsp != 'true' && needs.route.outputs.tools_pkg != 'true' && needs.route.outputs.editor_vscode != 'true' && needs.route.outputs.native_backend != 'true' && needs.route.outputs.scripts_leaf != 'true'
+      - name: Skip notice when Linux bootstrap lanes are not affected
+        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap != 'true' && needs.route.outputs.abi_and_examples != 'true' && needs.route.outputs.stress_and_asm != 'true'
         env:
           ROUTE_MODE: ${{ needs.route.outputs.mode }}
-        run: echo "CI route skipped all Linux test-matrix lanes (mode=${ROUTE_MODE})."
+        run: echo "CI route skipped Linux bootstrap test-matrix check (mode=${ROUTE_MODE})."
 
       - name: Checkout
         if: |
           (runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')) ||
-          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true' || needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.tools_full == 'true' || needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.native_backend == 'true' || needs.route.outputs.scripts_leaf == 'true'))
+          (runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true'))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Verify C23 & FFI host toolchains (Linux)
+      - name: Verify C23 host toolchain (Linux)
         if: runner.os == 'Linux' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true' || needs.route.outputs.stress_and_asm == 'true')
         run: |
           gcc --version
-          rustc --version
 
       - name: Verify C23 toolchain (Windows)
         if: runner.os == 'Windows' && (needs.route.outputs.compiler_bootstrap == 'true' || needs.route.outputs.abi_and_examples == 'true')
@@ -337,45 +380,3 @@ jobs:
           else
             python3 scripts/verify-bootstrap.py --out-stage1 /tmp/fermix1_ci
           fi
-
-      - name: Run Stage-1 ABI RC & showcase gates (Linux)
-        if: runner.os == 'Linux' && needs.route.outputs.abi_and_examples == 'true'
-        run: |
-          python3 scripts/verify-abi-v1-rc.py --compiler /tmp/fermix1_ci
-          python3 examples/resilient_abi_upgrade/verify_hot_upgrade.py --stage1 /tmp/fermix1_ci
-          python3 examples/fmx_motor_ctrl/verify_motor_ctrl.py --compiler /tmp/fermix1_ci
-
-      - name: Run Stage-1 quality gate (Linux)
-        if: runner.os == 'Linux' && needs.route.outputs.compiler_bootstrap == 'true'
-        run: |
-          python3 scripts/verify-quality.py --stage1 /tmp/fermix1_ci
-
-      - name: Run Stage-1 adversarial stress suite & @flatten asm gate (Linux)
-        if: runner.os == 'Linux' && needs.route.outputs.stress_and_asm == 'true'
-        run: |
-          python3 scripts/verify-stress.py --stage1 /tmp/fermix1_ci
-          python3 scripts/verify-flatten-asm.py --stage1 /tmp/fermix1_ci
-
-      - name: Run standalone fermix-fmt tests (Linux)
-        if: runner.os == 'Linux' && (needs.route.outputs.tools_fmt == 'true' || needs.route.outputs.scripts_leaf == 'true')
-        run: python3 -m unittest discover -s tools/fermix-fmt/tests -v
-
-      - name: Run standalone fermix-full tests (Linux)
-        if: runner.os == 'Linux' && (needs.route.outputs.tools_full == 'true' || needs.route.outputs.scripts_leaf == 'true')
-        run: python3 -m unittest discover -s tools/fermix-full/tests -v
-
-      - name: Run standalone fermix-lsp tests (Linux)
-        if: runner.os == 'Linux' && (needs.route.outputs.tools_lsp == 'true' || needs.route.outputs.scripts_leaf == 'true')
-        run: python3 -m unittest discover -s tools/fermix-lsp/tests -v
-
-      - name: Run standalone fermix-pkg tests (Linux)
-        if: runner.os == 'Linux' && (needs.route.outputs.tools_pkg == 'true' || needs.route.outputs.scripts_leaf == 'true')
-        run: python3 -m unittest discover -s tools/fermix-pkg/tests -v
-
-      - name: Run vscode-fermix tests (Linux)
-        if: runner.os == 'Linux' && (needs.route.outputs.editor_vscode == 'true' || needs.route.outputs.scripts_leaf == 'true')
-        run: (cd editors/vscode-fermix && npm test)
-
-      - name: Run standalone native backend guard tests (Linux)
-        if: runner.os == 'Linux' && needs.route.outputs.native_backend == 'true'
-        run: python3 -m unittest discover -s backends/native/tests -p 'test_*.py' -v
