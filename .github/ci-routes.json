@@ -9,7 +9,11 @@
     ".github/ci-routes.json",
     ".github/workflows/ci.yml",
     "SPEC.md",
-    "docs/abi.md"
+    "docs/abi.md",
+    "scripts/verify-governance.py",
+    "scripts/verify-new-syntax-gate.py",
+    "scripts/run_tests_parallel.py",
+    "scripts/verify_examples.py"
   ],
   "docs_only_routable_events": [
     "pull_request",
@@ -152,12 +156,21 @@
         "editors/vscode-fermix/**"
       ]
     },
+    "native_backend": {
+      "always": false,
+      "tier": "leaf",
+      "description": "Standalone pure-Fermix native backends (backends/native)",
+      "patterns": [
+        "backends/native/**"
+      ]
+    },
     "scripts_leaf": {
       "always": false,
       "tier": "leaf",
-      "description": "Standalone tooling and verification scripts",
+      "description": "Standalone tooling scripts (non-root CI/governance)",
       "patterns": [
-        "scripts/**"
+        "scripts/run_fuzz_perf.py",
+        "scripts/trae_hook_guard.py"
       ]
     }
   }

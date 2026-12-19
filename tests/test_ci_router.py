@@ -24,6 +24,7 @@ LEAF_LANES: tuple[str, ...] = (
     "tools_lsp",
     "tools_pkg",
     "editor_vscode",
+    "native_backend",
     "scripts_leaf",
 )
 
@@ -319,7 +320,9 @@ class TestCIManifestRouter(unittest.TestCase):
             ("tools/fermix-lsp/fermix_lsp.fmx", "tools_lsp"),
             ("tools/fermix-pkg/fermix_pkg.py", "tools_pkg"),
             ("editors/vscode-fermix/package.json", "editor_vscode"),
-            ("scripts/verify-governance.py", "scripts_leaf"),
+            ("backends/native/elf64_direct.fmx", "native_backend"),
+            ("scripts/trae_hook_guard.py", "scripts_leaf"),
+            ("scripts/run_fuzz_perf.py", "scripts_leaf"),
         )
         for sample_path, expected_leaf in cases:
             res = _evaluate_org_ci_route_contract(
@@ -370,6 +373,10 @@ class TestCIManifestRouter(unittest.TestCase):
             ".github/workflows/ci.yml",
             "SPEC.md",
             "docs/abi.md",
+            "scripts/verify-governance.py",
+            "scripts/verify-new-syntax-gate.py",
+            "scripts/run_tests_parallel.py",
+            "scripts/verify_examples.py",
         ):
             res = _evaluate_org_ci_route_contract(
                 self.manifest,
