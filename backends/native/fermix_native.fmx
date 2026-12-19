@@ -1216,7 +1216,9 @@ fn main() -> i32 using (FFI) {
     }
     c.cur = 0;
     lex_all(inout c);
-    count_top_level_fns_overflow(inout c);
+    if c.overflow == 0 {
+        count_top_level_fns_overflow(inout c);
+    }
     if c.overflow == 0 {
         parse_tables_and_scan_fns(inout c, 1);
     }
