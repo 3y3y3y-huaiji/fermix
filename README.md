@@ -203,3 +203,7 @@ Dual-licensed under either of:
 at your option.
 
 The SPDX `LLVM-exception` covers compiler-generated C/header outputs and embedded minimal runtime/prelude fragments, allowing redistribution in binary/object form without Apache-2.0 attribution requirements and enabling GPLv2-only compatibility.
+
+## Trademark
+
+Use of the Fermix name and logos is governed by the [Fermix Trademark Policy](https://github.com/fermix-lang/.github/blob/main/TRADEMARK.md).
