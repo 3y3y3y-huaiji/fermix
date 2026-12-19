@@ -32,6 +32,8 @@
 
 ## ADR-05：坚持零外部依赖，跨平台 C23 后端为一等后端，`x86_64` 为实验性 Linux 后端 {#adr-05}
 
+> **[Status: Superseded by Stage-0 Archive]** 本条中关于 Stage-0 Rust 工作区（11 个 `crates/*` 与 `fermix-codegen-x86`）的条款仅作历史归档参考；Stage-0 已按 [ADR-10](#adr-10) 归档，当前实现以零 Rust Stage-1 自举编译器为准。以下原文完整保留。
+
 - **决定**：保持 Stage-0 编译器 11 个 Rust crate 零外部依赖基线，将 ISO C23 后端升级为跨平台一等后端（按 `CC` → `gcc` → `clang` → `zig cc` 动态探测，彻底移除 `/tmp/tools/gcc15` 与 `/usr/bin/as` 硬编码）；将手写 `fermix-codegen-x86` 明确标注为实验性 `x86_64-linux-sysv` 后端，在非 Linux/x86_64 宿主上返回清晰的平台诊断。
 - **原因**：在语言核心语义尚未完全冻结前引入重型原生后端依赖（如 Cranelift/LLVM）会显著拖慢迭代与构建，而跨平台 C23 后端能以零外部 Rust 依赖覆盖 Linux/Windows/macOS 并借助成熟 C 编译器完成优化。
 - **禁止回退的方案**：禁止在源码或测试中重新硬编码宿主机绝对路径（如 `/tmp/tools/...`），也禁止在未新增 ADR 的情况下私自向 `crates/*` 引入第三方 Rust crate 依赖。
@@ -43,6 +45,8 @@
 - **禁止回退的方案**：禁止在未同步更新 `SPEC.md` 与测试的情况下改动语言文法/诊断码，禁止使用未锁定 40 位（SHA-1）或 64 位（SHA-256）SHA 的 GitHub Actions，禁止在根目录创建 `TODO.md`。
 
 ## ADR-07：正式定名为 Fermix，统一源码后缀 `.fmx`、清单 `fermix.toml` 与 `"FMX1"` ABI 标识 {#adr-07}
+
+> **[Status: Superseded by Stage-0 Archive]** 本条中关于 11 个 Stage-0 Rust 工作区 crate（`crates/*`，`fermix-*` 前缀）的条款已随 Stage-0 归档而不再适用；其余品牌命名、`.fmx`、`fermix.toml`、`"FMX1"` 与 `fermix_v1__` 规则持续有效。以下原文完整保留。
 
 - **决定**：将本语言正式定名为 **Fermix**（源自费米子 *Fermion* 与泡利不相容原理），统一工具链与符号命名：CLI 为 `fermix`、源码后缀为 `.fmx`、包清单为 `fermix.toml`、11 个工作区 crate 前缀为 `fermix-*`、弹性 ABI `ValueWitnessTable` 魔数为 `"FMX1"`（`0x464D_5831`）、符号修饰前缀为 `fermix_v1__`。
 - **原因**：原有原型名称与通用数学缩写及第三方商标存在明显冲突；“Fermix”既具备高辨识度与独立品牌定位，又精准映射了局部可变值语义中独占 `inout` 禁止别名重叠的核心定律。
@@ -66,11 +70,11 @@
 - **原因**：直接往仓库提交二进制自举种子（如 `.wasm`）会带来供应链审计与发行版复现构建障碍，而可读的 C23 源码种子只需宿主机 `cc` 即可在零 Rust 环境下验证逐字节固定点；同时单一扁平 HIR 既避免语法发射层腐化，也为未来接入原生后端保留干净边界。
 - **禁止回退的方案**：禁止往仓库提交不可审计的预编译二进制自举种子，也禁止在 Stage-1 未通过全量示例与固定点校验前提前删除 Rust Stage-0。
 
-## ADR-11：Fermix 表层语法与调用风格统一（`raw(Cap)`、`.` 路径、`catch =>`、`*var T`、无括号契约与统一调用风格） {#adr-11}
+## ADR-11：Fermix 表层语法与调用风格统一（`raw(Cap)`、`.` 路径、`catch =>`、`*var T` 与统一调用风格；第 5 项已由 [ADR-14](#adr-14) 取代） {#adr-11}
 
-- **决定**：对 Fermix 表层文法与调用风格实施六项统一——（1）以 `raw(Mem|Asm|FFI)` 与 `using(Mem|Asm|FFI)` 取代 `unsafe(RawMem|Asm|FFI)` 并移除 `unsafe` 关键字与 `unsafe fn`（保留诊断码 `E2006`/`E2007`）；（2）全面退役 `::`，将模块路径、枚举变体（`Enum.Variant`）与显式泛型调用（`f.[T](x)`）统一为 `.` 分隔符；（3）将错误捕获绑定语法统一为与 `match` 分支一致的 `expr catch e => body`（取代 `catch |e|`）；（4）裸指针类型统一为 `*T`（只读）与 `*var T`（可变），彻底移除 `mut` 保留字；（5）规范 `where requires <expr>` 与 `where static requires <expr>` 省略外层冗余括号；（6）统一能力子句与逃生舱调用风格（`using(Cap)`、`raw(Cap)`），消除来自 Rust 的表层语法残留。
+- **决定**：对 Fermix 表层文法与调用风格实施六项统一——（1）以 `raw(Mem|Asm|FFI)` 与 `using(Mem|Asm|FFI)` 取代 `unsafe(RawMem|Asm|FFI)` 并移除 `unsafe` 关键字与 `unsafe fn`（保留诊断码 `E2006`/`E2007`）；（2）全面退役 `::`，将模块路径、枚举变体（`Enum.Variant`）与显式泛型调用（`f.[T](x)`）统一为 `.` 分隔符；（3）将错误捕获绑定语法统一为与 `match` 分支一致的 `expr catch e => body`（取代 `catch |e|`）；（4）裸指针类型统一为 `*T`（只读）与 `*var T`（可变），彻底移除 `mut` 保留字；（5）**[Superseded by ADR-14]** 规范 `where requires <expr>` 与 `where static requires <expr>` 省略外层冗余括号；（6）统一能力子句与逃生舱调用风格（`using(Cap)`、`raw(Cap)`），消除来自 Rust 的表层语法残留。
 - **原因**：早期原型混杂了 `::`、`|e|`、`*mut T`、`unsafe(RawMem)` 与带括号 `requires(...)` 等多源语法风格，割裂了 Fermix 自身的 `let`/`var`、`=>` 分支与 `.` 路径心智模型，增加了人类与 AI 编写和解析的歧义成本。
-- **禁止回退的方案**：禁止在 `SPEC.md`、示例或自举前端中重新引入 `unsafe`、`mut`、`::` 路径/泛型分隔符、`catch |e|` 或带外层括号的 `where requires(...)` 规范写法。
+- **禁止回退的方案**：禁止在 `SPEC.md`、示例或自举前端中重新引入 `unsafe`、`mut`、`::` 路径/泛型分隔符或 `catch |e|` 规范写法。（第 5 项无括号 `where requires` 规则已由 [ADR-14](#adr-14) 取代 / **Superseded by ADR-14**。）
 
 ## ADR-12：100% 内存安全与零数据竞争并发模型（三道硬防线） {#adr-12}
 
@@ -83,3 +87,9 @@
 - **决定**：在 ADR-12 内存与并发安全地基之上实施四项工程深化——（1）**零 `raw(FFI)` RAII 安全标准库**：将全部 `extern "C"` 与 `raw(FFI)` 封装进受审计标准库模块 `std/sync.fmx`（`Send` 句柄 `AtomicI64`、`MutexI64`、`ChannelI64`、`JoinHandle` 及非 `Send` 作用域自动解锁 `MutexGuardI64`）与 `std/collections.fmx`（直接持有裸指针、自动非 `Send` 且由 `impl Drop` 确定性释放的 `SafeString`、`VecI64`），业务并发代码（如 `examples/concurrency_safe.fmx`）严禁出现 `raw(FFI)`、`extern "C"` 或手工 `fmx_*_free`；（2）**作用域 `parallel { ... }` 结构化并发与默认切片 `[T]` 越界守卫**：`parallel { ... }` 结构化并发块强制 `using(Spawn)`（`E5002`）并在离开作用域前确定性汇合，默认切片 `[T]` 索引与定长数组一致插入越界 `fermix_trap`；同时 Stage-0 与 Stage-1 对全部跨线程传递原语（`fmx_thread_spawn_i64`、`spawn_*`、`scoped_spawn`、`fmx_chan_send`、`chan_send`）统一拦截非 `Send` 类型（`*T`/`*var T`、`SafeString`、`VecI64`、`MutexGuardI64` 及含裸指针结构体，`E5001`）；（3）**位掩码区间收窄与 `Result` 冷热分支优化**：抽象解释区间域对非负常量掩码 `x & c`（`c >= 0`）收窄为 `[0, c]` 以消除环形缓冲区/位掩码越界检查，C23 代码生成将 `FMX_LIKELY`/`FMX_UNLIKELY` 升级为 `__builtin_expect_with_probability(!!(x), 1|0, 0.9999)`（旧编译器优雅回退 `__builtin_expect`），避免 GCC 15+ 对 `Result` 错误路径生成无分支 `cmov` 投机指令；（4）**质量门禁加固**：在 `scripts/verify-quality.py` 中新增 Check 5，机械断言 `examples/concurrency_safe.fmx` 零 `raw(FFI)` / 零手工释放，并用 Stage-1 `fermix1 check` 回归验证 `E5001`、`E5002`、`E1002` 负向诊断。
 - **原因**：如果业务并发代码仍需手写 `raw(FFI)` 和 `fmx_*_free`，安全抽象就只是纸面承诺；同时，系统内核与高性能解析器广泛依赖位掩码索引和极低错误率的 `Result` 热路径，必须在零 UB 与零数据竞争的前提下给出可验证的零开销代码生成。
 - **禁止回退的方案**：禁止在 `examples/concurrency_safe.fmx` 等安全并发示例或业务代码中重新引入 `raw(FFI)` 或手工 `fmx_*_free`，禁止移除切片 `[T]` 默认越界守卫或降低 `FMX_LIKELY`/`FMX_UNLIKELY` 概率提示，也禁止绕过 `scripts/verify-quality.py` 的 Check 5 负向安全诊断门禁。
+
+## ADR-14：统一采用带括号规范契约语法 `where requires(...)`（E3，取代 ADR-11 第 5 项） {#adr-14}
+
+- **决定**：依据 `SPEC.md` 设计原则 #8（E3）与第 3.7 节，将带括号的契约谓词——`where requires(<bool_expr>)`、`where static requires(<bool_expr>)`、`where ensures(<bool_expr>)`、`where static ensures(<bool_expr>)` 与 `invariant(<bool_expr>)`——确立为唯一规范写法，并由 `fermix-fmt` 将历史无括号形式机械归一化为规范写法；本条正式取代 [ADR-11](#adr-11) 第 5 项（**Superseded by ADR-14**）。
+- **原因**：无括号的 `where requires <expr>` 与 `invariant(...)`、`using(...)`、`raw(...)` 风格割裂，且在多子句串联或复杂表达式下削弱了 LL(k) 定界清晰度；统一加括号后，所有契约谓词与 Fermix 其余调用风格语法保持单一无歧义形态。
+- **禁止回退的方案**：禁止在 `SPEC.md`、示例或格式化器输出中重新将无括号 `where requires <expr>` 或 `where static requires <expr>` 设为规范写法。
