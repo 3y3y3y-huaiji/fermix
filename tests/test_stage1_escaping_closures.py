@@ -52,14 +52,14 @@ fn make_adder(scale: i64) -> sink fn(i64) -> i64 using (IO, Alloc) {
     };
 }
 
-fn run_once() -> i64 using (IO) {
+fn run_once() -> i64 using (IO, Alloc) {
     let f: sink fn(i64) -> i64 = make_adder(3);
     let r1: i64 = f(5);
     let r2: i64 = f(10);
     return r1 + r2;
 }
 
-fn main() -> i64 using (IO) {
+fn main() -> i64 using (IO, Alloc) {
     let total: i64 = run_once();
     @assert(total == (35 * 3 + 40 * 3));
     @print("total:");
