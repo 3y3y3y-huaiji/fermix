@@ -78,6 +78,12 @@ extern "C" {
 #ifndef FMX_STR_T_DEFINED
 #define FMX_STR_T_DEFINED
 typedef struct fmx_str_t { const uint8_t *ptr; size_t len; } fmx_str_t;
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(fmx_str_t) == 2 * sizeof(size_t), "fmx_str_t size");
+_Static_assert(offsetof(fmx_str_t, ptr) == 0, "fmx_str_t ptr offset");
+_Static_assert(offsetof(fmx_str_t, len) == sizeof(void *), "fmx_str_t len offset");
+_Static_assert(_Alignof(fmx_str_t) == _Alignof(void *), "fmx_str_t align");
+#endif
 #endif
 
 /* Fermix ABI v1.0 freestanding No-Unwind trap contract */
