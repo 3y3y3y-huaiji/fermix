@@ -56,6 +56,10 @@ _ALLOWED_SECURITY_KEYS = frozenset(
 class ManifestError(ValueError):
     """Raised when ``fermix.toml`` or ``fermix.lock`` is malformed or invalid."""
 
+    def __init__(self, message: str, *, code: str = "MANIFEST_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 @dataclass(frozen=True)
 class PackageMeta:
@@ -241,21 +245,51 @@ def _optional_str_list(mapping: dict[str, Any], key: str, context: str) -> tuple
     return tuple(val)
 
 
+def _validate_capability_name(cap: str, *, context: str, role: str) -> None:
+    """Reject empty, wildcard, or malformed capability identifiers with structured codes."""
+    if not isinstance(cap, str) or not cap.strip():
+        raise ManifestError(
+            f"{context}: invalid empty capability name {cap!r} in {role}",
+            code="INVALID_CAPABILITY",
+        )
+    if "*" in cap or "?" in cap:
+        raise ManifestError(
+            f"{context}: wildcard capability {cap!r} is strictly forbidden in {role}",
+            code="WILDCARD_CAPABILITY",
+        )
+    if not _CAP_RE.match(cap):
+        raise ManifestError(
+            f"{context}: invalid capability name {cap!r} in {role}",
+            code="INVALID_CAPABILITY",
+        )
+
+
 def validate_capabilities_against_allowlist(
     declared_caps: Sequence[str],
     allow_caps: Sequence[str] | None,
     *,
     context: str = "package",
+    require_allow_caps: bool = False,
 ) -> None:
     """Verify every capability in ``declared_caps`` is permitted by ``allow_caps``."""
+    for cap in declared_caps:
+        _validate_capability_name(cap, context=context, role="declared capabilities")
     if allow_caps is None:
+        if require_allow_caps:
+            raise ManifestError(
+                f"{context}: missing required [security].allow_caps whitelist",
+                code="MISSING_ALLOW_CAPS",
+            )
         return
+    for cap in allow_caps:
+        _validate_capability_name(cap, context=context, role="[security].allow_caps")
     allowed_set = set(allow_caps)
     disallowed = sorted(set(declared_caps) - allowed_set)
     if disallowed:
         raise ManifestError(
             f"{context}: capability(ies) {disallowed!r} not permitted by "
-            f"[security].allow_caps {sorted(allowed_set)!r}"
+            f"[security].allow_caps {sorted(allowed_set)!r}",
+            code="DISALLOWED_CAPABILITY",
         )
 
 
@@ -339,8 +373,7 @@ def _parse_security(raw: dict[str, Any], source: str) -> SecurityMeta:
     if "allow_caps" in sec_raw:
         raw_caps = _optional_str_list(sec_raw, "allow_caps", ctx)
         for cap in raw_caps:
-            if not _CAP_RE.match(cap):
-                raise ManifestError(f"{ctx}: invalid capability name {cap!r} in allow_caps")
+            _validate_capability_name(cap, context=ctx, role="allow_caps")
         allow_caps = tuple(sorted(set(raw_caps)))
 
     hash_alg_raw = _optional_str(sec_raw, "hash_alg", ctx)

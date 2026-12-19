@@ -13,7 +13,8 @@
     "scripts/verify-governance.py",
     "scripts/verify-new-syntax-gate.py",
     "scripts/run_tests_parallel.py",
-    "scripts/verify_examples.py"
+    "scripts/verify_examples.py",
+    "install.sh"
   ],
   "docs_only_routable_events": [
     "pull_request",
