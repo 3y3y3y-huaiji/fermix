@@ -1276,7 +1276,7 @@ static int64_t fmx_str_pool_alloc_locked(FermixStr initial) {
 }
 
 static FermixStr *fmx_str_pool_get_locked(int64_t h) {
-    if (h == 0) {
+    if (h <= 0) {
         return FERMIX_NULLPTR;
     }
     size_t idx = (size_t)(h - 1);
@@ -1461,7 +1461,7 @@ const char *fmx_str_as_cstr(int64_t h) {
 }
 
 void fmx_str_free(int64_t h) {
-    if (h == 0) {
+    if (h <= 0) {
         return;
     }
     int locked = fmx_pool_lock();
@@ -1534,7 +1534,7 @@ static FmxAstPool g_fmx_ast_pool = {
 };
 
 static FmxAstArena *fmx_ast_pool_get_locked(int64_t arena_h) {
-    if (arena_h == 0) {
+    if (arena_h <= 0) {
         return FERMIX_NULLPTR;
     }
     size_t idx = (size_t)(arena_h - 1);
@@ -1648,7 +1648,7 @@ int64_t fmx_ast_c(int64_t arena_h, int64_t node_id) {
 }
 
 void fmx_ast_free(int64_t arena_h) {
-    if (arena_h == 0) {
+    if (arena_h <= 0) {
         return;
     }
     int locked = fmx_pool_lock();
@@ -1674,6 +1674,99 @@ FERMIX_STATIC_ASSERT(
     "Fermix concurrency handles require sizeof(int64_t) >= sizeof(void *)"
 );
 
+typedef enum FmxConcHandleKind {
+    FMX_HANDLE_ATOMIC = 1,
+    FMX_HANDLE_MUTEX = 2,
+    FMX_HANDLE_CHANNEL = 3,
+    FMX_HANDLE_THREAD = 4,
+} FmxConcHandleKind;
+
+typedef struct FmxConcHandleEntry {
+    uintptr_t ptr;
+    FmxConcHandleKind kind;
+} FmxConcHandleEntry;
+
+typedef struct FmxConcHandleRegistry {
+    FmxConcHandleEntry *entries;
+    size_t len;
+    size_t cap;
+} FmxConcHandleRegistry;
+
+static FmxConcHandleRegistry g_fmx_conc_registry = {
+    .entries = FERMIX_NULLPTR,
+    .len = 0,
+    .cap = 0,
+};
+
+static void fmx_conc_register(void *ptr, FmxConcHandleKind kind) {
+    if (ptr == FERMIX_NULLPTR) {
+        fermix_trap("attempt to register null concurrency handle");
+    }
+    uintptr_t key = (uintptr_t)ptr;
+    int locked = fmx_pool_lock();
+    if (g_fmx_conc_registry.len == g_fmx_conc_registry.cap) {
+        size_t next_cap = (g_fmx_conc_registry.cap == 0)
+            ? 32
+            : fermix_checked_mul(g_fmx_conc_registry.cap, 2, "FmxConcHandleRegistry overflow");
+        size_t bytes = fermix_checked_mul(
+            next_cap,
+            sizeof(FmxConcHandleEntry),
+            "FmxConcHandleRegistry byte overflow"
+        );
+        g_fmx_conc_registry.entries = (FmxConcHandleEntry *)fermix_xrealloc(
+            g_fmx_conc_registry.entries,
+            bytes
+        );
+        g_fmx_conc_registry.cap = next_cap;
+    }
+    g_fmx_conc_registry.entries[g_fmx_conc_registry.len++] = (FmxConcHandleEntry){
+        .ptr = key,
+        .kind = kind,
+    };
+    fmx_pool_unlock(locked);
+}
+
+static bool fmx_conc_is_live(int64_t h, FmxConcHandleKind kind) {
+    if (h == 0) {
+        return false;
+    }
+    uintptr_t key = (uintptr_t)h;
+    int locked = fmx_pool_lock();
+    bool found = false;
+    for (size_t i = 0; i < g_fmx_conc_registry.len; ++i) {
+        if (g_fmx_conc_registry.entries[i].ptr == key
+            && g_fmx_conc_registry.entries[i].kind == kind) {
+            found = true;
+            break;
+        }
+    }
+    fmx_pool_unlock(locked);
+    return found;
+}
+
+static bool fmx_conc_unregister(int64_t h, FmxConcHandleKind kind) {
+    if (h == 0) {
+        return false;
+    }
+    uintptr_t key = (uintptr_t)h;
+    int locked = fmx_pool_lock();
+    bool removed = false;
+    for (size_t i = 0; i < g_fmx_conc_registry.len; ++i) {
+        if (g_fmx_conc_registry.entries[i].ptr == key
+            && g_fmx_conc_registry.entries[i].kind == kind) {
+            size_t last = g_fmx_conc_registry.len - 1;
+            if (i != last) {
+                g_fmx_conc_registry.entries[i] = g_fmx_conc_registry.entries[last];
+            }
+            g_fmx_conc_registry.len = last;
+            removed = true;
+            break;
+        }
+    }
+    fmx_pool_unlock(locked);
+    return removed;
+}
+
 /* --- AtomicI64 --- */
 
 typedef struct FmxAtomicI64 {
@@ -1681,8 +1774,8 @@ typedef struct FmxAtomicI64 {
 } FmxAtomicI64;
 
 static FmxAtomicI64 *fmx_atomic_from_handle(int64_t h) {
-    if (h == 0) {
-        fermix_trap("null AtomicI64 handle");
+    if (!fmx_conc_is_live(h, FMX_HANDLE_ATOMIC)) {
+        fermix_trap("invalid or freed AtomicI64 handle");
     }
     return (FmxAtomicI64 *)(uintptr_t)h;
 }
@@ -1690,6 +1783,7 @@ static FmxAtomicI64 *fmx_atomic_from_handle(int64_t h) {
 int64_t fmx_atomic_new(int64_t init) {
     FmxAtomicI64 *a = (FmxAtomicI64 *)fermix_xmalloc(sizeof(FmxAtomicI64));
     atomic_init(&a->value, init);
+    fmx_conc_register(a, FMX_HANDLE_ATOMIC);
     return (int64_t)(uintptr_t)a;
 }
 
@@ -1725,6 +1819,9 @@ void fmx_atomic_free(int64_t h) {
     if (h == 0) {
         return;
     }
+    if (!fmx_conc_unregister(h, FMX_HANDLE_ATOMIC)) {
+        fermix_trap("invalid or double-freed AtomicI64 handle");
+    }
     FmxAtomicI64 *a = (FmxAtomicI64 *)(uintptr_t)h;
     free(a);
 }
@@ -1741,8 +1838,8 @@ typedef struct FmxMutexI64 {
 } FmxMutexI64;
 
 static FmxMutexI64 *fmx_mutex_from_handle(int64_t h) {
-    if (h == 0) {
-        fermix_trap("null MutexI64 handle");
+    if (!fmx_conc_is_live(h, FMX_HANDLE_MUTEX)) {
+        fermix_trap("invalid or freed MutexI64 handle");
     }
     return (FmxMutexI64 *)(uintptr_t)h;
 }
@@ -1758,6 +1855,7 @@ int64_t fmx_mutex_new(int64_t init) {
     }
 #endif
     m->value = init;
+    fmx_conc_register(m, FMX_HANDLE_MUTEX);
     return (int64_t)(uintptr_t)m;
 }
 
@@ -1810,6 +1908,9 @@ void fmx_mutex_free(int64_t h) {
     if (h == 0) {
         return;
     }
+    if (!fmx_conc_unregister(h, FMX_HANDLE_MUTEX)) {
+        fermix_trap("invalid or double-freed MutexI64 handle");
+    }
     FmxMutexI64 *m = (FmxMutexI64 *)(uintptr_t)h;
 #if defined(_WIN32)
     DeleteCriticalSection(&m->lock);
@@ -1840,8 +1941,8 @@ typedef struct FmxChannelI64 {
 } FmxChannelI64;
 
 static FmxChannelI64 *fmx_chan_from_handle(int64_t h) {
-    if (h == 0) {
-        fermix_trap("null ChannelI64 handle");
+    if (!fmx_conc_is_live(h, FMX_HANDLE_CHANNEL)) {
+        fermix_trap("invalid or freed ChannelI64 handle");
     }
     return (FmxChannelI64 *)(uintptr_t)h;
 }
@@ -1884,6 +1985,7 @@ int64_t fmx_chan_new(int64_t capacity) {
     ch->tail = 0;
     ch->count = 0;
     ch->closed = false;
+    fmx_conc_register(ch, FMX_HANDLE_CHANNEL);
     return (int64_t)(uintptr_t)ch;
 }
 
@@ -1990,6 +2092,9 @@ void fmx_chan_free(int64_t h) {
     if (h == 0) {
         return;
     }
+    if (!fmx_conc_unregister(h, FMX_HANDLE_CHANNEL)) {
+        fermix_trap("invalid or double-freed ChannelI64 handle");
+    }
     FmxChannelI64 *ch = (FmxChannelI64 *)(uintptr_t)h;
 #if defined(_WIN32)
     DeleteCriticalSection(&ch->lock);
@@ -2077,11 +2182,15 @@ int64_t fmx_thread_spawn_i64(void (*fn)(int64_t), int64_t arg) {
         fermix_trap("pthread_create failed");
     }
 #endif
+    fmx_conc_register(th, FMX_HANDLE_THREAD);
     return (int64_t)(uintptr_t)th;
 }
 
 int64_t fmx_thread_join(int64_t tid) {
     if (tid == 0) {
+        return -1;
+    }
+    if (!fmx_conc_unregister(tid, FMX_HANDLE_THREAD)) {
         return -1;
     }
     FmxThreadHandle *th = (FmxThreadHandle *)(uintptr_t)tid;
@@ -2156,12 +2265,13 @@ int64_t fmx_thread_spawn_owned(FmxOwnedClosure closure, int64_t arg) {
         fermix_trap("pthread_create failed");
     }
 #endif
+    fmx_conc_register(th, FMX_HANDLE_THREAD);
     return (int64_t)(uintptr_t)th;
 }
 
 int64_t fmx_arc_ref_add(int64_t ref_addr, int64_t delta) {
-    if (ref_addr == 0) {
-        fermix_trap("null Arc refcount address");
+    if (ref_addr == 0 || ((uintptr_t)ref_addr % _Alignof(_Atomic int64_t)) != 0) {
+        fermix_trap("invalid Arc refcount address");
     }
     _Atomic int64_t *refs = (_Atomic int64_t *)(uintptr_t)ref_addr;
     return atomic_fetch_add_explicit(refs, delta, memory_order_acq_rel);

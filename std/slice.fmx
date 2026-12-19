@@ -32,6 +32,10 @@ pub fn span_new(start: usize, len: usize) -> SliceSpan {
 }
 
 pub fn span_end(s: SliceSpan) -> usize {
+    let max_u: usize = (-1 as i64) as usize;
+    if s.len > max_u - s.start {
+        return max_u;
+    }
     return s.start + s.len;
 }
 
@@ -40,7 +44,7 @@ pub fn span_is_empty(s: SliceSpan) -> bool {
 }
 
 pub fn span_contains(s: SliceSpan, idx: usize) -> bool {
-    return idx >= s.start && idx < s.start + s.len;
+    return idx >= s.start && (idx - s.start) < s.len;
 }
 
 pub fn span_subspan(s: SliceSpan, rel_start: usize, rel_len: usize) -> SliceSpan
@@ -140,7 +144,7 @@ pub fn windows_next(inout w: WindowIter) -> SliceSpan ! SliceErr {
     if w.step <= w.total_len - w.pos {
         w.pos = w.pos + w.step;
     } else {
-        w.pos = w.total_len + 1;
+        w.pos = w.total_len;
     }
     return SliceSpan.{ start: start, len: w.win_size };
 }
