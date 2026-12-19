@@ -87,6 +87,16 @@ def _build_current_stage1(work: Path, cc: str) -> Path:
     return stage2_bin
 
 
+def _resolve_env_stage1() -> Path | None:
+    raw = os.environ.get("FERMIX1_BIN")
+    if not raw:
+        return None
+    cand = Path(raw)
+    if cand.is_file() and os.access(cand, os.X_OK):
+        return cand
+    return None
+
+
 class NegativeSoundnessSuiteTests(unittest.TestCase):
     work_dir: tempfile.TemporaryDirectory[str]
     work: Path
@@ -95,12 +105,16 @@ class NegativeSoundnessSuiteTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        if not SEED_C.is_file():
-            raise RuntimeError(f"Missing Stage-1 seed source: {SEED_C}")
         cls.work_dir = tempfile.TemporaryDirectory(prefix="fermix_negative_soundness_")
         cls.work = Path(cls.work_dir.name)
         cls.cc = _find_cc()
-        cls.stage1 = _build_current_stage1(cls.work, cls.cc)
+        env_bin = _resolve_env_stage1()
+        if env_bin is not None:
+            cls.stage1 = env_bin
+        else:
+            if not SEED_C.is_file():
+                raise RuntimeError(f"Missing Stage-1 seed source: {SEED_C}")
+            cls.stage1 = _build_current_stage1(cls.work, cls.cc)
 
     @classmethod
     def tearDownClass(cls) -> None:
