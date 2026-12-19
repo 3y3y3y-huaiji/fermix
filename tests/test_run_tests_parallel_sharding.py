@@ -79,7 +79,7 @@ class TestRunTestsParallelSharding(unittest.TestCase):
             self.assertNotRegex(job_block[:steps_idx], r"(?m)^    if:")
 
         # Sharding wiring in ci.yml
-        self.assertIn("--shard-index ${{ matrix.shard }} --shard-count 3", ci_text)
+        self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 3', ci_text)
         self.assertIn("needs: [route, governance-and-lint, test-shards-ubuntu]", ci_text)
 
         # Every actions/cache usage must be SHA-pinned.

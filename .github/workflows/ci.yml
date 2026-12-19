@@ -94,9 +94,9 @@ jobs:
 
       - name: Verify documented Fermix examples
         if: needs.route.outputs.docs_only != 'true'
-        env:
-          FERMIX_STAGE1_BIN: ${{ env.HOME }}/.cache/fermix-bootstrap/fermix1_stage2
-        run: python3 scripts/verify_examples.py
+        run: |
+          export FERMIX_STAGE1_BIN="$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+          python3 scripts/verify_examples.py
 
       - name: Verify C23 seed tarball packaging dry-run
         if: needs.route.outputs.docs_only != 'true'
@@ -162,9 +162,11 @@ jobs:
       - name: Run parallel test suite shard (${{ matrix.shard }}/3)
         if: needs.route.outputs.docs_only != 'true'
         env:
-          FERMIX1_BIN: ${{ env.HOME }}/.cache/fermix-bootstrap/fermix1_stage2
-          FERMIX_STAGE1_BIN: ${{ env.HOME }}/.cache/fermix-bootstrap/fermix1_stage2
-        run: python3 scripts/run_tests_parallel.py --shard-index ${{ matrix.shard }} --shard-count 3
+          SHARD_INDEX: ${{ matrix.shard }}
+        run: |
+          export FERMIX1_BIN="$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+          export FERMIX_STAGE1_BIN="$HOME/.cache/fermix-bootstrap/fermix1_stage2"
+          python3 scripts/run_tests_parallel.py --shard-index "$SHARD_INDEX" --shard-count 3
 
   lean-triple-check:
     name: Lean 4.36 Triple-Check Gate
