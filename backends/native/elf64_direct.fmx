@@ -35,6 +35,7 @@ const CC_G: u8 = 15;  // JG
 struct CodeBuf {
     data: [u8; 4096],
     len: i64,
+    overflow: i64,
 }
 
 fn buf_new() -> CodeBuf {
@@ -42,14 +43,20 @@ fn buf_new() -> CodeBuf {
     return CodeBuf.{
         data: empty,
         len: 0,
+        overflow: 0,
     };
 }
 
 fn emit_u8(inout b: CodeBuf, v: u8) {
-    if b.len < BUF_CAP {
-        b.data[b.len] = v;
-        b.len += 1;
+    if b.overflow != 0 {
+        return;
     }
+    if b.len >= BUF_CAP {
+        b.overflow = 1;
+        return;
+    }
+    b.data[b.len] = v;
+    b.len += 1;
 }
 
 fn emit_u16_le(inout b: CodeBuf, v: u16) {
@@ -339,6 +346,9 @@ fn finalize_elf64_sizes(inout b: CodeBuf) {
 }
 
 fn write_elf64_file(path: str, in b: CodeBuf) -> i32 using (FFI) {
+    if b.overflow != 0 {
+        return -1;
+    }
     var rc: i32 = -1;
     raw(FFI) {
         let fd: i32 = open(path, 577, 493); // O_WRONLY|O_CREAT|O_TRUNC, 0755
@@ -409,6 +419,13 @@ fn build_arith_elf() -> CodeBuf {
 fn main() -> i32 using (FFI) {
     let elf_sum: CodeBuf = build_loop_sum_elf();
     let elf_arith: CodeBuf = build_arith_elf();
+
+    if elf_sum.overflow != 0 || elf_arith.overflow != 0 {
+        raw(FFI) {
+            let _w: i64 = write(2, "error: ELF64 code buffer overflow (fail-closed)\n" as *u8, 48);
+        }
+        return 1;
+    }
 
     let rc1: i32 = write_elf64_file("/tmp/fermix-verify/out_sum45", in elf_sum);
     let rc2: i32 = write_elf64_file("/tmp/fermix-verify/out_arith42", in elf_arith);
