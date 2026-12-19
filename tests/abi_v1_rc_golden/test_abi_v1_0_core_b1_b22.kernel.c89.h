@@ -13,7 +13,11 @@ typedef unsigned char fmx_bool;
 #include <stdint.h>
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
 #include <stdatomic.h>
+#if defined(_MSC_VER)
+_Static_assert(ATOMIC_POINTER_LOCK_FREE >= 1, "Fermix ABI v1.0 requires lock-free pointer atomics");
+#else
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Fermix ABI v1.0 requires lock-free pointer atomics");
+#endif
 #endif
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
 #error "Fermix ABI v1.0 requires a little-endian target"
@@ -24,6 +28,15 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Fermix ABI v1.0 requires lock-fre
 #define FMX_RESTRICT restrict
 #else
 #define FMX_RESTRICT
+#endif
+#endif
+#ifndef FMX_MAYBE_UNUSED
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
+#define FMX_MAYBE_UNUSED [[maybe_unused]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define FMX_MAYBE_UNUSED __attribute__((unused))
+#else
+#define FMX_MAYBE_UNUSED
 #endif
 #endif
 #ifndef FMX_NORETURN

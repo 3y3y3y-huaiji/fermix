@@ -4,6 +4,8 @@ This guide shows how to export a Fermix module as a C ABI library, consume it fr
 
 All commands assume a C23-capable host compiler (`gcc` 14+, `clang` 18+, or `zig cc`) and `fermix` on `PATH`. If your default `cc` lacks C23 support, export `CC=clang`.
 
+> **Windows toolchain boundary:** Compiling emitted C23 `.c` sources (which use C23 `auto`) requires `clang`, `gcc` 14+, or `zig cc`. MSVC (`cl.exe`) can **consume** exported C89/C99/C11 `.h` headers (the generated header checks `ATOMIC_POINTER_LOCK_FREE >= 1` under `_MSC_VER`, while keeping `== 2` on GCC/Clang), but is not supported for compiling emitted C23 `.c` implementation files directly.
+
 ## 1. Define the exported ABI module
 
 Create `calc.fmx`:
