@@ -941,6 +941,93 @@ fn emit_interface_decl(toks: i64, src: i64, out: i64, pos: i64) -> i64 using (FF
     return p;
 }
 
+fn is_self_param_tok(toks: i64, src: i64, pos: i64) -> bool using (FFI) {
+    var np: i64 = pos;
+    if tok_is_kw(toks, src, np, "inout") || tok_is_kw(toks, src, np, "in") || tok_is_kw(toks, src, np, "sink") || tok_is_kw(toks, src, np, "let") || tok_is_kw(toks, src, np, "var") {
+        np += 1;
+    }
+    return tok_is_kw(toks, src, np, "self");
+}
+
+fn find_self_type_pos(toks: i64, src: i64, start_pos: i64, end_pos: i64) -> i64 using (FFI) {
+    var q: i64 = start_pos;
+    while q < end_pos && tok_kind(toks, q) != TOK_EOF {
+        if tok_is_kw(toks, src, q, "Self") {
+            return q;
+        }
+        q += 1;
+    }
+    return -1;
+}
+
+fn find_interface_body_lb(ctx: i64, toks: i64, src: i64, trait_pos: i64, inout out_iname: i64) -> i64 using (FFI) {
+    let arr_i: i64 = fmx_ast_tag(ctx, CTX_INTERFACES);
+    let n_i: i64 = fmx_ast_a(ctx, CTX_INTERFACES);
+    var fi: i64 = 0;
+    while fi < n_i {
+        let iname_f: i64 = fmx_ast_a(arr_i, fi);
+        if tok_eq_tok(toks, src, trait_pos, iname_f) {
+            out_iname = iname_f;
+            return fmx_ast_b(arr_i, fi);
+        }
+        fi += 1;
+    }
+    out_iname = -1;
+    return -1;
+}
+
+fn next_iface_method_decl(
+    toks: i64,
+    src: i64,
+    cur: i64,
+    inout out_mname: i64,
+    inout out_mlp: i64,
+    inout out_mend_ret: i64,
+    inout out_has_default: bool
+) -> i64 using (FFI) {
+    var mp: i64 = cur;
+    while tok_kind(toks, mp) != TOK_RBRACE && tok_kind(toks, mp) != TOK_EOF {
+        if tok_is_kw(toks, src, mp, "fn") {
+            let mname: i64 = mp + 1;
+            let mlp: i64 = mname + 1;
+            let mrp: i64 = skip_balanced(toks, mlp, TOK_LPAREN, TOK_RPAREN);
+            let mend_ret: i64 = skip_fn_ret(toks, src, mrp);
+            let mafter: i64 = skip_where_clause(toks, src, skip_using_clause(toks, src, mend_ret));
+            out_mname = mname;
+            out_mlp = mlp;
+            out_mend_ret = mend_ret;
+            if tok_kind(toks, mafter) == TOK_LBRACE {
+                out_has_default = true;
+                return skip_balanced(toks, mafter, TOK_LBRACE, TOK_RBRACE);
+            }
+            out_has_default = false;
+            if tok_kind(toks, mafter) == TOK_SEMI {
+                return mafter + 1;
+            }
+            return mafter;
+        }
+        mp += 1;
+    }
+    out_mname = -1;
+    out_mlp = -1;
+    out_mend_ret = -1;
+    out_has_default = false;
+    return -1;
+}
+
+fn skip_trampoline_param_mods(toks: i64, src: i64, pos: i64) -> i64 using (FFI) {
+    if tok_is_kw(toks, src, pos, "inout") || tok_is_kw(toks, src, pos, "sink") {
+        return pos + 1;
+    }
+    return pos;
+}
+
+fn iface_method_lp_rp(toks: i64, mname: i64, inout out_lp: i64, inout out_rp: i64) using (FFI) {
+    out_lp = mname + 1;
+    out_rp = skip_balanced(toks, out_lp, TOK_LPAREN, TOK_RPAREN);
+}
+
+
 const PRINT_VAL_UNKNOWN: i64 = 0;
 const PRINT_VAL_I64: i64 = 1;
 const PRINT_VAL_U64: i64 = 2;
