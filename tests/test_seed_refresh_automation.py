@@ -315,6 +315,8 @@ class SeedRefreshWorkflowTests(unittest.TestCase):
         self.assertIn("PR_CHANGED_FILES", text)
         self.assertIn("git diff --name-only", text)
         self.assertIn("python3 scripts/verify-governance.py --pr-only", text)
+        self.assertIn("cancel-in-progress: false", text)
+        self.assertNotIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
 
     def test_ci_workflow_wires_decoupled_pr_bootstrap_without_merge_group(self) -> None:
         wf_path = ROOT / ".github" / "workflows" / "ci.yml"
