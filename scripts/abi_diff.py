@@ -55,6 +55,27 @@ HIGH_RISK_PREFIXES: tuple[str, ...] = (
     "tools/fermix-pkg/",
 )
 
+_SEED_PATH = "bootstrap/seed/fermix1.c"
+
+TCB_GOVERNANCE_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "SECURITY.md",
+        "scripts/verify-governance.py",
+        "scripts/verify-abi-adversarial.py",
+        "scripts/verify-abi-v1-rc.py",
+        "scripts/verify-lean-triple-check.py",
+        "scripts/verify-translation-validation.py",
+        "scripts/trae_hook_guard.py",
+        ".github/workflows/pr-governance.yml",
+        ".github/workflows/pr-auto-merge.yml",
+        ".github/workflows/pr-abi-comment.yml",
+        ".github/workflows/pr-abi-summary.yml",
+        ".github/workflows/seed-refresh.yml",
+        ".github/workflows/codeql.yml",
+        ".github/workflows/scorecard.yml",
+    }
+)
+
 SUBSYSTEM_ORDER: tuple[str, ...] = (
     "stage1",
     "runtime",
@@ -101,10 +122,28 @@ _CLI_SUBCMD_RE = re.compile(
     r'|\bcmd\s*==\s*"([a-z0-9][a-z0-9-]*)")'
 )
 _RAW_CAP_RE = re.compile(r"\braw\s*\(\s*([A-Za-z0-9_,\s]+?)\s*\)")
+_WORKFLOW_PERMISSION_RE = re.compile(
+    r"(?:\bpermissions\s*:"
+    r"|\bpull_request_target\b"
+    r"|\bworkflow_run\b"
+    r"|\bsecrets\."
+    r"|\bid-token\s*:"
+    r"|\b(?:contents|pull-requests|issues|actions|security-events|packages)\s*:\s*write\b"
+    r"|\bwrite-all\b"
+    r"|\bpersist-credentials\s*:\s*true\b)"
+)
+_TCB_SUBSTANTIVE_CODE_RE = re.compile(
+    r"\b(?:trust_root|axiom_whitelist|axiom_allowlist|axiom_check|tcb_boundary"
+    r"|cap_grant|cap_check|has_capability|capability_check"
+    r"|seccomp|pledge|unveil|mprotect|dlopen|dlsym|setuid|setgid)\b"
+)
 _ABI_VERSION_RE = re.compile(r"\babi_version\s*=")
 _STATIC_ASSERT_RE = re.compile(r"\b_Static_assert\b")
+_CONTRACT_OR_ASSERT_RE = re.compile(
+    r"(?:@assert\b|\brequires\s*\(|\bensures\s*\(|\bFMX_TRAP\b|\bfmx_trap\b|\b_Static_assert\b)"
+)
 _ASSERTION_LINE_RE = re.compile(
-    r"(?:@assert\b|\bFMX_TRAP\b|\b_Static_assert\b"
+    r"(?:@assert\b|\brequires\s*\(|\bensures\s*\(|\bFMX_TRAP\b|\bfmx_trap\b|\b_Static_assert\b"
     r"|\bassert(?:Equal|NotEqual|True|False|In|NotIn|Is|IsNot|IsNone|IsNotNone"
     r"|Raises|AlmostEqual|NotAlmostEqual|Greater|GreaterEqual|Less|LessEqual"
     r"|Regex|NotRegex|CountEqual|SequenceEqual|ListEqual|DictEqual|SetEqual)?\b)"
@@ -170,16 +209,20 @@ class CapabilityTcbSummary:
     added_raw_kinds: tuple[str, ...]
     removed_raw_kinds: tuple[str, ...]
     red_team_recommended: bool
+    substantive_reasons: tuple[str, ...] = ()
+    tcb_substantive: bool = False
+    seed_changed: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
 class AssertionDeltaSummary:
-    """Net delta of test assertions across test directories."""
+    """Net delta of test assertions across test directories and core contract drops."""
 
     added: int
     removed: int
     net_delta: int
     per_file: tuple[tuple[str, int, int], ...]
+    contract_drops: tuple[tuple[str, int, int], ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -279,13 +322,17 @@ class PrSemanticReport:
                     "removed_kinds": list(self.capability_tcb.removed_raw_kinds),
                 },
                 "red_team_recommended": self.capability_tcb.red_team_recommended,
+                "tcb_substantive": self.capability_tcb.tcb_substantive,
+                "seed_changed": self.capability_tcb.seed_changed,
+                "substantive_reasons": list(self.capability_tcb.substantive_reasons),
             },
             "l3_test_entropy": {
                 "assertion_delta": {
                     "added": self.test_entropy.assertions.added,
                     "removed": self.test_entropy.assertions.removed,
                     "net_delta": self.test_entropy.assertions.net_delta,
-                    "warning": self.test_entropy.assertions.net_delta < 0,
+                    "warning": self.test_entropy.assertions.net_delta < 0
+                    or bool(self.test_entropy.assertions.contract_drops),
                     "per_file": [
                         {
                             "file": path,
@@ -294,6 +341,15 @@ class PrSemanticReport:
                             "net_delta": added - removed,
                         }
                         for path, added, removed in self.test_entropy.assertions.per_file
+                    ],
+                    "contract_drops": [
+                        {
+                            "file": path,
+                            "added": added,
+                            "removed": removed,
+                            "net_delta": added - removed,
+                        }
+                        for path, added, removed in self.test_entropy.assertions.contract_drops
                     ],
                 },
                 "test_naming_violations": [
@@ -825,27 +881,81 @@ def _extract_raw_capabilities(line: str, path: str) -> tuple[str, ...]:
     return tuple(sorted(set(caps)))
 
 
+def _has_meaningful_change(fd: FileDiff) -> bool:
+    if fd.status == "deleted":
+        return True
+    return any(not _is_comment_or_blank(line, fd.path) for line in fd.added_lines) or any(
+        not _is_comment_or_blank(line, fd.path) for line in fd.removed_lines
+    )
+
+
+def _strip_code_comments_and_strings(line: str, path: str) -> str:
+    if _is_comment_or_blank(line, path):
+        return ""
+    code_only = _STRING_LITERAL_RE.sub('""', line)
+    if path.endswith((".fmx", ".fmxi", ".c", ".h", ".rs")) and "//" in code_only:
+        code_only = code_only.split("//", 1)[0]
+    elif path.endswith((".py", ".yml", ".yaml")) and "#" in code_only:
+        code_only = code_only.split("#", 1)[0]
+    return code_only
+
+
 def analyze_capability_tcb(file_diffs: list[FileDiff]) -> CapabilityTcbSummary:
-    """L2: Scan for ``raw(...)`` capability additions/removals and high-risk TCB paths."""
+    """L2: Scan for substantive capability, TCB, security, axiom, governance, workflow-permission, and seed changes."""
     high_risk = detect_high_risk_files(file_diffs)
     added_hits: list[RawCapabilityHit] = []
     removed_hits: list[RawCapabilityHit] = []
     added_kinds: set[str] = set()
     removed_kinds: set[str] = set()
+    substantive_reasons: list[str] = []
+    seed_changed = False
 
     for fd in file_diffs:
-        if _is_test_path(fd.path) or not fd.path.endswith((".fmx", ".fmxi", ".c", ".h")):
+        if fd.path == _SEED_PATH:
+            seed_changed = True
             continue
-        for line in fd.added_lines:
-            caps = _extract_raw_capabilities(line, fd.path)
-            if caps:
-                added_hits.append(RawCapabilityHit(file=fd.path, capabilities=caps, line=line.strip()))
-                added_kinds.update(caps)
-        for line in fd.removed_lines:
-            caps = _extract_raw_capabilities(line, fd.path)
-            if caps:
-                removed_hits.append(RawCapabilityHit(file=fd.path, capabilities=caps, line=line.strip()))
-                removed_kinds.update(caps)
+
+        is_workflow = fd.path.startswith(".github/workflows/") and fd.path.endswith((".yml", ".yaml"))
+        if is_workflow:
+            perm_changed = any(
+                _WORKFLOW_PERMISSION_RE.search(_strip_code_comments_and_strings(line, fd.path))
+                for line in (*fd.added_lines, *fd.removed_lines)
+            )
+            if perm_changed:
+                substantive_reasons.append(f"Workflow permission/trigger-trust change in `{fd.path}`")
+            elif fd.path in TCB_GOVERNANCE_EXACT_PATHS and _has_meaningful_change(fd):
+                substantive_reasons.append(f"Governance/security workflow change in `{fd.path}`")
+            continue
+
+        if fd.path in TCB_GOVERNANCE_EXACT_PATHS and _has_meaningful_change(fd):
+            substantive_reasons.append(f"Governance/security gate change in `{fd.path}`")
+            continue
+
+        if _is_test_path(fd.path):
+            continue
+
+        if fd.path.endswith((".fmx", ".fmxi", ".c", ".h")):
+            for line in fd.added_lines:
+                caps = _extract_raw_capabilities(line, fd.path)
+                if caps:
+                    added_hits.append(RawCapabilityHit(file=fd.path, capabilities=caps, line=line.strip()))
+                    added_kinds.update(caps)
+            for line in fd.removed_lines:
+                caps = _extract_raw_capabilities(line, fd.path)
+                if caps:
+                    removed_hits.append(RawCapabilityHit(file=fd.path, capabilities=caps, line=line.strip()))
+                    removed_kinds.update(caps)
+
+        if fd.path.endswith((".fmx", ".fmxi", ".c", ".h", ".py", ".rs")):
+            tcb_kw_changed = any(
+                _TCB_SUBSTANTIVE_CODE_RE.search(_strip_code_comments_and_strings(line, fd.path))
+                for line in (*fd.added_lines, *fd.removed_lines)
+            )
+            if tcb_kw_changed:
+                substantive_reasons.append(f"Substantive TCB/security/axiom change in `{fd.path}`")
+
+    tcb_substantive = bool(added_hits or removed_hits or substantive_reasons)
+    red_team_recommended = bool(tcb_substantive or seed_changed)
 
     return CapabilityTcbSummary(
         high_risk_files=high_risk,
@@ -853,39 +963,56 @@ def analyze_capability_tcb(file_diffs: list[FileDiff]) -> CapabilityTcbSummary:
         removed_raw_capabilities=tuple(removed_hits),
         added_raw_kinds=tuple(sorted(added_kinds)),
         removed_raw_kinds=tuple(sorted(removed_kinds)),
-        red_team_recommended=bool(high_risk or added_hits),
+        red_team_recommended=red_team_recommended,
+        substantive_reasons=tuple(dict.fromkeys(substantive_reasons)),
+        tcb_substantive=tcb_substantive,
+        seed_changed=seed_changed,
     )
 
 
 def analyze_assertion_delta(file_diffs: list[FileDiff]) -> AssertionDeltaSummary:
-    """Count added vs. removed assertion lines in ``tests/`` and ``bootstrap/stage1/tests/``."""
+    """Count added vs. removed assertion lines in tests and contract/trap drops in source files."""
     total_added = 0
     total_removed = 0
     per_file: list[tuple[str, int, int]] = []
+    contract_drops: list[tuple[str, int, int]] = []
 
     for fd in file_diffs:
-        if not _is_test_path(fd.path):
-            continue
-        added = sum(
-            1
-            for line in fd.added_lines
-            if not _is_comment_or_blank(line, fd.path) and _ASSERTION_LINE_RE.search(line)
-        )
-        removed = sum(
-            1
-            for line in fd.removed_lines
-            if not _is_comment_or_blank(line, fd.path) and _ASSERTION_LINE_RE.search(line)
-        )
-        if added or removed:
-            per_file.append((fd.path, added, removed))
-            total_added += added
-            total_removed += removed
+        if _is_test_path(fd.path):
+            added = sum(
+                1
+                for line in fd.added_lines
+                if not _is_comment_or_blank(line, fd.path) and _ASSERTION_LINE_RE.search(line)
+            )
+            removed = sum(
+                1
+                for line in fd.removed_lines
+                if not _is_comment_or_blank(line, fd.path) and _ASSERTION_LINE_RE.search(line)
+            )
+            if added or removed:
+                per_file.append((fd.path, added, removed))
+                total_added += added
+                total_removed += removed
+        elif fd.path.endswith((".fmx", ".fmxi", ".c", ".h", ".rs")):
+            added = sum(
+                1
+                for line in fd.added_lines
+                if _CONTRACT_OR_ASSERT_RE.search(_strip_code_comments_and_strings(line, fd.path))
+            )
+            removed = sum(
+                1
+                for line in fd.removed_lines
+                if _CONTRACT_OR_ASSERT_RE.search(_strip_code_comments_and_strings(line, fd.path))
+            )
+            if removed > added:
+                contract_drops.append((fd.path, added, removed))
 
     return AssertionDeltaSummary(
         added=total_added,
         removed=total_removed,
         net_delta=total_added - total_removed,
         per_file=tuple(per_file),
+        contract_drops=tuple(contract_drops),
     )
 
 
@@ -947,17 +1074,16 @@ def analyze_pr_diff(
     impact_list: list[str] = []
     if abi.classification != ABI_CLASS_NONE or abi.touched_files:
         impact_list.append("impact:abi")
-    if capability_tcb.red_team_recommended:
+    if capability_tcb.tcb_substantive:
         impact_list.append("impact:tcb")
-    if any(fd.path == "bootstrap/seed/fermix1.c" for fd in file_diffs):
+    if capability_tcb.seed_changed:
         impact_list.append("impact:seed")
 
-    if (
-        abi.classification == ABI_CLASS_BREAKING
-        or capability_tcb.red_team_recommended
-        or assertions.net_delta < 0
-        or bool(naming_violations)
-    ):
+    l1_substantive = abi.classification == ABI_CLASS_BREAKING or bool(abi.touched_files)
+    l2_substantive = capability_tcb.tcb_substantive or capability_tcb.seed_changed
+    assertion_or_contract_drop = assertions.net_delta < 0 or bool(assertions.contract_drops)
+
+    if l1_substantive or l2_substantive or assertion_or_contract_drop:
         review_label = "review:deep"
     elif (
         abi.classification == ABI_CLASS_NONE
@@ -1045,12 +1171,20 @@ def _render_pr_summary_zh_lines(report: PrSemanticReport) -> list[str]:
         )
     else:
         zh_lines.append("  - 新增 `raw(...)` 能力：无")
+    if report.capability_tcb.substantive_reasons:
+        for reason in report.capability_tcb.substantive_reasons[:6]:
+            zh_lines.append(f"  - 实质性 TCB/安全/治理变更：{reason}")
     zh_lines.append(
         f"- **L3 · 测试与熵健康**：断言新增 `{report.assertions.added}` / 删除 `{report.assertions.removed}` / 净增 `{delta_sign}`"
     )
     if report.assertions.net_delta < 0:
         zh_lines.append(
             f"  - 警告：测试断言净减少（`{report.assertions.net_delta}`），请确认未削弱回归覆盖或安全不变量"
+        )
+    if report.assertions.contract_drops:
+        drop_files = "、".join(f"`{p}`" for p, _, _ in report.assertions.contract_drops[:6])
+        zh_lines.append(
+            f"  - 警告：源码断言/契约（`@assert`/`requires`/`ensures`/`fmx_trap`）净减少：{drop_files}"
         )
     if report.test_entropy.naming_violations:
         zh_lines.append(
@@ -1135,6 +1269,10 @@ def render_pr_summary_markdown(report: PrSemanticReport) -> str:
             lines.append(f"  - `{hit.file}`: `raw({cap_list})`")
     else:
         lines.append("- **Added `raw(...)` capabilities**: None")
+    if report.capability_tcb.substantive_reasons:
+        lines.append("- **Substantive TCB/security/governance triggers**:")
+        for reason in report.capability_tcb.substantive_reasons[:6]:
+            lines.append(f"  - {reason}")
 
     delta_sign = (
         f"+{report.assertions.net_delta}"
@@ -1153,6 +1291,14 @@ def render_pr_summary_markdown(report: PrSemanticReport) -> str:
             f"> **WARNING: Net test assertions decreased (`{report.assertions.net_delta}`)** — "
             "Verify that no regression coverage or safety invariants were unintentionally weakened."
         )
+    if report.assertions.contract_drops:
+        lines.append(
+            "> **WARNING: Source assertion/contract checks decreased** — "
+            "Verify that no `@assert`, `requires`, `ensures`, `fmx_trap`, or `_Static_assert` invariant was weakened:"
+        )
+        for path, added, removed in report.assertions.contract_drops[:6]:
+            fdelta = added - removed
+            lines.append(f"  - `{path}`: +{added} / -{removed} ({fdelta})")
     if report.assertions.per_file:
         for path, added, removed in report.assertions.per_file[:10]:
             fdelta = added - removed
