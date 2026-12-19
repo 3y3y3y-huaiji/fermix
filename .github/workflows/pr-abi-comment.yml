@@ -88,9 +88,9 @@ jobs:
           MANAGED_LABELS = {
               "review:fast": ("0E8A16", "Low-risk docs/tests change; fast-track review"),
               "review:standard": ("1D76DB", "Standard code or workflow review"),
-              "review:deep": ("B60205", "High-risk ABI, TCB, or assertion-drop change; deep review required"),
+              "review:deep": ("B60205", "Substantive L1/L2 change or assertion/contract drop; deep review required"),
               "impact:abi": ("D93F0B", "Modifies public ABI, exports, or frozen/resilient layouts"),
-              "impact:tcb": ("E99695", "Touches high-risk core compiler/runtime/pkg paths or raw(...) capabilities"),
+              "impact:tcb": ("E99695", "Substantive TCB, capability, security, axiom, workflow-permission, or governance change"),
               "impact:seed": ("FBCA04", "Modifies bootstrap/seed/fermix1.c"),
           }
           with open(report_path, encoding="utf-8") as fh:

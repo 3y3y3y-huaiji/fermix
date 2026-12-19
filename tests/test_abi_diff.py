@@ -458,8 +458,7 @@ class SemanticPrSummaryTests(unittest.TestCase):
 --- a/runtime/fermix_std.c
 +++ b/runtime/fermix_std.c
 @@ -1 +1,2 @@
-+// raw(Mem)
-+int x = 1;
++raw(Mem) { int x = 1; }
 diff --git a/bootstrap/seed/fermix1.c b/bootstrap/seed/fermix1.c
 --- a/bootstrap/seed/fermix1.c
 +++ b/bootstrap/seed/fermix1.c
@@ -482,6 +481,116 @@ diff --git a/bootstrap/seed/fermix1.c b/bootstrap/seed/fermix1.c
         for lbl in ("review:fast", "review:standard", "review:deep", "impact:abi", "impact:tcb", "impact:seed"):
             self.assertIn(lbl, wf_text)
 
+    def test_pure_core_internal_refactor_is_not_review_deep(self) -> None:
+        refactor_diff = """diff --git a/bootstrap/stage1/src/checker.fmx b/bootstrap/stage1/src/checker.fmx
+--- a/bootstrap/stage1/src/checker.fmx
++++ b/bootstrap/stage1/src/checker.fmx
+@@ -10,3 +10,4 @@
+-fn helper_old(x: i64) -> i64 {
++fn helper_new(x: i64) -> i64 {
+     return x + 1;
+ }
+diff --git a/runtime/fermix_std.c b/runtime/fermix_std.c
+--- a/runtime/fermix_std.c
++++ b/runtime/fermix_std.c
+@@ -1,2 +1,3 @@
++// internal formatting tweak
+ static int fmx_internal_tmp = 0;
+"""
+        report = abi_diff.analyze_pr_diff(refactor_diff)
+        self.assertEqual(report.review_label, "review:standard")
+        self.assertEqual(report.impact_labels, ())
+        self.assertFalse(report.capability_tcb.red_team_recommended)
+        self.assertFalse(report.capability_tcb.tcb_substantive)
+        self.assertFalse(report.capability_tcb.seed_changed)
+        self.assertEqual(report.assertions.contract_drops, ())
+
+    def test_core_contract_and_assertion_drops_trigger_review_deep(self) -> None:
+        for removed_line in (
+            "-    @assert(x > 0);\n",
+            "-    where requires(x > 0)\n",
+            "-    where ensures(ret >= 0)\n",
+            "-    fmx_trap(1);\n",
+        ):
+            diff_text = (
+                "diff --git a/bootstrap/stage1/src/checker.fmx b/bootstrap/stage1/src/checker.fmx\n"
+                "--- a/bootstrap/stage1/src/checker.fmx\n"
+                "+++ b/bootstrap/stage1/src/checker.fmx\n"
+                "@@ -20,2 +20,1 @@\n"
+                + removed_line
+                + "     return x;\n"
+            )
+            with self.subTest(removed_line=removed_line.strip()):
+                report = abi_diff.analyze_pr_diff(diff_text)
+                self.assertEqual(report.review_label, "review:deep")
+                self.assertEqual(len(report.assertions.contract_drops), 1)
+                self.assertEqual(report.assertions.contract_drops[0][0], "bootstrap/stage1/src/checker.fmx")
+                self.assertTrue(report.to_dict()["l3_test_entropy"]["assertion_delta"]["warning"])
+                md = abi_diff.render_pr_summary_markdown(report)
+                self.assertIn("Source assertion/contract checks decreased", md)
+
+    def test_substantive_l1_abi_change_triggers_review_deep(self) -> None:
+        diff_text = """diff --git a/bootstrap/stage1/src/runtime_api.fmx b/bootstrap/stage1/src/runtime_api.fmx
+--- a/bootstrap/stage1/src/runtime_api.fmx
++++ b/bootstrap/stage1/src/runtime_api.fmx
+@@ -5,0 +6,1 @@
++@export("C") pub fn fmx_public_entry(x: i64) -> i64;
+"""
+        report = abi_diff.analyze_pr_diff(diff_text)
+        self.assertEqual(report.review_label, "review:deep")
+        self.assertIn("impact:abi", report.impact_labels)
+        self.assertNotIn("impact:tcb", report.impact_labels)
+
+    def test_substantive_l2_governance_and_workflow_permission_trigger_review_deep(self) -> None:
+        gov_diff = """diff --git a/scripts/verify-governance.py b/scripts/verify-governance.py
+--- a/scripts/verify-governance.py
++++ b/scripts/verify-governance.py
+@@ -1,1 +1,2 @@
+ CHECK_ENABLED = True
++ALLOW_SKIP = False
+"""
+        gov_report = abi_diff.analyze_pr_diff(gov_diff)
+        self.assertEqual(gov_report.review_label, "review:deep")
+        self.assertIn("impact:tcb", gov_report.impact_labels)
+        self.assertTrue(gov_report.capability_tcb.tcb_substantive)
+        self.assertTrue(gov_report.capability_tcb.red_team_recommended)
+
+        wf_perm_diff = """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -5,1 +5,2 @@
+ permissions:
++  issues: write
+"""
+        wf_report = abi_diff.analyze_pr_diff(wf_perm_diff)
+        self.assertEqual(wf_report.review_label, "review:deep")
+        self.assertIn("impact:tcb", wf_report.impact_labels)
+        self.assertTrue(wf_report.capability_tcb.tcb_substantive)
+
+        # Pure workflow comment or non-permission step edit stays review:standard.
+        wf_benign_diff = """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -50,1 +50,2 @@
+       - name: Run tests
++        run: echo ok
+"""
+        wf_benign = abi_diff.analyze_pr_diff(wf_benign_diff)
+        self.assertEqual(wf_benign.review_label, "review:standard")
+        self.assertNotIn("impact:tcb", wf_benign.impact_labels)
+
+    def test_test_naming_violation_alone_does_not_force_review_deep(self) -> None:
+        diff_text = """diff --git a/tests/test_issue_99_regression.py b/tests/test_issue_99_regression.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_issue_99_regression.py
+@@ -0,0 +1,2 @@
++def test_ok(self):
++    self.assertEqual(1, 1)
+"""
+        report = abi_diff.analyze_pr_diff(diff_text)
+        self.assertEqual(report.review_label, "review:fast")
+        self.assertEqual(len(report.test_entropy.naming_violations), 1)
 
     def test_render_pr_summary_has_collapsible_zh_i18n(self) -> None:
         report = abi_diff.analyze_pr_diff(
