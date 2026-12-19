@@ -582,6 +582,7 @@ def _validate_dependency_tree(
     *,
     inherited_alg_id: int | None,
     effective_allow_caps: tuple[str, ...] | None,
+    effective_allow_deprecated: bool,
     stack: tuple[Path, ...],
 ) -> None:
     """Recursively validate transitive dependency capabilities, signing policy, and cycles."""
@@ -624,19 +625,28 @@ def _validate_dependency_tree(
                     dep_caps = dep_manifest.package.capabilities
                 elif local.is_file():
                     raw = local.read_bytes()
-                    if raw.startswith(MAGIC):
-                        try:
-                            _archive, pkg_manifest = verify_archive(
-                                raw,
-                                expected_abi_version=dep.abi_version,
-                            )
-                        except FmxPkgError as exc:
-                            raise ManifestError(
-                                f"{context}: invalid wheel archive {dep.local_path!r}: {exc}"
-                            ) from exc
-                        dep_caps = tuple(pkg_manifest.get("capabilities", ()))
+                    if not raw.startswith(MAGIC):
+                        raise ManifestError(
+                            f"{context}: fail-closed: wheel artifact {dep.local_path!r} is not an "
+                            "FMXPKG1 archive"
+                        )
+                    try:
+                        _archive, pkg_manifest = verify_archive(
+                            raw,
+                            expected_abi_version=dep.abi_version,
+                        )
+                    except FmxPkgError as exc:
+                        raise ManifestError(
+                            f"{context}: invalid wheel archive {dep.local_path!r}: {exc}"
+                        ) from exc
+                    dep_caps = tuple(pkg_manifest.get("capabilities", ()))
                 else:
                     raise ManifestError(f"{context}: wheel path not found at {local}")
+            elif effective_allow_caps is not None:
+                raise ManifestError(
+                    f"{context}: fail-closed: cannot verify wheel capabilities against strict "
+                    "allow_caps without a local path artifact"
+                )
         else:
             raise ManifestError(f"unsupported dependency kind: {dep.kind!r}")
 
@@ -648,14 +658,7 @@ def _validate_dependency_tree(
             effective_allow_caps,
             effective_alg_id,
             context=context,
-            allow_deprecated_legacy=(
-                manifest.security.allow_deprecated_legacy
-                or (
-                    dep_manifest.security.allow_deprecated_legacy
-                    if dep_manifest is not None
-                    else False
-                )
-            ),
+            allow_deprecated_legacy=effective_allow_deprecated,
         )
 
         if dep_dir is not None and dep_manifest is not None:
@@ -675,6 +678,10 @@ def _validate_dependency_tree(
                 dep_dir,
                 inherited_alg_id=child_inherited_alg_id,
                 effective_allow_caps=child_allow_caps,
+                effective_allow_deprecated=(
+                    effective_allow_deprecated
+                    and dep_manifest.security.allow_deprecated_legacy
+                ),
                 stack=(*stack, dep_dir),
             )
 
@@ -687,6 +694,7 @@ def resolve_lock_entries(manifest: FermixManifest, base_dir: Path) -> tuple[Lock
         base_dir,
         inherited_alg_id=None,
         effective_allow_caps=manifest.security.allow_caps,
+        effective_allow_deprecated=manifest.security.allow_deprecated_legacy,
         stack=(root_dir,),
     )
 
