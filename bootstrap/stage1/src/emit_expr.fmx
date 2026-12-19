@@ -1974,13 +1974,13 @@ fn can_call_unchecked_fastpath(
 }
 
 fn emit_idx_check_helper(out: i64, ctx: i64) using (FFI) {
-    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE int64_t fmx_idx_check(int64_t idx, int64_t len) {\n    if (FMX_UNLIKELY((uint64_t)idx >= (uint64_t)len)) {\n");
+    fmx_str_push_cstr(out, "FMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_idx_check(int64_t idx, int64_t len) {\n    if (FMX_UNLIKELY(len <= 0 || idx < 0 || idx >= len)) {\n");
     if ctx_is_freestanding(ctx) {
         fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
     } else {
         fmx_str_push_cstr(out, "        FMX_TRAP_MSG(FMX_TRAP_OOB, \"fermix trap: array index out of bounds\");\n");
     }
-    fmx_str_push_cstr(out, "        return 0;\n    }\n    return idx;\n}\nFMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_subslice_off(size_t base_len, int64_t lo, int64_t hi) {\n    if (FMX_UNLIKELY(lo < 0 || hi < lo || (uint64_t)hi > (uint64_t)base_len)) {\n");
+    fmx_str_push_cstr(out, "        return 0;\n    }\n    return (size_t)idx;\n}\nFMX_MAYBE_UNUSED static FMX_INLINE size_t fmx_subslice_off(size_t base_len, int64_t lo, int64_t hi) {\n    if (FMX_UNLIKELY(lo < 0 || hi < lo || (uint64_t)hi > (uint64_t)base_len)) {\n");
     if ctx_is_freestanding(ctx) {
         fmx_str_push_cstr(out, "        FMX_TRAP(FMX_TRAP_OOB);\n");
     } else {
