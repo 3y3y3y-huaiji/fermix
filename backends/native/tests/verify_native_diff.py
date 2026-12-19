@@ -14,17 +14,38 @@ and covers SysV AMD64 >16B sret, mixed INTEGER+SSE aggregates, and AL varargs.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
-import shutil
+import re
 import struct
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 NATIVE_DIR = ROOT / "backends" / "native"
 FIXTURES_DIR = NATIVE_DIR / "tests" / "fixtures"
+TV_BACKEND_SRC = ROOT / "examples" / "native_backend_n3" / "fmx_tv_backend.fmx"
+
+TV_EXPECTED_PIPELINE = ["CoreIR", "RTL", "LTL", "Linear", "Mach", "Asm"]
+TV_EXPECTED_PASSES = [
+    ("CoreIR->RTL", "CoreIR", "RTL"),
+    ("RTL->RTL_Opt", "RTL", "RTL_Opt"),
+    ("RTL->LTL", "RTL", "LTL"),
+    ("LTL->Linear", "LTL", "Linear"),
+    ("Linear->Mach", "Linear", "Mach"),
+    ("Mach->Mach_Opt", "Mach", "Mach_Opt"),
+    ("Mach->Asm", "Mach", "Asm"),
+]
+TV_CORPUS = (
+    "test_loop_sum",
+    "test_fib_multi",
+    "test_spill_stress",
+    "test_opt_cse_shl",
+    "test_opt_bitwise_alg",
+    "test_struct_array_ctrl",
+)
 
 SMOKE_EXPECTED_RC = {
     "test_fib_multi": 46,
@@ -122,13 +143,189 @@ def check_elf_wx(path: Path, *, need_rip_lea: bool = False, ro_contains: list[by
     return data
 
 
+def validate_rtl_rewrite(rw: dict[str, Any]) -> None:
+    rule = rw.get("rule")
+    lhs = rw.get("lhs")
+    rhs = rw.get("rhs")
+    res = rw.get("result")
+    cert = rw.get("cert", "")
+    assert cert, f"Empty cert in rewrite: {rw}"
+    if rule == "const_fold_add":
+        assert lhs + rhs == res, f"Invalid const_fold_add: {rw}"
+    elif rule == "const_fold_sub":
+        assert lhs - rhs == res, f"Invalid const_fold_sub: {rw}"
+    elif rule == "const_fold_mul":
+        assert lhs * rhs == res, f"Invalid const_fold_mul: {rw}"
+    elif rule == "const_fold_neg":
+        assert -lhs == res, f"Invalid const_fold_neg: {rw}"
+    elif rule == "alg_add_zero":
+        assert rhs == 0 and res == lhs, f"Invalid alg_add_zero: {rw}"
+    elif rule == "alg_sub_zero":
+        assert rhs == 0 and res == lhs, f"Invalid alg_sub_zero: {rw}"
+    elif rule == "alg_sub_self":
+        assert lhs == rhs and res == 0, f"Invalid alg_sub_self: {rw}"
+    elif rule == "alg_mul_one":
+        assert rhs == 1 and res == lhs, f"Invalid alg_mul_one: {rw}"
+    elif rule == "alg_mul_zero":
+        assert rhs == 0 and res == 0, f"Invalid alg_mul_zero: {rw}"
+    elif rule in ("self_mov_elim", "const_prop_mov", "dce_pure_def"):
+        pass
+    else:
+        raise AssertionError(f"Unknown RTL rewrite rule: {rw}")
+
+
+def validate_regalloc(regalloc: dict[str, Any], fn_name: str) -> None:
+    assert regalloc["k_regs"] == 3, f"{fn_name}: expected k_regs=3"
+    assert regalloc["injection_verified"] is True, f"{fn_name}: injection_verified is False"
+
+    alloc_map: list[dict[str, Any]] = regalloc["alloc_map"]
+    live_entries = [e for e in alloc_map if e["live_end"] >= 0]
+
+    for entry in live_entries:
+        if entry["kind"] == "preg":
+            assert 0 <= entry["preg_idx"] < 3, f"{fn_name}: bad preg_idx {entry}"
+            assert entry["spill_slot"] == -1, f"{fn_name}: preg has spill_slot {entry}"
+        elif entry["kind"] == "spill_slot":
+            assert entry["spill_slot"] >= 0, f"{fn_name}: bad spill_slot {entry}"
+            assert entry["preg_idx"] == -1, f"{fn_name}: spill has preg_idx {entry}"
+        else:
+            raise AssertionError(f"{fn_name}: live vreg has invalid kind: {entry}")
+
+    for i in range(len(live_entries)):
+        u = live_entries[i]
+        for j in range(i + 1, len(live_entries)):
+            v = live_entries[j]
+            overlap = u["live_start"] <= v["live_end"] and v["live_start"] <= u["live_end"]
+            if overlap:
+                if u["kind"] == "preg" and v["kind"] == "preg":
+                    assert u["preg_idx"] != v["preg_idx"], (
+                        f"{fn_name}: overlapping live vregs {u['vreg']} and {v['vreg']} "
+                        f"share preg {u['loc']}"
+                    )
+                if u["kind"] == "spill_slot" and v["kind"] == "spill_slot":
+                    assert u["spill_slot"] != v["spill_slot"], (
+                        f"{fn_name}: overlapping live vregs {u['vreg']} and {v['vreg']} "
+                        f"share spill_slot {u['spill_slot']}"
+                    )
+
+
+def validate_tv_witness(
+    data: dict[str, Any],
+    expected_fns: list[str] | None,
+    label: str,
+) -> dict[str, int]:
+    assert data.get("schema") == "fmx-tv-backend-v1", f"{label}: bad schema {data.get('schema')}"
+    assert data.get("pipeline") == TV_EXPECTED_PIPELINE, (
+        f"{label}: bad pipeline {data.get('pipeline')}"
+    )
+
+    fns: list[dict[str, Any]] = data.get("functions", [])
+    assert fns, f"{label}: witness has no functions"
+    fn_names = [f["name"] for f in fns]
+    if expected_fns is not None:
+        assert fn_names == expected_fns, (
+            f"{label}: expected functions {expected_fns}, got {fn_names}"
+        )
+
+    total_rtl_rw = 0
+    total_mach_rw = 0
+    total_spills = 0
+
+    for fn in fns:
+        passes: list[dict[str, Any]] = fn["passes"]
+        assert len(passes) == len(TV_EXPECTED_PASSES), (
+            f"{fn['name']}: expected {len(TV_EXPECTED_PASSES)} passes, got {len(passes)}"
+        )
+        for idx, (p, (pname, pfrom, pto)) in enumerate(zip(passes, TV_EXPECTED_PASSES)):
+            assert p["pass"] == pname, f"{fn['name']}: pass {idx} name {p['pass']} != {pname}"
+            assert p["from"] == pfrom and p["to"] == pto
+            assert p["before_count"] >= 0 and p["after_count"] >= 0
+            if idx > 0:
+                prev_after = passes[idx - 1]["after_count"]
+                assert p["before_count"] == prev_after, (
+                    f"{fn['name']}: count discontinuity at {pname}: "
+                    f"prev_after={prev_after}, before={p['before_count']}"
+                )
+
+            if pname == "RTL->RTL_Opt":
+                for rw in p["rewrites"]:
+                    validate_rtl_rewrite(rw)
+                    total_rtl_rw += 1
+            elif pname == "RTL->LTL":
+                validate_regalloc(p["regalloc"], fn["name"])
+                total_spills += int(p["regalloc"]["n_spills"])
+            elif pname == "Mach->Mach_Opt":
+                for rw in p["rewrites"]:
+                    assert rw["rule"] in ("mach_self_mov_elim", "mach_redundant_pair_elim"), (
+                        f"{fn['name']}: unknown Mach rewrite rule {rw}"
+                    )
+                    assert rw.get("cert"), f"{fn['name']}: empty cert in Mach rewrite {rw}"
+                    total_mach_rw += 1
+
+    return {
+        "n_functions": len(fns),
+        "rtl_rewrites": total_rtl_rw,
+        "mach_rewrites": total_mach_rw,
+        "spills": total_spills,
+    }
+
+
+def extract_asm_symbols(asm_text: str) -> set[str]:
+    return set(re.findall(r"^\s*\.globl\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", asm_text, re.M))
+
+
+def count_asm_instructions(asm_text: str) -> int:
+    return sum(
+        1
+        for line in asm_text.splitlines()
+        if line.startswith("    ") and not line.startswith("    .")
+    )
+
+
+def verify_core_to_asm_tv(
+    witness: dict[str, Any],
+    asm_o0: str,
+    asm_o2: str,
+    *,
+    label: str,
+    expected_fns: list[str] | None = None,
+    require_o2_reduction: bool = False,
+) -> dict[str, int]:
+    """Validate fmx-tv witness and cross-check CoreIR->Asm symbols and counts."""
+    stats = validate_tv_witness(witness, expected_fns, label)
+    tv_fns = {fn["name"] for fn in witness["functions"]}
+    syms_o0 = extract_asm_symbols(asm_o0)
+    syms_o2 = extract_asm_symbols(asm_o2)
+    missing_o0 = tv_fns - syms_o0
+    missing_o2 = tv_fns - syms_o2
+    assert not missing_o0, f"{label}: N1 --O0 asm missing TV functions: {sorted(missing_o0)}"
+    assert not missing_o2, f"{label}: N1 --O2 asm missing TV functions: {sorted(missing_o2)}"
+    ins_o0 = count_asm_instructions(asm_o0)
+    ins_o2 = count_asm_instructions(asm_o2)
+    assert ins_o0 > 0 and ins_o2 > 0, f"{label}: empty N1 asm output"
+    if require_o2_reduction:
+        assert ins_o2 < ins_o0, (
+            f"{label}: expected N1 --O2 < --O0 insns: {ins_o2} >= {ins_o0}"
+        )
+    stats["asm_o0_insns"] = ins_o0
+    stats["asm_o2_insns"] = ins_o2
+    return stats
+
+
 def main() -> int:
     cc = os.environ.get("CC") or build.find_cc()
     with tempfile.TemporaryDirectory(prefix="fermix_native_diff_") as tmp:
         work = Path(tmp)
         stage1 = build.build_stage1(cc=cc, out=work / "fermix1_stage1")
-        native_bin = build.emit_and_build(stage1, NATIVE_DIR / "fermix_native.fmx", work / "fermix-native", cc=cc, work=work)
-        n1_bin = build.emit_and_build(stage1, NATIVE_DIR / "fcore_to_x86_64.fmx", work / "fcore_to_x86_64", cc=cc, work=work)
+        native_bin = build.emit_and_build(
+            stage1, NATIVE_DIR / "fermix_native.fmx", work / "fermix-native", cc=cc, work=work
+        )
+        n1_bin = build.emit_and_build(
+            stage1, NATIVE_DIR / "fcore_to_x86_64.fmx", work / "fcore_to_x86_64", cc=cc, work=work
+        )
+        tv_bin = build.emit_and_build(
+            stage1, TV_BACKEND_SRC, work / "fmx_tv_backend", cc=cc, work=work
+        )
 
         fixtures = sorted(FIXTURES_DIR.glob("*.fmx"))
         assert fixtures, "no differential fixtures found"
@@ -179,6 +376,27 @@ def main() -> int:
                     assert n1_run.stdout == c23_run.stdout, f"N1 {opt} stdout mismatch for {name}: {n1_run.stdout!r} != {c23_run.stdout!r}"
                 asm_o0 = asm_by_opt["--O0"]
                 asm_o2 = asm_by_opt["--O2"]
+
+                # Core-IR -> Asm translation validation (fmx-tv) differential check
+                if name in TV_CORPUS:
+                    fc1 = case_dir / f"{name}.fcore"
+                    em1 = run([str(stage1), "emit-core", str(fmx), str(fc1)])
+                    assert em1.returncode == 0, f"emit-core failed for {name}: {em1.stderr}"
+                    tv_p = run([str(tv_bin)], input_text=fc1.read_text(encoding="utf-8"))
+                    assert tv_p.returncode == 0, f"fmx_tv_backend failed for {name}: {tv_p.stderr}"
+                    witness = json.loads(tv_p.stdout)
+                    opt_fixture = name in (
+                        "test_opt_cse_shl",
+                        "test_opt_bitwise_alg",
+                        "test_struct_array_ctrl",
+                    )
+                    verify_core_to_asm_tv(
+                        witness,
+                        asm_o0,
+                        asm_o2,
+                        label=name,
+                        require_o2_reduction=opt_fixture,
+                    )
 
                 # Layer 3: N4 direct ELF64 (--O0 and --O2), executed without PATH tools
                 elf_o0 = case_dir / f"{name}_o0.elf"

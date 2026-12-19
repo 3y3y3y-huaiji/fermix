@@ -34,7 +34,7 @@ fn main() -> i32 {
 }
 ```
 
-- **Under 1 MB self-hosted compiler**: `fermix` is a single auditable binary built from the plain-text C23 seed, reaching a byte-for-byte self-hosting fixed point with no LLVM or external compiler framework.
+- **Compact self-hosted compiler (`<= 8 MiB` stripped budget)**: `fermix` is a single auditable binary built from the plain-text C23 seed, reaching a byte-for-byte self-hosting fixed point with no LLVM or external compiler framework.
 - **Readable ISO C23 output**: `fermix emit` produces readable ISO C23/C99/C89 source (hosted, freestanding, audit, and verify profiles) plus matching C headers and `.fmxi` interfaces.
 - **Zero-unsafe Rust/C interop bindings**: one `AbiModule` source of truth emits C headers and `#![no_std]`-compatible Rust bindings; safe APIs stay safe by default and raw-pointer entry points are explicitly marked `unsafe`.
 - **Native x86_64/ELF64 backend**: `fermix-native` lowers F-Core to page-aligned W^X ELF64 binaries directly, without an external assembler or linker.

@@ -335,6 +335,58 @@ pub fn bad_while_outer_guard(s: [u8]) -> u64 {
         self.assertNotEqual(chk.returncode, 0, "Expected E6001 rejection for while loop mutating pos under outer guard")
         self.assertIn("E6001", chk.stdout + chk.stderr)
 
+    def test_negative_off_by_one_subtraction_guards_rejected_with_e6001(self) -> None:
+        cases = [
+            (
+                "neg_obs1_off_by_one_4_le.fmx",
+                """\
+module flatten_obs1_neg_obo4_le;
+
+@flatten
+pub fn bad_obo_u32_le(s: [u8], pos: usize) -> u32 {
+    if pos <= s.len && 3 <= s.len - pos {
+        return (s[pos] as u32) | ((s[pos + 3] as u32) << 24);
+    }
+    return 0;
+}
+""",
+            ),
+            (
+                "neg_obs1_off_by_one_4_ge.fmx",
+                """\
+module flatten_obs1_neg_obo4_ge;
+
+@flatten
+pub fn bad_obo_u32_ge(s: [u8], pos: usize) -> u32 {
+    if pos <= s.len && s.len - pos >= 3 {
+        return (s[pos] as u32) | ((s[pos + 3] as u32) << 24);
+    }
+    return 0;
+}
+""",
+            ),
+            (
+                "neg_obs1_off_by_one_8_le.fmx",
+                """\
+module flatten_obs1_neg_obo8_le;
+
+@flatten
+pub fn bad_obo_u64_le(s: [u8], pos: usize) -> u64 {
+    if pos <= s.len && 7 <= s.len - pos {
+        return (s[pos] as u64) | ((s[pos + 7] as u64) << 56);
+    }
+    return 0;
+}
+""",
+            ),
+        ]
+        for fname, source in cases:
+            with self.subTest(case=fname):
+                chk = self._run_check(fname, source)
+                self.assertNotEqual(chk.returncode, 0, f"Expected E6001 rejection for {fname}")
+                combined = chk.stdout + chk.stderr
+                self.assertIn("E6001", combined, f"Expected E6001 diagnostic for {fname}, got:\n{combined}")
+
 
 if __name__ == "__main__":
     unittest.main()

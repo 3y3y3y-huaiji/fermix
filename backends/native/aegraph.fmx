@@ -1,0 +1,595 @@
+module aegraph;
+
+// Minimal acyclic e-graph (`aegraph`) canonicalization & algebraic
+// simplification pass for the pure-Fermix native backend (Phase N2 / #340).
+//
+// Invariants enforced by construction (fail-closed):
+// 1. Strictly acyclic DAG: every binary/unary e-node may only reference child
+//    IDs strictly smaller than its own node ID (`child < id`).
+// 2. Bounded capacity: `AEG_CAP` nodes, `AEG_MAX_PASSES` rewrite passes.
+// 3. Deterministic canonicalization: commutative ops order children by
+//    (non-const before const, smaller canonical ID before larger ID).
+// 4. UB-free 64-bit wrapping evaluation (`u64` arithmetic/shifts; division and
+//    modulo by zero are never folded; shifts outside 0..63 are never folded).
+// 5. No recursion: all union-find canonical lookups, rewrite passes, and
+//    evaluation loops are bounded and iterative.
+
+// ---- Error / status codes ----
+const AEG_OK: i64 = 0;
+const AEG_ERR_CAPACITY: i64 = -1;
+const AEG_ERR_CYCLE: i64 = -2;
+const AEG_ERR_BAD_ID: i64 = -3;
+const AEG_ERR_BAD_OP: i64 = -4;
+const AEG_ERR_PASS_LIMIT: i64 = -5;
+
+// ---- Bounds ----
+const AEG_CAP: i64 = 512;
+const AEG_MAX_PASSES: i64 = 16;
+const AEG_MAX_VARS: i64 = 32;
+
+// ---- Node opcodes (aligned with isle_rules.fmx IR_*) ----
+const AEG_CONST: i64 = 0;
+const AEG_VAR: i64 = 1;
+const AEG_ADD: i64 = 2;
+const AEG_SUB: i64 = 3;
+const AEG_MUL: i64 = 4;
+const AEG_SDIV: i64 = 5;
+const AEG_SREM: i64 = 6;
+const AEG_AND: i64 = 7;
+const AEG_OR: i64 = 8;
+const AEG_XOR: i64 = 9;
+const AEG_SHL: i64 = 10;
+const AEG_SHR: i64 = 11;
+const AEG_SAR: i64 = 12;
+const AEG_NEG: i64 = 13;
+const AEG_NOT: i64 = 14;
+const AEG_CMP_EQ: i64 = 15;
+const AEG_CMP_NE: i64 = 16;
+const AEG_CMP_LT: i64 = 17;
+const AEG_CMP_LE: i64 = 18;
+const AEG_CMP_GT: i64 = 19;
+const AEG_CMP_GE: i64 = 20;
+
+const AEG_MIN_I64: i64 = -9223372036854775807 - 1;
+
+struct AeNode {
+    op: i64,
+    lhs: i64,
+    rhs: i64,
+    val: i64, // literal for AEG_CONST, var index for AEG_VAR
+}
+
+struct AeGraph {
+    nodes: [AeNode; 512],
+    // Canonical representative for each e-class (union-find parent, always <= idx)
+    canon: [i64; 512],
+    // Lowest-cost equivalent node in the e-class (extraction target)
+    simp: [i64; 512],
+    n_nodes: i64,
+    rewrites: i64,
+    passes_used: i64,
+    hash_hits: i64,
+    error: i64,
+}
+
+fn aeg_init(inout g: AeGraph) {
+    g.n_nodes = 0;
+    g.rewrites = 0;
+    g.passes_used = 0;
+    g.hash_hits = 0;
+    g.error = AEG_OK;
+}
+
+fn aeg_cost(op: i64) -> i64 {
+    if op == AEG_CONST { return 0; }
+    if op == AEG_VAR { return 1; }
+    if op == AEG_NEG || op == AEG_NOT { return 2; }
+    if op == AEG_SHL || op == AEG_SHR || op == AEG_SAR { return 3; }
+    if op == AEG_ADD || op == AEG_SUB || op == AEG_AND || op == AEG_OR || op == AEG_XOR {
+        return 3;
+    }
+    if op >= AEG_CMP_EQ && op <= AEG_CMP_GE { return 4; }
+    if op == AEG_MUL { return 6; }
+    if op == AEG_SDIV || op == AEG_SREM { return 10; }
+    return 100;
+}
+
+fn aeg_is_commutative(op: i64) -> bool {
+    return op == AEG_ADD || op == AEG_MUL || op == AEG_AND || op == AEG_OR || op == AEG_XOR
+        || op == AEG_CMP_EQ || op == AEG_CMP_NE;
+}
+
+fn aeg_is_unary(op: i64) -> bool {
+    return op == AEG_NEG || op == AEG_NOT;
+}
+
+fn aeg_is_valid_op(op: i64) -> bool {
+    return op >= AEG_CONST && op <= AEG_CMP_GE;
+}
+
+// Iterative path-compressed canonical representative lookup.
+// Bounded by `g.n_nodes` iterations so it can never loop infinitely.
+fn aeg_find(inout g: AeGraph, id: i64) -> i64 {
+    if id < 0 || id >= g.n_nodes {
+        return AEG_ERR_BAD_ID;
+    }
+    var cur: i64 = id;
+    var steps: i64 = 0;
+    while g.canon[cur] != cur && steps < g.n_nodes {
+        let next: i64 = g.canon[cur];
+        if next < 0 || next >= cur {
+            // Defensive: reject any corrupted non-decreasing link.
+            g.error = AEG_ERR_CYCLE;
+            return AEG_ERR_CYCLE;
+        }
+        cur = next;
+        steps += 1;
+    }
+    let root: i64 = cur;
+    cur = id;
+    steps = 0;
+    while cur != root && steps < g.n_nodes {
+        let next: i64 = g.canon[cur];
+        g.canon[cur] = root;
+        cur = next;
+        steps += 1;
+    }
+    return root;
+}
+
+// Return the lowest-cost simplified node ID in `id`'s e-class.
+fn aeg_best(inout g: AeGraph, id: i64) -> i64 {
+    let r: i64 = aeg_find(inout g, id);
+    if r < 0 { return r; }
+    return g.simp[r];
+}
+
+// Structural lookup for hash-consing deduplication.
+fn aeg_lookup(inout g: AeGraph, op: i64, lhs: i64, rhs: i64, val: i64) -> i64 {
+    var i: i64 = 0;
+    while i < g.n_nodes {
+        let n: AeNode = g.nodes[i];
+        if n.op == op && n.lhs == lhs && n.rhs == rhs && n.val == val {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn aeg_add_const(inout g: AeGraph, val: i64) -> i64 {
+    let hit: i64 = aeg_lookup(inout g, AEG_CONST, -1, -1, val);
+    if hit >= 0 {
+        g.hash_hits += 1;
+        return aeg_find(inout g, hit);
+    }
+    if g.n_nodes >= AEG_CAP {
+        g.error = AEG_ERR_CAPACITY;
+        return AEG_ERR_CAPACITY;
+    }
+    let id: i64 = g.n_nodes;
+    g.nodes[id] = AeNode.{ op: AEG_CONST, lhs: -1, rhs: -1, val: val };
+    g.canon[id] = id;
+    g.simp[id] = id;
+    g.n_nodes = id + 1;
+    return id;
+}
+
+fn aeg_add_var(inout g: AeGraph, var_idx: i64) -> i64 {
+    if var_idx < 0 || var_idx >= AEG_MAX_VARS {
+        g.error = AEG_ERR_BAD_ID;
+        return AEG_ERR_BAD_ID;
+    }
+    let hit: i64 = aeg_lookup(inout g, AEG_VAR, -1, -1, var_idx);
+    if hit >= 0 {
+        g.hash_hits += 1;
+        return aeg_find(inout g, hit);
+    }
+    if g.n_nodes >= AEG_CAP {
+        g.error = AEG_ERR_CAPACITY;
+        return AEG_ERR_CAPACITY;
+    }
+    let id: i64 = g.n_nodes;
+    g.nodes[id] = AeNode.{ op: AEG_VAR, lhs: -1, rhs: -1, val: var_idx };
+    g.canon[id] = id;
+    g.simp[id] = id;
+    g.n_nodes = id + 1;
+    return id;
+}
+
+fn aeg_add_unary(inout g: AeGraph, op: i64, child: i64) -> i64 {
+    if !aeg_is_unary(op) {
+        g.error = AEG_ERR_BAD_OP;
+        return AEG_ERR_BAD_OP;
+    }
+    if child < 0 || child >= g.n_nodes {
+        g.error = AEG_ERR_CYCLE;
+        return AEG_ERR_CYCLE;
+    }
+    let c_id: i64 = aeg_best(inout g, child);
+    if c_id < 0 { return c_id; }
+
+    let hit: i64 = aeg_lookup(inout g, op, c_id, -1, 0);
+    if hit >= 0 {
+        g.hash_hits += 1;
+        return aeg_find(inout g, hit);
+    }
+    if g.n_nodes >= AEG_CAP {
+        g.error = AEG_ERR_CAPACITY;
+        return AEG_ERR_CAPACITY;
+    }
+    let id: i64 = g.n_nodes;
+    g.nodes[id] = AeNode.{ op: op, lhs: c_id, rhs: -1, val: 0 };
+    g.canon[id] = id;
+    g.simp[id] = id;
+    g.n_nodes = id + 1;
+    return id;
+}
+
+fn aeg_add_binary(inout g: AeGraph, op: i64, lhs: i64, rhs: i64) -> i64 {
+    if !aeg_is_valid_op(op) || op == AEG_CONST || op == AEG_VAR || aeg_is_unary(op) {
+        g.error = AEG_ERR_BAD_OP;
+        return AEG_ERR_BAD_OP;
+    }
+    // Enforce strict acyclicity: children must already exist (id < next_id).
+    if lhs < 0 || lhs >= g.n_nodes || rhs < 0 || rhs >= g.n_nodes {
+        g.error = AEG_ERR_CYCLE;
+        return AEG_ERR_CYCLE;
+    }
+    var a: i64 = aeg_best(inout g, lhs);
+    if a < 0 { return a; }
+    var b: i64 = aeg_best(inout g, rhs);
+    if b < 0 { return b; }
+
+    // Canonicalize commutative operand order: non-const before const,
+    // otherwise smaller canonical ID before larger.
+    if aeg_is_commutative(op) {
+        let a_is_c: bool = g.nodes[a].op == AEG_CONST;
+        let b_is_c: bool = g.nodes[b].op == AEG_CONST;
+        if (a_is_c && !b_is_c) || (a_is_c == b_is_c && a > b) {
+            let tmp: i64 = a;
+            a = b;
+            b = tmp;
+        }
+    }
+
+    let hit: i64 = aeg_lookup(inout g, op, a, b, 0);
+    if hit >= 0 {
+        g.hash_hits += 1;
+        return aeg_find(inout g, hit);
+    }
+    if g.n_nodes >= AEG_CAP {
+        g.error = AEG_ERR_CAPACITY;
+        return AEG_ERR_CAPACITY;
+    }
+    let id: i64 = g.n_nodes;
+    g.nodes[id] = AeNode.{ op: op, lhs: a, rhs: b, val: 0 };
+    g.canon[id] = id;
+    g.simp[id] = id;
+    g.n_nodes = id + 1;
+    return id;
+}
+
+// Explicitly attempts to link a node to a future/self child ID to verify
+// fail-closed cycle rejection in tests.
+fn aeg_try_link_cycle(inout g: AeGraph, op: i64, lhs: i64, rhs: i64) -> i64 {
+    return aeg_add_binary(inout g, op, lhs, rhs);
+}
+
+// ---- UB-free wrapping 64-bit arithmetic & shift helpers ----
+fn aeg_wrap_sar(a: i64, cnt: i64) -> i64 {
+    let c6: u64 = (cnt & 63) as u64;
+    let ua: u64 = a as u64;
+    if a >= 0 {
+        return (ua >> c6) as i64;
+    }
+    let all1: u64 = (0 as u64) - (1 as u64);
+    let inv: u64 = all1 ^ ua;
+    let shifted: u64 = inv >> c6;
+    return (all1 ^ shifted) as i64;
+}
+
+fn aeg_pow2_shift(v: i64) -> i64 {
+    if v <= 1 { return -1; }
+    if (v & (v - 1)) != 0 { return -1; }
+    var k: i64 = 0;
+    var t: u64 = v as u64;
+    while t > 1 {
+        t = t >> 1;
+        k += 1;
+    }
+    if k >= 1 && k <= 62 { return k; }
+    return -1;
+}
+
+fn aeg_fold_unary(op: i64, a: i64) -> i64 {
+    let ua: u64 = a as u64;
+    if op == AEG_NEG { return ((0 as u64) - ua) as i64; }
+    if op == AEG_NOT {
+        let all1: u64 = (0 as u64) - (1 as u64);
+        return (all1 ^ ua) as i64;
+    }
+    return a;
+}
+
+fn aeg_fold_binary(op: i64, a: i64, b: i64) -> i64 {
+    let ua: u64 = a as u64;
+    let ub: u64 = b as u64;
+    if op == AEG_ADD { return (ua + ub) as i64; }
+    if op == AEG_SUB { return (ua - ub) as i64; }
+    if op == AEG_MUL { return (ua * ub) as i64; }
+    if op == AEG_AND { return (ua & ub) as i64; }
+    if op == AEG_OR { return (ua | ub) as i64; }
+    if op == AEG_XOR { return (ua ^ ub) as i64; }
+    if op == AEG_SHL { return (ua << ((b & 63) as u64)) as i64; }
+    if op == AEG_SHR { return (ua >> ((b & 63) as u64)) as i64; }
+    if op == AEG_SAR { return aeg_wrap_sar(a, b); }
+    if op == AEG_CMP_EQ { return if a == b { 1 } else { 0 }; }
+    if op == AEG_CMP_NE { return if a != b { 1 } else { 0 }; }
+    if op == AEG_CMP_LT { return if a < b { 1 } else { 0 }; }
+    if op == AEG_CMP_LE { return if a <= b { 1 } else { 0 }; }
+    if op == AEG_CMP_GT { return if a > b { 1 } else { 0 }; }
+    if op == AEG_CMP_GE { return if a >= b { 1 } else { 0 }; }
+    if op == AEG_SDIV {
+        if b == 0 { return 0; }
+        if a == AEG_MIN_I64 && b == -1 { return AEG_MIN_I64; }
+        return a / b;
+    }
+    if op == AEG_SREM {
+        if b == 0 { return 0; }
+        if a == AEG_MIN_I64 && b == -1 { return 0; }
+        return a % b;
+    }
+    return 0;
+}
+
+// Merge `idx` into canonical representative `target` (preserving parent <= idx).
+// Updates `simp[root]` to the lower-cost representative (tie-break: smaller ID).
+// Returns true if either the canonical mapping or simplified target changed.
+fn aeg_union_to(inout g: AeGraph, idx: i64, target: i64) -> bool {
+    if target < 0 || idx < 0 || idx >= g.n_nodes || target >= g.n_nodes {
+        return false;
+    }
+    let ri: i64 = aeg_find(inout g, idx);
+    let rt: i64 = aeg_find(inout g, target);
+    if ri < 0 || rt < 0 || ri == rt {
+        return false;
+    }
+    let si: i64 = g.simp[ri];
+    let st: i64 = g.simp[rt];
+    let ci: i64 = aeg_cost(g.nodes[si].op);
+    let ct: i64 = aeg_cost(g.nodes[st].op);
+    var best_id: i64 = si;
+    if ct < ci || (ct == ci && st < si) {
+        best_id = st;
+    }
+    if rt < ri {
+        g.canon[ri] = rt;
+        g.simp[rt] = best_id;
+    } else {
+        g.canon[rt] = ri;
+        g.simp[ri] = best_id;
+    }
+    g.rewrites += 1;
+    return true;
+}
+
+// Rewrite a single e-node `i` in-place (unioning it to a strictly lower-cost
+// canonical equivalent node when possible). Returns true if any change fired.
+fn aeg_rewrite_node(inout g: AeGraph, i: i64) -> bool {
+    let n: AeNode = g.nodes[i];
+    if n.op == AEG_CONST || n.op == AEG_VAR {
+        return false;
+    }
+
+    // ---- Unary simplifications ----
+    if aeg_is_unary(n.op) {
+        let c: i64 = aeg_best(inout g, n.lhs);
+        if c < 0 { return false; }
+        let cn: AeNode = g.nodes[c];
+
+        // Constant folding
+        if cn.op == AEG_CONST {
+            let cid: i64 = aeg_add_const(inout g, aeg_fold_unary(n.op, cn.val));
+            if cid >= 0 { return aeg_union_to(inout g, i, cid); }
+            return false;
+        }
+        // Involution: neg(neg(x)) -> x, not(not(x)) -> x
+        if cn.op == n.op {
+            return aeg_union_to(inout g, i, cn.lhs);
+        }
+        return false;
+    }
+
+    // ---- Binary simplifications ----
+    var a: i64 = aeg_best(inout g, n.lhs);
+    var b: i64 = aeg_best(inout g, n.rhs);
+    if a < 0 || b < 0 { return false; }
+
+    // Commutative operand order canonicalization
+    if aeg_is_commutative(n.op) {
+        let a_is_c: bool = g.nodes[a].op == AEG_CONST;
+        let b_is_c: bool = g.nodes[b].op == AEG_CONST;
+        if (a_is_c && !b_is_c) || (a_is_c == b_is_c && a > b) {
+            let tmp: i64 = a;
+            a = b;
+            b = tmp;
+        }
+    }
+
+    let an: AeNode = g.nodes[a];
+    let bn: AeNode = g.nodes[b];
+    let a_c: bool = an.op == AEG_CONST;
+    let b_c: bool = bn.op == AEG_CONST;
+
+    // 1. Constant folding (both operands constant)
+    if a_c && b_c {
+        // Guard division/modulo by zero: never fold.
+        if (n.op == AEG_SDIV || n.op == AEG_SREM) && bn.val == 0 {
+            return false;
+        }
+        // Guard out-of-range shifts: never fold.
+        if (n.op == AEG_SHL || n.op == AEG_SHR || n.op == AEG_SAR)
+            && (bn.val < 0 || bn.val > 63) {
+            return false;
+        }
+        let cid: i64 = aeg_add_const(inout g, aeg_fold_binary(n.op, an.val, bn.val));
+        if cid >= 0 { return aeg_union_to(inout g, i, cid); }
+        return false;
+    }
+
+    // 2. Self-operand algebraic rules (a == b)
+    if a == b {
+        if n.op == AEG_SUB || n.op == AEG_XOR {
+            let z: i64 = aeg_add_const(inout g, 0);
+            if z >= 0 { return aeg_union_to(inout g, i, z); }
+        }
+        if n.op == AEG_AND || n.op == AEG_OR {
+            return aeg_union_to(inout g, i, a);
+        }
+        if n.op == AEG_CMP_EQ || n.op == AEG_CMP_LE || n.op == AEG_CMP_GE {
+            let one: i64 = aeg_add_const(inout g, 1);
+            if one >= 0 { return aeg_union_to(inout g, i, one); }
+        }
+        if n.op == AEG_CMP_NE || n.op == AEG_CMP_LT || n.op == AEG_CMP_GT {
+            let z: i64 = aeg_add_const(inout g, 0);
+            if z >= 0 { return aeg_union_to(inout g, i, z); }
+        }
+    }
+
+    // 3. Right-hand-side constant rules (identity, absorbing, strength reduction)
+    if b_c {
+        let bv: i64 = bn.val;
+
+        if n.op == AEG_ADD {
+            if bv == 0 { return aeg_union_to(inout g, i, a); }
+        } else if n.op == AEG_SUB {
+            if bv == 0 { return aeg_union_to(inout g, i, a); }
+        } else if n.op == AEG_MUL {
+            if bv == 0 {
+                let z: i64 = aeg_add_const(inout g, 0);
+                if z >= 0 { return aeg_union_to(inout g, i, z); }
+            }
+            if bv == 1 { return aeg_union_to(inout g, i, a); }
+            if bv == -1 {
+                let neg_id: i64 = aeg_add_unary(inout g, AEG_NEG, a);
+                if neg_id >= 0 { return aeg_union_to(inout g, i, neg_id); }
+            }
+            let k: i64 = aeg_pow2_shift(bv);
+            if k >= 1 {
+                let kid: i64 = aeg_add_const(inout g, k);
+                if kid >= 0 {
+                    let sh_id: i64 = aeg_add_binary(inout g, AEG_SHL, a, kid);
+                    if sh_id >= 0 && sh_id != i {
+                        return aeg_union_to(inout g, i, sh_id);
+                    }
+                }
+            }
+        } else if n.op == AEG_SDIV {
+            if bv == 1 { return aeg_union_to(inout g, i, a); }
+        } else if n.op == AEG_SREM {
+            if bv == 1 {
+                let z: i64 = aeg_add_const(inout g, 0);
+                if z >= 0 { return aeg_union_to(inout g, i, z); }
+            }
+        } else if n.op == AEG_AND {
+            if bv == 0 {
+                let z: i64 = aeg_add_const(inout g, 0);
+                if z >= 0 { return aeg_union_to(inout g, i, z); }
+            }
+            if bv == -1 { return aeg_union_to(inout g, i, a); }
+        } else if n.op == AEG_OR {
+            if bv == 0 { return aeg_union_to(inout g, i, a); }
+            if bv == -1 {
+                let m1: i64 = aeg_add_const(inout g, -1);
+                if m1 >= 0 { return aeg_union_to(inout g, i, m1); }
+            }
+        } else if n.op == AEG_XOR {
+            if bv == 0 { return aeg_union_to(inout g, i, a); }
+            if bv == -1 {
+                let not_id: i64 = aeg_add_unary(inout g, AEG_NOT, a);
+                if not_id >= 0 { return aeg_union_to(inout g, i, not_id); }
+            }
+        } else if n.op == AEG_SHL || n.op == AEG_SHR || n.op == AEG_SAR {
+            if bv == 0 { return aeg_union_to(inout g, i, a); }
+        }
+    }
+
+    // 4. Rebuild node if canonical child IDs changed (enables cascading folds)
+    if a != n.lhs || b != n.rhs {
+        let rebuilt: i64 = aeg_add_binary(inout g, n.op, a, b);
+        if rebuilt >= 0 && rebuilt != i {
+            return aeg_union_to(inout g, i, rebuilt);
+        }
+    }
+
+    return false;
+}
+
+// Runs bounded fixed-point simplification across the acyclic e-graph.
+fn aeg_simplify(inout g: AeGraph) -> i64 {
+    if g.error != AEG_OK { return g.error; }
+    var pass: i64 = 0;
+    while pass < AEG_MAX_PASSES {
+        var changed: bool = false;
+        let limit: i64 = g.n_nodes;
+        var i: i64 = 0;
+        while i < limit {
+            if g.canon[i] == i {
+                if aeg_rewrite_node(inout g, i) {
+                    changed = true;
+                }
+            }
+            i += 1;
+        }
+        pass += 1;
+        g.passes_used = pass;
+        if !changed {
+            return AEG_OK;
+        }
+        if g.error != AEG_OK {
+            return g.error;
+        }
+    }
+    return AEG_OK;
+}
+
+// Iterative bottom-up evaluation of node `root` given `vars[0..AEG_MAX_VARS]`.
+// Evaluates strictly along `0..root` so there is zero recursion and guaranteed
+// termination in O(n_nodes).
+fn aeg_eval(inout g: AeGraph, root: i64, vars: [i64; 32]) -> i64 {
+    if root < 0 || root >= g.n_nodes {
+        g.error = AEG_ERR_BAD_ID;
+        return 0;
+    }
+    var vals: [i64; 512];
+    var i: i64 = 0;
+    while i < g.n_nodes {
+        let n: AeNode = g.nodes[i];
+        if n.op == AEG_CONST {
+            vals[i] = n.val;
+        } else if n.op == AEG_VAR {
+            if n.val >= 0 && n.val < AEG_MAX_VARS {
+                vals[i] = vars[n.val];
+            } else {
+                vals[i] = 0;
+            }
+        } else if aeg_is_unary(n.op) {
+            vals[i] = aeg_fold_unary(n.op, vals[n.lhs]);
+        } else {
+            vals[i] = aeg_fold_binary(n.op, vals[n.lhs], vals[n.rhs]);
+        }
+        i += 1;
+    }
+    return vals[root];
+}
+
+// Evaluate the lowest-cost canonical representative of `root` (post-simplification).
+fn aeg_eval_canon(inout g: AeGraph, root: i64, vars: [i64; 32]) -> i64 {
+    let r: i64 = aeg_best(inout g, root);
+    if r < 0 {
+        g.error = r;
+        return 0;
+    }
+    return aeg_eval(inout g, r, vars);
+}

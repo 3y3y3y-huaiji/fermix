@@ -9,6 +9,22 @@ from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent
 
+if __package__ not in (None, ""):
+    from .crypto_registry import (
+        validate_signing_envelope_dict,
+        verify_inline_digest,
+        verify_signing_envelope,
+    )
+    from .manifest import validate_capabilities_against_allowlist
+
+    __all__ = [
+        "main",
+        "validate_capabilities_against_allowlist",
+        "validate_signing_envelope_dict",
+        "verify_inline_digest",
+        "verify_signing_envelope",
+    ]
+
 
 def main() -> int:
     cmd = [
