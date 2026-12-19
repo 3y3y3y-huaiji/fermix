@@ -191,7 +191,7 @@ See [tools/fermix-full/README.md](tools/fermix-full/README.md) for the bundle ar
 
 ## Repository Internals & Contributing
 
-Looking to contribute or run the full governance gates? Start with [CONTRIBUTING.en.md](CONTRIBUTING.en.md), [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md), and [AGENTS.md](AGENTS.md). Documentation quality and boundary claims are publicly audited via the org-wide [Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) and [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) (repo-local kit: [docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md); [Session #1 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)).
+Looking to contribute or run the full governance gates? Start with [CONTRIBUTING.en.md](CONTRIBUTING.en.md), [docs/STAGE0_FREEZE.md](docs/STAGE0_FREEZE.md), and [AGENTS.md](AGENTS.md). Documentation quality and boundary claims are publicly audited via the org-wide [Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) and [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) ([Session #1 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)).
 
 ## License
 

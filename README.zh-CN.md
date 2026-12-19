@@ -191,7 +191,7 @@ fermix-full native /tmp/out.fcore2 -o /tmp/out.elf
 
 ## 内部架构与参与贡献
 
-如需参与开发或运行完整治理门禁，请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)、[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 与 [AGENTS.md](AGENTS.md)。核心文档的清晰度与真实边界通过组织级 [文档酒馆（Doc Tavern）SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 公开审计（仓库本地镜像：[docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md)；[第一期审查记录 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)）。
+如需参与开发或运行完整治理门禁，请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)、[docs/STAGE0_FREEZE.zh-CN.md](docs/STAGE0_FREEZE.zh-CN.md) 与 [AGENTS.md](AGENTS.md)。核心文档的清晰度与真实边界通过组织级 [文档酒馆（Doc Tavern）SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [DOMAIN_PLUGINS.md](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 公开审计（[第一期审查记录 — Discussion #149](https://github.com/fermix-lang/fermix/discussions/149)）。
 
 ## 开源协议
 

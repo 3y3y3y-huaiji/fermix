@@ -15,7 +15,7 @@
 
 ## 1.5 组织级 Doc Tavern SSOT 与 4-Lane 协作入口
 
-- **组织级文档酒馆单一事实来源**：跨 5 仓的提示词治理与对抗评审以 [`fermix-lang/.github/governance/doc-tavern/README.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 为准；本仓 `docs/governance/doc-tavern/` 仅保留仓库本地镜像与 `fermix` 专属领域插件落点，若出现分歧以组织级 SSOT 为准。
+- **组织级文档酒馆单一事实来源**：跨 5 仓的提示词治理与对抗评审以 [`fermix-lang/.github/governance/doc-tavern/README.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) 与 [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) 为准；本仓不再保留本地镜像副本。
 - **双层分治**：语言语义、ABI 契约、跨仓边界、治理红线与路线图取舍由维护者与圆桌裁决，对应 `human:architecture` 标签，执行 Agent 严禁擅自修改其结论或绕过门禁。
 - **4-Lane 认领协议（第 1 步优先抢锁，Actions 兜底）**：云端执行采用 `2 账号 × 2 并发 Agent = 4 条泳道`（`lane:agent-1` ~ `lane:agent-4`）。认领前确认 Issue 带有 `agent:ready` 且未被其他泳道占用；**开工第 1 步（建分支或修改代码前）**优先直接用容器透传的 `gh` 凭据一步原子切标签完成认领：
   `gh issue edit <ISSUE_NUMBER> --remove-label agent:ready --add-label lane:agent-N --add-label status:in-progress`
@@ -34,7 +34,7 @@
 | `bootstrap/stage1/src/abi_ir.fmx` | `bootstrap/stage1/src/emit_c23.fmx`、`tests/abi_v1_rc_golden/`、`runtime/fermix_std.{c,h}`、`std/`（ABI 头文件、弹性 VWT/PWT 与 C23 运行时契约） |
 | `bootstrap/stage1/src/emit_c23.fmx` | `bootstrap/stage1/src/cli.fmx`、`runtime/fermix_std.{c,h}`（C23 代码发射与跨平台编译器探测） |
 | `scripts/verify-governance.py` | `.github/workflows/ci.yml`、`.github/workflows/pr-governance.yml` |
-| [`fermix-lang/.github` Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) + [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) | [docs/governance/doc-tavern/README.md](docs/governance/doc-tavern/README.md)、`README*.md`、`docs/getting-started/`、`docs/guides/`（仓库本地镜像与 Diátaxis 文档入口） |
+| [`fermix-lang/.github` Doc Tavern SSOT](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md) + [`DOMAIN_PLUGINS.md`](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/DOMAIN_PLUGINS.md) | `README*.md`、`docs/getting-started/`、`docs/guides/`（Diátaxis 文档入口） |
 
 ## 3. 子系统按需 SOP
 
