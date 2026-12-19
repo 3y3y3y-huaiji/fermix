@@ -7,10 +7,12 @@ Specification: docs/specs/FMXLIB_AND_MANIFEST_RFC.md (Section 3).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import struct
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 # Inline signing envelope header (16 bytes, 8-byte aligned):
 # alg_id: u16, sig_len: u16, hash_id: u8, flags: u8, reserved: u16, key_id: [u8; 8]
@@ -278,6 +280,10 @@ EXCLUDED_CORE_ALGORITHMS: frozenset[str] = frozenset(
 
 class CryptoPolicyError(ValueError):
     """Raised when a hash/signature algorithm, envelope, or endorsement violates #209 policy."""
+
+    def __init__(self, message: str, *, code: str = "CRYPTO_POLICY_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -941,3 +947,237 @@ def compute_signing_transcript(
         hybrid.extend(comp_bytes)
         hybrid.extend(comp_digest)
     return compute_hash_digest(bytes(hybrid), hash_id)
+
+
+_ENVELOPE_REQUIRED_FIELDS: frozenset[str] = frozenset(
+    {"alg_id", "sig_len", "hash_id", "flags", "reserved", "key_id", "sig_bytes"}
+)
+
+
+def _require_uint(value: Any, *, field: str, max_value: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not (0 <= value <= max_value):
+        raise CryptoPolicyError(
+            f"envelope field {field!r} must be an integer in 0..{max_value}, got {value!r}",
+            code="ENVELOPE_MALFORMED",
+        )
+    return value
+
+
+def _normalize_expected_digest(expected_digest: str | bytes | bytearray | memoryview) -> bytes:
+    """Validate and decode a 32-byte (64 lowercase hex char) expected digest."""
+    if isinstance(expected_digest, str):
+        if len(expected_digest) < 64:
+            raise CryptoPolicyError(
+                f"digest truncated: expected 64 lowercase hex chars, got {len(expected_digest)}",
+                code="DIGEST_TRUNCATED",
+            )
+        if not SHA256_HEX_RE.match(expected_digest):
+            raise CryptoPolicyError(
+                f"malformed digest {expected_digest!r}: expected 64 lowercase hex chars",
+                code="DIGEST_MALFORMED",
+            )
+        return bytes.fromhex(expected_digest)
+    if isinstance(expected_digest, (bytes, bytearray, memoryview)):
+        raw = bytes(expected_digest)
+        if len(raw) < 32:
+            raise CryptoPolicyError(
+                f"digest truncated: expected 32 bytes, got {len(raw)}",
+                code="DIGEST_TRUNCATED",
+            )
+        if len(raw) != 32:
+            raise CryptoPolicyError(
+                f"malformed digest length: expected 32 bytes, got {len(raw)}",
+                code="DIGEST_MALFORMED",
+            )
+        return raw
+    raise CryptoPolicyError(
+        f"digest must be a 64-char hex string or 32 bytes, got {type(expected_digest).__name__}",
+        code="DIGEST_MALFORMED",
+    )
+
+
+def verify_inline_digest(
+    data: bytes | bytearray | memoryview,
+    expected_digest: str | bytes | bytearray | memoryview,
+    *,
+    hash_id: int | None = None,
+    hash_alg: str | None = None,
+) -> HashAlgorithm:
+    """Verify ``data`` against a SHA-256 or SM3 digest in constant time (fail closed)."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise CryptoPolicyError(
+            f"digest input must be bytes-like, got {type(data).__name__}",
+            code="INVALID_DIGEST_INPUT",
+        )
+    if hash_id is None and hash_alg is None:
+        resolved = HASH_REGISTRY[DEFAULT_HASH_ID]
+    else:
+        resolved = resolve_hash_algorithm(hash_alg=hash_alg, hash_id=hash_id)
+    expected_bytes = _normalize_expected_digest(expected_digest)
+    actual_bytes = compute_hash_digest(bytes(data), resolved.hash_id)
+    if not hmac.compare_digest(actual_bytes, expected_bytes):
+        raise CryptoPolicyError(
+            f"fail-closed: {resolved.display_name} digest mismatch: "
+            f"expected {expected_bytes.hex()}, got {actual_bytes.hex()}",
+            code="DIGEST_MISMATCH",
+        )
+    return resolved
+
+
+def validate_signing_envelope_dict(
+    envelope: Mapping[str, Any],
+    *,
+    allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
+) -> InlineSignatureEnvelope:
+    """Validate a structured signing envelope mapping and convert to binary form."""
+    if not isinstance(envelope, Mapping):
+        raise CryptoPolicyError(
+            f"signing envelope must be a mapping, got {type(envelope).__name__}",
+            code="ENVELOPE_MALFORMED",
+        )
+    keys = set(envelope.keys())
+    missing = sorted(_ENVELOPE_REQUIRED_FIELDS - keys)
+    if missing:
+        raise CryptoPolicyError(
+            f"signing envelope missing required field(s): {missing!r}",
+            code="ENVELOPE_MISSING_FIELD",
+        )
+    unknown = sorted(keys - _ENVELOPE_REQUIRED_FIELDS)
+    if unknown:
+        raise CryptoPolicyError(
+            f"signing envelope contains unknown field(s): {unknown!r}",
+            code="ENVELOPE_UNKNOWN_FIELD",
+        )
+    alg_id = _require_uint(envelope["alg_id"], field="alg_id", max_value=0xFFFF)
+    sig_len = _require_uint(envelope["sig_len"], field="sig_len", max_value=0xFFFF)
+    hash_id = _require_uint(envelope["hash_id"], field="hash_id", max_value=0xFF)
+    flags = _require_uint(envelope["flags"], field="flags", max_value=0xFF)
+    reserved = _require_uint(envelope["reserved"], field="reserved", max_value=0xFFFF)
+    key_bytes = _normalize_key_id(envelope["key_id"])
+
+    raw_sig = envelope["sig_bytes"]
+    if isinstance(raw_sig, str):
+        if not raw_sig or len(raw_sig) % 2 != 0 or not re.match(r"^[0-9a-f]+$", raw_sig):
+            raise CryptoPolicyError(
+                "envelope field 'sig_bytes' must be non-empty even-length lowercase hex",
+                code="ENVELOPE_MALFORMED",
+            )
+        sig_bytes = bytes.fromhex(raw_sig)
+    elif isinstance(raw_sig, (bytes, bytearray, memoryview)):
+        sig_bytes = bytes(raw_sig)
+    else:
+        raise CryptoPolicyError(
+            "envelope field 'sig_bytes' must be bytes-like or lowercase hex string",
+            code="ENVELOPE_MALFORMED",
+        )
+
+    header = struct.pack(
+        INLINE_ENVELOPE_HEADER_FMT,
+        alg_id,
+        sig_len,
+        hash_id,
+        flags,
+        reserved,
+        key_bytes,
+    )
+    packed = header + sig_bytes
+    return parse_inline_envelope(
+        packed,
+        allowed_extension_ids=allowed_extension_ids,
+        allow_deprecated_legacy=allow_deprecated_legacy,
+    )
+
+
+def verify_signing_envelope(
+    envelope_data: bytes | bytearray | memoryview | Mapping[str, Any],
+    *,
+    payload_bytes: bytes | bytearray | memoryview | None = None,
+    payload_digest: str | bytes | bytearray | memoryview | None = None,
+    fmx1_abi_hash: str | None = None,
+    has_untrusted_asm: bool = False,
+    declared_caps: Sequence[str] = (),
+    expected_alg_id: int | None = None,
+    expected_hash_id: int | None = None,
+    expected_key_id: bytes | bytearray | str | None = None,
+    expected_transcript_digest: str | bytes | bytearray | memoryview | None = None,
+    allowed_extension_ids: Collection[int] = (),
+    allow_deprecated_legacy: bool = False,
+) -> InlineSignatureEnvelope:
+    """Validate an inline signing envelope against pinning, capability, and transcript rules."""
+    if isinstance(envelope_data, Mapping):
+        env = validate_signing_envelope_dict(
+            envelope_data,
+            allowed_extension_ids=allowed_extension_ids,
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
+    else:
+        env = parse_inline_envelope(
+            envelope_data,  # type: ignore[arg-type]
+            allowed_extension_ids=allowed_extension_ids,
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
+
+    if expected_alg_id is not None and env.alg_id != expected_alg_id:
+        raise CryptoPolicyError(
+            f"fail-closed: algorithm confusion: expected alg_id 0x{expected_alg_id:04x}, "
+            f"got 0x{env.alg_id:04x}",
+            code="ALGORITHM_CONFUSION",
+        )
+    if expected_hash_id is not None and env.hash_id != expected_hash_id:
+        raise CryptoPolicyError(
+            f"fail-closed: hash algorithm confusion: expected hash_id 0x{expected_hash_id:02x}, "
+            f"got 0x{env.hash_id:02x}",
+            code="HASH_CONFUSION",
+        )
+    if expected_key_id is not None:
+        exp_key_bytes = _normalize_key_id(expected_key_id)
+        if not hmac.compare_digest(env.key_id, exp_key_bytes):
+            raise CryptoPolicyError(
+                f"fail-closed: key_id mismatch: expected {exp_key_bytes.hex()}, "
+                f"got {env.key_id_hex}",
+                code="KEY_ID_MISMATCH",
+            )
+
+    if declared_caps:
+        enforce_endorsement_policy(
+            env.alg_id,
+            declared_caps,
+            allowed_extension_ids=allowed_extension_ids,
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
+
+    effective_payload_hex: str | None = None
+    if payload_bytes is not None and payload_digest is not None:
+        verify_inline_digest(payload_bytes, payload_digest, hash_id=env.hash_id)
+        effective_payload_hex = _normalize_expected_digest(payload_digest).hex()
+    elif payload_bytes is not None:
+        effective_payload_hex = compute_hash_digest(bytes(payload_bytes), env.hash_id).hex()
+    elif payload_digest is not None:
+        effective_payload_hex = _normalize_expected_digest(payload_digest).hex()
+
+    if expected_transcript_digest is not None:
+        if effective_payload_hex is None or fmx1_abi_hash is None:
+            raise CryptoPolicyError(
+                "transcript verification requires payload_bytes/payload_digest and fmx1_abi_hash",
+                code="ENVELOPE_MISSING_FIELD",
+            )
+        computed_transcript = compute_signing_transcript(
+            payload_digest=effective_payload_hex,
+            fmx1_abi_hash=fmx1_abi_hash,
+            has_untrusted_asm=has_untrusted_asm,
+            declared_caps=declared_caps,
+            alg_id=env.alg_id,
+            key_id=env.key_id,
+            hash_id=env.hash_id,
+            allow_deprecated_legacy=allow_deprecated_legacy,
+        )
+        expected_tx_bytes = _normalize_expected_digest(expected_transcript_digest)
+        if not hmac.compare_digest(computed_transcript, expected_tx_bytes):
+            raise CryptoPolicyError(
+                "fail-closed: signing transcript mismatch (tampered payload or metadata)",
+                code="TRANSCRIPT_MISMATCH",
+            )
+
+    return env
+
