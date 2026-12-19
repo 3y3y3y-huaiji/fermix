@@ -201,3 +201,7 @@ fermix-full native /tmp/out.fcore2 -o /tmp/out.elf
 - 木兰宽松许可证第 2 版（[LICENSE-MULAN](LICENSE-MULAN)）
 
 SPDX `LLVM-exception` 覆盖编译器生成的 C/头文件产物及内联最小运行时/prelude 片段，在二进制/目标文件分发时不触发 Apache-2.0 署名义务，并支持与 GPLv2-only 生态兼容。
+
+## 商标政策
+
+Fermix 名称与标识的使用请遵守 [Fermix 商标政策](https://github.com/fermix-lang/.github/blob/main/TRADEMARK.md)。
