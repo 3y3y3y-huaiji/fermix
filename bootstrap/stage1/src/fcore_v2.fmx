@@ -146,6 +146,14 @@ pub struct FcoreV2Module {
     pub scan_flags: i64,
     pub decls: i64,
     pub n_decls: i64,
+    // Codegen convergence tables (populated directly without v1 CoreModule node/link lowering)
+    pub matches: i64,
+    pub n_matches: i64,
+    pub intervals: i64,
+    pub n_intervals: i64,
+    pub interval_extras: i64,
+    pub interval_fns: i64,
+    pub n_interval_fns: i64,
 }
 
 fn fc2_module_new() -> FcoreV2Module using (FFI) {
@@ -180,6 +188,13 @@ fn fc2_module_new() -> FcoreV2Module using (FFI) {
         scan_flags: 0,
         decls: fmx_ast_new(),
         n_decls: 0,
+        matches: fmx_ast_new(),
+        n_matches: 0,
+        intervals: fmx_ast_new(),
+        n_intervals: 0,
+        interval_extras: fmx_ast_new(),
+        interval_fns: fmx_ast_new(),
+        n_interval_fns: 0,
     };
     return m;
 }
@@ -202,6 +217,10 @@ fn fc2_module_free(m: FcoreV2Module) using (FFI) {
     fmx_ast_free(m.stores);
     fmx_ast_free(m.store_aux);
     fmx_ast_free(m.decls);
+    fmx_ast_free(m.matches);
+    fmx_ast_free(m.intervals);
+    fmx_ast_free(m.interval_extras);
+    fmx_ast_free(m.interval_fns);
 }
 
 fn fc2_align_up(val: i64, align: i64) -> i64 {
@@ -923,7 +942,39 @@ fn fcore_v2_build(toks: i64, src: i64, ctx: i64) -> FcoreV2Module using (FFI) {
     m.default_bool_tid = fc2_lower_abi_type(inout m, amod, toks, src, a_bool, 0);
     fc2_scan_tokens(inout m, inout amod, toks, src, ctx);
     free_abi_module(amod);
+
+    // Populate match-kind and BCE interval tables via lightweight header-only pass
+    // (no v1 CoreModule node/link/contract/ghost lowering).
+    var icmod: CoreModule = core_module_new();
+    core_collect_fn_headers_and_intervals(inout icmod, toks, src);
+    fmx_ast_free(m.matches);
+    fmx_ast_free(m.intervals);
+    fmx_ast_free(m.interval_extras);
+    fmx_ast_free(m.interval_fns);
+    m.matches = icmod.matches;
+    m.n_matches = icmod.n_matches;
+    m.intervals = icmod.intervals;
+    m.n_intervals = icmod.n_intervals;
+    m.interval_extras = icmod.extras;
+    m.interval_fns = icmod.fns;
+    m.n_interval_fns = icmod.n_fns;
+    fmx_ast_free(icmod.nodes);
+    fmx_ast_free(icmod.links);
+    fmx_ast_free(icmod.contracts);
+    fmx_ast_free(icmod.ghosts);
+
     return m;
+}
+
+fn fc2_find_fn_idx(v2: FcoreV2Module, toks: i64, src: i64, name_pos: i64) -> i64 using (FFI) {
+    var fi: i64 = 0;
+    while fi < v2.n_interval_fns {
+        if fmx_ast_tag(v2.interval_fns, fi) == name_pos || tok_eq_tok(toks, src, fmx_ast_tag(v2.interval_fns, fi), name_pos) {
+            return fi;
+        }
+        fi += 1;
+    }
+    return -1;
 }
 
 // ============================================================================
