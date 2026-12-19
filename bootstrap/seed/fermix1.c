@@ -1913,6 +1913,10 @@ FMX_MAYBE_UNUSED static FMX_INLINE int32_t compile_file_to_lean(const char * in_
 FMX_MAYBE_UNUSED static FMX_INLINE int32_t run_emit_lean_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_emit_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_build_cmd(int64_t argc);
+FMX_MAYBE_UNUSED static FMX_INLINE bool push_sanitized_uuid(int64_t dst);
+FMX_MAYBE_UNUSED static int64_t create_private_tmp_dir(const char * prefix, const char * in_path);
+FMX_MAYBE_UNUSED static FMX_INLINE void remove_private_tmp_dir(int64_t tmp_dir);
+FMX_MAYBE_UNUSED static FMX_INLINE int32_t exec_quoted_bin(int64_t bin_path);
 FMX_MAYBE_UNUSED static int32_t run_run_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc);
 FMX_MAYBE_UNUSED static int32_t run_export_h_cmd(int64_t argc);
@@ -2871,12 +2875,12 @@ FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
         int64_t cache_dir = cache_resolve_dir();
         if (cstr_eq(sub, "status")) {
             int64_t cmd = fmx_str_new();
-            fmx_str_push_cstr(cmd, "d='");
-            fmx_str_push_handle(cmd, cache_dir);
+            fmx_str_push_cstr(cmd, "d=");
+            shell_push_quoted_handle(cmd, cache_dir);
             if (json_mode) {
-                fmx_str_push_cstr(cmd, "'; dj=$(printf '%s' \"$d\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf '{\"dir\":\"%s\",\"entries\":%s,\"size\":\"%s\",\"exists\":true}\\n' \"$dj\" \"$n\" \"$s\"; else printf '{\"dir\":\"%s\",\"entries\":0,\"size\":\"0B\",\"exists\":false}\\n' \"$dj\"; fi");
+                fmx_str_push_cstr(cmd, "; dj=$(printf '%s' \"$d\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf '{\"dir\":\"%s\",\"entries\":%s,\"size\":\"%s\",\"exists\":true}\\n' \"$dj\" \"$n\" \"$s\"; else printf '{\"dir\":\"%s\",\"entries\":0,\"size\":\"0B\",\"exists\":false}\\n' \"$dj\"; fi");
             } else {
-                fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
+                fmx_str_push_cstr(cmd, "; if [ -d \"$d\" ]; then n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); s=$(du -sh \"$d\" 2>/dev/null | cut -f1); printf 'fermix cache: dir=%s entries=%s size=%s\\n' \"$d\" \"$n\" \"$s\"; else printf 'fermix cache: dir=%s entries=0 size=0B\\n' \"$d\"; fi");
             }
             int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
             fmx_str_free(cmd);
@@ -2885,9 +2889,9 @@ FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
         }
         if (cstr_eq(sub, "gc")) {
             int64_t cmd = fmx_str_new();
-            fmx_str_push_cstr(cmd, "d='");
-            fmx_str_push_handle(cmd, cache_dir);
-            fmx_str_push_cstr(cmd, "'; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
+            fmx_str_push_cstr(cmd, "d=");
+            shell_push_quoted_handle(cmd, cache_dir);
+            fmx_str_push_cstr(cmd, "; if [ -d \"$d\" ]; then find \"$d\" -maxdepth 1 -name '*.tmp' -delete 2>/dev/null; find \"$d\" -maxdepth 1 -name '*.bin' -mtime +7 -delete 2>/dev/null; n=$(find \"$d\" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' '); printf 'fermix cache gc: dir=%s remaining=%s\\n' \"$d\" \"$n\"; else printf 'fermix cache gc: dir=%s remaining=0\\n' \"$d\"; fi");
             int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
             fmx_str_free(cmd);
             fmx_str_free(cache_dir);
@@ -2895,9 +2899,9 @@ FMX_MAYBE_UNUSED static int32_t run_cache_cmd(int64_t argc) {
         }
         if (cstr_eq(sub, "clean")) {
             int64_t cmd = fmx_str_new();
-            fmx_str_push_cstr(cmd, "d='");
-            fmx_str_push_handle(cmd, cache_dir);
-            fmx_str_push_cstr(cmd, "'; rm -rf \"$d\" && printf 'fermix cache clean: cleared %s\\n' \"$d\"");
+            fmx_str_push_cstr(cmd, "d=");
+            shell_push_quoted_handle(cmd, cache_dir);
+            fmx_str_push_cstr(cmd, "; rm -rf \"$d\" && printf 'fermix cache clean: cleared %s\\n' \"$d\"");
             int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
             fmx_str_free(cmd);
             fmx_str_free(cache_dir);
@@ -51088,12 +51092,12 @@ FMX_MAYBE_UNUSED static int32_t build_file_to_bin_ex(const char * in_path, const
     if (static_link) {
         fmx_str_push_cstr(cmd, "-static ");
     }
-    fmx_str_push_handle(cmd, c_path);
+    shell_push_quoted_handle(cmd, c_path);
     if (link_std) {
         fmx_str_push_cstr(cmd, " -DFMX_SINGLE_THREADED runtime/fermix_std.c -Iruntime");
     }
     fmx_str_push_cstr(cmd, " -o ");
-    fmx_str_push_cstr(cmd, out_bin);
+    shell_push_quoted_cstr(cmd, out_bin);
     int32_t rc = fermix_os_exec(fmx_str_as_cstr(cmd));
     fmx_str_free(cmd);
     fmx_str_free(c_path);
@@ -51758,6 +51762,77 @@ FMX_MAYBE_UNUSED static int32_t run_build_cmd(int64_t argc) {
     return 0;
 }
 
+FMX_MAYBE_UNUSED static FMX_INLINE bool push_sanitized_uuid(int64_t dst) {
+    int64_t uuid_buf = fmx_file_read("/proc/sys/kernel/random/uuid");
+    if (uuid_buf < 0) {
+        return false;
+    }
+    int64_t n = fmx_str_len(uuid_buf);
+    int64_t pushed = 0;
+    int64_t i = 0;
+    while (i < n) {
+        int64_t b = fmx_str_byte_at(uuid_buf, i);
+        bool is_digit = b >= 48 && b <= 57;
+        bool is_upper = b >= 65 && b <= 70;
+        bool is_lower = b >= 97 && b <= 102;
+        if (is_digit || is_upper || is_lower || b == 45) {
+            fmx_str_push_byte(dst, b);
+            pushed = fmx_wrap_add_i64(pushed, 1);
+        }
+        i = fmx_wrap_add_i64(i, 1);
+    }
+    fmx_str_free(uuid_buf);
+    return pushed >= 16;
+}
+
+FMX_MAYBE_UNUSED static int64_t create_private_tmp_dir(const char * prefix, const char * in_path) {
+    const char * base_env = fermix_os_getenv("TMPDIR");
+    int64_t dir = fmx_str_new();
+    if ((!cstr_eq(base_env, ""))) {
+        fmx_str_push_cstr(dir, base_env);
+        int64_t blen = fmx_str_len(dir);
+        if (blen > 0 && fmx_str_byte_at(dir, fmx_wrap_sub_i64(blen, 1)) != 47) {
+            fmx_str_push_byte(dir, 47);
+        }
+    } else {
+        fmx_str_push_cstr(dir, "/tmp/");
+    }
+    fmx_str_push_cstr(dir, prefix);
+    if ((!push_sanitized_uuid(dir))) {
+        int64_t in_h = fmx_str_from_cstr(in_path);
+        int64_t h = cache_hash_content(in_h, fermix_os_argv(0), fermix_os_getenv("HOME"));
+        fmx_str_push_handle(dir, h);
+        fmx_str_free(h);
+        fmx_str_free(in_h);
+    }
+    int64_t mk_cmd = fmx_str_new();
+    fmx_str_push_cstr(mk_cmd, "mkdir -m 700 ");
+    shell_push_quoted_handle(mk_cmd, dir);
+    int32_t mk_rc = fermix_os_exec(fmx_str_as_cstr(mk_cmd));
+    fmx_str_free(mk_cmd);
+    if (mk_rc != 0) {
+        fmx_str_free(dir);
+        return (-1);
+    }
+    return dir;
+}
+
+FMX_MAYBE_UNUSED static FMX_INLINE void remove_private_tmp_dir(int64_t tmp_dir) {
+    int64_t rm_cmd = fmx_str_new();
+    fmx_str_push_cstr(rm_cmd, "rm -rf ");
+    shell_push_quoted_handle(rm_cmd, tmp_dir);
+    fermix_os_exec(fmx_str_as_cstr(rm_cmd));
+    fmx_str_free(rm_cmd);
+}
+
+FMX_MAYBE_UNUSED static FMX_INLINE int32_t exec_quoted_bin(int64_t bin_path) {
+    int64_t run_cmd = fmx_str_new();
+    shell_push_quoted_handle(run_cmd, bin_path);
+    int32_t rc = fermix_os_exec(fmx_str_as_cstr(run_cmd));
+    fmx_str_free(run_cmd);
+    return rc;
+}
+
 FMX_MAYBE_UNUSED static int32_t run_run_cmd(int64_t argc) {
     while (true) {
         if (argc < 3) {
@@ -51827,26 +51902,24 @@ FMX_MAYBE_UNUSED static int32_t run_run_cmd(int64_t argc) {
             eprint_cli_err("missing required input file for 'run'", "", "", "run");
             return 2;
         }
-        int64_t base_h = path_basename(in_path);
+        int64_t tmp_dir = create_private_tmp_dir("fermix_run_", in_path);
+        if (tmp_dir < 0) {
+            return 4;
+        }
         int64_t tmp_bin = fmx_str_new();
-        fmx_str_push_cstr(tmp_bin, "/tmp/fermix_run_");
-        fmx_str_push_handle(tmp_bin, base_h);
-        fmx_str_free(base_h);
+        fmx_str_push_handle(tmp_bin, tmp_dir);
+        fmx_str_push_cstr(tmp_bin, "/prog");
         int32_t build_rc = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, no_cache, fuel_limit);
         if (build_rc != 0) {
+            remove_private_tmp_dir(tmp_dir);
             fmx_str_free(tmp_bin);
+            fmx_str_free(tmp_dir);
             return build_rc;
         }
-        int32_t run_rc = fermix_os_exec(fmx_str_as_cstr(tmp_bin));
-        int64_t rm_cmd = fmx_str_new();
-        fmx_str_push_cstr(rm_cmd, "rm -f '");
-        fmx_str_push_handle(rm_cmd, tmp_bin);
-        fmx_str_push_cstr(rm_cmd, "' '");
-        fmx_str_push_handle(rm_cmd, tmp_bin);
-        fmx_str_push_cstr(rm_cmd, ".c'");
-        fermix_os_exec(fmx_str_as_cstr(rm_cmd));
-        fmx_str_free(rm_cmd);
+        int32_t run_rc = exec_quoted_bin(tmp_bin);
+        remove_private_tmp_dir(tmp_dir);
         fmx_str_free(tmp_bin);
+        fmx_str_free(tmp_dir);
         return run_rc;
     }
     return 0;
@@ -51996,26 +52069,24 @@ FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc) {
             fmx_ast_free(tests);
             fmx_ast_free(toks);
             fmx_str_free(src);
-            int64_t base_h = path_basename(in_path);
+            int64_t tmp_dir = create_private_tmp_dir("fermix_test_", in_path);
+            if (tmp_dir < 0) {
+                return 4;
+            }
             int64_t tmp_bin = fmx_str_new();
-            fmx_str_push_cstr(tmp_bin, "/tmp/fermix_test_");
-            fmx_str_push_handle(tmp_bin, base_h);
-            fmx_str_free(base_h);
+            fmx_str_push_handle(tmp_bin, tmp_dir);
+            fmx_str_push_cstr(tmp_bin, "/prog");
             int32_t brc = build_file_to_bin_with_fuel(in_path, fmx_str_as_cstr(tmp_bin), link_std, false, fuel_limit);
             if (brc != 0) {
+                remove_private_tmp_dir(tmp_dir);
                 fmx_str_free(tmp_bin);
+                fmx_str_free(tmp_dir);
                 return brc;
             }
-            int32_t rrc = fermix_os_exec(fmx_str_as_cstr(tmp_bin));
-            int64_t rm_cmd = fmx_str_new();
-            fmx_str_push_cstr(rm_cmd, "rm -f '");
-            fmx_str_push_handle(rm_cmd, tmp_bin);
-            fmx_str_push_cstr(rm_cmd, "' '");
-            fmx_str_push_handle(rm_cmd, tmp_bin);
-            fmx_str_push_cstr(rm_cmd, ".c'");
-            fermix_os_exec(fmx_str_as_cstr(rm_cmd));
-            fmx_str_free(rm_cmd);
+            int32_t rrc = exec_quoted_bin(tmp_bin);
+            remove_private_tmp_dir(tmp_dir);
             fmx_str_free(tmp_bin);
+            fmx_str_free(tmp_dir);
             return rrc;
         }
         int64_t c_out = fmx_str_new();
@@ -52072,49 +52143,49 @@ FMX_MAYBE_UNUSED static int32_t run_test_cmd(int64_t argc) {
         fmx_ast_free(tests);
         fmx_ast_free(toks);
         fmx_str_free(src);
-        int64_t base_h = path_basename(in_path);
+        int64_t tmp_dir = create_private_tmp_dir("fermix_test_", in_path);
+        if (tmp_dir < 0) {
+            return 4;
+        }
         int64_t tmp_bin = fmx_str_new();
-        fmx_str_push_cstr(tmp_bin, "/tmp/fermix_test_");
-        fmx_str_push_handle(tmp_bin, base_h);
-        fmx_str_free(base_h);
+        fmx_str_push_handle(tmp_bin, tmp_dir);
+        fmx_str_push_cstr(tmp_bin, "/prog");
         int64_t c_path = fmx_str_new();
         fmx_str_push_handle(c_path, tmp_bin);
         fmx_str_push_cstr(c_path, ".c");
         int64_t wr = fmx_file_write(fmx_str_as_cstr(c_path), c_out);
         fmx_str_free(c_out);
         if (wr != 0) {
+            remove_private_tmp_dir(tmp_dir);
             fmx_str_free(c_path);
             fmx_str_free(tmp_bin);
+            fmx_str_free(tmp_dir);
             return 4;
         }
         const char * cc = resolve_cc_compiler();
         int64_t cmd = fmx_str_new();
         fmx_str_push_cstr(cmd, cc);
         fmx_str_push_cstr(cmd, " -std=c23 -O2 -fwrapv -Wall -Wextra -Werror ");
-        fmx_str_push_handle(cmd, c_path);
+        shell_push_quoted_handle(cmd, c_path);
         if (link_std) {
             fmx_str_push_cstr(cmd, " -DFMX_SINGLE_THREADED runtime/fermix_std.c -Iruntime");
         }
         fmx_str_push_cstr(cmd, " -o ");
-        fmx_str_push_handle(cmd, tmp_bin);
+        shell_push_quoted_handle(cmd, tmp_bin);
         int32_t comp_rc = fermix_os_exec(fmx_str_as_cstr(cmd));
         fmx_str_free(cmd);
         if (comp_rc != 0) {
+            remove_private_tmp_dir(tmp_dir);
             fmx_str_free(c_path);
             fmx_str_free(tmp_bin);
+            fmx_str_free(tmp_dir);
             return comp_rc;
         }
-        int32_t run_rc = fermix_os_exec(fmx_str_as_cstr(tmp_bin));
-        int64_t rm_cmd = fmx_str_new();
-        fmx_str_push_cstr(rm_cmd, "rm -f '");
-        fmx_str_push_handle(rm_cmd, tmp_bin);
-        fmx_str_push_cstr(rm_cmd, "' '");
-        fmx_str_push_handle(rm_cmd, c_path);
-        fmx_str_push_cstr(rm_cmd, "'");
-        fermix_os_exec(fmx_str_as_cstr(rm_cmd));
-        fmx_str_free(rm_cmd);
+        int32_t run_rc = exec_quoted_bin(tmp_bin);
+        remove_private_tmp_dir(tmp_dir);
         fmx_str_free(c_path);
         fmx_str_free(tmp_bin);
+        fmx_str_free(tmp_dir);
         return run_rc;
     }
     return 0;
