@@ -20,11 +20,18 @@ extern "C" fn fermix_os_argv(idx: i64) -> str;
 
 const ELF_VADDR_BASE: i64 = 4194304; // 0x400000
 const ELF_HDR_BYTES: i64 = 232;       // 64 + 3 * 56
+const ELF_ALIGN: i64 = 4096;
+const CODE_CAP: i64 = 131072;
+const MAX_COMPILED: i64 = 256;
+const MAX_LABELS: i64 = 512;
+const MAX_BR_FIX: i64 = 2048;
+const MAX_CALL_FIX: i64 = 2048;
+const MAX_RIP_FIX: i64 = 4096;
 
 // ---- byte buffer encoders ----
 
 fn emit_u8(inout c: Compiler, v: i64) {
-    if c.code_len >= 131072 {
+    if c.code_len < 0 || c.code_len >= CODE_CAP {
         c.overflow = 1;
         return;
     }
@@ -54,9 +61,11 @@ fn emit_u64(inout c: Compiler, v: i64) {
 }
 
 fn put_u8_at(inout c: Compiler, off: i64, v: i64) {
-    if off >= 0 && off < 131072 {
-        c.code_buf[off] = (v & 255) as u8;
+    if off < 0 || off >= CODE_CAP {
+        c.overflow = 1;
+        return;
     }
+    c.code_buf[off] = (v & 255) as u8;
 }
 
 fn put_u16_at(inout c: Compiler, off: i64, v: i64) {
@@ -77,7 +86,15 @@ fn put_u64_at(inout c: Compiler, off: i64, v: i64) {
 }
 
 fn patch_rel32(inout c: Compiler, disp_off: i64, target_off: i64) {
+    if disp_off < 0 || disp_off + 4 > c.code_len || target_off < 0 || target_off > c.code_len {
+        c.overflow = 1;
+        return;
+    }
     let rel: i64 = target_off - (disp_off + 4);
+    if rel < -2147483648 || rel > 2147483647 {
+        c.overflow = 1;
+        return;
+    }
     put_u32_at(inout c, disp_off, rel & 4294967295);
 }
 
@@ -149,11 +166,17 @@ fn emit_mov32_ri_enc(inout c: Compiler, dst: i64, imm: i64) {
 fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
     let br_start: i64 = c.n_br_fix;
     let foff: i64 = c.code_len;
-    if c.n_compiled < 256 {
-        let ci: i64 = c.n_compiled;
-        c.compiled_name[ci] = name_id;
-        c.compiled_off[ci] = foff;
-        c.n_compiled += 1;
+    if c.n_compiled < 0 || c.n_compiled >= MAX_COMPILED {
+        c.overflow = 1;
+        return;
+    }
+    let ci: i64 = c.n_compiled;
+    c.compiled_name[ci] = name_id;
+    c.compiled_off[ci] = foff;
+    c.n_compiled += 1;
+    if c.n_labels < 0 || c.n_labels > MAX_LABELS {
+        c.overflow = 1;
+        return;
     }
     c.n_lbl = c.n_labels;
     var li: i64 = 0;
@@ -291,12 +314,14 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
             emit_u8(inout c, ((av & 7) << 3) + 5); // mod=00 rm=101 RIP-relative
             let site: i64 = c.code_len;
             emit_u32(inout c, 0);
-            if c.n_rip_fix < 4096 {
+            if c.n_rip_fix >= 0 && c.n_rip_fix < MAX_RIP_FIX {
                 let ri: i64 = c.n_rip_fix;
                 c.rip_fix_off[ri] = site;
                 if op == N_LEA_RO { c.rip_fix_kind[ri] = 0; } else { c.rip_fix_kind[ri] = 1; }
                 c.rip_fix_val[ri] = bv;
                 c.n_rip_fix += 1;
+            } else {
+                c.overflow = 1;
             }
         } else if op == N_MOVSD_RO || op == N_MOVSS_RO {
             emit_u8(inout c, 242); // F2 movsd
@@ -307,12 +332,14 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
             emit_u8(inout c, ((av & 7) << 3) + 5);
             let site: i64 = c.code_len;
             emit_u32(inout c, 0);
-            if c.n_rip_fix < 4096 {
+            if c.n_rip_fix >= 0 && c.n_rip_fix < MAX_RIP_FIX {
                 let ri: i64 = c.n_rip_fix;
                 c.rip_fix_off[ri] = site;
                 c.rip_fix_kind[ri] = 0;
                 c.rip_fix_val[ri] = bv;
                 c.n_rip_fix += 1;
+            } else {
+                c.overflow = 1;
             }
         } else if op == N_MOVSD_SLOT || op == N_MOVSS_SLOT {
             emit_u8(inout c, 242);
@@ -461,35 +488,43 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
             emit_u8(inout c, 128 + (av & 15));
             let site: i64 = c.code_len;
             emit_u32(inout c, 0);
-            if c.n_br_fix < 2048 {
+            if c.n_br_fix >= 0 && c.n_br_fix < MAX_BR_FIX {
                 let bi: i64 = c.n_br_fix;
                 c.br_fix_off[bi] = site;
                 c.br_fix_lbl[bi] = bv;
                 c.n_br_fix += 1;
+            } else {
+                c.overflow = 1;
             }
         } else if op == N_JMP {
             emit_u8(inout c, 233);
             let site: i64 = c.code_len;
             emit_u32(inout c, 0);
-            if c.n_br_fix < 2048 {
+            if c.n_br_fix >= 0 && c.n_br_fix < MAX_BR_FIX {
                 let bi: i64 = c.n_br_fix;
                 c.br_fix_off[bi] = site;
                 c.br_fix_lbl[bi] = av;
                 c.n_br_fix += 1;
+            } else {
+                c.overflow = 1;
             }
         } else if op == N_LABEL {
-            if av >= 0 && av < 512 {
+            if av >= 0 && av < MAX_LABELS {
                 c.lbl_off[av] = c.code_len;
+            } else {
+                c.overflow = 1;
             }
         } else if op == N_CALL {
             emit_u8(inout c, 232);
             let site: i64 = c.code_len;
             emit_u32(inout c, 0);
-            if c.n_call_fix < 2048 {
+            if c.n_call_fix >= 0 && c.n_call_fix < MAX_CALL_FIX {
                 let ci: i64 = c.n_call_fix;
                 c.call_fix_off[ci] = site;
                 c.call_fix_name[ci] = av;
                 c.n_call_fix += 1;
+            } else {
+                c.overflow = 1;
             }
         } else if op == N_RET {
             emit_u8(inout c, 195);
@@ -600,12 +635,13 @@ fn emit_nir_to_elf(inout c: Compiler, name_id: i64) {
     var bi: i64 = br_start;
     while bi < c.n_br_fix {
         let lbl: i64 = c.br_fix_lbl[bi];
-        var target: i64 = c.code_len;
-        if lbl >= 0 && lbl < 512 && c.lbl_off[lbl] >= 0 {
-            target = c.lbl_off[lbl];
+        if lbl < 0 || lbl >= MAX_LABELS || c.lbl_off[lbl] < 0 {
+            c.overflow = 1;
+        } else {
+            let target: i64 = c.lbl_off[lbl];
+            let boff: i64 = c.br_fix_off[bi];
+            patch_rel32(inout c, boff, target);
         }
-        let boff: i64 = c.br_fix_off[bi];
-        patch_rel32(inout c, boff, target);
         bi += 1;
     }
     c.n_br_fix = br_start;
@@ -841,7 +877,22 @@ fn tgt_emit_function(inout c: Compiler, name_id: i64) using (FFI) {
 }
 
 fn tgt_emit_end(inout c: Compiler) using (FFI) {
+    if c.overflow != 0 || c.has_error != 0 {
+        return;
+    }
     let code_filesz: i64 = c.code_len;
+    if code_filesz < ELF_HDR_BYTES || code_filesz > CODE_CAP {
+        c.overflow = 1;
+        return;
+    }
+    if c.n_call_fix < 0 || c.n_call_fix > MAX_CALL_FIX || c.n_compiled < 0 || c.n_compiled > MAX_COMPILED || c.n_rip_fix < 0 || c.n_rip_fix > MAX_RIP_FIX {
+        c.overflow = 1;
+        return;
+    }
+    if c.ro_len < 0 || c.ro_len > RO_CAP || c.data_len < 0 || c.data_len > DATA_CAP {
+        c.overflow = 1;
+        return;
+    }
     // Patch calls
     var ci: i64 = 0;
     while ci < c.n_call_fix {
@@ -855,15 +906,24 @@ fn tgt_emit_end(inout c: Compiler) using (FFI) {
             }
             fi += 1;
         }
-        if target_off >= 0 {
-            let coff: i64 = c.call_fix_off[ci];
-            patch_rel32(inout c, coff, target_off);
+        let coff: i64 = c.call_fix_off[ci];
+        if coff < ELF_HDR_BYTES || coff + 4 > code_filesz {
+            c.overflow = 1;
+            return;
+        }
+        if target_off < ELF_HDR_BYTES || target_off >= code_filesz {
+            c.has_error = 3;
+            return;
+        }
+        patch_rel32(inout c, coff, target_off);
+        if c.overflow != 0 {
+            return;
         }
         ci += 1;
     }
     // Layout .rodata / .data on page boundaries
-    let ro_off: i64 = ((c.code_len + 4095) / 4096) * 4096;
-    if ro_off > 131072 {
+    let ro_off: i64 = ((code_filesz + ELF_ALIGN - 1) / ELF_ALIGN) * ELF_ALIGN;
+    if ro_off < code_filesz || ro_off > CODE_CAP || (ro_off % ELF_ALIGN) != 0 {
         c.has_error = 3;
         return;
     }
@@ -871,21 +931,25 @@ fn tgt_emit_end(inout c: Compiler) using (FFI) {
     if ro_len < 1 {
         ro_len = 1;
     }
+    if ro_off + ro_len > CODE_CAP {
+        c.has_error = 3;
+        return;
+    }
     var i: i64 = 0;
     while i < ro_len {
-        if i < c.ro_len && ro_off + i < 131072 {
+        if i < c.ro_len {
             c.code_buf[ro_off + i] = c.ro_buf[i];
-        } else if ro_off + i < 131072 {
+        } else {
             c.code_buf[ro_off + i] = 0;
         }
         i += 1;
     }
-    let data_off: i64 = ((ro_off + ro_len + 4095) / 4096) * 4096;
+    let data_off: i64 = ((ro_off + ro_len + ELF_ALIGN - 1) / ELF_ALIGN) * ELF_ALIGN;
     var data_len: i64 = c.data_len;
     if data_len < 1 {
         data_len = 1;
     }
-    if data_off + data_len > 131072 {
+    if data_off < ro_off + ro_len || data_off > CODE_CAP || (data_off % ELF_ALIGN) != 0 || data_off + data_len > CODE_CAP {
         c.has_error = 3;
         return;
     }
@@ -906,14 +970,43 @@ fn tgt_emit_end(inout c: Compiler) using (FFI) {
     // Patch RIP-relative data fixups
     var ri: i64 = 0;
     while ri < c.n_rip_fix {
-        var target: i64 = ro_off + c.rip_fix_val[ri];
-        if c.rip_fix_kind[ri] == 1 {
-            target = data_off + c.rip_fix_val[ri];
+        let kind: i64 = c.rip_fix_kind[ri];
+        let val: i64 = c.rip_fix_val[ri];
+        var target: i64 = 0;
+        if kind == 0 {
+            if val < 0 || val >= ro_len {
+                c.has_error = 3;
+                return;
+            }
+            target = ro_off + val;
+        } else if kind == 1 {
+            if val < 0 || val >= data_len {
+                c.has_error = 3;
+                return;
+            }
+            target = data_off + val;
+        } else {
+            c.has_error = 3;
+            return;
         }
         let site: i64 = c.rip_fix_off[ri];
+        if site < ELF_HDR_BYTES || site + 4 > code_filesz {
+            c.overflow = 1;
+            return;
+        }
         let rel: i64 = target - (site + 4);
+        if rel < -2147483648 || rel > 2147483647 {
+            c.overflow = 1;
+            return;
+        }
         put_u32_at(inout c, site, rel & 4294967295);
         ri += 1;
+    }
+    // Validate entry offset is inside executable segment
+    let entry_off: i64 = c.elf_entry_off;
+    if entry_off < ELF_HDR_BYTES || entry_off >= code_filesz {
+        c.has_error = 3;
+        return;
     }
     // Write ELF64 header + 3 PT_LOAD program headers
     var p: i64 = 0;
@@ -933,7 +1026,6 @@ fn tgt_emit_end(inout c: Compiler) using (FFI) {
     put_u16_at(inout c, 16, 2); // ET_EXEC
     put_u16_at(inout c, 18, 62); // EM_X86_64
     put_u32_at(inout c, 20, 1);
-    let entry_off: i64 = c.elf_entry_off;
     put_u64_at(inout c, 24, ELF_VADDR_BASE + entry_off);
     put_u64_at(inout c, 32, 64);
     put_u64_at(inout c, 40, 0);
@@ -950,6 +1042,10 @@ fn tgt_emit_end(inout c: Compiler) using (FFI) {
     emit_phdr_at(inout c, 120, 4, ro_off, ELF_VADDR_BASE + ro_off, ro_len, ro_len);
     // PHDR2: RW-
     emit_phdr_at(inout c, 176, 6, data_off, ELF_VADDR_BASE + data_off, data_len, data_len);
+    if c.overflow != 0 || c.has_error != 0 {
+        c.has_error = 3;
+        return;
+    }
     // Write file
     var rc: i32 = -1;
     let opath: str = c.out_path;
@@ -970,6 +1066,14 @@ fn tgt_emit_end(inout c: Compiler) using (FFI) {
 }
 
 fn emit_phdr_at(inout c: Compiler, off: i64, flags: i64, foff: i64, vaddr: i64, filesz: i64, memsz: i64) {
+    if off < 0 || off + 56 > ELF_HDR_BYTES || foff < 0 || filesz < 0 || memsz < filesz || foff + filesz > c.code_len {
+        c.overflow = 1;
+        return;
+    }
+    if (foff % ELF_ALIGN) != (vaddr % ELF_ALIGN) {
+        c.overflow = 1;
+        return;
+    }
     put_u32_at(inout c, off, 1); // PT_LOAD
     put_u32_at(inout c, off + 4, flags);
     put_u64_at(inout c, off + 8, foff);
@@ -977,7 +1081,7 @@ fn emit_phdr_at(inout c: Compiler, off: i64, flags: i64, foff: i64, vaddr: i64, 
     put_u64_at(inout c, off + 24, vaddr);
     put_u64_at(inout c, off + 32, filesz);
     put_u64_at(inout c, off + 40, memsz);
-    put_u64_at(inout c, off + 48, 4096);
+    put_u64_at(inout c, off + 48, ELF_ALIGN);
 }
 
 // ---- CLI ----
