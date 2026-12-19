@@ -414,7 +414,7 @@ fn translate_nir_to_asm(inout c: Compiler, fn_idx: i64) using (FFI) {
             asm_cstr("\n");
         } else if op == N_UCOMIS {
             asm_cstr("    ");
-            if bv == PREC_F32 { asm_cstr("ucomiss "); } else { asm_cstr("ucomisd "); }
+            if av == PREC_F32 { asm_cstr("ucomiss "); } else { asm_cstr("ucomisd "); }
             emit_xmm(cv);
             asm_cstr(", ");
             emit_xmm(bv);
@@ -529,18 +529,20 @@ fn tgt_emit_begin(inout c: Compiler) using (FFI) {
 }
 
 fn tgt_emit_function(inout c: Compiler, name_id: i64) using (FFI) {
+    let fn_idx: i64 = c.n_compiled;
+    if fn_idx < 0 || fn_idx >= 256 {
+        c.overflow = 1;
+        return;
+    }
     asm_cstr("    .globl ");
     emit_symbol(inout c, name_id);
     asm_cstr("\n");
     emit_symbol(inout c, name_id);
     asm_cstr(":\n");
-    let fn_idx: i64 = c.n_compiled;
     c.cur_fn_idx = fn_idx;
-    if c.n_compiled < 256 {
-        c.compiled_name[fn_idx] = name_id;
-        c.compiled_off[fn_idx] = 0;
-        c.n_compiled += 1;
-    }
+    c.compiled_name[fn_idx] = name_id;
+    c.compiled_off[fn_idx] = 0;
+    c.n_compiled += 1;
     translate_nir_to_asm(inout c, fn_idx);
     asm_cstr("\n");
 }
@@ -576,6 +578,47 @@ fn err_stdout_stderr(msg: str) using (FFI) {
     let _w: i64 = write(2, msg as *u8, n as u64);
 }
 
+fn count_top_level_fns_overflow(inout c: Compiler) {
+    let saved_cur: i64 = c.cur;
+    c.cur = 0;
+    var count: i64 = 0;
+    while c.cur < c.n_toks {
+        while cur_k(inout c) == TOK_NL { adv(inout c); }
+        if cur_k(inout c) == TOK_EOF { break; }
+        if cur_k(inout c) != TOK_IDENT { skip_to_nl(inout c); continue; }
+        let id: i64 = cur_v(inout c);
+        if str_matches_id(inout c, id, "fn") {
+            adv(inout c);
+            if cur_k(inout c) == TOK_IDENT {
+                adv(inout c);
+                count += 1;
+                if count > FN_CAP {
+                    c.overflow = 1;
+                    c.cur = saved_cur;
+                    return;
+                }
+                var body_pos: i64 = c.cur;
+                var p: i64 = c.cur;
+                var depth: i64 = 0;
+                while p < c.n_toks {
+                    let kk: i64 = c.tok_kind[p];
+                    if kk == TOK_LPAREN { depth += 1; }
+                    else if kk == TOK_RPAREN { depth -= 1; }
+                    else if kk == TOK_LBRACE && depth == 0 { body_pos = p; break; }
+                    p += 1;
+                }
+                c.cur = body_pos;
+                if cur_k(inout c) == TOK_LBRACE {
+                    skip_balanced_tok(inout c, TOK_LBRACE, TOK_RBRACE);
+                }
+            }
+        } else {
+            skip_to_nl(inout c);
+        }
+    }
+    c.cur = saved_cur;
+}
+
 fn main() -> i32 using (FFI) {
     let n_args: i64 = fermix_os_argc();
     var opt_level: i64 = 2;
@@ -602,9 +645,16 @@ fn main() -> i32 using (FFI) {
         c.src_len += 1;
         ch = getchar();
     }
+    if ch >= 0 {
+        err_stdout_stderr("error: input .fcore exceeds maximum supported size (fail-closed)\n");
+        return 1;
+    }
     c.cur = 0;
     lex_all(inout c);
-    parse_tables_and_scan_fns(inout c, 1);
+    count_top_level_fns_overflow(inout c);
+    if c.overflow == 0 {
+        parse_tables_and_scan_fns(inout c, 1);
+    }
     if c.has_error == 0 && c.overflow == 0 {
         compile_all(inout c);
     }
